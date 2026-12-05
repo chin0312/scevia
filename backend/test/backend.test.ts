@@ -3579,3 +3579,35 @@ it('serializes configured Forecast capabilities without implying reference cover
     underlyingContext: 'enabled', historicalObservations: 'unavailable' })
   expect(response.items.find((item: { providerCode: string }) => item.providerCode === 'jupiter')).toMatchObject({ liveAccess: 'enabled' })
 })
+
+it('withholds a cached Forecast indicative quote at the trading-close boundary', async () => {
+  const { registerMarketEvidence } = await import('../src/tracking/discovery.js')
+  const { default: Fastify } = await import('fastify')
+  const at = new Date()
+  const close = new Date(at.getTime() + 20_000)
+  const eventId = 'BISON-' + '7'.repeat(32)
+  const lookup = vi.fn(async () => ({
+    eventId, title: 'Fixture open Forecast', underlying: null, lifecycle: 'open' as const,
+    retrievedAt: at, openTime: new Date(at.getTime() - 60_000), closeTime: close,
+    outcomes: [
+      { id: '8'.repeat(32), nativeMarket: eventId + '-UP', side: 'up' as const, price: '0.45' },
+      { id: '9'.repeat(32), nativeMarket: eventId + '-DOWN', side: 'down' as const, price: '0.55' },
+    ],
+  }))
+  const app = Fastify()
+  openApps.push(app)
+  registerMarketEvidence(app, database, undefined, undefined, { lookup, list: vi.fn() }, { verify: vi.fn(async () => []) })
+  const request = { method: 'POST' as const, url: '/market-evidence', payload: { provider: 'jupiter', market: eventId } }
+  const first = (await app.inject(request)).json()
+  expect(first).toMatchObject({ status: 'identified', quoteAvailability: 'observed' })
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(close.getTime())
+  try {
+    const after = (await app.inject(request)).json()
+    expect(after).toMatchObject({ quoteAvailability: 'unavailable',
+      metadata: { lifecycle: 'closed', outcomes: [{ price: null }, { price: null }] } })
+    expect(lookup).toHaveBeenCalledTimes(1)
+  } finally { clock.mockRestore() }
+  const observations = await database.select().from(sharedMarketObservations)
+    .where(eq(sharedMarketObservations.instrumentId, first.outcomes[0].id))
+  expect(observations).toMatchObject([{ observedAt: null, method: 'indicative_quote_midpoint' }])
+})
