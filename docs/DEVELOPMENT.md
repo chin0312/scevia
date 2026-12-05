@@ -286,7 +286,7 @@ Audited against `main` (`backend/docs/ANALYTICS.md`, `backend/src/analytics/{con
 | Module | Research areas |
 | --- | --- |
 | Overview | Summary, composition (allocation, upcoming), holdings and activity: unchanged, it stays the simple tracker. |
-| Analytics | **Performance** (one report: summary, main chart with a synchronized drawdown panel, monthly returns, drawdown periods, statistics), **Attribution** (reconciled bridge + grouped breakdown), **Trading research** (cohorts / entry price vs. return / two-way matrix, then trade results). |
+| Analytics | **Performance** (one report: summary, main chart with a synchronized drawdown panel, monthly returns, drawdown periods, statistics), **Attribution** (reconciled bridge + grouped breakdown), **Trading research** (cohorts / trade scatter / cohort matrix with one shared filter, then trade results). |
 | Risk | **Exposure** (concentration list + concentration profile), **Settlement analysis** (outcomes with range, downside ladder, relationships, payoffs), **Resolution and capital timing** (scheduled curve, windows, calendar). |
 | Scenario Lab › Analyze | **Portfolio impact**, **Exposure impact**, **Settlement impact**, **Positions** (shared event focus across areas). |
 
@@ -298,7 +298,7 @@ Audited against `main` (`backend/docs/ANALYTICS.md`, `backend/src/analytics/{con
 - Drawdown periods: which falls were deepest, and how long did they last? Each period can be analyzed as a range.
 - `Waterfall`: what made up net P&L (realized before fees, fees on closed trades, change in unrealized)? It reconciles exactly.
 - Trade scatter: does return on entry relate to entry price or holding period? Each point opens its trade.
-- Two-way matrix: where do two attributes together gain or lose? Each cell shows its count; sparse cells (< 5) aren't colored.
+- Cohort matrix: where do two attributes together gain or lose? Each cell shows the metric's own sample (resolved trades for win rate); cells under 5 aren't colored.
 - Concentration profile: how much of the exposure do the largest few hold, against an equal-weight line?
 - Settlement range: where is today's value between the worst and best feasible settlement value?
 - Scheduled curve: how much committed capital is scheduled to resolve by each date? This isn't a cash release.
@@ -387,15 +387,26 @@ The frontend no longer assumes exactly Polymarket and Kalshi in reusable compone
 
 **Can't be resolved safely until real responses are validated:** which venues Solana providers expose and how their markets map to canonical identities; settlement assets and their exact token identities (native vs. bridged); historical coverage per provider; fee parameters; binary payout rules and relationships; account-history completeness for public wallets.
 
-### Optional market context (CoinGecko), requirements only
+### Underlying market context (CoinGecko via the backend)
 
-A small optional panel on a crypto-threshold market can show the referenced asset's historical series **only** when the backend supplies a verified link between the contract and an asset or index:
+`UnderlyingContext` (in position or market details only) reads two reviewed shapes: the Hyperliquid market evidence (`GET /market-evidence/hyperliquid/:id/underlying`, a `contract` block plus the BTC spot context) and the Jupiter variant (the spot context at the top level). It shows the indicative price, history, sample volatility and coverage, and the contract's threshold, deadline and settlement reference. It states when spot isn't used for settlement, keeps `conditionalPayoutPerUnit` (authority `hypothetical_binary_assumption`) apart from a verified payout, and never derives a probability or implies the outcome.
 
-- asset id;
-- series provider and observation times;
-- whether it is the official resolution source (usually not; never inferred from the title).
+### Phase 10A compatibility (frontend boundaries, no live requests)
 
-It must never derive probabilities, imply the outcome, or use observations after a replay's decision date. Without that evidence contract, nothing is shown. No component is built in this PR.
+Reviewed against backend PR #11 (`backend/docs/FRONTEND_INTEGRATION.md`, provider, market-reference, history, Demo, underlying and simulation routes). Each boundary is a pure adapter tested with sanitized **integration-test fixtures** (`data/contractFixtures.ts`); nothing here was tested against a live API.
+
+| Contract | Frontend boundary | Notes |
+| --- | --- | --- |
+| `GET /v1/providers` (`items[]`, `marketData[]`, `forecast`) | `data/providers.ts` `supportFromProviders`, `venues.ts` `applyProviderSupport` | One state per capability (discovery, identity, current and historical references, account connection, reported inventory, reconciliation, verified settlement, background tracking, on-demand refresh, Scenario Lab, Historical Replay, underlying context): available, partial, conditional, unavailable or undeclared. A disabled source supports nothing. Hyperliquid and Manifold get no account connection and no background tracking. |
+| MANA (`manifold`, `virtual_binary_cpmm`) | `SETTLEMENT_ASSETS.MANA` (`kind: 'virtual'`), `isVirtualAsset`, `assetsNeedingRates`, `realMoneyTotal` | Native unit only, no FX in either direction, no missing-rate warning, never combined with other assets or real value. Replays treat its rate as unavailable. |
+| `GET /market-references?instruments=` | `lib/references.ts` `referenceView`, `referenceBatches`; `MarketReference` | Canonical UUIDs only, 50 per request. Decimal strings parsed exactly. Liquidity: bid, ask, quantities, absolute and relative spread (ratio → %), indicative midpoint. States: current, stale (last known price), terminal, unavailable. |
+| `POST /market-references/history` | `collectHistory` | Fixed `from` / `through`; only the cursor changes. Merges by revision, keeps observed / effective / retrieved times, merges queried ranges, reports remaining `missingHourlyCloses`, capped pages, repeated cursors and the page limit as partial or incomplete. |
+| `GET` / `POST /v1/demo`, `POST /v1/demo/refresh` | `lib/demo.ts` `interpretDemo`, `refreshRequest`, `interpretRefresh` | Refresh sends `{ portfolioId, revision }`, keeps the same portfolio, reports each market's outcome, and maps 409 `demo_workspace_changed` / `demo_resolution_conflict`, 404, 422 and 503. Never falls back to Sample. |
+| `/v1/simulations/:collectionId/scenarios` and `/replays` | `lib/simulations.ts` `simulationPath`, `simulationError` | Paths for the evaluate, save, update, duplicate, delete, refresh-references, rebase and compare flows; error codes mapped to user messages. Local engines stay until integration replaces them. |
+| Underlying evidence | `lib/underlying.ts`, `UnderlyingContext` | See above. |
+| Canonical outcome UUIDs | `CatalogOutcome.canonicalOutcomeId`, `InstrumentRef.canonicalOutcomeId`, `OpenPosition.instrumentId` | Preferred by `instrumentKey`, kept by scenario sanitizing, used for reference lookups (`useInstrumentEvidence`). Conflicting sources clear it. |
+
+In development (`?devWorkspaces=1`, fixture E) the first positions carry fixture instrument ids, so their details show the reference and context components with an *Integration-test fixture* chip. The bundled service provides no evidence, so the Sample portfolio shows none.
 
 ### Backend dependencies (remaining)
 

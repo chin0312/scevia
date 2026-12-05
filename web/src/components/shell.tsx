@@ -12,8 +12,9 @@ import { SAMPLE_WORKSPACE_ID, readStored } from '../lib/storage'
 import { WorkspaceProvider, hasData, useActiveWorkspace } from '../lib/workspaceContext'
 import { FinanceProvider } from '../lib/financeContext'
 import { ReportingProvider } from '../lib/reporting'
-import { devCatalog, devFx, devService } from '../data/devWorkspaces'
+import { devCatalog, devEvidence, devFx, devService } from '../data/devWorkspaces'
 import { MarketCatalogProvider } from '../lib/marketContext'
+import { MarketEvidenceProvider } from '../lib/evidenceContext'
 import { accountName, emptyRecords, initialWorkspace, notifyRecords, setActiveRecords, useWorkspaceSnapshot } from '../lib/useWorkspace'
 import { AccountMenu, PrivacyDialog } from './Account'
 import { DetailProvider, useDetails, type Detail } from './details'
@@ -176,7 +177,7 @@ function CommandPalette({ onClose, open }: { onClose: () => void; open: Overlays
 function WorkspaceFromSettings({ children }: { children: ReactNode }) {
   const { settings } = useSettings()
   // Keyed by reporting currency so every figure is shown again in the new currency (presentation only).
-  return <ReportingProvider currency={settings.reportingCurrency} prefs={settings.fx} fx={devFx()} key={settings.reportingCurrency}><WorkspaceProvider autoRefreshMin={settings.autoRefresh} service={devService()}><ActiveFinance><MarketCatalogProvider catalog={devCatalog()}>{children}</MarketCatalogProvider></ActiveFinance></WorkspaceProvider></ReportingProvider>
+  return <ReportingProvider currency={settings.reportingCurrency} prefs={settings.fx} fx={devFx()} key={settings.reportingCurrency}><WorkspaceProvider autoRefreshMin={settings.autoRefresh} service={devService()}><MarketEvidenceProvider evidence={devEvidence()}><ActiveFinance><MarketCatalogProvider catalog={devCatalog()}>{children}</MarketCatalogProvider></ActiveFinance></MarketEvidenceProvider></WorkspaceProvider></ReportingProvider>
 }
 /* Binds the read model to the selected workspace. A workspace without data (loading, unavailable, failed) gets an
    empty portfolio, never another workspace's data. Detail panels are reset when the workspace changes. */

@@ -12,7 +12,7 @@ import { addDays, fmtDate, type PeriodStats, type SeriesPoint } from '../../lib/
 import { fmt, kfmt, pct, sfmt } from '../../lib/format'
 import { HELP } from '../../lib/help'
 import { count } from '../../lib/text'
-import { alignByElapsed, type TimePoint } from '../../lib/timescale'
+import { alignByElapsed, fmtInstant, type TimePoint } from '../../lib/timescale'
 import { MetricValue } from './sections'
 
 const spct = (v: number, d = 1) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${pct(Math.abs(v) * 100, d)}`
@@ -47,7 +47,7 @@ export function PerformanceReport({ pts, priorPts, perf, stats, prior, compare, 
   const readout = (t: string) => {
     const flow = markers.filter((m) => m.t <= t && m.t > (pts[pts.findIndex((p) => p.date === t) - 1]?.date ?? '')).map((m) => m.label)
     const r = at(ret, t), d = at(dd, t)
-    return (<><div className="t3">Week of {fmtDate(t, { month: 'short', day: 'numeric', year: 'numeric' })}</div>
+    return (<><div className="t3">{fmtInstant(t)}</div>
       <dl className="tip-kv">
         <dt>Value</dt><dd>{at(value, t) == null ? 'Unavailable' : fmt(at(value, t) as number)}</dd>
         <dt>Net P&amp;L in period</dt><dd>{at(pnl, t) == null ? 'Unavailable' : sfmt(at(pnl, t) as number)}</dd>
@@ -76,11 +76,11 @@ export function PerformanceReport({ pts, priorPts, perf, stats, prior, compare, 
           <span className="row perf-range">{custom ? <><Chip tone="accent">Selected range</Chip><Button size="sm" variant="ghost" onClick={onReset}>Reset range</Button></> : <small className="t3">Drag across the chart to analyze a range</small>}<InfoTip text={HELP.twr} /></span>
         </div>
         <TimeChart label={`${main.series[0].label}, ${short(range.start)} to ${short(range.end)}`} series={main.series} bars={bars} markers={markers} includeZero={main.zero}
-          domain={[pts[0]?.date ?? range.start, range.end]} yFmt={main.yFmt} xFmt={short} hover={hover} onHover={setHover} onSelect={onRange} readout={readout} h={250} />
+          domain={[pts[0]?.date ?? range.start, range.end]} yFmt={main.yFmt} hover={hover} onHover={setHover} onSelect={onRange} readout={readout} h={280} />
         <div className="perf-dd">
-          <div className="caps">Drawdown <small className="t3">flow-adjusted, sampled weekly</small></div>
+          <div className="perf-sub">Drawdown from prior peak <small className="t3">flow-adjusted, sampled</small></div>
           {dd.some((p) => p.v != null) ? <TimeChart label="Drawdown from prior peak" series={[{ id: 'dd', label: 'Drawdown', color: 'var(--color-loss-fg)', points: dd, area: 0.15 }]}
-            domain={[pts[0]?.date ?? range.start, range.end]} yFmt={(v) => spct(v, 0)} xFmt={short} hover={hover} onHover={setHover} onSelect={onRange} h={110} />
+            domain={[pts[0]?.date ?? range.start, range.end]} yFmt={(v) => spct(v, 0)} hover={hover} onHover={setHover} onSelect={onRange} h={96} />
             : <p className="unavailable">{perf.maximumDrawdown.reason ?? 'Unavailable'}</p>}
         </div>
         <div className="perf-legend t3">
@@ -91,7 +91,7 @@ export function PerformanceReport({ pts, priorPts, perf, stats, prior, compare, 
         {[perf.annualizedMwr, perf.annualizedVolatility].some((m) => m.value == null) && <p className="t3 ret-na">Not available for this data: annualized money-weighted return, annualized volatility <InfoTip text={`Annualized money-weighted return: ${perf.annualizedMwr.reason}. Annualized volatility: ${perf.annualizedVolatility.reason}`} /></p>}
       </div>
 
-      <div className="perf-sec perf-split">
+      <div className="perf-sec perf-split perf-minor">
         <div id="monthly">
           <h4 className="perf-h">Monthly returns <small className="t3">approximate</small> <InfoTip text={HELP.monthly} /></h4>
           <MonthlyHeat perf={perf} onPick={(m) => onRange(`${m}-01` < pts[0]?.date ? pts[0].date : `${m}-01`, (() => { const e = addDays(addDays(`${m}-01`, 31).slice(0, 7) + '-01', -1); return e > range.end ? range.end : e })())} />
@@ -108,10 +108,10 @@ export function PerformanceReport({ pts, priorPts, perf, stats, prior, compare, 
         </div>
       </div>
 
-      <div className="perf-sec" id="metrics">
-        <h4 className="perf-h">Statistics{compare && prior ? <small className="t3"> this period and the prior period</small> : !range.prior ? <small className="t3"> no earlier period to compare with</small> : null}</h4>
+      <details className="perf-sec perf-stats" id="metrics">
+        <summary className="perf-h">Statistics{compare && prior ? <small className="t3"> this period and the prior period</small> : !range.prior ? <small className="t3"> no earlier period to compare with</small> : null}</summary>
         {statistics}
-      </div>
+      </details>
     </div>
   )
 }

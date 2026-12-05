@@ -279,6 +279,8 @@ export const sumCash = (c: Record<string, number>) => Object.values(c).reduce((a
 export interface InstrumentRef {
   /** Canonical market identity from the market service, when established. Only present when known. */
   canonicalId?: string
+  /** Canonical instrument (outcome) UUID from the market service, when established. Identifies this exact outcome. */
+  canonicalOutcomeId?: string
   provider: Platform; eventId: string; eventTitle: string; marketId: string; marketTitle: string
   outcome: Outcome; category: Category; resolves: string
   refPrice: number | null; refAsOf: string | null
@@ -294,7 +296,8 @@ export interface InstrumentRef {
 }
 /** An instrument's identity: the market service's canonical id when it has one, else venue + native market id; plus
  *  the outcome. Never a title or a display label. */
-export const instrumentKey = (i: Pick<InstrumentRef, 'provider' | 'marketId' | 'outcome'> & { canonicalId?: string }) => (i.canonicalId ? `${i.canonicalId}:${i.outcome}` : `${i.provider}:${i.marketId}:${i.outcome}`)
+export const instrumentKey = (i: Pick<InstrumentRef, 'provider' | 'marketId' | 'outcome'> & { canonicalId?: string; canonicalOutcomeId?: string }) =>
+  (i.canonicalOutcomeId ? `instrument:${i.canonicalOutcomeId}` : i.canonicalId ? `${i.canonicalId}:${i.outcome}` : `${i.provider}:${i.marketId}:${i.outcome}`)
 /** A hypothetical change: hold `to` shares of an instrument, trading at the assumed `price`.
  *  `id` is the actual position id when the instrument is held, otherwise its instrument key.
  *  null `to` / `price` mean "not entered yet": the row is excluded from results and blocks Save. */
@@ -646,6 +649,7 @@ export function createFinance(P: PortfolioData) {
   const instrumentOfPosition = (p: Position): InstrumentRef => ({
     provider: p.platform, eventId: p.eventId, eventTitle: eventName(p.eventId), marketId: p.marketId, marketTitle: p.market, outcome: p.side,
     category: p.category, resolves: p.resolves, refPrice: p.mark, refAsOf: sourceOf(p.platform).asOf, source: 'sample', fee: p.feeSchedule,
+    ...(p.instrumentId ? { canonicalOutcomeId: p.instrumentId } : {}),
   })
   /** Every actual holding of exactly this instrument (same provider, market and outcome), one per account. Sharing an
    *  event and a side is not enough: different markets are different contracts. */

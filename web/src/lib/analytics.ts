@@ -115,7 +115,7 @@ export interface Cohort {
   /** Entry-price cohorts only: the average entry price of resolved trades (the market's price, not a forecast). */
   impliedWinRate: number | null
 }
-const ENTRY: [number, number, string][] = [[0, 0.2, 'Under $0.20'], [0.2, 0.4, '$0.20 to under $0.40'], [0.4, 0.6, '$0.40 to under $0.60'], [0.6, 0.8, '$0.60 to under $0.80'], [0.8, Infinity, '$0.80 and above']]
+const ENTRY: [number, number, string][] = [[0, 0.2, 'Under 0.20'], [0.2, 0.4, '0.20 to under 0.40'], [0.4, 0.6, '0.40 to under 0.60'], [0.6, 0.8, '0.60 to under 0.80'], [0.8, Infinity, '0.80 and above']]
 const HOLD: [number, number, string][] = [[0, 7, 'Under 7 days'], [7, 31, '7 to 30 days'], [31, 91, '31 to 90 days'], [91, Infinity, 'Over 90 days']]
 /** Entry notional in each trade's own settlement asset (USD, USDC or pUSD), not converted. */
 const SIZE: [number, number, string][] = [[0, 250, 'Under 250'], [250, 1000, '250 to under 1,000'], [1000, 5000, '1,000 to under 5,000'], [5000, Infinity, '5,000 and above']]
@@ -243,7 +243,7 @@ export function pathSummary(hs: { eventId: string; side: string; shares: number;
   const cost = sum(inPath, (h) => h.cost)
   const value = inPath.some((h) => h.mark == null) ? null : sum(inPath, (h) => h.shares * (h.mark as number))
   const unsupported = held.length - inPath.length
-  return { payout, pnl: payout - cost, change: value == null ? null : payout - value, unsupported, complete: unsupported === 0 }
+  return { payout, pnl: payout - cost, value, change: value == null ? null : payout - value, unsupported, complete: unsupported === 0 }
 }
 
 /* ───────────── Drawdown episodes ───────────── */

@@ -11,7 +11,7 @@ import { useReporting } from '../lib/reporting'
 import { useActiveWorkspace } from '../lib/workspaceContext'
 import { phrase } from '../lib/text'
 import { fmtDate } from '../lib/finance'
-import { knownVenues } from '../data/venues'
+import { assetsNeedingRates, knownVenues } from '../data/venues'
 
 const SCOPE: Record<string, PlatformFilter> = { All: 'all', ...Object.fromEntries(knownVenues().map((v) => [v.name, v.id])) }
 const SIZE = { Shares: 'shares', Amount: 'amount', '% of start': 'weight' } as const
@@ -33,7 +33,7 @@ function Toggle({ label, on, set }: { label: string; on: boolean; set: (v: boole
 export function RatesInUse({ currency, open = false }: { currency: ReportingCurrency; open?: boolean }) {
   const { fx } = useReporting()
   const accounts = useActiveWorkspace().snapshot.data?.accounts ?? []
-  const assets = [...new Set(accounts.map((a) => a.denomination))].filter((a) => a !== 'USD').sort()
+  const assets = assetsNeedingRates(accounts.map((a) => a.denomination))
   const legs = [...assets.map((a) => fx.reference(a, 'USD')), ...(currency === 'USD' ? [] : [fx.reference('USD', currency)])]
   const date = (iso: string) => fmtDate(iso.slice(0, 10), { month: 'short', day: 'numeric', year: 'numeric' })
   const warnings = legs.map((r) => rateWarning(r, date)).filter((w): w is string => !!w)

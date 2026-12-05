@@ -22,7 +22,7 @@ import { estimateFee, readFeeAssumption, type FeeAssumption, type FeeSchedule } 
 import { maxDrawdown, priceAt, seriesQuality, valueSeries, type InstrumentHistory, type PriceObs, type ValuedPoint } from './history'
 import type { CatalogEvent, CatalogMarket } from './markets'
 import { assetLabel } from './fx'
-import { SETTLEMENT_ASSETS, venueName } from '../data/venues'
+import { SETTLEMENT_ASSETS, isVirtualAsset, venueName } from '../data/venues'
 
 export interface ReplayMarket {
   provider: Platform; marketId: string; title: string; eventTitle: string; category: string
@@ -225,8 +225,8 @@ export type RateAt = (asset: Denomination, date: string) => number | null
 export type RateBasis = 'reference' | 'hypothetical' | 'mixed'
 /** Rates for a replay: its explicit hypothetical overrides first, then its frozen captured references, otherwise the
  *  supplied reference (per date; the backend's per-date evidence at integration). */
-export function replayRates(r: Replay, reference: RateAt = (a) => (a === 'USD' ? 1 : r.refRates?.[a] ?? null)): RateAt {
-  return (asset, date) => (asset === 'USD' ? 1 : r.rates[asset] ?? reference(asset, date))
+export function replayRates(r: Replay, reference: RateAt = (a) => (a === 'USD' ? 1 : r.refRates?.[a as 'USDC' | 'PUSD'] ?? null)): RateAt {
+  return (asset, date) => (asset === 'USD' ? 1 : isVirtualAsset(asset) ? null : r.rates[asset as 'USDC' | 'PUSD'] ?? reference(asset, date))
 }
 export function rateBasis(r: Replay, assets: Denomination[]): RateBasis {
   const used = assets.filter((a) => a !== 'USD').map((a) => (r.rates[a as 'USDC' | 'PUSD'] != null ? 'hypothetical' : 'reference'))
@@ -399,6 +399,25 @@ export function compareReplays(rs: ReplayResult[]): ReplayComparison {
   const amountsComparable = returnComparable && !d('capital')
   if (returnComparable && !amountsComparable) reasons.push('starting capital differs, so amounts aren’t compared (returns are)')
   return { differences, amountsComparable, returnComparable, reasons }
+}
+
+/** Whether replays can share one normalized return chart, and why not. Each replay's return is measured in its own
+ *  combined value series, so the chart needs: the same period, the same native assets and rate basis, the same fee
+ *  methodology, every replay funded with a complete value history and a positive starting value, and no virtual
+ *  denomination (which has no exchange rate) combined with any other asset. Otherwise the chart is refused with reasons,
+ *  never drawn on a mixed basis. */
+export function comparisonGate(rs: ReplayResult[], cmp: ReplayComparison | null): { ok: boolean; reasons: string[] } {
+  if (!cmp || rs.length < 2) return { ok: false, reasons: ['at least two analyzable replays are needed'] }
+  const reasons: string[] = []
+  const d = (k: string) => cmp.differences.find((x) => x.key === k)?.differs
+  if (d('period')) reasons.push('the periods differ')
+  if (d('assets')) reasons.push('their native assets or rates differ')
+  if (d('fees')) reasons.push('their fee methodologies differ')
+  if (rs.some((r) => r.funding !== 'funded')) reasons.push('at least one replay isn’t funded')
+  if (rs.some((r) => r.byDenomination.length > 1 && r.byDenomination.some((x) => isVirtualAsset(x.denomination)))) reasons.push('a virtual currency can’t be combined with other assets')
+  if (rs.some((r) => !r.quality.complete)) reasons.push('at least one replay has dates without recorded prices')
+  else if (rs.some((r) => !((r.series[0]?.value ?? 0) > 0))) reasons.push('at least one replay has no positive starting value')
+  return { ok: reasons.length === 0, reasons }
 }
 
 /* ───────────── Storage ───────────── */

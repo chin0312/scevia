@@ -188,7 +188,7 @@ export default function Risk() {
           </Card>
           <Card id="curve">
             <CardHeader title="Concentration profile" sub={`Cumulative share of ${basis === 'Cost basis' ? 'capital committed' : 'market value'}, largest first`} info={HELP.concentrationCurve} />
-            <div className="card-b"><ConcentrationCurve groups={groups} denom={denom} noun={unitNoun} onPick={(g) => (groupBy === 'By event' ? openEvent(g.key) : details.open({ kind: 'group', title: g.name, sub: basis === 'Cost basis' ? 'Capital committed' : 'Market value', ids: g.ids }))} /></div>
+            <div className="card-b"><ConcentrationCurve groups={groups} noun={unitNoun} onPick={(g) => (groupBy === 'By event' ? openEvent(g.key) : details.open({ kind: 'group', title: g.name, sub: basis === 'Cost basis' ? 'Capital committed' : 'Market value', ids: g.ids }))} /></div>
           </Card>
         </div>
 
@@ -200,7 +200,8 @@ export default function Risk() {
             const sum = pathSummary(Object.values(baseHoldings()), path)
             const parts = pathContributions(exps, path), pMax = Math.max(1, ...parts.map((x) => Math.abs(x.pnl)))
             return (<>
-              <div className="card-b"><SettlementRange worst={acct.cash + pathSummary(Object.values(baseHoldings()), portfolio.argmin).payout} best={acct.cash + pathSummary(Object.values(baseHoldings()), portfolio.argmax).payout} current={acct.totalValue} path={pathView} partial={!sum.complete} />
+              <div className="card-b"><SettlementRange worst={acct.cash + pathSummary(Object.values(baseHoldings()), portfolio.argmin).payout} best={acct.cash + pathSummary(Object.values(baseHoldings()), portfolio.argmax).payout}
+                current={sum.value == null ? null : acct.cash + sum.value} path={pathView} partial={!sum.complete} />
                 <dl className="conc-stats settle-stats" aria-label={sum.complete ? 'Settlement values' : 'Settlement values, supported holdings only'}>
                 <div><dt>Gross payout</dt><dd>{fmt(sum.payout)}</dd></div>
                 <div><dt>Settlement P&amp;L</dt><dd className={sum.pnl >= 0 ? 'gain' : 'loss'}>{sfmt(sum.pnl)}</dd></div>

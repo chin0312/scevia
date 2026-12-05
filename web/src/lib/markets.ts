@@ -12,7 +12,12 @@ import { venueForHost } from '../data/venues'
 export type MarketStatus = 'open' | 'closed' | 'resolved'
 /** One outcome of a binary market. `nativeId` is the provider's own outcome/instrument id (a Polymarket token id, a
  *  Kalshi ticker side) when the market service supplies it; null for the fictional sample (never invented). */
-export interface CatalogOutcome { outcome: Outcome; refPrice: number | null; nativeId?: string | null }
+export interface CatalogOutcome {
+  outcome: Outcome; refPrice: number | null; nativeId?: string | null
+  /** The market service's canonical instrument (outcome) UUID, when established. Carried into instruments, scenarios and
+   *  reference lookups; never derived from a title or a native id. */
+  canonicalOutcomeId?: string | null
+}
 export interface CatalogMarket {
   provider: Platform
   /** Provider-native market id. */
@@ -62,7 +67,7 @@ export const catalogMarketKey = (m: Pick<CatalogMarket, 'provider' | 'marketId' 
 function conflictsBetween(a: CatalogMarket, b: CatalogMarket): string[] {
   const out: string[] = []
   const prices = (m: CatalogMarket) => JSON.stringify(m.outcomes.map((o) => [o.outcome, o.refPrice]))
-  const ids = (m: CatalogMarket) => JSON.stringify(m.outcomes.map((o) => [o.outcome, o.nativeId ?? null]))
+  const ids = (m: CatalogMarket) => JSON.stringify(m.outcomes.map((o) => [o.outcome, o.nativeId ?? null, o.canonicalOutcomeId ?? null]))
   if (prices(a) !== prices(b) || (a.refAsOf ?? null) !== (b.refAsOf ?? null)) out.push('prices')
   if (ids(a) !== ids(b)) out.push('outcomes')
   if ((a.denomination ?? null) !== (b.denomination ?? null)) out.push('settlement asset')
@@ -88,7 +93,7 @@ export function mergeCatalogEvents(lists: CatalogEvent[][]): CatalogEvent[] {
           if (differs.includes('prices')) { prior.outcomes = prior.outcomes.map((o) => ({ ...o, refPrice: null })); prior.refAsOf = null }
           if (differs.includes('settlement asset')) prior.denomination = null
           if (differs.includes('resolution')) prior.resolution = null
-          if (differs.includes('outcomes')) prior.outcomes = prior.outcomes.map((o) => ({ ...o, nativeId: null }))
+          if (differs.includes('outcomes')) prior.outcomes = prior.outcomes.map((o) => ({ ...o, nativeId: null, canonicalOutcomeId: null }))
         }
         continue
       }
@@ -151,7 +156,7 @@ export function instrumentFrom(ev: CatalogEvent, m: CatalogMarket, o: CatalogOut
     provider: m.provider, eventId: m.settlementGroup, eventTitle: ev.eventTitle, marketId: m.marketId, marketTitle: m.marketTitle,
     outcome: o.outcome, category: m.category, resolves: m.resolves, refPrice: o.refPrice, refAsOf: m.refAsOf, source, fee: m.fee,
     ...(m.canonicalId ? { canonicalId: m.canonicalId } : {}),
-    ...(o.nativeId ? { nativeOutcomeId: o.nativeId } : {}), ...(m.denomination ? { denomination: m.denomination } : {}),
+    ...(o.nativeId ? { nativeOutcomeId: o.nativeId } : {}), ...(o.canonicalOutcomeId ? { canonicalOutcomeId: o.canonicalOutcomeId } : {}), ...(m.denomination ? { denomination: m.denomination } : {}),
   }
 }
 

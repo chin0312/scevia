@@ -16,6 +16,8 @@ import { Button, Callout, Chip, PlatformBadge, Seg, SideChip, cx } from './ui'
 import { useFinance } from '../lib/financeContext'
 import { count } from '../lib/text'
 import { venueName } from '../data/venues'
+import { useInstrumentEvidence } from '../lib/evidenceContext'
+import { MarketReference, UnderlyingContext } from './MarketReference'
 
 export type Detail =
   /** `scope` is the platform scope of the view the panel was opened from; figures start in that scope. */
@@ -77,6 +79,7 @@ function useSimulate(close: () => void) {
 function PositionBody({ p, scope, open, close }: { p?: Position; scope: PlatformFilter; open: (d: Detail) => void; close: () => void }) {
   const { exposures, sourceOf } = useFinance()
   const sim = useSimulate(close)
+  const ev = useInstrumentEvidence(p?.instrumentId)
   if (!p) return <div className="empty"><p>This position is no longer in the portfolio.</p></div>
   const src = sourceOf(p.platform)
   const sameEvent = exposures('all').find((e) => e.event.id === p.eventId)
@@ -88,6 +91,8 @@ function PositionBody({ p, scope, open, close }: { p?: Position; scope: Platform
       <div><span className="t3">Value at mark {p.mark.toFixed(2)}</span><b>{fmt(p.value, 2)}</b></div>
       <div><span className="t3">Unrealized (after purchase fees)</span><b className={p.upl >= 0 ? 'gain' : 'loss'}>{sfmt(p.upl, 2)}</b></div>
     </div>
+    {ev.reference && <MarketReference r={ev.reference} fixture={ev.fixture} />}
+    {ev.underlying && <UnderlyingContext u={ev.underlying} fixture={ev.fixture} />}
     <h5 className="caps">If it resolves</h5>
     <div className="cov-grid" style={{ gridTemplateColumns: '1fr 1fr' }}>
       <div><span className="t3">{p.side} (for you)</span><b className={tone(p.ifWin)}>{sfmt(p.ifWin, 2)}</b><span className="t3">{int(p.shares)} × $1 − cost basis</span></div>

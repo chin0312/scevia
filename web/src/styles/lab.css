@@ -334,3 +334,11 @@ a.menu-i { text-decoration: none; }
 .chip-mode { margin-left: var(--space-2); padding-left: var(--space-2); border-left: 1px solid currentColor; opacity: 0.8; }
 .head-row { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
 .an-area-h { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); color: var(--color-text-secondary); margin: var(--space-2) 0 0; }
+.rp-native { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--space-4); margin-top: var(--space-3); }
+.rp-support { padding: 0; }
+.rp-support-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); padding: var(--space-4) var(--space-6); cursor: pointer; list-style: none; font-weight: var(--font-weight-semibold); }
+.rp-support-h::-webkit-details-marker { display: none; }
+.rp-support-h::before { content: '▸'; color: var(--color-text-tertiary); }
+.rp-support[open] .rp-support-h::before { content: '▾'; }
+.rp-support-h:hover { background: var(--color-bg-hover); }
+.rp-support-h:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; border-radius: var(--radius-md); }

@@ -157,7 +157,7 @@ export default function Overview() {
                 <LineChart label={`${chartTab === 'Value' ? 'Portfolio value' : 'Cumulative net P&L'}, ${scope}, ${range.label}: from ${fmt(chartSeries[chartSeries.length - 1].data[0])} to ${fmt(chartSeries[chartSeries.length - 1].data[n - 1])}`}
                   w={820} h={250} min={yMin} max={yMax} yTicks={yTicks} yFmt={kfmt} series={chartSeries}
                   xTicks={tickIdx.map((i) => [i, fmtDate(pts[i].date)] as [number, string])}
-                  tooltip={(i) => (<><div className="t3">Week of {fmtDate(pts[i].date, { month: 'short', day: 'numeric', year: 'numeric' })}</div>
+                  tooltip={(i) => (<><div className="t3">{fmtDate(pts[i].date, { month: 'short', day: 'numeric', year: 'numeric' })}</div>
                     <b>{fmt(chartTab === 'Value' ? pts[i].value : pts[i].netPnl, 2)}</b>
                     {chartTab === 'Value' && <div className="t3" style={{ marginTop: 2 }}>Deposits {fmt(pts[i].deposits)}, net P&amp;L {sfmt(pts[i].netPnl)}</div>}</>)} />
               </div>

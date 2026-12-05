@@ -10,6 +10,10 @@ import { fixtureCatalog, type CatalogEvent, type MarketCatalog } from '../lib/ma
 import { SAMPLE_MARKET_EVENTS } from './sampleMarkets'
 import { fixtureFx, type FxService } from '../lib/fx'
 import { registerVenues, type VenueInfo } from './venues'
+import { HYPERLIQUID_UNDERLYING_FIXTURE, IDS, JUPITER_UNDERLYING_FIXTURE, REFERENCES_FIXTURE } from './contractFixtures'
+import type { MarketEvidence } from '../lib/evidenceContext'
+import { referenceView, type ReferenceView } from '../lib/references'
+import { underlyingFromHyperliquid } from '../lib/underlying'
 
 export const DEV_FLAG = 'scevia-dev-workspaces'
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
@@ -42,8 +46,8 @@ const LONG_TITLE = 'Will the average global surface temperature anomaly for the 
 export const FIXTURE_E: PortfolioData = (() => {
   const src = SAMPLE_PORTFOLIO.openPositions.slice(0, 6)
   const remap = (p: (typeof src)[number], i: number) =>
-    i < 2 ? { ...p, id: `e-${p.id}`, platform: 'dev-x', accountId: i === 0 ? 'x-a' : 'x-b', category: LONG_CATEGORY, market: i === 0 ? LONG_TITLE : p.market }
-      : i === 2 ? { ...p, id: `e-${p.id}`, platform: 'pm', accountId: 'pm-e', category: '' }
+    i < 2 ? { ...p, id: `e-${p.id}`, platform: 'dev-x', accountId: i === 0 ? 'x-a' : 'x-b', category: LONG_CATEGORY, market: i === 0 ? LONG_TITLE : p.market, instrumentId: `00000000-0000-4000-8000-0000000e000${i}` }
+      : i === 2 ? { ...p, id: `e-${p.id}`, platform: 'pm', accountId: 'pm-e', category: '', instrumentId: '00000000-0000-4000-8000-0000000e0002' }
         : { ...p, id: `e-${p.id}`, platform: 'pm', accountId: 'pm-e' }
   const trades = SAMPLE_PORTFOLIO.closedTrades.slice(0, 24).map((t, i) => ({ ...t, id: `e-${t.id}`, ...(i % 3 === 0 ? { platform: 'dev-x', accountId: i % 2 ? 'x-a' : 'x-b', denomination: 'USDC' as const, category: LONG_CATEGORY } : { platform: 'pm', accountId: 'pm-e', denomination: 'PUSD' as const }) }))
   return {
@@ -171,3 +175,21 @@ export function devFx(): FxService | undefined {
   fxCache.set(mode, svc)
   return svc
 }
+
+/* Development-only market evidence: integration-test fixture references and underlying context attached to the first
+   positions of fixture E by canonical instrument id, so the reference components can be reviewed. Labelled as fixtures
+   wherever shown; the bundled service provides none. Each reference uses its position's own settlement asset. */
+export function devEvidence(): MarketEvidence | undefined {
+  if (!devService()) return undefined
+  if (evidenceCached) return evidenceCached
+  const refs = Object.fromEntries(REFERENCES_FIXTURE.references.map((r) => [r.instrumentId, r]))
+  const pick = [IDS.current, IDS.stale, IDS.unknown]
+  const references: Record<string, ReferenceView> = {}
+  FIXTURE_E.openPositions.slice(0, 3).forEach((p, i) => {
+    const asset = FIXTURE_E.accounts.find((a) => a.id === p.accountId)?.denomination ?? null
+    if (p.instrumentId) references[p.instrumentId] = { ...referenceView(refs[pick[i]]), instrumentId: p.instrumentId, asset }
+  })
+  const first = FIXTURE_E.openPositions[0].instrumentId!
+  return (evidenceCached = { references, underlying: { [first]: underlyingFromHyperliquid({ ...HYPERLIQUID_UNDERLYING_FIXTURE, underlying: JUPITER_UNDERLYING_FIXTURE }) }, fixture: true })
+}
+let evidenceCached: MarketEvidence | undefined

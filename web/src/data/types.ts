@@ -30,7 +30,8 @@ export interface AccountRef {
   denomination: Denomination
 }
 /** Native settlement and cash asset of an account. Combined reporting across them is indicative only. */
-export type Denomination = 'USD' | 'USDC' | 'PUSD'
+/** Settlement assets this build supports. MANA is virtual: shown natively, never converted or added to real money. */
+export type Denomination = 'USD' | 'USDC' | 'PUSD' | 'MANA'
 
 export interface OpenPosition {
   id: string; market: string; eventId: string; category: Category; platform: Platform; side: Side
@@ -38,6 +39,8 @@ export interface OpenPosition {
   accountId: string
   /** Provider-native market id. A position id is account-specific; the market id identifies the contract. */
   marketId: string
+  /** Canonical instrument (outcome) UUID from the backend, when established; used to look up market references. */
+  instrumentId?: string
   /** Fee parameters of this market for hypothetical trades (null = not published / unknown). Not used for history. */
   feeSchedule: FeeSchedule | null
   /** Last traded price on the source platform ("mark"). */

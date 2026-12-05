@@ -52,7 +52,7 @@ describe('trade cohorts', () => {
   const ts = [trade({ entry: 0.1, outcome: 'Lost', exit: 0 }), trade({ entry: 0.15, outcome: 'Won' }), trade({ entry: 0.7, outcome: 'Closed early', exit: 0.8 }), trade({ entry: 0.7, side: 'NO', outcome: 'Won', platform: 'ks' })]
   it('keeps resolved win rates separate from exits before resolution', () => {
     const c = cohorts(ts, 'Entry price')
-    expect(c.map((x) => x.label)).toEqual(['Under $0.20', '$0.60 to under $0.80'])
+    expect(c.map((x) => x.label)).toEqual(['Under 0.20', '0.60 to under 0.80'])
     expect(c[1]).toMatchObject({ n: 2, resolved: 1, wins: 1, winRate: 1 })
     expect(c[0].impliedWinRate).toBeCloseTo(0.125)
     const exit = cohorts(ts, 'Exit type')

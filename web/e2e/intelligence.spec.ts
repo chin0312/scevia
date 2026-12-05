@@ -183,7 +183,7 @@ test('historical replay: virtual funding, trading-close validation, funding stat
   await page.getByLabel('Starting capital, Polymarket USDC').fill('2000')
   await page.getByRole('tablist', { name: 'Replay views' }).getByRole('tab', { name: /^Compare/ }).click()
   await expect(page.locator('#rp-compare')).toContainText('These replays differ in: starting capital')
-  await expect(page.locator('#rp-compare')).toContainText('A normalized performance chart needs a complete value history')
+  await expect(page.locator('#rp-compare')).toContainText('No return chart: at least one replay has dates without recorded prices')
   await expect(page.locator('#rp-compare')).toContainText('not comparable')
 
   await page.goto('/scenario-lab')
@@ -562,6 +562,7 @@ test('analytics interaction: pattern chart and table share one cohort result, wi
 test('analytics interaction: comparison includes return metrics, rankings are complete and months keep their year', async ({ page }) => {
   await fresh(page, '/analytics')
   const cmp = page.locator('#metrics')
+  await cmp.locator('summary').click()
   await expect(cmp.getByRole('row', { name: /Time-weighted return/ })).toContainText('pts')
   await expect(cmp.getByRole('row', { name: /Maximum drawdown \(sampled\)/ })).toBeVisible()
   await expect(cmp.getByRole('row', { name: /P&L drawdown \(weekly\)/ })).toBeVisible()
@@ -684,7 +685,7 @@ test('research: the bridge reconciles, cohorts cross two attributes, and a trade
   const num = (label: string) => { const m = name.match(new RegExp(`${label} ([+−-]?\\$[\\d,]+)`)); return m ? Number(m[1].replace(/[$,+]/g, '').replace('−', '-')) : NaN }
   expect(num('Realized before fees') + num('Fees on closed trades') + num('Change in unrealized')).toBeCloseTo(num('Net P&L'), -1)
   const research = page.locator('#patterns')
-  await research.getByRole('tab', { name: 'Two-way' }).click()
+  await research.getByRole('tab', { name: 'Cohort matrix' }).click()
   await research.getByLabel('Columns').selectOption('Side')
   const cell = research.locator('.mx-btn').first()
   const label = (await cell.getAttribute('aria-label'))!
@@ -694,7 +695,7 @@ test('research: the bridge reconciles, cohorts cross two attributes, and a trade
   await expect(page.getByRole('dialog')).toContainText(/Entry price: .*, Side: (YES|NO)/)
   expect(n).toBeGreaterThan(0)
   await page.keyboard.press('Escape')
-  await research.getByRole('tab', { name: 'Entry price vs. return' }).click()
+  await research.getByRole('tab', { name: 'Trade scatter' }).click()
   const pt = research.locator('.sc-pt').first()
   const market = (await pt.getAttribute('aria-label'))!.split(':')[0]
   await pt.click()
@@ -711,8 +712,107 @@ test('research: concentration profile, settlement range and scheduled curve open
   await expect(page.getByRole('dialog')).toBeVisible()
   await page.keyboard.press('Escape')
   const st = page.locator('#settlement')
-  await expect(st.getByRole('img', { name: /Feasible settlement value with cash: worst/ })).toBeVisible()
+  await expect(st.getByRole('img', { name: /Feasible settlement value of holdings and cash: worst/ })).toBeVisible()
   await expect(page.locator('#settlement-area #rel')).toBeVisible()
   await expect(page.locator('#calendar').getByRole('img', { name: /scheduled to resolve by each date/ })).toBeVisible()
   expect(await cardLayoutIssues(page)).toEqual([])
+})
+
+/* Research workspace polish and Phase 10A compatibility. */
+test('time chart: a click on a month bar opens its trades, a drag selects a range, and leaving the plot doesn’t cancel it', async ({ page }) => {
+  await fresh(page, '/analytics')
+  const report = page.locator('#performance-report')
+  const chart = report.getByRole('img', { name: /^Cumulative net P&L/ })
+  // A month bar receives its own click (the hit area is beneath the data).
+  // The tallest month bar that lies fully inside the plot.
+  const cb = (await chart.boundingBox())!
+  const boxes = (await report.locator('.tbar.hoverable').evaluateAll((bs) => bs.map((b) => { const r = b.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height } })))
+    .filter((r) => r.x > cb.x + 60 && r.x + r.width < cb.x + cb.width - 12).sort((a, b) => b.height - a.height)
+  const bb = boxes[0]
+  await page.mouse.click(bb.x + bb.width / 2, bb.y + Math.max(2, bb.height / 2))
+  await expect(page.getByRole('dialog')).toContainText(/Trades closed in/)
+  await page.keyboard.press('Escape')
+  await expect(report.getByText('Selected range')).toHaveCount(0)
+  // A drag that starts on a bar is a selection, not a click, and continues when the pointer leaves the plot.
+  const box = (await chart.boundingBox())!
+  await page.mouse.move(bb.x + bb.width / 2, bb.y + Math.max(2, bb.height / 2))
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width * 0.7, box.y - 40, { steps: 6 })
+  await page.mouse.move(box.x + box.width * 0.8, box.y + box.height / 2, { steps: 4 })
+  await page.mouse.up()
+  await expect(report.getByText('Selected range')).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  // Ticks follow the duration of the selected range and keep the year on the first tick.
+  const ticks = await chart.locator('.axis text[text-anchor="middle"], .axis text[text-anchor="start"]').allTextContents()
+  expect(ticks.join(' ')).toMatch(/20\d\d/)
+  expect(ticks.join(' ')).not.toMatch(/Week of/)
+})
+
+test('time chart: keyboard inspection, Shift + arrows and Enter select a range, and touch taps inspect', async ({ page }) => {
+  await fresh(page, '/analytics')
+  const report = page.locator('#performance-report')
+  const chart = report.getByRole('img', { name: /^Cumulative net P&L/ })
+  await chart.focus()
+  await page.keyboard.press('Home')
+  await expect(report.locator('.tchart .tip').first()).toBeVisible()
+  // The readout stays inside the chart.
+  const tip = (await report.locator('.tchart .tip').first().boundingBox())!, wrap = (await report.locator('.tchart').first().boundingBox())!
+  expect(tip.x).toBeGreaterThanOrEqual(wrap.x - 1)
+  expect(tip.x + tip.width).toBeLessThanOrEqual(wrap.x + wrap.width + 1)
+  await page.keyboard.press('Shift+ArrowRight')
+  await page.keyboard.press('Shift+ArrowRight')
+  await page.keyboard.press('Shift+ArrowRight')
+  await page.keyboard.press('Enter')
+  await expect(report.getByText('Selected range')).toBeVisible()
+  await report.getByRole('button', { name: 'Reset range' }).click()
+  // A touch tap inspects the nearest observation (pointer events with a touch pointer type).
+  const box = (await chart.boundingBox())!
+  await chart.dispatchEvent('pointerdown', { pointerType: 'touch', pointerId: 7, button: 0, clientX: box.x + box.width / 2, clientY: box.y + box.height / 2, isPrimary: true })
+  await chart.dispatchEvent('pointerup', { pointerType: 'touch', pointerId: 7, button: 0, clientX: box.x + box.width / 2, clientY: box.y + box.height / 2, isPrimary: true })
+  await expect(report.locator('.tchart .tip').first()).toBeVisible()
+  await expect(report.getByText('Selected range')).toHaveCount(0)
+})
+
+test('research and risk polish: shared filter, per-metric matrix samples, statistics on request, like-for-like settlement range', async ({ page }) => {
+  await fresh(page, '/analytics')
+  const research = page.locator('#patterns')
+  await expect(research.getByRole('tab')).toHaveText(['Cohorts', 'Trade scatter', 'Cohort matrix'])
+  await research.getByLabel('Only include').selectOption({ label: 'YES trades' })
+  await expect(research).toContainText(/in every view/)
+  await research.getByRole('tab', { name: 'Cohort matrix' }).click()
+  await expect(research.getByLabel('Only include')).toHaveValue('side:YES')
+  await research.getByRole('radiogroup', { name: 'Matrix metric' }).getByRole('radio', { name: 'Resolved win rate' }).click()
+  await expect(research.locator('.mx-btn').first()).toHaveAttribute('aria-label', /resolved trades? of \d+ trades?|resolved trade/)
+  await research.getByRole('tab', { name: 'Trade scatter' }).click()
+  expect((await research.locator('.scatter .axis text').allTextContents()).join(' ')).not.toContain('$')
+  for (const label of await research.locator('.sc-pt').evaluateAll((ps) => ps.map((p) => p.getAttribute('aria-label')))) expect(label).not.toContain('entry $')
+  // Statistics are collapsed until asked for.
+  const stats = page.locator('#metrics')
+  await expect(stats.locator('table, .dt').first()).toBeHidden()
+  await stats.locator('summary').click()
+  await expect(stats.locator('table, .dt').first()).toBeVisible()
+  await fresh(page, '/risk')
+  const range = page.locator('#settlement .settle-range')
+  await expect(range.getByRole('definition')).toHaveCount(3)
+  await expect(range.getByRole('img', { name: /today’s marked value of the same holdings/ })).toBeVisible()
+})
+
+test('market reference and underlying context appear in position details, labelled as integration-test fixtures', async ({ page }) => {
+  await devFresh(page, '/overview')
+  await selectWorkspace(page, /Development fixture E/)
+  await page.locator('#holdings tbody tr', { hasText: 'average global surface' }).click()
+  const ref = page.getByRole('dialog').getByRole('region', { name: 'Market reference' })
+  await expect(ref).toContainText('Integration-test fixture')
+  await expect(ref).toContainText('0.415 USDC')
+  await expect(ref).toContainText('830.5 shares')
+  await expect(ref).toContainText('2.4% of the price')
+  await expect(ref).toContainText('Midpoint (indicative)')
+  await expect(ref).toContainText(/Observed Nov 24, 2026, 13:59 UTC/)
+  const ctx = page.getByRole('dialog').getByRole('region', { name: 'Underlying asset context' })
+  await expect(ctx).toContainText('isn’t used for settlement')
+  await expect(ctx).toContainText('hypothetical assumption, not a verified payout')
+  await page.keyboard.press('Escape')
+  // A holding without a canonical instrument id has no reference section (nothing is invented).
+  await page.locator('#holdings tbody tr', { hasText: 'Government shutdown' }).first().click()
+  await expect(page.getByRole('dialog').getByRole('region', { name: 'Market reference' })).toHaveCount(0)
 })

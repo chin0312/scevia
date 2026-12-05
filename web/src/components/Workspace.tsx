@@ -19,6 +19,7 @@ import { hasData, useActiveWorkspace } from '../lib/workspaceContext'
 import { Icon, type IconName } from './Icon'
 import { Menu, useToast } from './overlays'
 import { Button, Chip, PlatformBadge, cx } from './ui'
+import { assetsNeedingRates } from '../data/venues'
 
 export const PORTFOLIO_SECTIONS: { id: string; label: string; icon: IconName; sub: string }[] = [
   { id: 'accounts', label: 'Accounts', icon: 'db', sub: 'wallets and venue logins' },
@@ -169,7 +170,7 @@ export function MarketDataLabel() {
  *  values stay in USD. */
 export function DataIssues({ denominations, stale = [] }: { denominations: string[]; stale?: { label: string; asOf: string }[] }) {
   const { currency, fx } = useReporting()
-  const assets = [...new Set(denominations)].filter((d) => d !== 'USD')
+  const assets = assetsNeedingRates(denominations)
   const legs = [...assets.map((a) => fx.reference(a, 'USD')), ...(currency === 'USD' ? [] : [fx.reference('USD', currency)])]
   const issues = [
     ...stale.map((x) => `${x.label} data from ${fmtDate(x.asOf.slice(0, 10))}`),

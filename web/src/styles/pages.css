@@ -259,14 +259,39 @@
 .perf-legend i.dash { width: 12px; height: 0; border-top: 1.5px dashed var(--color-text-tertiary); }
 .settle-range { margin-bottom: var(--space-3); }
 .settle-range .sr-band { fill: var(--color-bg-raised); stroke: var(--color-border-default); }
-.settle-range line { stroke-width: 2; }
-.settle-range text { font-size: var(--font-size-xs); fill: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
-.settle-range .sr-end line { stroke: var(--color-text-tertiary); }
-.settle-range .sr-sel line { stroke: var(--color-accent-fg); stroke-width: 3; }
-.settle-range .sr-sel text { fill: var(--color-text-primary); font-weight: var(--font-weight-semibold); }
-.settle-range .sr-now line { stroke: var(--color-gain-fg); }
 .sched-curve { margin-bottom: var(--space-3); }
 /* Toolbars inside cards: controls never push off the edge; a wide segmented control scrolls within the card. */
 .attr-tools .seg, .res-tools .seg, .perf-bar .tabs, .card-h .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 .attr-tools > *, .res-tools > * { min-width: 0; }
 @container (max-width: 560px) { .attr-tools, .res-tools { justify-content: flex-start; padding-left: var(--space-4); padding-right: var(--space-4); } }
+/* Performance report hierarchy: the main chart dominates; drawdown, monthly and episodes are subordinate; statistics are on request. */
+.perf-sub { font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); color: var(--color-text-secondary); margin-bottom: var(--space-1); }
+.perf-minor .perf-h { font-size: var(--font-size-xs); color: var(--color-text-secondary); }
+.perf-stats > summary { cursor: pointer; list-style: none; margin-bottom: 0; }
+.perf-stats > summary::-webkit-details-marker { display: none; }
+.perf-stats > summary::before { content: '▸'; color: var(--color-text-tertiary); }
+.perf-stats[open] > summary::before { content: '▾'; }
+.perf-stats[open] > summary { margin-bottom: var(--space-3); }
+.perf-stats > summary:hover { color: var(--color-text-primary); }
+.perf-stats > summary:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; border-radius: var(--radius-sm); }
+.res-filter { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: 0 var(--space-6) var(--space-3); }
+@container (max-width: 520px) { .res-filter { padding-left: var(--space-4); padding-right: var(--space-4); } }
+.scatter .sc-pt.mixed { fill: var(--color-text-tertiary); }
+.scatter .sc-n { font-size: var(--font-size-caption); font-weight: var(--font-weight-semibold); fill: var(--color-bg-surface); font-family: var(--font-family-sans); }
+.settle-range .sr-end { stroke: var(--color-text-tertiary); stroke-width: 2; }
+.settle-range .sr-sel { stroke: var(--color-accent-fg); stroke-width: 3; }
+.settle-range .sr-now { fill: var(--color-bg-surface); stroke: var(--color-text-primary); stroke-width: 2; }
+.sr-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3); margin: 0 0 var(--space-2); }
+.sr-m { min-width: 0; }
+.sr-m dt { display: flex; align-items: center; gap: var(--space-1); font-size: var(--font-size-xs); color: var(--color-text-tertiary); }
+.sr-m dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.sr-m.sel dd { font-weight: var(--font-weight-semibold); }
+.sr-m:nth-child(2) { text-align: center; } .sr-m:nth-child(2) dt { justify-content: center; }
+.sr-m:nth-child(3) { text-align: right; } .sr-m:nth-child(3) dt { justify-content: flex-end; }
+.sr-key { display: inline-block; width: 3px; height: 10px; border-radius: 1px; background: var(--color-text-tertiary); }
+.sr-m.sel .sr-key { background: var(--color-accent-fg); }
+.sr-key.now { width: 8px; height: 8px; border-radius: var(--radius-pill); background: var(--color-bg-surface); border: 2px solid var(--color-text-primary); }
+.conc-curve .cc-pt.partial { stroke-dasharray: 2 2; }
+.conc-curve .cc-pt.zero { stroke: var(--color-text-tertiary); }
+.perf-legend i.ring { width: 8px; height: 8px; border-radius: var(--radius-pill); border: 1.5px dashed var(--color-accent-fg); background: transparent; }
+.perf-legend i.ring.zero { border-style: solid; border-color: var(--color-text-tertiary); }

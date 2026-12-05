@@ -1,3 +1,4 @@
+import { assetDisplay, isVirtualAsset } from '../data/venues'
 /* Reporting currency and exchange-rate references.
 
    The reporting currency is a presentation and analytical choice: amounts are converted for display and comparison,
@@ -30,7 +31,7 @@ export const CURRENCIES = ALL_CURRENCIES.filter((c) => (REPORTING_CURRENCIES as 
 export const currencyInfo = (c: string) => ALL_CURRENCIES.find((x) => x.code === c) ?? ALL_CURRENCIES[0]
 export const isReportingCurrency = (v: unknown): v is ReportingCurrency => (REPORTING_CURRENCIES as unknown[]).includes(v)
 /** How a native asset is written for people (canonical ids stay `USD`, `USDC`, `PUSD`). */
-export const assetLabel = (a: string) => (a === 'PUSD' ? 'pUSD' : a)
+export const assetLabel = (a: string) => assetDisplay(a)
 
 export type RateKind = 'fiat' | 'stablecoin' | 'hypothetical'
 export type RateFreshness = 'current' | 'recent' | 'last_known' | 'stale' | 'unavailable' | 'unsupported' | 'override' | 'identity'
@@ -121,6 +122,8 @@ export function fixtureFx(today = FIXTURE_DATE, prefs: FxPreferences = AUTO_FX, 
     label: 'Sample rates', live: false,
     reference(base, quote) {
       if (base === quote) return ref(base, quote, 1, 'fiat', null, 'identity')
+      // A virtual denomination has no exchange rate in either direction.
+      if (isVirtualAsset(base) || isVirtualAsset(quote)) return { ...ref(base, quote, null, 'fiat', null, 'unsupported'), source: 'none', sourceName: 'none', methodology: 'virtual_denomination_not_convertible' }
       if (quote === 'USD') return toUsd(base)
       if (base === 'USD') return fromUsd(quote)
       const a = toUsd(base), b = fromUsd(quote)

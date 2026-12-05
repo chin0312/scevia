@@ -10,6 +10,8 @@
    available: account methods carry their own status, and only `available` ones are operational. At integration the
    backend's venue/capability read model replaces these entries (see docs/DEVELOPMENT.md › Provider readiness). */
 
+import type { ProviderSupport, VenueSupport } from './providers'
+
 export type VenueId = string
 export type AccountMethodKind = 'public-wallet' | 'read-only-account' | 'csv' | 'manual'
 export interface AccountMethod { kind: AccountMethodKind; label: string; status: 'available' | 'not-available'; note?: string }
@@ -31,11 +33,16 @@ export interface VenueInfo {
   logo?: 'polymarket' | 'kalshi'
   /** Development fixture: identified as such wherever it appears. */
   fixture?: boolean
+  /** The backend's provider code for this venue (e.g. `polymarket`), used to apply `/v1/providers` capabilities. */
+  providerCode?: string
+  /** Capabilities declared by the backend's provider read model, one by one (see data/providers.ts). Absent until
+   *  the read model has been applied; `capabilities` above is the build's own summary. */
+  support?: VenueSupport
 }
 
 const BUILTIN: VenueInfo[] = [
   {
-    id: 'pm', name: 'Polymarket', network: 'Polygon', settlementAssets: ['USDC', 'PUSD'], linkHosts: ['polymarket.com'], logo: 'polymarket', color: 'var(--color-platform-polymarket)',
+    id: 'pm', providerCode: 'polymarket', name: 'Polymarket', network: 'Polygon', settlementAssets: ['USDC', 'PUSD'], linkHosts: ['polymarket.com'], logo: 'polymarket', color: 'var(--color-platform-polymarket)',
     accountMethods: [
       { kind: 'public-wallet', label: 'Track a Polymarket wallet', status: 'not-available', note: 'Read-only, by public address. An address identifies a wallet. It isn’t proof you own it.' },
       { kind: 'csv', label: 'CSV import', status: 'available' }, { kind: 'manual', label: 'Manual records', status: 'available' },
@@ -43,7 +50,7 @@ const BUILTIN: VenueInfo[] = [
     capabilities: { marketDiscovery: true, currentReference: true, historicalReference: false, positions: true, accountHistory: true, settlement: ['binary'] },
   },
   {
-    id: 'ks', name: 'Kalshi', settlementAssets: ['USD'], linkHosts: ['kalshi.com'], logo: 'kalshi', color: 'var(--color-platform-kalshi)',
+    id: 'ks', providerCode: 'kalshi', name: 'Kalshi', settlementAssets: ['USD'], linkHosts: ['kalshi.com'], logo: 'kalshi', color: 'var(--color-platform-kalshi)',
     accountMethods: [
       { kind: 'read-only-account', label: 'Connect a Kalshi account', status: 'not-available', note: 'Read-only access, with your explicit consent.' },
       { kind: 'csv', label: 'CSV import', status: 'available' }, { kind: 'manual', label: 'Manual records', status: 'available' },
@@ -55,6 +62,22 @@ const registry = new Map<VenueId, VenueInfo>(BUILTIN.map((v) => [v.id, v]))
 
 /** Adds venues supplied by a read model or a development fixture. Existing ids are replaced, never merged. */
 export function registerVenues(list: VenueInfo[]) { for (const v of list) registry.set(v.id, v) }
+/** Applies the backend's declared capabilities to the registry. A known venue keeps its presentation (name, logo,
+ *  link hosts) and gets the declared support; its summary flags follow the declaration, never the reverse. A provider
+ *  the registry doesn't know becomes a neutral venue (its display name or code, its declared denominations) with no
+ *  account methods. Nothing is inferred: account connection stays unavailable unless declared. */
+export function applyProviderSupport(list: ProviderSupport[]) {
+  const ok = (s: VenueSupport, k: keyof VenueSupport) => ['available', 'partial', 'conditional'].includes(s[k].state)
+  for (const p of list) {
+    const known = [...registry.values()].find((v) => v.providerCode === p.providerCode || v.id === p.providerCode)
+    const base: VenueInfo = known ?? { id: p.providerCode, providerCode: p.providerCode, name: p.displayName ?? p.providerCode, settlementAssets: p.denominations, linkHosts: [], accountMethods: [], capabilities: { marketDiscovery: false, currentReference: false, historicalReference: false, positions: false, accountHistory: false, settlement: [] } }
+    registry.set(base.id, {
+      ...base, support: p.support,
+      settlementAssets: [...new Set([...base.settlementAssets, ...p.denominations])],
+      capabilities: { ...base.capabilities, marketDiscovery: ok(p.support, 'discovery'), currentReference: ok(p.support, 'currentReferences'), historicalReference: ok(p.support, 'historicalReferences') },
+    })
+  }
+}
 /** The venue's entry, or a neutral one for an id this build doesn't know (shown by id, no capabilities). */
 export function venueInfo(id: VenueId): VenueInfo {
   return registry.get(id) ?? { id, name: id, settlementAssets: [], linkHosts: [], accountMethods: [], capabilities: { marketDiscovery: false, currentReference: false, historicalReference: false, positions: false, accountHistory: false, settlement: [] } }
@@ -91,11 +114,25 @@ export const scenarioVenues = (accounts: { venue: VenueId }[], funding: Record<s
 
 /* ───────────── Settlement assets ───────────── */
 /** Explicitly supported settlement assets. A symbol alone never establishes an asset (native and bridged USDC are
- *  different assets); unknown codes are shown as given and never treated as equivalent to a known one. */
-export const SETTLEMENT_ASSETS: Record<string, { label: string; kind: 'fiat' | 'stablecoin' }> = {
+ *  different assets); unknown codes are shown as given and never treated as equivalent to a known one.
+ *  A `virtual` asset (e.g. MANA, a play-money denomination) is shown only in its own unit: it is never USD, never
+ *  shown with a currency symbol, never converted, never added to another asset and never part of real portfolio value. */
+export const SETTLEMENT_ASSETS: Record<string, { label: string; kind: 'fiat' | 'stablecoin' | 'virtual' }> = {
   USD: { label: 'USD', kind: 'fiat' }, USDC: { label: 'USDC', kind: 'stablecoin' }, PUSD: { label: 'pUSD', kind: 'stablecoin' },
+  MANA: { label: 'MANA', kind: 'virtual' },
 }
 export const assetDisplay = (code: string) => SETTLEMENT_ASSETS[code]?.label ?? code
+/** True for a virtual (play-money) denomination, which has no exchange rate and no real value. */
+export const isVirtualAsset = (code: string) => SETTLEMENT_ASSETS[code]?.kind === 'virtual'
+/** Assets that need a rate to USD for converted totals: every held asset except USD itself and virtual ones (which are
+ *  never converted, so they need no rate and raise no missing-rate warning). */
+export const assetsNeedingRates = (codes: Iterable<string>) => [...new Set(codes)].filter((a) => a !== 'USD' && !isVirtualAsset(a)).sort()
+/** Sum real-money amounts already in one unit; virtual-asset amounts are set aside (per asset), never added in. */
+export function realMoneyTotal(rows: { amount: number | null; asset: string }[]): { total: number | null; virtual: { asset: string; amount: number | null }[] } {
+  const real = rows.filter((r) => !isVirtualAsset(r.asset)), v = new Map<string, number | null>()
+  for (const r of rows.filter((x) => isVirtualAsset(x.asset))) { const p = v.get(r.asset); v.set(r.asset, p === null || r.amount == null ? null : (p ?? 0) + r.amount) }
+  return { total: real.some((r) => r.amount == null) ? null : real.reduce((a, r) => a + (r.amount as number), 0), virtual: [...v].map(([asset, amount]) => ({ asset, amount })) }
+}
 
 /* ───────────── Categories ───────────── */
 export const KNOWN_CATEGORIES = ['Economics', 'Climate', 'Crypto', 'Politics', 'Sports'] as const

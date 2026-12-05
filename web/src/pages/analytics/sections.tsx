@@ -73,25 +73,13 @@ type PatternMetric = (typeof METRICS)[number]
 const metricOf = (c: Cohort, m: PatternMetric): number | null => (m === 'Net P&L' ? c.net : m === 'Return on entry' ? c.returnOnEntry : m === 'Win rate' ? c.winRate : m === 'Trades' ? c.n : c.fees)
 const fmtMetric = (v: number, m: PatternMetric) => (m === 'Net P&L' ? sfmt(v) : m === 'Return on entry' ? spct(v, 0) : m === 'Win rate' ? pct(v * 100, 0) : m === 'Trades' ? String(v) : fmt(v))
 
-export function PatternExplorer({ trades, open, scope }: { trades: ClosedTrade[]; open: Open; scope: string }) {
+/** Cohorts of the (already filtered) trades. `filterLabel` names the shared Trading research filter, if any. */
+export function PatternExplorer({ trades: filtered, open, scope, filterLabel: fLabel }: { trades: ClosedTrade[]; open: Open; scope: string; filterLabel?: string }) {
   const [dim, setDim] = useState<CohortDim>('Entry price')
   const [metric, setMetric] = useState<PatternMetric>('Net P&L')
-  const [filter, setFilter] = useState('all')
-  // One optional filter, applied before grouping. Options come from the trades in scope.
-  const options = useMemo(() => [
-    ...[...new Set(trades.map((t) => t.side))].map((v) => [`side:${v}`, `${v} trades`]),
-    ...[...new Set(trades.map((t) => t.platform))].map((v) => [`platform:${v}`, PLATFORM_NAME[v]]),
-    ...[...new Set(trades.map((t) => t.category))].sort().map((v) => [`category:${v}`, v]),
-  ], [trades])
-  const filtered = useMemo(() => {
-    if (filter === 'all') return trades
-    const [k, v] = filter.split(':')
-    return trades.filter((t) => (k === 'side' ? t.side : k === 'platform' ? t.platform : t.category) === v)
-  }, [trades, filter])
   const cs = useMemo(() => cohorts(filtered, dim), [filtered, dim])
   const early = dim === 'Exit type' ? insights(filtered).earlyExits : null
   const small = cs.some((c) => (c.resolved || c.n) < SMALL)
-  const fLabel = options.find(([k]) => k === filter)?.[1]
   const title = (c: Cohort) => `${dim}: ${c.label}${fLabel ? `, ${fLabel}` : ''}`
   const vals = cs.map((c) => metricOf(c, metric))
   const maxAbs = Math.max(1e-9, ...vals.map((v) => Math.abs(v ?? 0)))
@@ -99,8 +87,7 @@ export function PatternExplorer({ trades, open, scope }: { trades: ClosedTrade[]
   return (
     <div className="research-view">
       <div className="res-tools"><span className="row pat-controls">{small && <Chip tone="warn">Limited sample size</Chip>}
-          <select className="select" aria-label="Group trades by" value={dim} onChange={(e) => setDim(e.target.value as CohortDim)}>{COHORT_DIMS.map((d) => <option key={d}>{d}</option>)}</select>
-          <select className="select" aria-label="Only include" value={filter} onChange={(e) => setFilter(e.target.value)}><option value="all">All trades</option>{options.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></span></div>
+          <select className="select" aria-label="Group trades by" value={dim} onChange={(e) => setDim(e.target.value as CohortDim)}>{COHORT_DIMS.map((d) => <option key={d}>{d}</option>)}</select></span></div>
       {cs.length === 0 ? <div className="empty"><p>No trades closed in this period{fLabel ? ` for ${fLabel}` : ''}.</p></div> : (<>
         <div className="card-b pat-chart">
           <Seg label="Chart metric" options={METRICS} value={metric} onChange={setMetric} />

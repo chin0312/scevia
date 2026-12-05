@@ -7,7 +7,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMarketCatalog } from '../lib/marketContext'
 import { Link, useSearchParams } from 'react-router-dom'
-import { LineChart } from '../components/charts'
 import { Icon } from '../components/Icon'
 import { Menu, Modal, useToast } from '../components/overlays'
 import { SectionRail, useHashScroll, type RailSection } from '../components/shell'
@@ -27,7 +26,7 @@ import { count, joinList, sentences } from '../lib/text'
 import { BASIS_LABEL } from '../lib/history'
 import type { CatalogEvent, CatalogMarket, LinkResolution } from '../lib/markets'
 import {
-  MAX_REPLAY_POSITIONS, bucketFor, isDenom, bucketId, replayRates, compareReplays, coverShortfall, replayMarketFrom, replayValid, runReplay, sanitizeReplays, tradingWindow, validateReplay,
+  MAX_REPLAY_POSITIONS, bucketFor, isDenom, bucketId, replayRates, compareReplays, comparisonGate, coverShortfall, replayMarketFrom, replayValid, runReplay, sanitizeReplays, tradingWindow, validateReplay,
   type FrozenRates, type FundingBucket, type FundingStatus, type Replay, type ReplayPosition, type ReplayResult,
 } from '../lib/replay'
 import { useSettings } from '../lib/settings'
@@ -38,6 +37,7 @@ import { COLORS } from './lab/model'
 import { EvidenceBadges } from './lab/AddPosition'
 import { knownVenues } from '../data/venues'
 import { TimeChart } from '../components/TimeChart'
+import { fmtInstant } from '../lib/timescale'
 import { performanceFromSeries } from '../lib/analytics'
 import { linkVenueNames } from '../data/venues'
 
@@ -46,7 +46,7 @@ type View = 'Build' | 'Analyze' | 'Compare'
 const VIEWS = ['Build', 'Analyze', 'Compare'] as const
 const RAILS: Record<View, RailSection[]> = {
   Build: [{ id: 'rp-setup', label: 'Period & funding', icon: 'cal' }, { id: 'rp-positions', label: 'Positions', icon: 'list' }],
-  Analyze: [{ id: 'rp-results', label: 'Results', icon: 'spark' }, { id: 'rp-value', label: 'Value over time', icon: 'trend' }, { id: 'rp-lines', label: 'Positions', icon: 'table' }, { id: 'rp-cash', label: 'Cash flows', icon: 'db' }, { id: 'rp-evidence', label: 'Evidence', icon: 'shield' }],
+  Analyze: [{ id: 'rp-results', label: 'Results', icon: 'spark' }, { id: 'rp-value', label: 'Value over time', icon: 'trend' }, { id: 'rp-activity', label: 'Positions and cash flows', icon: 'table', children: [{ id: 'rp-lines', label: 'Positions' }, { id: 'rp-cash', label: 'Cash flows' }] }, { id: 'rp-evidence', label: 'Evidence', icon: 'shield' }],
   Compare: [{ id: 'rp-compare', label: 'Comparison', icon: 'compare' }],
 }
 const long = (d: string) => fmtDate(d.slice(0, 10), { month: 'short', day: 'numeric', year: 'numeric' })
@@ -386,8 +386,10 @@ function AnalyzeReplay({ res, onChange, currency, latest }: { res: ReplayResult;
   const r = res.replay
   const from = res.supportedFrom ? res.series.findIndex((p) => p.date === res.supportedFrom) : -1
   const seg = from >= 0 ? res.series.slice(from) : []
-  const vals = seg.map((p) => p.value as number)
-  const lo = Math.min(...vals, 0), hi = Math.max(...vals, 1)
+  const [hover, setHover] = useState<string | null>(null)
+  // Entries, sales and settlements as markers on the history (capital is the starting point, not an event).
+  const markers = res.cash.filter((c) => c.kind !== 'capital').map((c) => ({ t: c.date, label: c.note }))
+  const dom: [string, string] | undefined = seg.length ? [seg[0].date, r.end] : undefined
   const nonUsd = res.byDenomination.map((d) => d.denomination).filter((d) => d !== 'USD')
   const short = res.buckets.filter((b) => b.shortfall > 0)
   return (<>
@@ -415,9 +417,14 @@ function AnalyzeReplay({ res, onChange, currency, latest }: { res: ReplayResult;
       <div className="card-b">
         {seg.length >= 2 ? (<>
           {from > 0 && <small className="t3">No eligible price before {long(seg[0].date)}: the chart starts there.</small>}
-          <LineChart label={`Replay value from ${long(seg[0].date)} to ${long(r.end)}`} series={[{ data: vals, color: 'var(--color-accent-solid)' }]} min={lo} max={hi} yTicks={[lo, (lo + hi) / 2, hi]} yFmt={kfmt}
-            xTicks={[[0, fmtDate(seg[0].date)], [seg.length - 1, fmtDate(seg.at(-1)!.date)]]}
-            tooltip={(i) => <><div className="t3">{long(seg[i].date)}</div><b>{kfmt(vals[i])}</b><div className="t3">{seg[i].carried ? `${seg[i].carried} price${seg[i].carried === 1 ? '' : 's'} carried forward` : 'Observed prices'}{seg[i].stale ? `, ${seg[i].stale} out of date` : ''}</div></>} />
+          <TimeChart label={`Replay value from ${long(seg[0].date)} to ${long(r.end)}`} h={240} domain={dom} hover={hover} onHover={setHover} markers={markers} includeZero={false}
+            series={[{ id: 'value', label: `Value in ${currency}`, color: 'var(--color-accent-solid)', points: seg.map((p) => ({ t: p.date, v: p.value })) }]} yFmt={kfmt}
+            readout={(t) => { const p = seg.find((x) => x.date === t); return p && <><div className="t3">{fmtInstant(t)}</div><b>{p.value == null ? 'Unavailable' : fmt(p.value, 2)}</b><div className="t3">{p.carried ? `${p.carried} price${p.carried === 1 ? '' : 's'} carried forward` : 'Observed prices'}{p.stale ? `, ${p.stale} out of date` : ''}</div></> }} />
+          {res.nativeSeries.length > 1 && <div className="rp-native">{res.nativeSeries.map((ns) => (
+            <div key={ns.denomination}><div className="perf-sub">In {assetLabel(ns.denomination)} <small className="t3">native, not converted</small></div>
+              <TimeChart label={`Replay value in ${assetLabel(ns.denomination)}`} h={110} domain={dom} hover={hover} onHover={setHover} includeZero={false} yFmt={(v) => fmtNative(v, ns.denomination, 0)}
+                series={[{ id: ns.denomination, label: assetLabel(ns.denomination), color: 'var(--color-text-secondary)', points: ns.points.filter((p) => !seg.length || p.date >= seg[0].date).map((p) => ({ t: p.date, v: p.value })) }]} /></div>))}</div>}
+          {markers.length > 0 && <div className="perf-legend t3"><span><i className="mk" />Entries, sales and settlements</span></div>}
         </>) : (
           <div className="unavailable" role="status">
             Value over time is unavailable: {res.series.filter((p) => p.value != null).length} of {count(res.series.length, 'date')} can be valued. {res.series.some((p) => !p.cashComplete) ? 'A fee is unknown, so cash after it is unknown. ' : ''}Open holdings need a recorded price on or before each date, and the sample market data only has today’s reference prices, not price history. Nothing is filled in.
@@ -427,6 +434,8 @@ function AnalyzeReplay({ res, onChange, currency, latest }: { res: ReplayResult;
       </div>
     </Card>
 
+    <section className="an-area section-stack anchor" id="rp-activity" aria-labelledby="rp-activity-h">
+    <h2 className="an-area-h" id="rp-activity-h">Positions and cash flows</h2>
     <Card id="rp-lines" flush>
       <CardHeader pad title="Positions" />
       <div className="dt-wrap"><table className="dt">
@@ -461,13 +470,15 @@ function AnalyzeReplay({ res, onChange, currency, latest }: { res: ReplayResult;
       </table></div>
     </Card>
 
-    <Card id="rp-evidence" flush>
-      <CardHeader pad title="Evidence" />
+    </section>
+
+    <details className="card rp-support anchor" id="rp-evidence">
+      <summary className="rp-support-h">Evidence <small className="t3">market records behind these results</small></summary>
       <div className="dt-wrap"><table className="dt">
         <thead><tr><th scope="col">Market</th><th scope="col">Trading opened</th><th scope="col">Trading close</th><th scope="col">Resolution</th><th scope="col" className="r">Recorded prices in period</th></tr></thead>
         <tbody>{res.evidence.map((e) => <tr key={`${e.provider}:${e.marketId}`}><td>{e.title}</td><td className="t2">{e.listed ? 'Recorded' : 'Unknown'}</td><td className="t2">{e.closeRecorded ? 'Recorded' : 'Not recorded'}</td><td className="t2">{e.resolution ? 'Recorded' : 'Not resolved'}</td><td className="r">{e.observationsInPeriod}</td></tr>)}</tbody>
       </table></div>
-    </Card>
+    </details>
   </>)
 }
 
@@ -480,7 +491,7 @@ function CompareReplays({ replays, today, activeKey }: { replays: Replay[]; toda
   const ready = evaluated.filter((x): x is { r: Replay; res: ReplayResult } => !!x.res)
   const cmp = ready.length >= 2 ? compareReplays(ready.map((x) => x.res)) : null
   const diffs = cmp?.differences.filter((d) => d.differs) ?? []
-  const indexable = !!cmp && !diffs.some((d) => d.key === 'period') && ready.every((x) => x.res.quality.complete && (x.res.series[0].value ?? 0) > 0)
+  const gate = comparisonGate(ready.map((x) => x.res), cmp)
   // Flow-adjusted return per replay on actual dates: capital is set at the start and no contributions follow in a
   // replay, so the starting value is the only flow. Each series keeps its own observation dates (no shared index grid).
   const ret = (res: ReplayResult) => performanceFromSeries(res.series.map((p) => ({ date: p.date, deposits: res.series[0].value as number, value: p.value ?? Number.NaN, netPnl: 0 })))
@@ -496,13 +507,13 @@ function CompareReplays({ replays, today, activeKey }: { replays: Replay[]; toda
         {replays.length < 2 && <p className="t3">Create another replay (or duplicate this one and change it) to compare.</p>}
         {evaluated.some((x) => !x.res) && <small className="t3">{evaluated.filter((x) => !x.res).map((x) => x.r.name).join(', ')}: not ready to analyze, so not compared.</small>}
         {cmp && (diffs.length ? <Callout icon="info">These replays differ in: {diffs.map((d) => d.label.toLowerCase()).join(', ')}.{cmp.reasons.length ? ` Not compared where ${cmp.reasons.join('; ')}.` : ''}</Callout> : <small className="t3">Same setup apart from the replay name.</small>)}
-        {cmp && (indexable ? (
+        {cmp && (gate.ok ? (
           <div>
             <div className="caps" style={{ marginBottom: 'var(--space-2)' }}>Flow-adjusted return from each replay’s start</div>
-            <TimeChart label="Flow-adjusted return of each replay, on actual dates" xFmt={(t) => fmtDate(t)} yFmt={(v) => `${v >= 0 ? '+' : '−'}${pct(Math.abs(v) * 100, 0)}`}
+            <TimeChart label="Flow-adjusted return of each replay, on actual dates" yFmt={(v) => `${v >= 0 ? '+' : '−'}${pct(Math.abs(v) * 100, 0)}`}
               series={ready.map(({ r, res }) => ({ id: r.key, label: r.name, color: r.color, points: ret(res).index.map((p) => ({ t: p.date, v: p.index == null ? null : p.index - 1 })) }))} />
           </div>
-        ) : <div className="unavailable" role="status">A normalized performance chart needs a complete value history over the same period for every replay. {ready.some((x) => !x.res.quality.complete) ? 'At least one replay has dates without recorded prices.' : 'The periods differ.'} Nothing is filled in.</div>)}
+        ) : <div className="unavailable" role="status">No return chart: {joinList(gate.reasons)}. Returns are only charted together on the same basis.</div>)}
         {ready.length >= 1 && (
           <div className="dt-wrap"><table className="dt">
             <thead><tr><th scope="col">Replay</th>{ready.map(({ r }) => <th key={r.key} scope="col" className="r"><span className="row" style={{ justifyContent: 'flex-end' }}><i className="sw" style={{ background: r.color }} />{r.name}</span></th>)}</tr></thead>
