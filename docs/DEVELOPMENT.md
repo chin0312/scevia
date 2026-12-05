@@ -270,6 +270,78 @@ Audited against `main` (`backend/docs/ANALYTICS.md`, `backend/src/analytics/{con
 | Relationships | Reviewed equivalence, exclusion, implication; thematic stores; connected components | Classification chips and grouped list; unclassified pair count | Add implication when present; keep thematic and unknown non-constraining |
 | Liquidity (spread, depth, exit proceeds, slippage) | Not available | Not shown | Evidence-dependent: needs permitted, reliable orderbook data (Phase 9 evaluation) |
 
+### Provider readiness (multi-venue presentation)
+
+The frontend no longer assumes exactly Polymarket and Kalshi in reusable components. Presentation reads a small registry (`web/src/data/venues.ts`) and the selected portfolio's own data. Nothing here integrates a provider: no provider is called, no credential is held, and no capability is claimed beyond what the registry entry states.
+
+**Distinctions kept in the types**
+
+| Concept | Where | Notes |
+| --- | --- | --- |
+| Execution venue | `Platform` / `VenueId` (string), `VenueInfo` | Where a contract trades and settles. Positions, accounts, cash flows and markets carry it. |
+| Market catalog / acquisition provider | `CatalogMarket.acquiredVia`, `DataSource.provider` | A source of data about a venue's market. It never creates a venue or a second instrument. |
+| Blockchain network | `VenueInfo.network`, `CatalogMarket.network` | Separate from the venue and the provider. |
+| Financial account | `AccountRef` (account + venue) | Several accounts per venue are supported end to end. |
+| Settlement asset | `Denomination` (explicitly supported: USD, USDC, PUSD), `SETTLEMENT_ASSETS` | From market or account metadata. `VenueInfo.settlementAssets` lists options; it's never used to infer a market's asset. Symbols alone don't establish an asset. |
+| Reference-price / FX provider | `FxReference.source` / `sourceName` | Shown from the reference; no provider names in presentation. |
+
+**Hard-coded assumptions removed in this PR**
+
+- `Platform = 'pm' | 'ks'` and `Category` as a closed union. Both are now strings; `KnownCategory` remains for fixture data only.
+- Fixed two-venue loops (20) and two-entry records in Overview, Analytics, Risk, notifications and Scenario Lab Home, Setup, Builder, Compare, model and baseline. They now use `venuesOf(accounts)`, `orderVenues`, `scenarioVenues` and `sumCash`.
+- Fixed *All / Polymarket / Kalshi* filters. `VenueFilter` lists the portfolio's own venues, is hidden for one venue, and its value is a venue id used by every figure.
+- Venue conditionals for names, colors, scope labels, cohort labels and source fallbacks. Replaced by `venueName`, `venueColor`, the `SCOPE_LABEL` proxy and `venueInfo`.
+- The link host list in `parseMarketLink`, now exact hosts from the registry (`venueForHost`), still never fetched.
+- Brand-only badges. `PlatformBadge` draws registered marks and a neutral initials badge otherwise.
+- Fixed category pills and groups. Categories come from the data (`orderCategories`); unknown categories keep their label and get a stable color, and empty means *Uncategorized*.
+- Venue-inferred assets. Replay funding options come from the registry, placeholders no longer guess an asset, and `DEFAULT_ASSET` is used only to read legacy saves.
+- The fixed Sources page. Connection methods come from `VenueInfo.accountMethods`, and only `available` ones are operational.
+- Position-size cohorts mixing USD, USDC and pUSD notionals. Bands are now per settlement asset (`ClosedTrade.denomination`), or labelled *asset unknown*.
+- Stored funding, scope and instrument readers that rejected other venue ids. They accept any short venue id.
+
+**Duplicate prevention.** `catalogMarketKey` uses the service's `canonicalId`, else venue + native market id, never the title. `mergeCatalogEvents` combines results from several acquisition providers into one entry per market and unions `acquiredVia`. Same-title markets with different identities stay separate, and unmapped markets are never merged. Cross-provider reconciliation stays in the backend.
+
+**Not generalized (deferred, documented)**
+
+- The bundled fixture engine (`lib/finance.ts`) keeps money in one USD basis per venue. Scenario Lab funding is per venue in that basis, not per native asset bucket. Phase 10 binds the backend's explicit funding buckets (venue/account + asset, available cash, requirement, shortfall, conversion availability), which Historical Replay already uses.
+- Fixture data (`data/sample.ts`, `sampleFees.ts`, `sampleMarkets.ts`, `devWorkspaces.ts`), provider fee formulas (`lib/fees.ts`) and brand marks (`PlatformLogo.tsx`) remain provider-specific by design.
+- Venue entries for Jupiter-, Helius-, DFlow-, Predexon- or Prediction.com-sourced markets aren't added. Which *execution venues* those services expose (versus data about another venue's markets), with what identities, settlement assets and evidence, has to be established by Phase 9 acquisition work first.
+
+**Minimal presentation fields the backend should supply** (per venue): stable id, display name, optional logo key, network, settlement assets, link hosts for exact resolution, account methods with status, and capability flags (discovery, current and historical reference, positions, account history, supported settlement structures). Per market: venue, native event/market/outcome ids, `canonicalId` when established, network, `denomination`, `acquiredVia`, evidence availability. Per source: venue label, acquisition `provider`, freshness and coverage.
+
+**Development check.** *Development fixture E* (with the development workspaces on) adds a fictional venue (*Example venue (fixture)*) on another network, two accounts on it, a pUSD Polymarket account, a new category, an uncategorized market, a long title and a source with an acquisition provider. Tests confirm that presentation follows that data with no special cases.
+
+### Product integration handoff
+
+| Product capability | Existing UI | Current fixture boundary | Required authoritative backend contract | Integration dependency |
+| --- | --- | --- | --- | --- |
+| Workspace selection | Portfolio selector, mode tag, Data status | `bundledService` / `devWorkspaceService` | Workspace list with mode and capabilities; per-stream freshness | Phase 10 auth and identity (Phase 11) |
+| Market discovery | Add markets, replay picker, link and id resolution | `fixtureCatalog`, `devDiscovery` | Search / resolve over authorized sources with canonical ids, `acquiredVia`, evidence, denomination | Phase 9: Jupiter (priority), Predexon, DFlow or Prediction.com as validated |
+| Portfolio valuation | Overview hero, tiles, coverage | `createFinance` over `PortfolioData` | Valuation read model per account and asset, with partial status | Phase 9 positions (Helius RPC evidence for Solana), Phase 10 binding |
+| Continuous tracking | Data status, refresh, notifications | Fixed timestamps | Sync state and per-stream freshness | Phase 7 foundation, Phase 9 sources |
+| Account management | Accounts, Sources (capability-driven) | Sample records | Account methods with status; public-wallet tracking (not proof of ownership); read-only access | Phase 9 approved methods; Phase 11 privacy |
+| Records and reconciliation | Transactions, Imports | `lib/records.ts` sample | Backend replay ledger, decisions, corrections | Phase 10 |
+| Analytics | Performance, Attribution, Patterns, Trades | `lib/analytics.ts` adapters | `/analytics/performance` (see capability map) | Phase 10 |
+| Risk | Exposure, Settlement, Relationships, Timing | Fixture enumeration (≤ 16 events) | `/analytics/exposure` and component settlement solver | Phase 10 |
+| Scenario Lab | Modify, scratch, Analyze, Compare | Fixture simulate; per-venue USD-basis funding | Scenario evaluation with native funding buckets | Phase 10 |
+| Historical Replay | Build, Analyze, Compare | Bundled history and refs | Replay engine with historical evidence and frozen refs | Phase 8 engine, Phase 9 history |
+| Demo | Demo workspace (unavailable without approved data) | None | Approved real-market capture with virtual capital | Phase 9 |
+| FX reporting | Settings › Rates in use, DataIssues | `fixtureFx` | FX references (ECB fiat; DefiLlama/CoinGecko stablecoins as validated) with provider names | Phase 9 validation, Phase 10 binding |
+| Data Coverage | Coverage page, Data status | Sample coverage | Coverage per venue and provider, history range, fee and opening coverage | Phase 10 |
+| Saved simulations | Scenario and replay collections (session storage) | `lib/storage.ts` | Per-user collections | Phase 10, identity Phase 11 |
+
+**Can't be resolved safely until real responses are validated:** which venues Solana providers expose and how their markets map to canonical identities; settlement assets and their exact token identities (native vs. bridged); historical coverage per provider; fee parameters; binary payout rules and relationships; account-history completeness for public wallets.
+
+### Optional market context (CoinGecko), requirements only
+
+A small optional panel on a crypto-threshold market can show the referenced asset's historical series **only** when the backend supplies a verified link between the contract and an asset or index:
+
+- asset id;
+- series provider and observation times;
+- whether it is the official resolution source (usually not; never inferred from the title).
+
+It must never derive probabilities, imply the outcome, or use observations after a replay's decision date. Without that evidence contract, nothing is shown. No component is built in this PR.
+
 ### Backend dependencies (remaining)
 
 | Need | Backend owner | Frontend seam |
@@ -325,7 +397,7 @@ Order of work, following the roadmap (Issue #2), each step verified against real
 6. **Kalshi read-only + cross-platform portfolios (Phase 6).** Reviewed event relationships; provider-native identity preserved.
 7. **Real Data & Continuous Portfolio Tracking Foundation (Phase 7).** Merged (PR #9): acquisition, sync, revaluation and FX foundations; real-data and financial acceptance outstanding.
 8. **Historical Replay Engine (Phase 8).** Replay on the shared ledger with recorded observations and trading windows.
-9. **Real Data Acquisition & Validation (Phase 9).** Authorized provider access, source evaluation, real market / FX / account validation, real-market Demo, independent Scenario Lab and replay validation, measured operations and cost. The gate to integration.
+9. **Real Data Acquisition & Validation (Phase 9).** Provider candidates to evaluate: Jupiter (priority Solana prediction-market source), Helius (Solana RPC and chain evidence), CoinGecko (market and asset references), Predexon (supplementary), DFlow or Prediction.com (alternatives), ECB (fiat FX), DefiLlama (stablecoin references), PublicNode (Polygon verification); OrbitFlare optional. Listing a candidate doesn't mean it will be integrated. Authorized provider access, source evaluation, real market / FX / account validation, real-market Demo, independent Scenario Lab and replay validation, measured operations and cost. The gate to integration.
 10. **Unified Product Integration & Internal QA (Phase 10).** Bind the four modules, Scenario Lab and Historical Replay to validated backend read models; merge PR #1.
    - Reporting preference alignment: the backend `reportingCurrency` enum accepts USD, SGD, EUR, GBP and MYR; the frontend offers USD, EUR and GBP. At integration, either narrow the backend's accepted values for new writes or keep them and map an unsupported stored value to USD in the UI (as `readSettings` does). The backend schema isn't changed in PR #1.
    - Exchange-rate sources: keep automatic selection; expose a per-leg source choice only when the backend reports more than one eligible source for that leg.

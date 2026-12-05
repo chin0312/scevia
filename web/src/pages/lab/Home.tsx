@@ -17,7 +17,8 @@ import { EXAMPLES, type Evaluation } from './model'
 import { accountName } from '../../lib/useWorkspace'
 import { readStored, scopedKey } from '../../lib/storage'
 import { useFinanceCtx } from '../../lib/financeContext'
-import { DEFAULT_ASSET, sanitizeReplays } from '../../lib/replay'
+import { sanitizeReplays } from '../../lib/replay'
+import { scenarioVenues } from '../../data/venues'
 import { LAB_REPLAYS_KEY, mergeByKey } from './baseline'
 import { useFinance } from '../../lib/financeContext'
 import { useActiveWorkspace } from '../../lib/workspaceContext'
@@ -31,10 +32,11 @@ export function LabHome({ hasPortfolio, scenarios, evals, onCurrent, onScratch, 
   const ws = useActiveWorkspace().snapshot
   const replays = mergeByKey(readStored(LAB_REPLAYS_KEY, [], sanitizeReplays), readStored(scopedKey('scevia-replays-v1', useFinanceCtx().workspaceId), [], sanitizeReplays))
   const a = account('all'), events = new Set(POSITIONS.map((p) => p.eventId)).size
-  const [cap, setCap] = useState<Record<Platform, string>>({ pm: '', ks: '' })
-  const parsed = { pm: parseMoney(cap.pm), ks: parseMoney(cap.ks) }
-  const bad = (['pm', 'ks'] as Platform[]).some((p) => parsed[p].state === 'invalid' || (parsed[p].state === 'ok' && !validFunding((parsed[p] as { value: number }).value)))
-  const funding = Object.fromEntries((['pm', 'ks'] as Platform[]).flatMap((p) => (parsed[p].state === 'ok' && (parsed[p] as { value: number }).value > 0 ? [[p, (parsed[p] as { value: number }).value]] : []))) as Partial<Record<Platform, number>>
+  const venues = scenarioVenues([], {}, true)
+  const [cap, setCap] = useState<Record<Platform, string>>({})
+  const parsed = Object.fromEntries(venues.map((p) => [p, parseMoney(cap[p] ?? '')])) as Record<Platform, ReturnType<typeof parseMoney>>
+  const bad = venues.some((p) => parsed[p].state === 'invalid' || (parsed[p].state === 'ok' && !validFunding((parsed[p] as { value: number }).value)))
+  const funding = Object.fromEntries(venues.flatMap((p) => (parsed[p].state === 'ok' && (parsed[p] as { value: number }).value > 0 ? [[p, (parsed[p] as { value: number }).value]] : []))) as Partial<Record<Platform, number>>
   return (
     <div className="lab-home">
       <section className="page-head anchor" id="summary">
@@ -63,9 +65,9 @@ export function LabHome({ hasPortfolio, scenarios, evals, onCurrent, onScratch, 
           <p className="t2">Create a hypothetical portfolio with virtual funds.</p>
           <fieldset className="setup-f"><legend className="l">Starting capital <span className="t3">(optional)</span></legend>
             <div className="row" style={{ gap: 'var(--space-2)', flexWrap: 'wrap' }}>
-              {(['pm', 'ks'] as Platform[]).map((p) => (
+              {venues.map((p) => (
                 <label key={p} className={cx('fund', parsed[p].state === 'invalid' && 'has-error')}><PlatformBadge p={p} size={18} />
-                  <input className="num-input" inputMode="decimal" placeholder={`${PLATFORM_NAME[p]} ${DEFAULT_ASSET[p]}`} aria-label={`Starting capital on ${PLATFORM_NAME[p]}`} value={cap[p]} aria-invalid={parsed[p].state === 'invalid'} onChange={(e) => setCap((c) => ({ ...c, [p]: e.target.value }))} /></label>
+                  <input className="num-input" inputMode="decimal" placeholder={PLATFORM_NAME[p]} aria-label={`Starting capital on ${PLATFORM_NAME[p]}`} value={cap[p] ?? ''} aria-invalid={parsed[p].state === 'invalid'} onChange={(e) => setCap((c) => ({ ...c, [p]: e.target.value }))} /></label>
               ))}
             </div>
             {bad && <small className="loss">Enter amounts such as 5000 or 5,000.50.</small>}

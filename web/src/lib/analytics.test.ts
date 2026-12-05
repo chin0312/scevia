@@ -62,7 +62,7 @@ describe('trade cohorts', () => {
     expect(cohorts(ts, 'Side').map((x) => [x.label, x.n])).toEqual([['YES', 3], ['NO', 1]])
     expect(cohorts(ts, 'Platform').map((x) => x.label)).toEqual(['Polymarket', 'Kalshi'])
     expect(cohorts([trade({ opened: '2026-01-01', closed: '2026-06-01' })], 'Holding period')[0].label).toBe('Over 90 days')
-    expect(cohorts([trade({ shares: 20000, entry: 0.5 })], 'Position size')[0].label).toBe('5,000 and above')
+    expect(cohorts([trade({ shares: 20000, entry: 0.5, denomination: 'USDC' })], 'Position size')[0].label).toBe('5,000 and above USDC')
     expect(cohorts([], 'Category')).toEqual([])
     expect(cohorts(ts, 'Entry price')[0].impliedWinRate).not.toBeNull()
     expect(cohorts(ts, 'Side')[0].impliedWinRate).toBeNull()

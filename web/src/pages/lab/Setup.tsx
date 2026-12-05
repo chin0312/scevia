@@ -8,7 +8,7 @@ import { PLATFORM_NAME } from '../../data/labels'
 import { PROVENANCE_TEXT, REL_TEXT } from '../../data/relations'
 import type { Platform } from '../../data/types'
 import { MAX_FUNDING, fmtDate, validFunding, type Baseline, type Constraint } from '../../lib/finance'
-import { DEFAULT_ASSET } from '../../lib/replay'
+import { scenarioVenues } from '../../data/venues'
 import { DEFAULT_FEES, MAX_CUSTOM_FEE_PCT, feeLabel, validFeePct, type FeeAssumption } from '../../lib/fees'
 import { fmt } from '../../lib/format'
 import { parseMoney, parsePct } from '../../lib/inputs'
@@ -38,6 +38,7 @@ export function AssumptionsBar({ s, E, onEdit, onCheckPrices }: { s: Scenario; E
 /** Essentials at the top of Build. */
 export function StartSetup({ s, E, canPortfolio = true, onChange, onBaseline }: { s: Scenario; E: Evaluation; canPortfolio?: boolean; onChange: (p: Patch) => void; onBaseline: (b: Baseline) => void }) {
   const heldRows = s.adjs.filter((a) => !a.instrument).length
+  const { ACCOUNTS } = useFinance()
   return (
     <Card id="setup">
       <div className="card-b start-setup">
@@ -47,7 +48,7 @@ export function StartSetup({ s, E, canPortfolio = true, onChange, onBaseline }: 
         </fieldset>
         <fieldset className="setup-f"><legend className="l">{s.baseline === 'scratch' ? 'Virtual starting capital' : 'Added virtual capital'}</legend>
           <div className="row" style={{ gap: 'var(--space-2)', flexWrap: 'wrap' }}>
-            {(['pm', 'ks'] as Platform[]).map((p) => <FundingInput key={p} p={p} value={s.funding[p]} onChange={(v) => onChange({ funding: { ...s.funding, [p]: v } })} />)}
+            {scenarioVenues(ACCOUNTS, s.funding, s.baseline === 'scratch').map((p) => <FundingInput key={p} p={p} value={s.funding[p]} onChange={(v) => onChange({ funding: { ...s.funding, [p]: v } })} />)}
           </div>
         </fieldset>
       </div>
@@ -146,7 +147,7 @@ function FundingInput({ p, value, onChange }: { p: Platform; value?: number; onC
   return (
     <label className={cx('fund', invalid && 'has-error')} title={acct.length === 1 ? `${accountName(acct[0].id)} on ${PLATFORM_NAME[p]}` : undefined}><PlatformBadge p={p} size={18} />
       <span className="sr-only">Added capital on {PLATFORM_NAME[p]}</span>
-      <input className="num-input" inputMode="decimal" placeholder={`${PLATFORM_NAME[p]} ${DEFAULT_ASSET[p]}`} aria-label={`Added capital on ${PLATFORM_NAME[p]}`} aria-invalid={invalid} value={text}
+      <input className="num-input" inputMode="decimal" placeholder={PLATFORM_NAME[p]} aria-label={`Added capital on ${PLATFORM_NAME[p]}`} aria-invalid={invalid} value={text}
         onChange={(e) => { const t = e.target.value; setText(t); const r = parseMoney(t); onChange(r.state === 'empty' ? undefined : r.state === 'ok' ? r.value : Number.NaN) }} />
       {invalid && <span role="alert" className="loss" style={{ fontSize: 'var(--font-size-xs)' }}>{parsed.state === 'invalid' ? parsed.message : `0–${fmt(MAX_FUNDING)}`}</span>}
     </label>

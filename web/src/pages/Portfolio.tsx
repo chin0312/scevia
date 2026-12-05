@@ -24,6 +24,7 @@ import { RatesInUse } from '../components/Settings'
 import { useSettings } from '../lib/settings'
 import { useActiveWorkspace } from '../lib/workspaceContext'
 import { count } from '../lib/text'
+import { knownVenues } from '../data/venues'
 
 export const SECTIONS = [
   { id: 'accounts', label: 'Accounts', icon: 'db' },
@@ -155,6 +156,7 @@ function RenameAccount({ a, onClose, onSave }: { a: WorkspaceAccount; onClose: (
 function Sources({ ws, onImport, onManual }: { ws: Workspace; onImport: () => void; onManual: () => void }) {
   const csv = ws.batches.filter((b) => b.status === 'active'), manual = ws.records.filter((r) => r.source === 'manual')
   const connected = ws.accounts.filter((a) => a.kind === 'connected')
+  const connections = knownVenues().flatMap((v) => v.accountMethods.filter((m) => m.kind === 'public-wallet' || m.kind === 'read-only-account').map((m) => ({ v, m })))
   return (<>
     <Card id="sources" flush>
       <CardHeader pad title="Sources in this portfolio" />
@@ -175,10 +177,12 @@ function Sources({ ws, onImport, onManual }: { ws: Workspace; onImport: () => vo
     <Card id="add-source" flush>
       <CardHeader pad title="Add a source" sub="Read-only. Scevia never places trades, moves funds or asks for private keys or seed phrases." />
       <div className="src-list">
-        <div className="src-row"><PlatformBadge p="pm" /><div><b>Track a Polymarket wallet</b><small className="t3">Read-only, by public address. An address identifies a wallet. It isn’t proof you own it.</small></div><Button size="sm" disabled title="Not available yet">Connect</Button></div>
-        <div className="src-row"><PlatformBadge p="ks" /><div><b>Connect a Kalshi account</b><small className="t3">Read-only access, with your explicit consent.</small></div><Button size="sm" disabled title="Not available yet">Connect</Button></div>
+        {/* Connection methods come from the venue registry; only an available one is operational. */}
+        {connections.map(({ v, m }) => (
+          <div className="src-row" key={`${v.id}:${m.kind}`}><PlatformBadge p={v.id} /><div><b>{m.label}</b>{m.note && <small className="t3">{m.note}</small>}</div>
+            <Button size="sm" disabled={m.status !== 'available'} title={m.status === 'available' ? undefined : 'Not available yet'}>{m.status === 'available' ? 'Connect' : 'Not available yet'}</Button></div>))}
       </div>
-      <div className="foot"><span>Connections aren’t available yet.</span><span /></div>
+      {connections.every(({ m }) => m.status !== 'available') && <div className="foot"><span>Connections aren’t available yet.</span><span /></div>}
     </Card>
   </>)
 }
@@ -541,7 +545,7 @@ function Coverage({ ws }: { ws: Workspace }) {
       <div className="dt-wrap"><table className="dt">
         <thead><tr><th scope="col">Account</th><th scope="col">Source</th><th scope="col">Observed</th><th scope="col" className="r">Open positions</th><th scope="col" className="r">Fills</th><th scope="col" className="r">Settlements</th><th scope="col" className="r">Estimated fees</th><th scope="col">Opening state</th></tr></thead>
         <tbody>{ws.accounts.filter((x) => x.inAnalytics).map((x) => { const c = coverage(x.venue), s = sourceOf(x.venue); return (
-          <tr key={x.id}><td><span className="row"><PlatformBadge p={x.venue} size={16} />{x.label}</span></td><td>{x.connection ?? SOURCE_LABEL[x.sources[0]]}</td>
+          <tr key={x.id}><td><span className="row"><PlatformBadge p={x.venue} size={16} />{x.label}</span></td><td>{x.connection ?? SOURCE_LABEL[x.sources[0]]}{s.provider && <small className="t3 cell-sub">via {s.provider}</small>}</td>
             <td className={cx(s.stale ? 'stale' : 't2')}>{fmtDate(s.asOf)}{s.stale ? ' (out of date)' : ''}</td><td className="r">{c.open}</td><td className="r">{c.fills}</td><td className="r">{c.settlements}</td>
             <td className={cx('r', c.feeEstimates > 0 && 'warn-fg')}>{c.feeEstimates}</td><td>{x.openingDeclared ? 'Declared' : 'Unknown'}</td></tr>) })}</tbody>
       </table></div>

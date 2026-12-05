@@ -34,7 +34,7 @@ export function evaluate(s: Scenario, F: Finance): Evaluation {
   const fees = s.assumptions.fees ?? DEFAULT_FEES, constraints = s.assumptions.constraints ?? []
   const rels = withConstraints(F.sourceRelations(), constraints), opts = { fees, baseline: s.baseline, funding: s.funding }
   const start = F.simulate([], opts), sim = F.simulate(s.adjs, opts)
-  const e = { start, sim, B: scenarioMetrics(start, rels), A: scenarioMetrics(sim, rels), rels, constraints, fees, funding: (s.funding.pm ?? 0) + (s.funding.ks ?? 0) }
+  const e = { start, sim, B: scenarioMetrics(start, rels), A: scenarioMetrics(sim, rels), rels, constraints, fees, funding: Object.values(s.funding).reduce<number>((a, v) => a + (v ?? 0), 0) }
   cache.set(s, e)
   return e
 }

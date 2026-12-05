@@ -63,7 +63,7 @@ export function readSettings(raw: unknown): Settings {
   const legacy = readStored<number | null>('scevia-guardrail', null, (v) => (typeof v === 'number' ? v : null))
   const D = DEFAULT_SETTINGS, DA = D.alerts
   return {
-    defaultScope: o.defaultScope === 'pm' || o.defaultScope === 'ks' ? o.defaultScope : 'all',
+    defaultScope: typeof o.defaultScope === 'string' && o.defaultScope.length > 0 && o.defaultScope.length <= 64 ? o.defaultScope : 'all',
     // Earlier prototypes offered SGD and MYR; any value that isn't selectable now returns to USD (a display preference
     // only; no stored amount or saved result changes).
     reportingCurrency: isReportingCurrency(o.reportingCurrency) ? o.reportingCurrency : 'USD',

@@ -4,9 +4,13 @@ import type { FeeSchedule } from '../lib/fees'
  * import) must produce a `PortfolioData`; every calculation in lib/finance.ts reads only this shape.
  * Dates are ISO `YYYY-MM-DD` (UTC). Prices are per-share in dollars (0–1). Amounts are USD.
  */
-export type Platform = 'pm' | 'ks'
+/** Execution venue id (see data/venues.ts). Any venue the read model supplies; never a data provider or network. */
+export type Platform = string
 export type Side = 'YES' | 'NO'
-export type Category = 'Economics' | 'Climate' | 'Crypto' | 'Politics' | 'Sports'
+/** Market category as supplied by the source; empty means uncategorized. Presentation: data/venues.ts. */
+export type Category = string
+/** The bundled sample's categories (fixture data only). */
+export type KnownCategory = 'Economics' | 'Climate' | 'Crypto' | 'Politics' | 'Sports'
 
 /** Deposits > 0, withdrawals < 0. Never counted as performance. */
 export interface CashFlow { date: string; platform: Platform; amount: number }
@@ -52,6 +56,8 @@ export interface ClosedTrade {
   id: string; market: string; category: Category; platform: Platform; side: Side
   /** Canonical market identity and account, when the source provides them. Grouping uses these over the title. */
   marketId?: string; accountId?: string
+  /** Settlement asset of the trade's account, when known. Native amounts in different assets are never put on one scale. */
+  denomination?: Denomination
   opened: string; closed: string; shares: number; entry: number; exit: number
   /** Total fees for the round trip. */
   fees: number
@@ -62,7 +68,9 @@ export interface ClosedTrade {
   heldWouldWin?: boolean
 }
 
-export interface DataSource { label: string; asOf: string; stale: boolean }
+/** Where a venue's records come from. `label` names the venue's data; `provider` is the acquisition provider when it
+ *  differs from the venue (e.g. an RPC or aggregator). A provider never becomes a venue or a second instrument. */
+export interface DataSource { label: string; asOf: string; stale: boolean; provider?: string }
 
 export type RelClass = 'equivalent' | 'mutex' | 'related' | 'unknown'
 /** Where a relationship comes from. Only 'verified' (source facts, e.g. settlement rules) and 'hypothetical' (a scenario's

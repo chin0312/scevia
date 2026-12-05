@@ -8,13 +8,14 @@ import { evidenceOf, type CatalogMarket } from '../../lib/markets'
 import { Modal } from '../../components/overlays'
 import { Button, Callout, Chip, PlatformBadge, Seg, SideChip, Tabs, cx } from '../../components/ui'
 import { CATEGORIES, PLATFORM_NAME } from '../../data/labels'
-import type { Category, Platform } from '../../data/types'
+import type { Platform } from '../../data/types'
 import { fmtDate, instrumentKey, type Adjustment, type Baseline, type InstrumentRef, type Position, type Finance } from '../../lib/finance'
 import { qty } from '../../lib/format'
 import { instrumentFrom, type CatalogEvent, type LinkResolution } from '../../lib/markets'
 import { accountName } from '../../lib/useWorkspace'
 import { useFinance } from '../../lib/financeContext'
 import { count } from '../../lib/text'
+import { categoryLabel, knownVenues, orderCategories } from '../../data/venues'
 
 type Source = 'Your holdings' | 'Search markets' | 'Paste link'
 /** One pick: an instrument, and the actual holding it refers to when picked from your holdings (account-specific). */
@@ -97,12 +98,13 @@ function Holdings({ baseline, inScenario, isPicked, toggle }: PickProps & { base
   </>)
 }
 
-const CATS = ['All categories', ...CATEGORIES] as const
 function Search({ inScenario, isPicked, toggle }: PickProps) {
   const MARKET_CATALOG = useMarketCatalog()
   const [q, setQ] = useState('')
-  const [prov, setProv] = useState<'All' | 'Polymarket' | 'Kalshi'>('All')
-  const [cat, setCat] = useState<(typeof CATS)[number]>('All categories')
+  // Only venues whose markets can be discovered in this build; categories from the known list and the results.
+  const discoverable = knownVenues().filter((v) => v.capabilities.marketDiscovery)
+  const [prov, setProv] = useState<string>('All')
+  const [cat, setCat] = useState<string>('All categories')
   const [openOnly, setOpenOnly] = useState(true)
   const [pricedOnly, setPricedOnly] = useState(false)
   // Results are keyed by the request that produced them; only results for the current query and provider are shown.
@@ -111,7 +113,7 @@ function Search({ inScenario, isPicked, toggle }: PickProps) {
   const [retry, setRetry] = useState(0)
   const seq = useRef(0)
   useEffect(() => {
-    const n = ++seq.current, provider: Platform | undefined = prov === 'Polymarket' ? 'pm' : prov === 'Kalshi' ? 'ks' : undefined
+    const n = ++seq.current, provider: Platform | undefined = discoverable.find((v) => v.name === prov)?.id
     setLoading(true)
     // Only the latest request may update the list (stale responses are dropped); a failure is shown, never an empty list.
     const t = window.setTimeout(() => {
@@ -124,14 +126,14 @@ function Search({ inScenario, isPicked, toggle }: PickProps) {
   // A closed dialog (or another service) can't receive an obsolete response.
   useEffect(() => () => { seq.current++ }, [])
   const current = !!state && state.q === q && state.prov === prov
-  const events = current && state && 'events' in state ? state.events.map((ev) => ({ ...ev, markets: ev.markets.filter((m) => (cat === 'All categories' || m.category === (cat as Category)) && (!openOnly || m.status === 'open') && (!pricedOnly || m.outcomes.some((o) => o.refPrice != null))) })).filter((ev) => ev.markets.length) : []
+  const events = current && state && 'events' in state ? state.events.map((ev) => ({ ...ev, markets: ev.markets.filter((m) => (cat === 'All categories' || categoryLabel(m.category) === cat) && (!openOnly || m.status === 'open') && (!pricedOnly || m.outcomes.some((o) => o.refPrice != null))) })).filter((ev) => ev.markets.length) : []
   return (<>
     <div className="row" style={{ flexWrap: 'wrap' }}>
       <input data-autofocus autoFocus className="text-input" style={{ flex: 1, minWidth: 200 }} type="search" placeholder="Search markets, e.g. “Fed” or “Ethereum”" aria-label="Search markets" value={q} onChange={(e) => setQ(e.target.value)} />
-      <Seg label="Provider" options={['All', 'Polymarket', 'Kalshi'] as const} value={prov} onChange={setProv} />
+      {discoverable.length > 1 && <Seg label="Provider" options={['All', ...discoverable.map((v) => v.name)]} value={prov} onChange={setProv} />}
     </div>
     <div className="row search-filters" style={{ flexWrap: 'wrap' }}>
-      <select className="select" aria-label="Category" value={cat} onChange={(e) => setCat(e.target.value as (typeof CATS)[number])}>{CATS.map((c) => <option key={c}>{c}</option>)}</select>
+      <select className="select" aria-label="Category" value={cat} onChange={(e) => setCat(e.target.value)}>{['All categories', ...orderCategories([...CATEGORIES, ...(state && 'events' in state ? state.events.flatMap((ev) => ev.markets.map((m) => m.category)) : [])])].map((c) => <option key={c}>{c}</option>)}</select>
       <label className="check"><input type="checkbox" checked={openOnly} onChange={(e) => setOpenOnly(e.target.checked)} />Open markets only</label>
       <label className="check"><input type="checkbox" checked={pricedOnly} onChange={(e) => setPricedOnly(e.target.checked)} />With a reference price</label>
       <Chip tone="warn">{MARKET_CATALOG.label}</Chip>

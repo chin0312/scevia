@@ -261,7 +261,7 @@ export function readWorkspace(raw: unknown): { accounts: WorkspaceAccount[]; rec
   const o = raw as Record<string, unknown>
   if (o.v !== 2 || !Array.isArray(o.accounts) || !Array.isArray(o.records) || !Array.isArray(o.batches)) return null
   const accountIds = new Set<string>()
-  const accounts = (o.accounts as WorkspaceAccount[]).filter((a) => a && str(a.id) && !accountIds.has(a.id) && (a.venue === 'pm' || a.venue === 'ks') && typeof a.label === 'string' && ['connected', 'imported', 'manual'].includes(a.kind) && Array.isArray(a.sources) && accountIds.add(a.id))
+  const accounts = (o.accounts as WorkspaceAccount[]).filter((a) => a && str(a.id) && !accountIds.has(a.id) && typeof a.venue === 'string' && a.venue.length > 0 && a.venue.length <= 64 && typeof a.label === 'string' && ['connected', 'imported', 'manual'].includes(a.kind) && Array.isArray(a.sources) && accountIds.add(a.id))
   if (!accounts.length) return null
   const batches = (o.batches as ImportBatch[]).filter((b) => b && str(b.id) && str(b.file) && accountIds.has(b.accountId) && (b.status === 'active' || b.status === 'superseded'))
   const batchIds = new Set(batches.map((b) => b.id)), keys = new Set<string>()

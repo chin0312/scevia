@@ -17,7 +17,10 @@ describe('starting portfolios and added capital', () => {
   it('a scratch portfolio starts empty: no holdings, no cash, no inherited value', () => {
     const s = simulate([], { fees: DEFAULT_FEES, baseline: 'scratch' })
     expect(Object.keys(s.holdings)).toHaveLength(0)
-    expect(s.cash).toEqual({ pm: 0, ks: 0 })
+    // No venue is assumed: an empty start holds no cash on any venue.
+    expect(Object.values(s.cash).every((v) => v === 0)).toBe(true)
+    expect(Object.values(s.cash).reduce((a, v) => a + v, 0)).toBe(0)
+    expect(simulate([], { fees: DEFAULT_FEES, baseline: 'scratch', funding: { ks: 250 } }).cash).toEqual({ ks: 250 })
     const m = scenarioMetrics(s, rels)
     expect(m.totalValue).toBe(0); expect(m.committed).toBe(0); expect(m.worstValue).toBe(0)
   })

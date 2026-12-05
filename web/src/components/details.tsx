@@ -15,6 +15,7 @@ import { useConnect } from './ConnectSources'
 import { Button, Callout, Chip, PlatformBadge, Seg, SideChip, cx } from './ui'
 import { useFinance } from '../lib/financeContext'
 import { count } from '../lib/text'
+import { venueName } from '../data/venues'
 
 export type Detail =
   /** `scope` is the platform scope of the view the panel was opened from; figures start in that scope. */
@@ -110,7 +111,7 @@ function PositionBody({ p, scope, open, close }: { p?: Position; scope: Platform
   </>)
 }
 
-const SCOPE_LABEL: Record<PlatformFilter, string> = { all: 'All platforms', pm: 'Polymarket only', ks: 'Kalshi only' }
+const SCOPE_LABEL: Record<PlatformFilter, string> = new Proxy({} as Record<PlatformFilter, string>, { get: (_t, f) => (f === 'all' ? 'All platforms' : typeof f === 'string' ? `${venueName(f)} only` : undefined) })
 const tone = (v: number) => (v > 0.005 ? 'gain' : v < -0.005 ? 'loss' : undefined)
 
 function EventBody({ id, scope, open, close }: { id: string; scope: PlatformFilter; open: (d: Detail) => void; close: () => void }) {

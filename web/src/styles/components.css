@@ -199,3 +199,4 @@ table.dt { width: 100%; border-collapse: collapse; }
 .slider { width: 100%; accent-color: var(--color-accent-solid); cursor: pointer; height: 20px; }
 
 .anchor { scroll-margin-top: 84px; }
+.plat.other { background: var(--color-bg-raised); color: var(--color-text-secondary); box-shadow: inset 0 0 0 1px var(--color-border-default); }

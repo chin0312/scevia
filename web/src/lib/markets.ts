@@ -7,6 +7,7 @@
 import type { Category, Denomination, Platform } from '../data/types'
 import type { InstrumentRef, Outcome } from './finance'
 import type { FeeSchedule } from './fees'
+import { venueForHost } from '../data/venues'
 
 export type MarketStatus = 'open' | 'closed' | 'resolved'
 /** One outcome of a binary market. `nativeId` is the provider's own outcome/instrument id (a Polymarket token id, a
@@ -42,6 +43,35 @@ export interface CatalogMarket {
   identity?: 'fixture' | 'provider'
   /** Which supporting evidence the market service has. A market can be found even when pricing it isn't possible. */
   evidence?: MarketEvidence
+  /** Canonical instrument identity from the market service, when it has established one. Equal canonical ids mean
+   *  the same economic market however it was found; a similar title never does. */
+  canonicalId?: string
+  /** Chain or deployment of the market, when it has one (e.g. a Solana program or Polygon contract). */
+  network?: string
+  /** Acquisition providers that returned this market (data sources, not venues). Merged, never duplicated. */
+  acquiredVia?: string[]
+}
+
+/** The market's economic identity: the service's canonical id, else venue + native market id. Never the title. */
+export const catalogMarketKey = (m: Pick<CatalogMarket, 'provider' | 'marketId' | 'canonicalId'>) => m.canonicalId ?? `${m.provider}:${m.marketId}`
+
+/** Combines results from several acquisition providers without duplicating a market. Events are keyed by venue and
+ *  native event id, markets by catalogMarketKey; the first record's fields win and `acquiredVia` is unioned. Markets
+ *  with matching titles but different identities stay separate, and nothing unmapped is merged. */
+export function mergeCatalogEvents(lists: CatalogEvent[][]): CatalogEvent[] {
+  const events = new Map<string, CatalogEvent>(), seen = new Map<string, CatalogMarket>()
+  for (const list of lists) for (const ev of list) {
+    const ek = `${ev.provider}:${ev.eventId}`
+    const target = events.get(ek) ?? { ...ev, markets: [] }
+    for (const m of ev.markets) {
+      const mk = catalogMarketKey(m), prior = seen.get(mk)
+      if (prior) { prior.acquiredVia = [...new Set([...(prior.acquiredVia ?? []), ...(m.acquiredVia ?? [])])]; continue }
+      const copy = { ...m, acquiredVia: m.acquiredVia ? [...m.acquiredVia] : undefined }
+      seen.set(mk, copy); target.markets.push(copy)
+    }
+    if (target.markets.length && !events.has(ek)) events.set(ek, target)
+  }
+  return [...events.values()]
 }
 export type EvidenceState = 'available' | 'partial' | 'unavailable' | 'loading'
 export interface MarketEvidence { price: EvidenceState; history: EvidenceState; fee: EvidenceState; resolution: EvidenceState | 'not-resolved' }
@@ -83,7 +113,8 @@ export function parseMarketLink(raw: string): { ok: true; provider: Platform; pa
   try { url = new URL(text) } catch { return { ok: false, res: { status: 'invalid', message: 'That doesn’t look like a link. Paste the full address, starting with https://' } } }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return { ok: false, res: { status: 'invalid', message: 'Only web links (https://) can be resolved.' } }
   const host = url.hostname.replace(/^www\./, '').toLowerCase()
-  const provider: Platform | null = host === 'polymarket.com' ? 'pm' : host === 'kalshi.com' ? 'ks' : null
+  // Exact hosts from the venue registry only; any other site is unsupported (links are never fetched).
+  const provider: Platform | null = venueForHost(host)
   if (!provider) return { ok: false, res: { status: 'unsupported', host } }
   return { ok: true, provider, path: url.pathname.replace(/\/+$/, '').toLowerCase() }
 }

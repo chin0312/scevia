@@ -9,6 +9,7 @@ import type { PortfolioData } from './types'
 import { fixtureCatalog, type CatalogEvent, type MarketCatalog } from '../lib/markets'
 import { SAMPLE_MARKET_EVENTS } from './sampleMarkets'
 import { fixtureFx, type FxService } from '../lib/fx'
+import { registerVenues, type VenueInfo } from './venues'
 
 export const DEV_FLAG = 'scevia-dev-workspaces'
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
@@ -28,21 +29,59 @@ export const FIXTURE_B: PortfolioData = (() => {
   }
 })()
 
+/** Fixture E: a third, fictional venue on another network, two accounts on it, a new category, an uncategorized
+ *  market, a long title and a pUSD Polymarket account. It checks that presentation follows the data (no venue,
+ *  category or asset list is assumed). Every name in it is labelled as a fixture; none is a real service. */
+export const DEV_VENUE: VenueInfo = {
+  id: 'dev-x', name: 'Example venue (fixture)', network: 'Example network', settlementAssets: ['USDC'], linkHosts: [], fixture: true,
+  accountMethods: [{ kind: 'public-wallet', label: 'Track an Example venue wallet (fixture)', status: 'not-available', note: 'Read-only, by public address.' }],
+  capabilities: { marketDiscovery: false, currentReference: true, historicalReference: false, positions: true, accountHistory: true, settlement: ['binary'] },
+}
+const LONG_CATEGORY = 'Weather, climate and natural science'
+const LONG_TITLE = 'Will the average global surface temperature anomaly for the full calendar year exceed the previous record by at least 0.05°C?'
+export const FIXTURE_E: PortfolioData = (() => {
+  const src = SAMPLE_PORTFOLIO.openPositions.slice(0, 6)
+  const remap = (p: (typeof src)[number], i: number) =>
+    i < 2 ? { ...p, id: `e-${p.id}`, platform: 'dev-x', accountId: i === 0 ? 'x-a' : 'x-b', category: LONG_CATEGORY, market: i === 0 ? LONG_TITLE : p.market }
+      : i === 2 ? { ...p, id: `e-${p.id}`, platform: 'pm', accountId: 'pm-e', category: '' }
+        : { ...p, id: `e-${p.id}`, platform: 'pm', accountId: 'pm-e' }
+  const trades = SAMPLE_PORTFOLIO.closedTrades.slice(0, 24).map((t, i) => ({ ...t, id: `e-${t.id}`, ...(i % 3 === 0 ? { platform: 'dev-x', accountId: i % 2 ? 'x-a' : 'x-b', denomination: 'USDC' as const, category: LONG_CATEGORY } : { platform: 'pm', accountId: 'pm-e', denomination: 'PUSD' as const }) }))
+  return {
+    asOf: SAMPLE_PORTFOLIO.asOf, historyStart: SAMPLE_PORTFOLIO.historyStart, lastVisit: SAMPLE_PORTFOLIO.lastVisit, isSample: true,
+    accounts: [
+      { id: 'x-a', venue: 'dev-x', label: 'Example wallet A', kind: 'imported', sources: ['csv'], denomination: 'USDC' },
+      { id: 'x-b', venue: 'dev-x', label: 'Example wallet B', kind: 'imported', sources: ['csv'], denomination: 'USDC' },
+      { id: 'pm-e', venue: 'pm', label: 'Fixture E wallet', kind: 'imported', sources: ['csv'], denomination: 'PUSD' },
+    ],
+    cashFlows: [{ date: SAMPLE_PORTFOLIO.historyStart, platform: 'dev-x', amount: 9000 }, { date: SAMPLE_PORTFOLIO.historyStart, platform: 'pm', amount: 12000 }],
+    openPositions: src.map(remap), closedTrades: trades,
+    events: SAMPLE_PORTFOLIO.events.filter((e) => src.some((p) => p.eventId === e.id)),
+    relations: [],
+    sources: {
+      pm: { label: 'Polymarket', asOf: SAMPLE_PORTFOLIO.asOf, stale: false },
+      'dev-x': { label: 'Example venue', asOf: SAMPLE_PORTFOLIO.asOf, stale: true, provider: 'Example RPC (fixture)' },
+    },
+  }
+})()
+
 const SUM = (id: string, name: string, blurb: string): WorkspaceSummary => ({ id, name, mode: 'fixture', blurb, accountCount: 1 })
 const B = SUM('dev-b', 'Development fixture B', 'Development fixture, slow to load')
 const C = SUM('dev-fail', 'Development fixture C', 'Development fixture, fails to load')
 const D = SUM('dev-flaky', 'Development fixture D', 'Development fixture, refresh fails')
+const E = SUM('dev-multi', 'Development fixture E', 'Development fixture, three accounts on two venues')
+const seedE = () => ({ accounts: FIXTURE_E.accounts.map((a) => ({ id: a.id, venue: a.venue, label: a.label, kind: a.kind, sources: [...a.sources], openingDeclared: false, inAnalytics: true, lastObserved: null })), records: [], batches: [] })
 const seedB = () => ({ accounts: [{ id: 'pm-b', venue: 'pm' as const, label: 'Fixture B wallet', kind: 'imported' as const, sources: ['csv' as const], openingDeclared: false, inAnalytics: true, lastObserved: null }], records: [], batches: [] })
 
 export function devWorkspaceService(): WorkspaceService {
   const base = bundledService({ latencyMs: 50 })
   const now = () => new Date().toISOString()
   return {
-    async list() { return [...await base.list(), B, C, D] },
+    async list() { return [...await base.list(), B, C, D, E] },
     async load(id) {
       if (id === 'dev-b') { await wait(1200); return staticSnapshot(B, FIXTURE_B, now(), seedB) }
       if (id === 'dev-fail') { await wait(100); throw new Error('load_failed') }
       if (id === 'dev-flaky') { await wait(50); return staticSnapshot(D, FIXTURE_B, now(), seedB) }
+      if (id === 'dev-multi') { await wait(50); return staticSnapshot(E, FIXTURE_E, now(), seedE) }
       return base.load(id)
     },
     async refresh(cur) {
@@ -58,7 +97,9 @@ export function devService(): WorkspaceService | undefined {
   if (!import.meta.env.DEV || typeof window === 'undefined') return undefined
   try {
     if (new URLSearchParams(window.location.search).get('devWorkspaces') === '1') window.sessionStorage.setItem(DEV_FLAG, '1')
-    return window.sessionStorage.getItem(DEV_FLAG) === '1' ? (cached ??= devWorkspaceService()) : undefined
+    if (window.sessionStorage.getItem(DEV_FLAG) !== '1') return undefined
+    registerVenues([DEV_VENUE])
+    return (cached ??= devWorkspaceService())
   } catch { return undefined }
 }
 let cached: WorkspaceService | undefined

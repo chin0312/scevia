@@ -19,6 +19,8 @@ const LAST_VISIT = '2026-11-17'
 
 /** Fees recorded on the sample's historical fills (fictional history). Not used for hypothetical trades. */
 const FEE_RATE: Record<Platform, number> = { pm: 0, ks: 0.007 }
+/** The sample has one account per venue; its trades carry that account and its settlement asset. */
+const SAMPLE_ACCOUNT: Record<string, { accountId: string; denomination: 'USDC' | 'USD' }> = { pm: { accountId: 'pm-main', denomination: 'USDC' }, ks: { accountId: 'ks-main', denomination: 'USD' } }
 
 /* ── Cash flows (deposits > 0, withdrawals < 0). Never counted as performance. ── */
 const CASH_FLOWS: CashFlow[] = [
@@ -108,7 +110,7 @@ function generateClosedTrades(): ClosedTrade[] {
     else { exit = wouldWin ? 1 : 0; outcome = wouldWin ? 'Won' : 'Lost' }
     const fees = fee(platform, shares * entry) + (early ? fee(platform, shares * exit) : 0)
     n += 1
-    out.push({ id: `t${n}`, market: tpl.replace('{m}', month), category, platform, side, opened, closed, shares, entry, exit, fees, feeKnown: true, outcome, heldWouldWin: early ? wouldWin : undefined })
+    out.push({ id: `t${n}`, market: tpl.replace('{m}', month), category, platform, side, opened, closed, shares, entry, exit, fees, feeKnown: true, outcome, heldWouldWin: early ? wouldWin : undefined, ...SAMPLE_ACCOUNT[platform] })
   }
   // Two recent Kalshi settlements arrive without fee detail (shows the "estimated" state).
   out.filter((t) => t.platform === 'ks' && t.closed >= '2026-08-01' && t.outcome !== 'Closed early').slice(0, 2).forEach((t) => { t.feeKnown = false })

@@ -1,8 +1,10 @@
-/* Presentation labels for domain values. Kept out of the data model on purpose. */
-import type { Category, Platform } from './types'
+/* Presentation labels for domain values, from the registry in data/venues.ts. Kept out of the data model on purpose. */
+import { KNOWN_CATEGORIES, categoryColor, venueName } from './venues'
+import type { Category } from './types'
 
-export const PLATFORM_NAME: Record<Platform, string> = { pm: 'Polymarket', ks: 'Kalshi' }
-export const CATEGORIES: Category[] = ['Economics', 'Climate', 'Crypto', 'Politics', 'Sports']
-export const CAT_COLOR: Record<Category, string> = {
-  Economics: 'var(--color-data-1)', Climate: 'var(--color-data-3)', Crypto: 'var(--color-data-2)', Politics: 'var(--color-data-4)', Sports: 'var(--color-data-5)',
-}
+/** Venue display names by id. Unknown ids fall back to the id itself (see venueName). */
+export const PLATFORM_NAME: Record<string, string> = new Proxy({}, { get: (_t, id) => (typeof id === 'string' ? venueName(id) : undefined) })
+/** The bundled sample's categories, for fixture data. Pages list categories from the data (orderCategories). */
+export const CATEGORIES: Category[] = [...KNOWN_CATEGORIES]
+/** Category colors by label. Unknown categories get a stable color from a bounded palette (categoryColor). */
+export const CAT_COLOR: Record<string, string> = new Proxy({}, { get: (_t, c) => (typeof c === 'string' ? categoryColor(c) : undefined) })

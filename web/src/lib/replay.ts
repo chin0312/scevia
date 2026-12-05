@@ -22,6 +22,7 @@ import { estimateFee, readFeeAssumption, type FeeAssumption, type FeeSchedule } 
 import { maxDrawdown, priceAt, seriesQuality, valueSeries, type InstrumentHistory, type PriceObs, type ValuedPoint } from './history'
 import type { CatalogEvent, CatalogMarket } from './markets'
 import { assetLabel } from './fx'
+import { SETTLEMENT_ASSETS, venueName } from '../data/venues'
 
 export interface ReplayMarket {
   provider: Platform; marketId: string; title: string; eventTitle: string; category: string
@@ -68,11 +69,13 @@ export interface Replay {
   createdAt: string
 }
 
-const PLATFORM_LABEL: Record<Platform, string> = { pm: 'Polymarket', ks: 'Kalshi' }
+const PLATFORM_LABEL: Record<Platform, string> = new Proxy({}, { get: (_t, id) => (typeof id === 'string' ? venueName(id) : undefined) })
 export const MAX_REPLAY_POSITIONS = 20
 export const MAX_BUCKET_CAPITAL = 100_000_000
 /** Default asset offered when the user adds virtual funding by hand. Never used to decide a market's settlement asset:
  *  a position is funded from a bucket with the market's own established denomination. */
+/** Legacy only: replays saved before markets carried their settlement asset used the bundled sample's rule. It's used
+ *  to read those saves, never to infer the asset of a market or venue. */
 export const DEFAULT_ASSET: Record<Platform, Denomination> = { pm: 'USDC', ks: 'USD' }
 export const bucketId = (venue: Platform, d: Denomination) => `virtual:${venue}:${d}`
 export const instrumentKeyOf = (p: Pick<ReplayPosition, 'market' | 'outcome'>) => `${p.market.provider}:${p.market.marketId}:${p.outcome}`
@@ -402,8 +405,9 @@ export function compareReplays(rs: ReplayResult[]): ReplayComparison {
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 const outcome = (v: unknown): Outcome | null => (v === 'YES' || v === 'NO' ? v : null)
-const isDenom = (v: unknown): v is Denomination => v === 'USD' || v === 'USDC' || v === 'PUSD'
-const isVenue = (v: unknown): v is Platform => v === 'pm' || v === 'ks'
+/** Explicitly supported settlement assets (data/venues.ts SETTLEMENT_ASSETS); an unknown code is never accepted as one. */
+export const isDenom = (v: unknown): v is Denomination => typeof v === 'string' && v in SETTLEMENT_ASSETS
+const isVenue = (v: unknown): v is Platform => typeof v === 'string' && v.length > 0 && v.length <= 64
 function readObs(v: unknown): PriceObs[] { return Array.isArray(v) ? v.flatMap((o) => (isObj(o) && isDate(o.at) && num(o.price) != null ? [{ at: o.at, price: o.price as number }] : [])) : [] }
 function readMarket(v: unknown): ReplayMarket | null {
   if (!isObj(v) || !isVenue(v.provider) || typeof v.marketId !== 'string' || typeof v.title !== 'string') return null

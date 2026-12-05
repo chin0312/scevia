@@ -11,11 +11,12 @@
    portfolio), so switching or removing a tracked portfolio never hides or deletes them. */
 import type { PortfolioData, Platform } from '../../data/types'
 import type { Finance } from '../../lib/finance'
+import { venuesOf } from '../../data/venues'
 
 /** A minimal snapshot that reproduces the starting holdings and cash: open positions as held, and one funding
  *  record per venue equal to cash + cost basis (so cash = deposits − cost basis). Closed history isn't needed. */
 export function freezeBaseline(F: Finance): PortfolioData {
-  const venues: Platform[] = ['pm', 'ks']
+  const venues: Platform[] = venuesOf(F.PORTFOLIO.accounts)
   return {
     asOf: F.TODAY, historyStart: F.HISTORY_START, lastVisit: F.TODAY, isSample: F.PORTFOLIO.isSample,
     accounts: F.PORTFOLIO.accounts.map((a) => ({ ...a, sources: [...a.sources] })),
@@ -54,7 +55,7 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 export function readFrozen(v: unknown): PortfolioData | null {
   if (!isObj(v) || typeof v.asOf !== 'string' || typeof v.historyStart !== 'string' || !Array.isArray(v.accounts) || !Array.isArray(v.cashFlows) || !Array.isArray(v.openPositions) || !Array.isArray(v.events) || !Array.isArray(v.relations)) return null
   const okPos = v.openPositions.every((p) => isObj(p) && typeof p.id === 'string' && typeof p.mark === 'number' && Array.isArray(p.fills) && p.fills.length > 0 && (p.fills as unknown[]).every((f) => isObj(f) && typeof f.shares === 'number' && typeof f.price === 'number'))
-  const okCash = v.cashFlows.every((c) => isObj(c) && typeof c.amount === 'number' && (c.platform === 'pm' || c.platform === 'ks'))
+  const okCash = v.cashFlows.every((c) => isObj(c) && typeof c.amount === 'number' && typeof c.platform === 'string' && c.platform.length > 0)
   if (!okPos || !okCash) return null
   return { ...(v as unknown as PortfolioData), closedTrades: [], lastVisit: v.asOf as string, sources: isObj(v.sources) ? (v.sources as PortfolioData['sources']) : {} }
 }

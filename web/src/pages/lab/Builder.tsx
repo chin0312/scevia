@@ -16,6 +16,7 @@ import { fmt, pct, qty, sfmt } from '../../lib/format'
 import { fmtPrice, parseMoney, parsePct, parsePrice, parseShares, type Parsed } from '../../lib/inputs'
 import { SIZE_LABEL, describe, type Evaluation, type SizeMode } from './model'
 import { accountName } from '../../lib/useWorkspace'
+import { orderVenues } from '../../data/venues'
 
 const valueOf = (p: Parsed) => (p.state === 'ok' ? p.value : p.state === 'invalid' ? Number.NaN : null)
 const PARSE: Record<SizeMode, (t: string) => Parsed> = { shares: parseShares, amount: parseMoney, weight: parsePct }
@@ -184,7 +185,7 @@ const Line = ({ l, v, tone, sub }: { l: ReactNode; v: ReactNode; tone?: string; 
 /** Live cash and value summary beside the positions. Each figure has one definition, shared with Analyze. */
 export function BuildSummary({ E, onAnalyze, onCover }: { E: Evaluation; onAnalyze: () => void; onCover?: (p: Platform, amount: number) => void }) {
   const { start, sim: S, A, B } = E
-  const plats = (['pm', 'ks'] as Platform[]).filter((p) => start.cash[p] !== 0 || S.cash[p] !== 0 || Object.values(S.holdings).some((h) => h.platform === p))
+  const plats = orderVenues([...Object.keys(start.cash), ...Object.keys(S.cash), ...Object.values(S.holdings).map((h) => h.platform)]).filter((p) => (start.cash[p] ?? 0) !== 0 || (S.cash[p] ?? 0) !== 0 || Object.values(S.holdings).some((h) => h.platform === p))
   const buys = Object.values(S.trades).reduce((s, t) => s + (t.qty > 0 ? t.qty * t.price : 0), 0)
   const sells = Object.values(S.trades).reduce((s, t) => s + (t.qty < 0 ? -t.qty * t.price : 0), 0)
   const dv = A.totalValue != null && B.totalValue != null ? A.totalValue - B.totalValue : null

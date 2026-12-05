@@ -11,8 +11,9 @@ import { useReporting } from '../lib/reporting'
 import { useActiveWorkspace } from '../lib/workspaceContext'
 import { phrase } from '../lib/text'
 import { fmtDate } from '../lib/finance'
+import { knownVenues } from '../data/venues'
 
-const SCOPE: Record<string, PlatformFilter> = { All: 'all', Polymarket: 'pm', Kalshi: 'ks' }
+const SCOPE: Record<string, PlatformFilter> = { All: 'all', ...Object.fromEntries(knownVenues().map((v) => [v.name, v.id])) }
 const SIZE = { Shares: 'shares', Amount: 'amount', '% of start': 'weight' } as const
 const RESOLVE = { Off: 0, '7 days': 7, '14 days': 14, '30 days': 30 } as const
 const REFRESH = { 'On request': 0, '5 min': 5, '15 min': 15, '1 hour': 60 } as const
@@ -72,7 +73,7 @@ export function SettingsModal({ tab: initial, onClose }: { tab: SettingsTab; onC
               <RatesInUse currency={s.reportingCurrency} />
             </span></Row>
           <Row label="Default platform" help="Used when Overview opens.">
-            <Seg label="Default platform scope" options={['All', 'Polymarket', 'Kalshi'] as const} value={(key(SCOPE, s.defaultScope) ?? 'All') as 'All'} onChange={(v) => update({ defaultScope: SCOPE[v] })} /></Row>
+            <Seg label="Default platform scope" options={Object.keys(SCOPE)} value={key(SCOPE, s.defaultScope) ?? 'All'} onChange={(v) => update({ defaultScope: SCOPE[v] })} /></Row>
           <Row label="Automatic refresh" help="How often to check for new data while Scevia is open.">
             <Seg label="Automatic refresh" options={Object.keys(REFRESH) as (keyof typeof REFRESH)[]} value={(key(REFRESH, s.autoRefresh) ?? '15 min') as keyof typeof REFRESH} onChange={(v) => update({ autoRefresh: REFRESH[v] })} /></Row>
           <Row label="Show prices as" help="A YES/NO price is also the market’s implied probability. It isn’t a forecast by Scevia.">

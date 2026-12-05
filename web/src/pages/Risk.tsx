@@ -7,7 +7,7 @@ import { handoffPath } from '../lib/handoff'
 import { Modal, useToast } from '../components/overlays'
 import { SectionRail, useHashScroll, type RailSection } from '../components/shell'
 import { Button, Callout, Card, CardHeader, Chip, Legend, PageHead, PlatformBadge, Seg, Tabs, Tile, cx } from '../components/ui'
-import { CATEGORIES, CAT_COLOR, PLATFORM_NAME } from '../data/labels'
+import { CAT_COLOR, PLATFORM_NAME } from '../data/labels'
 import { PROVENANCE_TEXT, REL_TEXT, type RelClass } from '../data/relations'
 import { MAX_JOINT_EVENTS, addDays, fmtDate, outcomeLabel, rangeIssue, settlementRange, type EventExposure } from '../lib/finance'
 import { count, sentences } from '../lib/text'
@@ -18,6 +18,7 @@ import { DataIssues } from '../components/Workspace'
 import { concentration, knownSubtotal, pathContributions, pathSummary, resolutionBuckets } from '../lib/analytics'
 import { accountName } from '../lib/useWorkspace'
 import { HELP } from '../lib/help'
+import { categoryLabel, orderCategories, venuesOf } from '../data/venues'
 
 const RAIL: RailSection[] = [
   { id: 'summary', label: 'Exposure summary', icon: 'home' },
@@ -81,7 +82,7 @@ export default function Risk() {
     const all = positionsFor('all')
     const list = groupBy === 'By event' ? exps.map((e) => make(e.event.id, e.event.name, e.positions))
       : groupBy === 'By account' ? [...new Set(all.map((p) => p.accountId))].map((id) => make(id, accountName(id), all.filter((p) => p.accountId === id)))
-      : (groupBy === 'By category' ? CATEGORIES : (['pm', 'ks'] as const)).map((k) => make(k, groupBy === 'By category' ? k : PLATFORM_NAME[k as 'pm' | 'ks'], all.filter((p) => (groupBy === 'By category' ? p.category === k : p.platform === k))))
+      : (groupBy === 'By category' ? orderCategories(all.map((p) => p.category)) : venuesOf(ACCOUNTS)).map((k) => make(k, groupBy === 'By category' ? k : PLATFORM_NAME[k], all.filter((p) => (groupBy === 'By category' ? categoryLabel(p.category) === k : p.platform === k))))
     return list.filter((g) => g.ids.length > 0).sort((a, b) => (concSort === 'A to Z' ? a.name.localeCompare(b.name) : (b.amt ?? -1) - (a.amt ?? -1)))
   }, [groupBy, exps, basis, concSort])
   const denom = basis === 'Cost basis' ? committed : groups.reduce((a, g) => a + (g.amt ?? 0), 0)

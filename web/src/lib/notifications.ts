@@ -5,7 +5,6 @@
 import type { Detail } from '../components/details'
 import type { IconName } from '../components/Icon'
 import { PLATFORM_NAME } from '../data/labels'
-import type { Platform } from '../data/types'
 import { daysBetween, fmtDate, tradeNet, type Finance } from './finance'
 import { fmt, pct, sfmt } from './format'
 import type { ManagedRecord } from './records'
@@ -13,6 +12,8 @@ import { statusOf } from './records'
 import type { Settings } from './settings'
 import type { LocalEvent } from './useWorkspace'
 import { count } from './text'
+import { venueName, venuesOf } from '../data/venues'
+import { joinList } from './text'
 
 export type NotifCategory = 'resolutions' | 'risk' | 'activity' | 'settlement' | 'data' | 'sources' | 'imports'
 export const CATEGORY_LABEL: Record<NotifCategory, string> = {
@@ -33,7 +34,7 @@ export interface Notif {
 
 /** Notifications of one workspace, derived from that workspace's own read model (`F`) and its local events. */
 export function deriveNotifications(F: Finance, s: Settings, records: ManagedRecord[], local: LocalEvent[], batchIds?: Set<string>): Notif[] {
-  const { POSITIONS, account, exposures, sourceOf, CLOSED_TRADES, LAST_VISIT, TODAY } = F
+  const { ACCOUNTS, POSITIONS, account, exposures, sourceOf, CLOSED_TRADES, LAST_VISIT, TODAY } = F
   const out: Notif[] = [], A = s.alerts
   const exps = exposures('all'), total = exps.reduce((a, e) => a + e.cost, 0)
   // One alert per event (not per contract): the same Fed decision on two venues is one resolution.
@@ -49,8 +50,9 @@ export function deriveNotifications(F: Finance, s: Settings, records: ManagedRec
     out.push({ id: `settle:${t.id}`, category: 'settlement', title: `${t.market} resolved`, body: `Your ${t.side} position ${t.outcome === 'Won' ? 'won' : 'lost'}: ${sfmt(tradeNet(t), 2)} after fees on ${PLATFORM_NAME[t.platform]}`, at: `${t.closed}T12:00:00Z`, icon: 'check', tone: tradeNet(t) >= 0 ? 'gain' : 'loss', scope: 'position', to: '/analytics', origin: 'sample' })
   if (A.dataQuality) {
     const est = account().feeEstimates
-    if (est) out.push({ id: `fees:estimated:${est}`, category: 'data', title: `${est} settlements use estimated fees`, body: 'Kalshi didn’t report these fees, so net P&L uses estimates', at: `${TODAY}T08:00:00Z`, icon: 'alert', tone: 'warn', scope: 'account', to: '/portfolio/coverage', origin: 'sample' })
-    for (const p of ['pm', 'ks'] as Platform[]) { const src = sourceOf(p); if (src.stale) out.push({ id: `stale:${p}:${src.asOf}`, category: 'sources', title: `${PLATFORM_NAME[p]} data is from ${fmtDate(src.asOf)}`, body: 'The latest data is more than a day old. Figures use it as is', at: `${src.asOf}T18:00:00Z`, icon: 'clock', tone: 'warn', scope: 'account', to: '/portfolio/coverage', origin: 'sample' }) }
+    const feeVenues = venuesOf(ACCOUNTS).filter((v) => account(v).feeEstimates > 0)
+    if (est) out.push({ id: `fees:estimated:${est}`, category: 'data', title: `${est} settlements use estimated fees`, body: `${joinList(feeVenues.map(venueName))} didn’t report these fees, so net P&L uses estimates`, at: `${TODAY}T08:00:00Z`, icon: 'alert', tone: 'warn', scope: 'account', to: '/portfolio/coverage', origin: 'sample' })
+    for (const p of venuesOf(ACCOUNTS)) { const src = sourceOf(p); if (src.stale) out.push({ id: `stale:${p}:${src.asOf}`, category: 'sources', title: `${PLATFORM_NAME[p]} data is from ${fmtDate(src.asOf)}`, body: 'The latest data is more than a day old. Figures use it as is', at: `${src.asOf}T18:00:00Z`, icon: 'clock', tone: 'warn', scope: 'account', to: '/portfolio/coverage', origin: 'sample' }) }
     const review = records.filter((r) => statusOf(r, records) === 'review').length
     if (review) out.push({ id: `review:${review}:${records.length}`, category: 'imports', title: `${review} record${review === 1 ? ' needs' : 's need'} review`, body: 'They don’t count until you decide', at: `${TODAY}T08:00:00Z`, icon: 'list', tone: 'warn', scope: 'account', to: '/portfolio/transactions?status=review', origin: 'local' })
   }

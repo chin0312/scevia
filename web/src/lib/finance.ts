@@ -17,6 +17,7 @@
  */
 import { DEFAULT_FEES, estimateFee, type FeeAssumption, type FeeSchedule, type FeeStatus } from './fees'
 import type { Denomination, PortfolioData, AccountRef, Category, ClosedTrade, DataSource, OpenPosition, Platform, RelClass, Relation, RiskEvent, Side } from '../data/types'
+import { orderVenues, venueName, venuesOf } from '../data/venues'
 export type { RelClass, Relation }
 export type { RelProvenance } from '../data/types'
 
@@ -268,6 +269,9 @@ export function settlementRange(hs: Holding[], rels: Relation[]): OutcomeRange |
   return outcomeRange(ids, rels, (o) => sum(ids, (id) => eventPnl(hs, id, o[id])))
 }
 
+/** Sum of per-venue amounts in the USD basis of this read model (scenario cash is kept per venue). */
+export const sumCash = (c: Record<string, number>) => Object.values(c).reduce((a, v) => a + v, 0)
+
 /* ───────────── Scenario simulation ───────────── */
 /** Provider-native reference to one outcome of a binary market. Mirrors the backend's canonical identity
  *  (provider + external event / market / outcome ids) without copying its schema. Reference prices are
@@ -382,7 +386,7 @@ export interface ScenarioMetrics {
  *  buying moves cash into contracts; at mark it costs the spread and fees; only settlement changes the range. */
 export function scenarioMetrics(sim: Simulation, rels: Relation[]): ScenarioMetrics {
   const hs = Object.values(sim.holdings).filter((h) => h.shares > 0)
-  const cash = sim.cash.pm + sim.cash.ks
+  const cash = sumCash(sim.cash)
   const positionsValue = hs.some((h) => h.mark == null) ? null : sum(hs, (h) => h.shares * h.mark!)
   const committed = sum(hs, (h) => h.cost)
   const ids = [...new Set(hs.map((h) => h.eventId))]
@@ -393,7 +397,7 @@ export function scenarioMetrics(sim: Simulation, rels: Relation[]): ScenarioMetr
   return {
     cash, positionsValue, totalValue: positionsValue == null ? null : cash + positionsValue, committed, realized: sim.realized, fees: sim.fees,
     worstValue: range ? cash + range.min : null, bestValue: range ? cash + range.max : null, worst: range?.argmin ?? {}, best: range?.argmax ?? {},
-    excluded: range?.excluded ?? 0, largestEventLoss, valid: Object.keys(sim.errors).length === 0, shortfall: sim.shortfall.pm + sim.shortfall.ks, rangeIssue: issue, feesUnavailable: sim.feesUnavailable.length,
+    excluded: range?.excluded ?? 0, largestEventLoss, valid: Object.keys(sim.errors).length === 0, shortfall: sumCash(sim.shortfall), rangeIssue: issue, feesUnavailable: sim.feesUnavailable.length,
   }
 }
 
@@ -425,7 +429,7 @@ export function holdingsAllocation(hs: Holding[], by: AllocationBy): HoldingsAll
   const groups = new Map<string, { label: string; value: number; ids: string[] }>()
   for (const h of live) {
     const key = by === 'category' ? h.category : by === 'platform' ? h.platform : h.eventId
-    const label = by === 'category' ? h.category : by === 'platform' ? (h.platform === 'pm' ? 'Polymarket' : 'Kalshi') : h.eventTitle
+    const label = by === 'category' ? h.category : by === 'platform' ? venueName(h.platform) : h.eventTitle
     const g = groups.get(key) ?? { label, value: 0, ids: [] }
     g.value += h.shares * h.mark!; g.ids.push(h.id); groups.set(key, g)
   }
@@ -477,7 +481,7 @@ export function createFinance(P: PortfolioData) {
   const PORTFOLIO = P, TODAY = P.asOf, HISTORY_START = P.historyStart, LAST_VISIT = P.lastVisit
   const CASH_FLOWS = P.cashFlows, OPEN_POSITIONS = P.openPositions, CLOSED_TRADES = P.closedTrades, EVENTS = P.events
   /* ───────────── Sources & coverage ───────────── */
-  const sourceOf = (p: Platform): DataSource => PORTFOLIO.sources[p] ?? { label: p === 'pm' ? 'Polymarket' : 'Kalshi', asOf: TODAY, stale: false }
+  const sourceOf = (p: Platform): DataSource => PORTFOLIO.sources[p] ?? { label: venueName(p), asOf: TODAY, stale: false }
   /** What a source's numbers are based on: open positions, fills, settlements, and how many fees are estimates. */
   function coverage(p: Platform) {
     const open = OPEN_POSITIONS.filter((x) => x.platform === p), closed = CLOSED_TRADES.filter((t) => t.platform === p)
@@ -653,13 +657,15 @@ export function createFinance(P: PortfolioData) {
   function startingValue(baseline: Baseline = 'portfolio', funding: Partial<Record<Platform, number>> = {}) {
     const { holdings, cash } = startingPoint(baseline, funding)
     const hs = Object.values(holdings)
-    return hs.some((h) => h.mark == null) ? null : cash.pm + cash.ks + sum(hs, (h) => h.shares * h.mark!)
+    return hs.some((h) => h.mark == null) ? null : sumCash(cash) + sum(hs, (h) => h.shares * h.mark!)
   }
   /** Starting holdings and cash for a baseline, plus any added capital. */
   function startingPoint(baseline: Baseline = 'portfolio', funding: Partial<Record<Platform, number>> = {}) {
     const holdings: Record<string, Holding> = baseline === 'scratch' ? {} : baseHoldings()
-    const cash: Record<Platform, number> = baseline === 'scratch' ? { pm: 0, ks: 0 } : { pm: account('pm').cash, ks: account('ks').cash }
-    for (const p of ['pm', 'ks'] as Platform[]) if (validFunding(funding[p])) cash[p] += funding[p]!
+    // Cash per venue the portfolio holds accounts on (or that added capital names); no fixed list of venues.
+    const venues = orderVenues([...(baseline === 'scratch' ? [] : venuesOf(ACCOUNTS)), ...Object.keys(funding)])
+    const cash: Record<Platform, number> = Object.fromEntries(venues.map((p) => [p, baseline === 'scratch' ? 0 : account(p).cash]))
+    for (const p of venues) if (validFunding(funding[p])) cash[p] += funding[p]!
     return { holdings, cash }
   }
   function simulate(adjs: Adjustment[], opts: SimOptions): Simulation {
@@ -698,17 +704,17 @@ export function createFinance(P: PortfolioData) {
       if (est.amount == null) feesUnavailable.push(a.id)
       fees += fee; feesBy[a.id] = fee
       // Buy fees enter cost basis (weighted average incl. acquisition fees); sale fees reduce proceeds.
-      if (d > 0) { h.cost += notional + fee; cash[h.platform] -= notional + fee }
+      if (d > 0) { h.cost += notional + fee; cash[h.platform] = (cash[h.platform] ?? 0) - notional - fee }
       else {
         const q = -d, avg = h.cost / h.shares, r = q * (a.price - avg) - fee
         realized += r; realizedBy[a.id] = r
-        h.cost -= q * avg; cash[h.platform] += notional - fee
+        h.cost -= q * avg; cash[h.platform] = (cash[h.platform] ?? 0) + notional - fee
       }
       h.shares = to
       if (to === 0) h.cost = 0
     }
     const gap = (v: number) => (v < -0.005 ? -v : 0)
-    const shortfall: Record<Platform, number> = { pm: gap(cash.pm), ks: gap(cash.ks) }
+    const shortfall: Record<Platform, number> = Object.fromEntries(Object.entries(cash).map(([p, v]) => [p, gap(v)]))
     return { holdings, cash, realized, fees, errors, shortfall, realizedBy, feesBy, feeStatusBy, feesUnavailable, targets, trades, startValue }
   }
 

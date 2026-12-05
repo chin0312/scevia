@@ -4,9 +4,10 @@
 import { useState } from 'react'
 import { Callout, Card, CardHeader, Seg, cx } from '../../components/ui'
 import { CAT_COLOR, PLATFORM_NAME } from '../../data/labels'
-import type { Category, Platform } from '../../data/types'
+import type { Category } from '../../data/types'
 import { fmtDate, holdingsAllocation } from '../../lib/finance'
 import { HELP } from '../../lib/help'
+import { orderVenues } from '../../data/venues'
 import { count } from '../../lib/text'
 import { feeLabel } from '../../lib/fees'
 import { fmt, pct, sfmt } from '../../lib/format'
@@ -18,9 +19,9 @@ import { ROWS, judge, rowValue, type Evaluation, type Row } from './model'
 type Basis = 'Absolute' | 'Change from start' | '% of own start'
 const MAX_PICK = 5
 
-const fundingText = (s: Scenario) => (['pm', 'ks'] as Platform[]).filter((p) => (s.funding[p] ?? 0) > 0).map((p) => `${PLATFORM_NAME[p]} ${fmt(s.funding[p]!)}`).join(', ') || 'None'
+const fundingText = (s: Scenario) => orderVenues(Object.keys(s.funding)).filter((p) => (s.funding[p] ?? 0) > 0).map((p) => `${PLATFORM_NAME[p]} ${fmt(s.funding[p]!)}`).join(', ') || 'None'
 /** Everything that makes two scenarios' starting assumptions different (not just total capital). */
-export const assumptionKey = (s: Scenario, e: Evaluation) => JSON.stringify([s.baseline, s.funding.pm ?? 0, s.funding.ks ?? 0, e.fees, e.constraints.map((c) => `${c.a}|${c.b}|${c.cls}`).sort(), s.baseline === 'portfolio' ? s.baseAsOf ?? null : null])
+export const assumptionKey = (s: Scenario, e: Evaluation) => JSON.stringify([s.baseline, Object.entries(s.funding).filter(([, v]) => (v ?? 0) !== 0).sort(), e.fees, e.constraints.map((c) => `${c.a}|${c.b}|${c.cls}`).sort(), s.baseline === 'portfolio' ? s.baseAsOf ?? null : null])
 
 export function CompareView({ scenarios, evals, actual, activeKey, onOpen }: { scenarios: Scenario[]; evals: Record<string, Evaluation>; actual: Evaluation; activeKey: string; onOpen: (k: string) => void }) {
   const [picked, setPicked] = useState<string[]>(() => [activeKey, ...scenarios.map((s) => s.key).filter((k) => k !== activeKey)].filter((k) => scenarios.some((s) => s.key === k)).slice(0, 4))

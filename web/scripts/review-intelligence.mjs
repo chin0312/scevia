@@ -119,5 +119,14 @@ for (const [w, h] of [[1440, 900], [768, 1024], [375, 812]]) await at(w, h, asyn
   await p.locator('#settlement').scrollIntoViewIfNeeded(); await shot(p, `risk-settlement-${w}`)
   await p.locator('#calendar').scrollIntoViewIfNeeded(); await shot(p, `risk-timing-${w}`)
 })
+// Provider readiness: a portfolio with a fictional third venue, two accounts on it, new and missing categories.
+for (const [w, h] of [[1440, 900], [375, 812]]) await at(w, h, async (p) => {
+  await p.goto(base + '/overview'); await p.evaluate(() => { sessionStorage.clear(); sessionStorage.setItem('scevia-dev-workspaces', '1') }); await p.goto(base + '/overview')
+  await p.getByRole('button', { name: /^Portfolio:/ }).click(); await p.getByRole('menuitemradio', { name: /Development fixture E/ }).click(); await p.locator('#holdings').waitFor()
+  await shot(p, `multi-venue-overview-${w}`)
+  await p.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Risk' }).click(); await p.getByRole('radiogroup', { name: 'Group by' }).getByRole('radio', { name: 'By category' }).click()
+  await p.locator('#conc').scrollIntoViewIfNeeded(); await shot(p, `multi-venue-risk-${w}`)
+  await p.goto(base + '/portfolio/sources'); await p.locator('#add-source').waitFor(); await p.locator('#add-source').scrollIntoViewIfNeeded(); await shot(p, `multi-venue-sources-${w}`)
+})
 await browser.close()
 console.log('done')

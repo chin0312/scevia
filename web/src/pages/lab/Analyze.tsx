@@ -10,6 +10,7 @@ import type { Category, Platform } from '../../data/types'
 import { MAX_JOINT_EVENTS, daysBetween, eventProfiles, fmtDate, holdingsAllocation, type AllocationBy, type EventProfile, type Holding } from '../../lib/finance'
 import { fmt, pct, qty, sfmt } from '../../lib/format'
 import { HELP } from '../../lib/help'
+import { sumCash } from '../../lib/finance'
 import { count } from '../../lib/text'
 import { fmtPrice } from '../../lib/inputs'
 import { PairBars, RangeRows, StackBars, Waterfall, type StackSeg } from './charts'
@@ -17,9 +18,10 @@ import { Dumbbell, OutcomeMatrix } from './Impact'
 import type { Evaluation } from './model'
 import { accountName } from '../../lib/useWorkspace'
 import { useFinance } from '../../lib/financeContext'
+import { venueColor } from '../../data/venues'
 
 const DATA = ['var(--color-data-1)', 'var(--color-data-2)', 'var(--color-data-3)', 'var(--color-data-4)', 'var(--color-data-5)', 'var(--color-data-6)']
-const PLAT_COLOR: Record<Platform, string> = { pm: 'var(--color-data-1)', ks: 'var(--color-data-3)' }
+const PLAT_COLOR: Record<Platform, string> = new Proxy({}, { get: (_t, id) => (typeof id === 'string' ? venueColor(id) : undefined) })
 const CASH_COLOR = 'var(--color-border-strong)'
 const BY: Record<'Category' | 'Platform' | 'Event', AllocationBy> = { Category: 'category', Platform: 'platform', Event: 'event' }
 
@@ -123,7 +125,7 @@ function Allocation({ E, focus, onFocus }: { E: Evaluation; focus: { key: string
   const { start, sim: S } = E
   const [by, setBy] = useState<'Category' | 'Platform' | 'Event'>('Category')
   const [basis, setBasis] = useState<'Open positions' | 'Incl. cash'>('Open positions')
-  const cashB = start.cash.pm + start.cash.ks, cashA = S.cash.pm + S.cash.ks
+  const cashB = sumCash(start.cash), cashA = sumCash(S.cash)
   const withCash = basis === 'Incl. cash', negCash = withCash && (cashA < -0.005 || cashB < -0.005)
   const b = segsOf(Object.values(start.holdings), BY[by], withCash ? cashB : null), a = segsOf(Object.values(S.holdings), BY[by], withCash ? cashA : null)
   const keys = [...new Set([...(b.segs ?? []), ...(a.segs ?? [])].map((s) => s.key))]

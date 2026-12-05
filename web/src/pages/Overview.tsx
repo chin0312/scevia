@@ -10,14 +10,16 @@ import { useDetails } from '../components/details'
 import { handoffPath } from '../lib/handoff'
 import { SectionRail, scrollToSection, useHashScroll, type RailSection } from '../components/shell'
 import { Button, Callout, Card, CardHeader, Chip, Delta, HeroFigure, Legend, PageHead, Pills, PlatformBadge, Seg, SideChip, Tabs, Tile, cx } from '../components/ui'
-import { CATEGORIES, CAT_COLOR, PLATFORM_NAME } from '../data/labels'
+import { CAT_COLOR, PLATFORM_NAME } from '../data/labels'
 import type { Category, Platform } from '../data/types'
-import { PERIODS, fmtDate, tradeNet, type Period, type PlatformFilter, type Position } from '../lib/finance'
+import { PERIODS, fmtDate, tradeNet, type Period, type Position } from '../lib/finance'
 import { fmt, fmtNative, fmtPx, int, kfmt, pct, sfmt } from '../lib/format'
 import { accountName } from '../lib/useWorkspace'
 import { useFinance } from '../lib/financeContext'
 import { DataIssues } from '../components/Workspace'
 import { count, joinList, phrase } from '../lib/text'
+import { VenueFilter, useVenueFilter } from '../components/VenueFilter'
+import { orderCategories, venueColor } from '../data/venues'
 
 const RAIL: RailSection[] = [
   { id: 'summary', label: 'Summary', icon: 'home' },
@@ -26,20 +28,18 @@ const RAIL: RailSection[] = [
 ]
 type Selection = { by: 'Category' | 'Platform'; key: string } | null
 const segLabel = (by: 'Category' | 'Platform', key: string) => (by === 'Platform' ? PLATFORM_NAME[key as Platform] : key)
-const segColor = (by: 'Category' | 'Platform', key: string) => (by === 'Category' ? CAT_COLOR[key as Category] : key === 'pm' ? 'var(--color-platform-polymarket)' : 'var(--color-platform-kalshi)')
-const PLATFORM_FILTER = ['All', 'Polymarket', 'Kalshi'] as const
-type PlatformLabel = (typeof PLATFORM_FILTER)[number]
-const toFilter = (l: PlatformLabel): PlatformFilter => (l === 'Polymarket' ? 'pm' : l === 'Kalshi' ? 'ks' : 'all')
+const segColor = (by: 'Category' | 'Platform', key: string) => (by === 'Category' ? CAT_COLOR[key as Category] : venueColor(key))
 type SortKey = 'market' | 'shares' | 'cost' | 'value' | 'upl' | 'days'
 
 export default function Overview() {
-  const { CLOSED_TRADES, LAST_VISIT, TODAY, account, accountsOn, allocation, coverage, sourceOf, exposures, netPnlAt, periodAvailable, periodRange, positionsFor, series } = useFinance()
+  const { ACCOUNTS, CLOSED_TRADES, LAST_VISIT, TODAY, account, accountsOn, allocation, coverage, sourceOf, exposures, netPnlAt, periodAvailable, periodRange, positionsFor, series } = useFinance()
   useHashScroll()
   const nav = useNavigate()
   const connect = useConnect()
   const { settings } = useSettings()
   const px = (v: number) => fmtPx(v, settings.priceDisplay)
-  const [plat, setPlat] = useState<PlatformLabel>(settings.defaultScope === 'pm' ? 'Polymarket' : settings.defaultScope === 'ks' ? 'Kalshi' : 'All')
+  const vf = useVenueFilter(ACCOUNTS, settings.defaultScope)
+  const plat = vf.label
   const [chosen, setPeriod] = useState<Period>(settings.defaultPeriod)
   // A period the workspace's history doesn't cover is never charted (no points before the history starts).
   const period: Period = periodAvailable(chosen) ? chosen : 'All'
@@ -53,7 +53,7 @@ export default function Overview() {
   const details = useDetails()
   const openPos = (p: Position) => details.open({ kind: 'position', id: p.id, scope: f })
 
-  const f = toFilter(plat)
+  const f = vf.f
   const acct = useMemo(() => account(f), [f])
   const pos = useMemo(() => positionsFor(f), [f])
   const exps = useMemo(() => exposures(f), [f])
@@ -61,7 +61,6 @@ export default function Overview() {
   const pts = useMemo(() => series(f, range.start, range.end), [f, range.start, range.end])
   const periodChange = pts[pts.length - 1].netPnl - pts[0].netPnl
   const sinceVisit = useMemo(() => netPnlAt(f, TODAY) - netPnlAt(f, LAST_VISIT), [f])
-  const counts = { All: account('all').openCount, Polymarket: account('pm').openCount, Kalshi: account('ks').openCount }
 
   // Allocation selection is local to Allocation + Holdings. It never changes portfolio-wide figures.
   const allocData = useMemo(() => allocation(f, allocBy === 'Category' ? 'category' : 'platform'), [f, allocBy])
@@ -117,14 +116,14 @@ export default function Overview() {
       </button>
     </th>
   )
-  const scope = f === 'all' ? joinList((['pm', 'ks'] as Platform[]).filter((p) => accountsOn(p).length).map((p) => PLATFORM_NAME[p])) : `${plat} only`
+  const scope = f === 'all' ? joinList(vf.venues.map((p) => PLATFORM_NAME[p])) : `${plat} only`
 
   return (
     <div className="shell">
       <SectionRail title="Overview" sections={RAIL}>
         <div className="rail-card">
           <b>Data sources</b>
-          {(['pm', 'ks'] as Platform[]).filter((p) => accountsOn(p).length).map((p) => (
+          {vf.venues.map((p) => (
             <div className="row" key={p}><PlatformBadge p={p} />{PLATFORM_NAME[p]}<span className={cx(sourceOf(p).stale && 'stale')}>{fmtDate(sourceOf(p).asOf)}</span></div>
           ))}
           <button type="button" className="link" style={{ textAlign: 'left' }} onClick={() => connect()}>Manage data sources</button>
@@ -133,7 +132,7 @@ export default function Overview() {
 
       <main>
         <PageHead caption={f === 'all' ? undefined : `${plat} only`} title="Portfolio overview"
-          actions={<><Pills label="Platform" options={PLATFORM_FILTER} value={plat} onChange={setPlat} counts={counts} /></>} />
+          actions={<VenueFilter venues={vf.venues} f={f} setF={vf.setF} counts={(x) => account(x).openCount} />} />
 
         <div className="grid g-21">
           <div className="card hero-card">
@@ -150,7 +149,7 @@ export default function Overview() {
                     <Delta value={periodChange}>{periodChange >= 0 ? '▲' : '▼'} {sfmt(periodChange, 2)}</Delta>
                     <span>{period} net P&amp;L. All time {sfmt(acct.netPnl, 2)} on {fmt(acct.netDeposits)} deposited.</span>
                   </div>
-                  {chartTab === 'Value' && <DataIssues stale={(['pm', 'ks'] as Platform[]).filter((p) => (f === 'all' || f === p) && accountsOn(p).length && sourceOf(p).stale).map((p) => ({ label: PLATFORM_NAME[p], asOf: sourceOf(p).asOf }))} denominations={(['pm', 'ks'] as Platform[]).filter((p) => f === 'all' || f === p).flatMap((p) => accountsOn(p).map((a) => a.denomination))} />}
+                  {chartTab === 'Value' && <DataIssues stale={vf.venues.filter((p) => (f === 'all' || f === p) && sourceOf(p).stale).map((p) => ({ label: PLATFORM_NAME[p], asOf: sourceOf(p).asOf }))} denominations={vf.venues.filter((p) => f === 'all' || f === p).flatMap((p) => accountsOn(p).map((a) => a.denomination))} />}
                 </div>
                 {chartTab === 'Value' && <div style={{ marginTop: 'var(--space-6)' }}><Legend items={[{ label: 'Portfolio value', color: 'var(--color-gain-fg)', kind: 'ln' }, { label: 'Net deposits', kind: 'dash' }]} /></div>}
               </div>
@@ -187,7 +186,7 @@ export default function Overview() {
           <Tile label="Realized P&L" info="Closed trades: shares × (exit − entry) − that trade’s fees. All time." value={sfmt(acct.realized, 2)} tone={acct.realized >= 0 ? 'gain' : 'loss'} foot={acct.closedCount ? `${count(acct.closedCount, 'closed trade')}, after ${fmt(acct.closedFees, 2)} fees` : 'No closed trades yet'} />
           <Tile label="Unrealized P&L" info="Open positions at mark price minus cost basis. Cost basis includes fees paid on those purchases, so unrealized P&L is after acquisition fees." value={sfmt(acct.unrealized, 2)} tone={acct.unrealized >= 0 ? 'gain' : 'loss'} foot={`${acct.openCount} open positions, after ${fmt(acct.openFees, 2)} purchase fees`} />
           <Tile label="Capital committed" info="Cost basis of open positions, including purchase fees: what you’d lose if every open contract resolved against you." value={fmt(acct.committed)} foot={`${pct((acct.committed / acct.totalValue) * 100, 0)} of portfolio value`} />
-          <Tile label="Cash" info="Net deposits + realized P&L − cost and fees of open fills, per platform." value={fmt(acct.cash, 2)} foot={f === 'all' ? phrase(...(['pm', 'ks'] as Platform[]).filter((p) => accountsOn(p).length).map((p) => `${PLATFORM_NAME[p]} ${fmt(account(p).cash)}`)) : `${plat} balance`} />
+          <Tile label="Cash" info="Net deposits + realized P&L − cost and fees of open fills, per platform." value={fmt(acct.cash, 2)} foot={f === 'all' ? phrase(...vf.venues.map((p) => `${PLATFORM_NAME[p]} ${fmt(account(p).cash)}`)) : `${plat} balance`} />
           <Tile label="Win rate" info="Resolved positions that settled in your favour ÷ all resolved positions (early exits excluded). Small samples are noisy." value={acct.resolved ? `${Math.round((acct.wins / acct.resolved) * 100)}%` : 'No data'} foot={acct.resolved ? `${acct.wins} of ${count(acct.resolved, 'resolved trade')}` : 'No resolved trades yet'} />
         </div>
 
@@ -245,11 +244,11 @@ export default function Overview() {
           <Card id="coverage">
             <CardHeader title="Data coverage" />
             <div className="card-b">
-              {(['pm', 'ks'] as Platform[]).filter((p) => f === 'all' || p === f).map((p) => {
+              {vf.venues.filter((p) => f === 'all' || p === f).map((p) => {
                 const c = coverage(p), src = sourceOf(p)
                 return <div className="cov" key={p}><PlatformBadge p={p} /><span>{accountsOn(p).length > 0 && `${joinList(accountsOn(p).map((a) => accountName(a.id)))}: `}{accountsOn(p).length > 0 && `${fmtNative(account(p).totalValue, accountsOn(p)[0].denomination)}, `}{count(c.fills, 'fill')}, {count(c.settlements, 'settlement')}</span><span className={src.stale ? 'stale' : 't3'} title={src.stale ? 'Older than 24 hours' : undefined}>{src.stale ? 'Out of date, ' : ''}{fmtDate(src.asOf)}</span></div>
               })}
-              {(() => { const ps = (['pm', 'ks'] as Platform[]).filter((p) => f === 'all' || p === f).map(coverage); const t = (k: keyof (typeof ps)[number]) => ps.reduce((a, c) => a + c[k], 0)
+              {(() => { const ps = vf.venues.filter((p) => f === 'all' || p === f).map(coverage); const t = (k: keyof (typeof ps)[number]) => ps.reduce((a, c) => a + c[k], 0)
                 return <div className="cov-mini"><div><b>{t('open')}</b>open positions</div><div><b>{t('fills')}</b>fills</div><div><b>{t('settlements')}</b>settlements</div><div><b>{t('feeEstimates')}</b>fee estimates</div></div> })()}
               <Link className="link" style={{ display: 'inline-block', marginTop: 'var(--space-3)' }} to="/portfolio/coverage">Full data coverage →</Link>
               {feeEstimateTrades.length > 0 && <div style={{ marginTop: 'var(--space-3)' }}>
@@ -264,7 +263,7 @@ export default function Overview() {
           <div className="card-h" style={{ paddingBottom: 'var(--space-4)', alignItems: 'center' }}>
             <Tabs label="Holdings view" options={['Open positions', 'Resolved', 'Activity'] as const} value={holdTab} onChange={setHoldTab}
               render={(o) => (o === 'Open positions' ? `Open positions (${pos.length})` : o === 'Resolved' ? 'Recently closed' : o)} />
-            {holdTab === 'Open positions' && <Pills label="Category" options={['All categories', ...CATEGORIES] as const} value={active?.by === 'Category' ? (active.key as Category) : 'All categories'}
+            {holdTab === 'Open positions' && <Pills label="Category" options={['All categories', ...orderCategories(pos.map((p) => p.category))]} value={active?.by === 'Category' ? (active.key as Category) : 'All categories'}
               onChange={(v) => setSel(v === 'All categories' ? (active?.by === 'Platform' ? active : null) : { by: 'Category', key: v })} />}
           </div>
           {holdTab === 'Open positions' && (
@@ -279,7 +278,7 @@ export default function Overview() {
               <div className="dt-wrap"><table className="dt">
                 <thead><tr>{th('market', 'Market', false)}<th scope="col">Side</th>{th('shares', 'Shares')}<th scope="col" className="r" title={settings.priceDisplay === 'implied' ? 'Average entry and current market price, shown as market-implied probability. It’s the market’s price, not a forecast by Scevia.' : 'Average entry price (incl. fees) and current market price per share'}>{settings.priceDisplay === 'implied' ? 'Entry → Implied' : 'Entry → Price'}</th>{th('cost', 'Cost')}{th('value', 'Value')}{th('upl', 'Unrealized')}<th scope="col" className="r" title="Share of open-position market value in the current scope">Weight</th><th scope="col">If against / for you</th>{th('days', 'Resolves', false)}<th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
                 <tbody>
-                  {rows.length === 0 && <tr><td colSpan={11}><div className="empty"><p>No open positions match this filter{f === 'all' ? '' : ` on ${plat}`}.</p><button type="button" className="link" onClick={() => { setSel(null); setPlat('All') }}>Clear filters</button></div></td></tr>}
+                  {rows.length === 0 && <tr><td colSpan={11}><div className="empty"><p>No open positions match this filter{f === 'all' ? '' : ` on ${plat}`}.</p><button type="button" className="link" onClick={() => { setSel(null); vf.setF('all') }}>Clear filters</button></div></td></tr>}
                   {rows.map((p) => {
                     const w = (v: number) => Math.min((Math.abs(v) / 8000) * 100, 100)
                     return (

@@ -43,7 +43,7 @@ const snap = (s: Snapshot): Snapshot => ({ name: s.name, adjs: copyAdjs(s.adjs),
  *  capital, fee treatment and constraints. Reference prices are market data, not user input: a refreshed price
  *  doesn't make a scenario "unsaved" (results always show the reference time). */
 const norm = (s: Snapshot) => JSON.stringify({
-  n: s.name, b: s.baseline, f: [s.funding.pm ?? null, s.funding.ks ?? null],
+  n: s.name, b: s.baseline, f: Object.entries(s.funding).filter(([, v]) => v != null).sort(([a], [b]) => a.localeCompare(b)),
   a: s.adjs.map((x) => [x.id, x.size ? null : x.to, x.price, x.instrument ? `${x.instrument.provider}:${x.instrument.marketId}:${x.instrument.outcome}` : null, x.size ? [x.size.by, x.size.value] : null]),
   fee: s.assumptions.fees ?? null,
   c: (s.assumptions.constraints ?? []).map((c) => [c.a, c.b, c.cls].join()).sort(),
@@ -79,7 +79,8 @@ export const duplicate = (s: Scenario, key: string, color: string): Scenario => 
 export const configure = (s: Scenario, patch: Partial<Pick<Snapshot, 'baseline' | 'funding' | 'assumptions'>>): Scenario => ({ ...s, ...patch })
 
 /* ── Restore from storage ─────────────────────────────────────────── */
-const PLATFORMS: Platform[] = ['pm', 'ks']
+/** Stored funding keys are venue ids: short non-empty strings, never a fixed list. */
+const isVenueKey = (k: string) => k.length > 0 && k.length <= 64
 const isNum = (v: unknown) => typeof v === 'number' && Number.isFinite(v)
 /** A stored fee schedule, or null (unavailable) when missing or malformed. Never invented. */
 function readSchedule(v: unknown): FeeSchedule | null {
@@ -95,7 +96,7 @@ function readInstrument(v: unknown): InstrumentRef | undefined | false {
   if (typeof v !== 'object') return false
   const i = v as Record<string, unknown>
   const str = (k: string) => typeof i[k] === 'string'
-  if (!PLATFORMS.includes(i.provider as Platform) || !str('eventId') || !str('marketId') || !str('marketTitle') || !str('eventTitle') || !str('category') || !str('resolves')) return false
+  if (typeof i.provider !== 'string' || !isVenueKey(i.provider) || !str('eventId') || !str('marketId') || !str('marketTitle') || !str('eventTitle') || !str('category') || !str('resolves')) return false
   if (i.outcome !== 'YES' && i.outcome !== 'NO') return false
   if (!(i.refPrice === null || isNum(i.refPrice))) return false
   return {
@@ -130,7 +131,7 @@ export function sanitize(raw: unknown, knownIds: (id: string, frozen: PortfolioD
   }
   const funding = (v: unknown) => {
     const f: Partial<Record<Platform, number>> = {}
-    if (v && typeof v === 'object') for (const p of PLATFORMS) { const n = (v as Record<string, unknown>)[p]; if (isNum(n) && (n as number) >= 0) f[p] = n as number }
+    if (v && typeof v === 'object') for (const [p, n] of Object.entries(v as Record<string, unknown>)) if (isVenueKey(p) && isNum(n) && (n as number) >= 0) f[p] = n as number
     return f
   }
   const assumptions = (v: unknown): ScenarioAssumptions => {

@@ -34,6 +34,7 @@ import { COLORS, EXAMPLES, describe, evaluate, evaluateActual, type Evaluation, 
 import { PriceCheckModal } from './lab/PriceCheck'
 import { useFinance, useFinanceCtx } from '../lib/financeContext'
 import { count } from '../lib/text'
+import { venueName } from '../data/venues'
 
 type View = 'Build' | 'Analyze' | 'Compare'
 const VIEWS = ['Build', 'Analyze', 'Compare'] as const
@@ -122,7 +123,7 @@ export default function ScenarioLab() {
   const frozenFor = (): Pick<Scenario, 'frozen' | 'source' | 'baseAsOf'> => ({ frozen: freezeBaseline(F), source: { workspaceId: wsId, name: wsName }, baseAsOf: TODAY })
   const E = active ? evals[active.key] : actual
   const errorCount = Object.keys(E.sim.errors).length
-  const fundingErr = active && (['pm', 'ks'] as Platform[]).some((p) => active.funding[p] != null && !validFunding(active.funding[p]))
+  const fundingErr = active && Object.values(active.funding).some((v) => v != null && !validFunding(v))
   const feeErr = active?.assumptions.fees?.mode === 'custom' && !validFeePct(active.assumptions.fees.pct)
   const blocked = errorCount > 0 || !!fundingErr || feeErr
 
@@ -332,7 +333,7 @@ export default function ScenarioLab() {
           footer={<><Button variant="ghost" onClick={() => setRebasing(false)}>Keep current start</Button><Button onClick={() => rebase(true)}>Copy with latest portfolio</Button><Button variant="primary" onClick={() => rebase(false)}>Update starting portfolio</Button></>}>
           <p className="t2">The scenario will start from your latest holdings, cash and prices. Your simulated trades and assumptions stay as they are.</p>
           <ul className="rebase-list">
-            {diff.cash.map((c) => <li key={c.venue}>Cash on {c.venue === 'pm' ? 'Polymarket' : 'Kalshi'}: {fmt(c.frozen, 2)} → {fmt(c.latest, 2)}</li>)}
+            {diff.cash.map((c) => <li key={c.venue}>Cash on {venueName(c.venue)}: {fmt(c.frozen, 2)} → {fmt(c.latest, 2)}</li>)}
             {diff.added.map((x) => <li key={`a${x.id}`}>New holding: {x.market}</li>)}
             {diff.removed.map((x) => <li key={`r${x.id}`}>No longer held: {x.market}</li>)}
             {diff.resized.map((x) => <li key={`s${x.id}`}>{x.market}: {x.frozen} → {x.latest} shares</li>)}

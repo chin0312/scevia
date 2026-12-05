@@ -4,9 +4,8 @@ import { useSettings } from '../lib/settings'
 import { useWidth } from '../components/charts'
 import { useDetails } from '../components/details'
 import { SectionRail, useHashScroll, type RailSection } from '../components/shell'
-import { Button, Card, CardHeader, Delta, Legend, PageHead, Pills, Tabs, cx } from '../components/ui'
+import { Button, Card, CardHeader, Delta, Legend, PageHead, Tabs, cx } from '../components/ui'
 import { PLATFORM_NAME } from '../data/labels'
-import type { Platform } from '../data/types'
 import { attribution, fmtDate, tradeNet, type PeriodStats, type PlatformFilter } from '../lib/finance'
 import { performanceFromSeries, type QualityMetric } from '../lib/analytics'
 import { AttributionCard, MetricValue, MonthlyReturns, PatternExplorer, ReturnsCard, TradeAnalysis } from './analytics/sections'
@@ -15,6 +14,8 @@ import type { ClosedTrade } from '../data/types'
 import { useFinance } from '../lib/financeContext'
 import { DataIssues } from '../components/Workspace'
 import { count } from '../lib/text'
+import { VenueFilter, useVenueFilter } from '../components/VenueFilter'
+import { venueColor, venueName, venuesOf } from '../data/venues'
 
 const RAIL: RailSection[] = [
   { id: 'performance', label: 'Performance', icon: 'trend', children: [{ id: 'highlights', label: 'Highlights' }, { id: 'pnl', label: 'P&L over time' }, { id: 'returns', label: 'Returns' }, { id: 'metrics', label: 'Period comparison' }] },
@@ -22,19 +23,17 @@ const RAIL: RailSection[] = [
   { id: 'patterns', label: 'Trading patterns', icon: 'spark' },
   { id: 'trades', label: 'Trade analysis', icon: 'table', children: [{ id: 'largest', label: 'Largest results' }, { id: 'by-market', label: 'By market' }, { id: 'activity', label: 'Activity' }] },
 ]
-const PLATFORM_FILTER = ['All', 'Polymarket', 'Kalshi'] as const
-type PlatformLabel = (typeof PLATFORM_FILTER)[number]
-const toFilter = (l: PlatformLabel): PlatformFilter => (l === 'Polymarket' ? 'pm' : l === 'Kalshi' ? 'ks' : 'all')
 const monthLabel = (m: string) => fmtDate(`${m}-01`, { month: 'short' })
 
 function PnlChart({ f, start, end, prior, stats, tab, onMonth }: { f: PlatformFilter; start: string; end: string; prior: { start: string; end: string } | null; stats: PeriodStats; tab: 'Net' | 'Realized' | 'By platform'; onMonth: (m: string) => void }) {
-  const { series } = useFinance()
+  const { series, ACCOUNTS } = useFinance()
   const [wrap, W] = useWidth<HTMLDivElement>(760)
   const H = 400, P = { l: 52, r: 12, t: 16, b: 26 }
   const base = (pts: { netPnl: number }[]) => pts.map((p) => p.netPnl - pts[0].netPnl)
   const cur = useMemo(() => base(series(f, start, end)), [f, start, end])
   const pri = useMemo(() => (prior ? base(series(f, prior.start, prior.end)) : null), [f, prior])
-  const byPlat = useMemo(() => (['pm', 'ks'] as Platform[]).map((p) => base(series(p, start, end))), [start, end])
+  const venues = useMemo(() => venuesOf(ACCOUNTS), [ACCOUNTS])
+  const byPlat = useMemo(() => venues.map((p) => base(series(p, start, end))), [venues, start, end])
   const realizedCum = stats.months.reduce<number[]>((a, m) => [...a, (a.at(-1) ?? 0) + m.realized], [])
   const lines = tab === 'Net' ? [cur, ...(pri ? [pri] : [])] : tab === 'By platform' ? byPlat : [realizedCum]
   const all = [0, ...lines.flat(), ...(tab === 'By platform' ? [] : stats.months.map((m) => m.realized))]
@@ -72,8 +71,7 @@ function PnlChart({ f, start, end, prior, stats, tab, onMonth }: { f: PlatformFi
         {tab === 'Net' && <path d={path(cur)} fill="none" style={{ stroke: 'var(--color-text-primary)' }} strokeWidth={2.2} strokeLinejoin="round" />}
         {tab === 'Realized' && <path d={realizedCum.map((v, i) => `${i ? 'L' : 'M'}${P.l + i * bw + bw / 2},${y(v)}`).join('')} fill="none" style={{ stroke: 'var(--color-text-primary)' }} strokeWidth={2.2} />}
         {tab === 'By platform' && <>
-          <path d={path(byPlat[0])} fill="none" style={{ stroke: 'var(--color-platform-polymarket)' }} strokeWidth={2.2} />
-          <path d={path(byPlat[1])} fill="none" style={{ stroke: 'var(--color-platform-kalshi)' }} strokeWidth={2.2} />
+          {byPlat.map((d, i) => <path key={venues[i]} d={path(d)} fill="none" style={{ stroke: venueColor(venues[i]) }} strokeWidth={2.2} />)}
         </>}
       </svg>
       {hover != null && tab !== 'By platform' && months[hover] && (
@@ -88,14 +86,15 @@ function PnlChart({ f, start, end, prior, stats, tab, onMonth }: { f: PlatformFi
 export default function Analytics() {
   const { ACCOUNTS, HISTORY_START, periodAvailable, periodRange, periodStats, series } = useFinance()
   useHashScroll()
-  const [plat, setPlat] = useState<PlatformLabel>('All')
+  const vf = useVenueFilter(ACCOUNTS)
+  const plat = vf.label
   const [chosen, setPeriod] = useState<PeriodValue>(useSettings().settings.defaultPeriod)
   const period: PeriodValue = typeof chosen === 'string' && !periodAvailable(chosen) ? 'All' : chosen
   const [compareOn, setCompareOn] = useState(true)
   const [tab, setTab] = useState<'Net' | 'Realized' | 'By platform'>('Net')
   const details = useDetails()
 
-  const f = toFilter(plat)
+  const f = vf.f
   const range = periodRange(period)
   const stats = useMemo(() => periodStats(f, periodRange(period)), [f, period])
   const perf = useMemo(() => performanceFromSeries(series(f, range.start, range.end)), [f, range.start, range.end])
@@ -132,7 +131,7 @@ export default function Analytics() {
       <main>
         <PageHead caption={f === 'all' ? range.label : `${range.label}, ${scope}`} title="Portfolio performance"
           actions={<>
-            <Pills label="Platform" options={PLATFORM_FILTER} value={plat} onChange={setPlat} />
+            <VenueFilter venues={vf.venues} f={f} setF={vf.setF} />
             <Button icon="compare" variant={compare ? undefined : 'ghost'} disabled={!prior} title={prior ? undefined : 'Your history doesn’t cover a full prior period'} onClick={() => setCompareOn((c) => !c)}>{!prior ? 'No prior period' : compare ? 'Comparing to prior' : 'Compare to prior'}</Button>
           </>} />
 
@@ -157,12 +156,12 @@ export default function Analytics() {
         </Card>
 
         <Card id="pnl">
-          <CardHeader title="Cumulative P&L" right={<Tabs label="Chart view" options={['Net', 'Realized', 'By platform'] as const} value={tab} onChange={setTab} />} />
+          <CardHeader title="Cumulative P&L" right={<Tabs label="Chart view" options={(vf.venues.length > 1 ? ['Net', 'Realized', 'By platform'] : ['Net', 'Realized']) as ('Net' | 'Realized' | 'By platform')[]} value={tab} onChange={setTab} />} />
           <div className="card-b">
             <PnlChart f={f} start={range.start} end={range.end} prior={compare ? range.prior : null} stats={stats} tab={tab} onMonth={openMonth} />
             <div style={{ marginTop: 'var(--space-3)' }}>
               <Legend items={tab === 'By platform'
-                ? [{ label: 'Polymarket', color: 'var(--color-platform-polymarket)', kind: 'ln' }, { label: 'Kalshi', color: 'var(--color-platform-kalshi)', kind: 'ln' }]
+                ? vf.venues.map((v) => ({ label: venueName(v), color: venueColor(v), kind: 'ln' as const }))
                 : [{ label: tab === 'Net' ? 'Cumulative net P&L' : 'Cumulative realized', color: 'var(--color-text-primary)', kind: 'ln' }, { label: 'Realized gain month', color: 'var(--color-gain-fg)' }, { label: 'Realized loss month', color: 'var(--color-loss-fg)' }, ...(compare && tab === 'Net' ? [{ label: 'Prior period', kind: 'dash' as const }] : [])]} />
             </div>
           </div>

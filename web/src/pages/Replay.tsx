@@ -27,7 +27,7 @@ import { count, joinList, sentences } from '../lib/text'
 import { BASIS_LABEL } from '../lib/history'
 import type { CatalogEvent, CatalogMarket, LinkResolution } from '../lib/markets'
 import {
-  MAX_REPLAY_POSITIONS, bucketFor, bucketId, replayRates, compareReplays, coverShortfall, replayMarketFrom, replayValid, runReplay, sanitizeReplays, tradingWindow, validateReplay,
+  MAX_REPLAY_POSITIONS, bucketFor, isDenom, bucketId, replayRates, compareReplays, coverShortfall, replayMarketFrom, replayValid, runReplay, sanitizeReplays, tradingWindow, validateReplay,
   type FrozenRates, type FundingBucket, type FundingStatus, type Replay, type ReplayPosition, type ReplayResult,
 } from '../lib/replay'
 import { useSettings } from '../lib/settings'
@@ -36,6 +36,7 @@ import { LAB_REPLAYS_KEY, mergeByKey } from './lab/baseline'
 import { useSessionState } from '../lib/useSessionState'
 import { COLORS } from './lab/model'
 import { EvidenceBadges } from './lab/AddPosition'
+import { knownVenues } from '../data/venues'
 
 export const REPLAYS_KEY = 'scevia-replays-v1'
 type View = 'Build' | 'Analyze' | 'Compare'
@@ -45,7 +46,6 @@ const RAILS: Record<View, RailSection[]> = {
   Analyze: [{ id: 'rp-results', label: 'Results', icon: 'spark' }, { id: 'rp-value', label: 'Value over time', icon: 'trend' }, { id: 'rp-lines', label: 'Positions', icon: 'table' }, { id: 'rp-cash', label: 'Cash flows', icon: 'db' }, { id: 'rp-evidence', label: 'Evidence', icon: 'shield' }],
   Compare: [{ id: 'rp-compare', label: 'Comparison', icon: 'compare' }],
 }
-const ASSETS: Record<Platform, Denomination[]> = { pm: ['USDC', 'PUSD'], ks: ['USD'] }
 const long = (d: string) => fmtDate(d.slice(0, 10), { month: 'short', day: 'numeric', year: 'numeric' })
 const num = (v: string): number | null => (v.trim() === '' || !Number.isFinite(Number(v)) ? null : Number(v))
 const sNative = (v: number, d: string, dp = 2) => `${v > 0 ? '+' : ''}${fmtNative(v, d, dp)}`
@@ -172,7 +172,8 @@ export default function ReplayPage() {
 /* ───────────── Build ───────────── */
 function FundingCard({ r, issues, result, onChange }: { r: Replay; issues: ReturnType<typeof validateReplay>; result: ReplayResult | null; onChange: (fn: (r: Replay) => Replay) => void }) {
   const addBucket = (venue: Platform, d: Denomination) => onChange((x) => (x.buckets.some((b) => b.id === bucketId(venue, d)) ? x : { ...x, buckets: [...x.buckets, { id: bucketId(venue, d), venue, denomination: d, capital: 0 }] }))
-  const missing = (['pm', 'ks'] as Platform[]).flatMap((v) => ASSETS[v].map((d) => ({ venue: v, d }))).filter(({ venue, d }) => !r.buckets.some((b) => b.id === bucketId(venue, d)))
+  // Funding options: discoverable venues × the settlement assets their markets are known to use (registry), never a guess.
+  const missing = knownVenues().filter((v) => v.capabilities.marketDiscovery).flatMap((v) => v.settlementAssets.filter(isDenom).map((d) => ({ venue: v.id, d }))).filter(({ venue, d }) => !r.buckets.some((b) => b.id === bucketId(venue, d)))
   return (
     <Card id="rp-setup">
       <CardHeader title="Period and starting capital" sub="Virtual funds by platform and settlement currency" />

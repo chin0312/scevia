@@ -11,6 +11,7 @@
    orderbooks) is reported unavailable with its reason. */
 import type { ClosedTrade } from '../data/types'
 import { daysBetween, isResolved, tradeNet, type EventExposure, type Outcome, type SeriesPoint } from './finance'
+import { SETTLEMENT_ASSETS, assetDisplay, knownVenues, orderVenues, venueName } from '../data/venues'
 
 const sum = <T,>(xs: T[], f: (x: T) => number) => xs.reduce((a, x) => a + f(x), 0)
 
@@ -132,9 +133,15 @@ function keyOf(t: ClosedTrade, d: CohortDim): [string, string, number] {
     case 'Entry price': { const i = ENTRY.findIndex(([lo, hi]) => t.entry >= lo && t.entry < hi); return i < 0 ? ['unknown', 'Unknown entry price', 99] : [String(i), ENTRY[i][2], i] }
     case 'Side': return [t.side, t.side, t.side === 'YES' ? 0 : 1]
     case 'Category': return [t.category, t.category, 0]
-    case 'Platform': return [t.platform, t.platform === 'pm' ? 'Polymarket' : 'Kalshi', t.platform === 'pm' ? 0 : 1]
+    case 'Platform': return [t.platform, venueName(t.platform), orderVenues([t.platform, ...knownVenues().map((v) => v.id)]).indexOf(t.platform)]
     case 'Holding period': { const h = holdingDays(t); if (h == null) return ['unknown', 'Unknown dates', 99]; const i = HOLD.findIndex(([lo, hi]) => h >= lo && h < hi); return [String(i), HOLD[i][2], i] }
-    case 'Position size': { const v = notionalOf(t); if (!Number.isFinite(v)) return ['unknown', 'Unknown size', 99]; const i = SIZE.findIndex(([lo, hi]) => v >= lo && v < hi); return [String(i), SIZE[i][2], i] }
+    case 'Position size': {
+      // Bands are per settlement asset: USD, USDC and pUSD amounts are never put on one scale.
+      const v = notionalOf(t), asset = t.denomination
+      if (!Number.isFinite(v)) return ['unknown', 'Unknown size', 999]
+      const i = SIZE.findIndex(([lo, hi]) => v >= lo && v < hi), ai = asset ? Object.keys(SETTLEMENT_ASSETS).indexOf(asset) : 9
+      return [`${asset ?? '?'}:${i}`, `${SIZE[i][2]} ${asset ? assetDisplay(asset) : '(asset unknown)'}`, (ai < 0 ? 8 : ai) * 10 + i]
+    }
     case 'Exit type': return [t.outcome, t.outcome === 'Closed early' ? 'Sold before resolution' : t.outcome === 'Won' ? 'Resolved in your favour' : 'Resolved against you', ['Won', 'Lost', 'Closed early'].indexOf(t.outcome)]
   }
 }

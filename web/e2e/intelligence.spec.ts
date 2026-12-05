@@ -586,3 +586,46 @@ test('analytics and risk in another reporting currency show converted money and 
     expect(text, path).not.toMatch(/NaN|Infinity|undefined/)
   }
 })
+
+test('provider readiness: filters, groups and sources follow the portfolio’s own venues, categories and assets', async ({ page }) => {
+  await devFresh(page, '/overview')
+  // A single-venue portfolio has no platform filter.
+  await selectWorkspace(page, /Development fixture B/)
+  await expect(page.getByRole('radiogroup', { name: 'Platform' })).toHaveCount(0)
+  // Two venues (one fictional), two accounts on one venue, a new category, an uncategorized market, pUSD and USDC.
+  await selectWorkspace(page, /Development fixture E/)
+  const plat = page.getByRole('radiogroup', { name: 'Platform' })
+  await expect(plat.getByRole('radio')).toHaveText([/^All/, /^Polymarket/, /^Example venue \(fixture\)/])
+  await expect(page.getByRole('radio', { name: /Kalshi/ })).toHaveCount(0)
+  await plat.getByRole('radio', { name: /Example venue/ }).click()
+  await expect(page.locator('main .page-head')).toContainText('Example venue (fixture) only')
+  await expect(page.locator('#holdings tbody tr')).toHaveCount(2)
+  await expectCleanCopy(page.locator('main'), 'overview, fixture E venue scope')
+  // Risk groups by the categories and venues in the data.
+  await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Risk' }).click()
+  await page.getByRole('radiogroup', { name: 'Group by' }).getByRole('radio', { name: 'By category' }).click()
+  await expect(page.locator('#conc')).toContainText('Weather, climate and natural science')
+  await expect(page.locator('#conc')).toContainText('Uncategorized')
+  await page.getByRole('radiogroup', { name: 'Group by' }).getByRole('radio', { name: 'By platform' }).click()
+  await expect(page.locator('#conc')).toContainText('Example venue (fixture)')
+  await page.getByRole('radiogroup', { name: 'Group by' }).getByRole('radio', { name: 'By account' }).click()
+  await expect(page.locator('#conc')).toContainText('Example wallet A')
+  await expect(page.locator('#conc')).toContainText('Example wallet B')
+  expect(await page.locator('main').innerText()).not.toMatch(/NaN|Infinity|undefined/)
+  // Position sizes are grouped per settlement asset, never on one mixed scale.
+  await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Analytics' }).click()
+  await page.getByRole('radiogroup', { name: 'Period' }).getByRole('radio', { name: 'All' }).click()
+  await page.locator('#patterns').getByLabel('Group trades by').selectOption('Position size')
+  await expect(page.locator('#patterns tbody')).toContainText('USDC')
+  await expect(page.locator('#patterns tbody')).toContainText('pUSD')
+  await expect(page.locator('#patterns tbody')).not.toContainText('asset unknown')
+  // Connection methods come from capabilities; a fixture venue's isn't operational. Coverage names the provider.
+  await page.goto('/portfolio/sources')
+  const add = page.locator('#add-source')
+  await expect(add).toContainText('Track an Example venue wallet (fixture)')
+  for (const b of await add.getByRole('button').all()) await expect(b).toBeDisabled()
+  await page.goto('/portfolio/coverage')
+  await expect(page.locator('#coverage')).toContainText('via Example RPC (fixture)')
+  await page.goto('/overview')
+  expect(await cardLayoutIssues(page)).toEqual([])
+})
