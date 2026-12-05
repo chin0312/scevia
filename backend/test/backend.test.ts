@@ -3572,9 +3572,15 @@ it('serializes configured Forecast capabilities without implying reference cover
   openApps.push(disabled)
   expect((await disabled.inject('/v1/providers')).json().forecast).toMatchObject({ discovery: 'disabled', reportedInventory: 'disabled' })
   const configured = await buildApp({ database, config: { ...base, jupiterForecastKey: 'fixture', heliusForecastKey: 'fixture',
-    coingeckoForecastKey: 'fixture' } })
+    coingeckoForecastKey: 'fixture', hyperliquidEvaluationAuthorized: true } })
   openApps.push(configured)
   const response = (await configured.inject('/v1/providers')).json()
+  expect(response.marketData).toEqual([
+    expect.objectContaining({ providerCode: 'hyperliquid', enabled: true, denomination: 'USDC', onDemandRefresh: true,
+      authorization: 'internal_evaluation_only', continuousTracking: false, actualAccountTracking: false }),
+    expect.objectContaining({ providerCode: 'manifold', enabled: false, denomination: 'MANA', financialReconciliation: false }),
+  ])
+  expect(response.items.some((item: { providerCode: string }) => ['hyperliquid', 'manifold'].includes(item.providerCode))).toBe(false)
   expect(response.forecast).toMatchObject({ discovery: 'enabled', reportedInventory: 'partial_registered_mints',
     underlyingContext: 'enabled', historicalObservations: 'unavailable' })
   expect(response.items.find((item: { providerCode: string }) => item.providerCode === 'jupiter')).toMatchObject({ liveAccess: 'enabled' })
@@ -3610,4 +3616,59 @@ it('withholds a cached Forecast indicative quote at the trading-close boundary',
   const observations = await database.select().from(sharedMarketObservations)
     .where(eq(sharedMarketObservations.instrumentId, first.outcomes[0].id))
   expect(observations).toMatchObject([{ observedAt: null, method: 'indicative_quote_midpoint' }])
+})
+
+it('persists partial Hyperliquid books, quarantines conflicting terms and qualifies missing catalog coverage', async () => {
+  const { registerMarketEvidence } = await import('../src/tracking/discovery.js')
+  const { registerMarketReferences } = await import('../src/tracking/market-references.js')
+  const { HyperliquidOutcomes } = await import('../src/providers/hyperliquid/outcomes.js')
+  const { default: Fastify } = await import('fastify')
+  const market = '88821'
+  const coin = '#' + market + '0'
+  const expires = new Date(Date.now() + 86_400_000 * 5).toISOString().slice(0, 10).replaceAll('-', '') + '-0000'
+  const clock = new Date()
+  async function instance(target: number | null) {
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+      const request = JSON.parse(String(init?.body))
+      if (request.type === 'outcomeMeta') return Response.json({ outcomes: target === null ? [] : [{
+        outcome: Number(market), name: 'template:priceTouch', venue: 'out', quoteToken: 'USDC',
+        sideSpecs: [{ name: 'template:Yes' }, { name: 'template:No' }],
+        description: 'perp:BTC|priceDescription:BTC-USDC perp mark|seconds:3|target:' + target + '|time:' + expires,
+      }] })
+      if (request.type === 'candleSnapshot') return Response.json([])
+      if (request.coin !== coin) return Response.json({ invalid: true })
+      return Response.json({ coin, time: clock.getTime(), levels: [[{ px: '0.2', sz: '7' }], [{ px: '0.3', sz: '12' }]] })
+    })
+    const service = new HyperliquidOutcomes(fetcher)
+    const app = Fastify()
+    openApps.push(app)
+    registerMarketEvidence(app, database, undefined, undefined, undefined, undefined, undefined, undefined, service)
+    registerMarketReferences(app, database, undefined, undefined, undefined, service)
+    return app
+  }
+  const post = { method: 'POST' as const, url: '/market-evidence', payload: { provider: 'hyperliquid', market } }
+  const app = await instance(70000)
+  const first = (await app.inject(post)).json()
+  expect(first).toMatchObject({ status: 'identified', quoteAvailability: 'partial' })
+  const yes = first.outcomes.find((leg: { nativePosition: string }) => leg.nativePosition === coin).id
+  const url = '/market-references?instruments=' + yes
+  expect((await app.inject(url)).json().references[0]).toMatchObject({
+    availability: 'recent_reference', liquidity: { bestBid: '0.2', bestAsk: '0.3', bidQuantity: '7', askQuantity: '12',
+      absoluteSpread: '0.1', relativeSpread: '0.400000000000' },
+  })
+  const repeated = await instance(70000)
+  expect((await repeated.inject(post)).json().outcomes).toEqual(first.outcomes)
+  const observations = await database.select().from(sharedMarketObservations).where(eq(sharedMarketObservations.instrumentId, yes))
+  expect(observations).toHaveLength(1)
+  const conflict = await instance(71000)
+  expect((await conflict.inject(post)).json().status).toBe('identity_conflict')
+  const through = new Date().toISOString()
+  const from = new Date(Date.parse(through) - 6 * 86_400_000).toISOString()
+  const history = (await app.inject({ method: 'POST', url: '/market-references/history', payload: { instrumentId: yes, from, through } })).json()
+  expect(history).toMatchObject({ requestedRange: { from, through }, partialCoverage: true, nextCursor: expect.any(String) })
+  expect(Date.parse(history.queriedRange.through) - Date.parse(history.queriedRange.from)).toBe(48 * 3_600_000)
+  expect(history.missingHourlyCloses).toHaveLength(48)
+  const absent = await instance(null)
+  expect((await absent.inject(post)).json().status).toBe('lifecycle_unverified')
+  expect((await absent.inject(url)).json().references[0]).toMatchObject({ lifecycle: 'unknown', price: null, availability: 'unavailable' })
 })

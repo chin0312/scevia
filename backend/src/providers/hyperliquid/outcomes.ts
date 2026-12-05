@@ -3,11 +3,22 @@ import { z } from 'zod'
 
 export const hyperliquidOutcomeId = z.string().regex(/^[1-9][0-9]{0,8}$/)
 const price = z.string().regex(/^(?:0|1)(?:\.\d{1,12})?$/).refine((value) => Number(value) <= 1)
+export interface OutcomeBookEvidence {
+  bestBid: string
+  bestAsk: string
+  bidQuantity: string
+  askQuantity: string
+  absoluteSpread: string
+  relativeSpread: string | null
+}
 const timestamp = z.number().int().positive().max(4_102_444_800_000)
 const candidate = z.object({ outcome: z.number().int().positive(), name: z.literal('template:priceTouch'),
   quoteToken: z.literal('USDC'), venue: z.literal('out'), description: z.string().max(1000),
   sideSpecs: z.tuple([z.object({ name: z.literal('template:Yes') }), z.object({ name: z.literal('template:No') })]) })
 const underlying = /^perp:BTC\|priceDescription:BTC-USDC perp mark\|seconds:3\|target:(\d+)\|time:(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})$/
+
+export class OutcomeNotListed extends Error {}
+export class OutcomeDefinitionConflict extends Error {}
 
 export class HyperliquidOutcomes {
   private catalog?: { until: number; rows: Awaited<ReturnType<HyperliquidOutcomes['loadCatalog']>> }
@@ -37,46 +48,81 @@ export class HyperliquidOutcomes {
 
   private async loadCatalog(signal: AbortSignal) {
     const rows = z.object({ outcomes: z.array(z.unknown()).max(1500) }).parse(await this.info({ type: 'outcomeMeta' }, signal))
-    return rows.outcomes.flatMap((item) => {
+    const supported = rows.outcomes.flatMap((item) => {
       const row = candidate.safeParse(item).data
       if (!row || !hyperliquidOutcomeId.safeParse(String(row.outcome)).success) return []
       const match = underlying.exec(row.description)
       if (!match) return []
       const deadline = new Date(`${match[2]}-${match[3]}-${match[4]}T${match[5]}:${match[6]}:00Z`)
-      if (!Number.isFinite(deadline.getTime()) || deadline.getTime() <= Date.now()) return []
+      if (!Number.isFinite(deadline.getTime())) return []
       const id = String(row.outcome)
       return [{ id, deadline, threshold: match[1]!,
         title: 'BTC-USDC perpetual mark touches ' + match[1] + ' for 3 seconds by ' + deadline.toISOString(),
         outcomes: [{ id: '#' + id + '0', side: 'yes' as const }, { id: '#' + id + '1', side: 'no' as const }] }]
     })
+    const excludedByFamily: Record<string, number> = Object.create(null)
+    const accepted = new Set(supported.map((row) => row.id))
+    for (const value of rows.outcomes) {
+      const raw = z.object({ outcome: z.number(), name: z.string().max(100) }).safeParse(value).data
+      if (raw && accepted.has(String(raw.outcome))) continue
+      const family = raw?.name.startsWith('template:') ? raw.name : 'other_or_malformed'
+      excludedByFamily[family] = (excludedByFamily[family] ?? 0) + 1
+    }
+    const rawIds = new Set(rows.outcomes.flatMap((row) => {
+      const id = z.object({ outcome: z.number().int() }).safeParse(row).data?.outcome
+      return id === undefined ? [] : [String(id)]
+    }))
+    return { supported, rawIds, rawCount: rows.outcomes.length, excludedByFamily }
   }
 
-  async discover(signal: AbortSignal) {
+  async coverage(signal: AbortSignal) {
     if (!this.catalog || this.catalog.until <= Date.now()) {
       this.catalog = { rows: await this.loadCatalog(signal), until: Date.now() + 30_000 }
     }
-    return this.catalog.rows.filter((row) => row.deadline.getTime() > Date.now())
+    const { supported, rawCount, excludedByFamily } = this.catalog.rows
+    return { rawCount, excludedByFamily, markets: supported.filter((row) => row.deadline.getTime() > Date.now()), supportedCount: supported.length }
+  }
+
+  async discover(signal: AbortSignal) {
+    return (await this.coverage(signal)).markets
   }
 
   async lookup(id: string, signal: AbortSignal) {
-    const matches = (await this.discover(signal)).filter((row) => row.id === id)
-    if (matches.length !== 1) throw new Error('hyperliquid_outcome_unverified')
+    await this.coverage(signal)
+    const matches = this.catalog!.rows.supported.filter((row) => row.id === id)
+    if (!matches.length && !this.catalog!.rows.rawIds.has(id)) throw new OutcomeNotListed()
+    if (!matches.length) throw new OutcomeDefinitionConflict()
+    if (matches.length !== 1) throw new OutcomeDefinitionConflict()
     const row = matches[0]!
     const quotes = []
+    const diagnostics: Record<string, string> = {}
     for (const leg of row.outcomes) {
-      const level = z.object({ px: price, sz: z.string().refine((size) => Number.isFinite(Number(size)) && Number(size) > 0) })
-      const book = z.object({ coin: z.literal(leg.id), time: timestamp,
+      if (Date.now() >= row.deadline.getTime()) break
+      const level = z.object({ px: price, sz: z.string().regex(/^\d{1,20}(?:\.\d{1,18})?$/).refine((size) => Number(size) > 0) })
+      const schema = z.object({ coin: z.literal(leg.id), time: timestamp,
         levels: z.tuple([z.array(level).max(20), z.array(level).max(20)]) })
-        .parse(await this.info({ type: 'l2Book', coin: leg.id }, signal))
+      let book: z.infer<typeof schema>
+      try {
+        book = schema.parse(await this.info({ type: 'l2Book', coin: leg.id }, signal))
+      } catch {
+        diagnostics[leg.id] = 'book_unavailable_or_malformed'
+        continue
+      }
       const retrievedAt = new Date()
       const observedAt = new Date(book.time)
-      const bid = book.levels[0][0]?.px
-      const ask = book.levels[1][0]?.px
-      if (!bid || !ask || Number(bid) > Number(ask) || observedAt > retrievedAt
-        || retrievedAt.getTime() - book.time > 120_000 || retrievedAt >= row.deadline) continue
-      quotes.push({ id: leg.id, asset: 'USDC', price: new Decimal(bid).plus(ask).div(2).toFixed(), observedAt, retrievedAt })
+      const [bid, ask] = book.levels.map((levels) => levels[0])
+      if (!bid || !ask || Number(bid.px) > Number(ask.px) || observedAt > retrievedAt
+        || retrievedAt.getTime() - book.time > 120_000 || retrievedAt >= row.deadline) {
+        diagnostics[leg.id] = 'empty_crossed_stale_or_ineligible'
+        continue
+      }
+      const midpoint = new Decimal(bid.px).plus(ask.px).div(2)
+      const spread = new Decimal(ask.px).minus(bid.px)
+      const liquidity: OutcomeBookEvidence = { bestBid: bid.px, bestAsk: ask.px, bidQuantity: bid.sz,
+        askQuantity: ask.sz, absoluteSpread: spread.toFixed(), relativeSpread: midpoint.isZero() ? null : spread.div(midpoint).toFixed(12) }
+      quotes.push({ id: leg.id, asset: 'USDC', price: midpoint.toFixed(), observedAt, retrievedAt, liquidity })
     }
-    return { ...row, quotes, retrievedAt: new Date() }
+    return { ...row, quotes, diagnostics, retrievedAt: new Date() }
   }
 
   async history(coin: string, from: number, through: number, signal: AbortSignal) {

@@ -262,6 +262,11 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
         if (holding.marketTerminalAt) continue
         holding.markSources = event.sources
         holding.marketReference = event.marketReference
+        if (event.marketReference?.method === 'catalog_presence_unverified') {
+          holding.mark = null
+          holding.markAt = null
+          continue
+        }
         if (markGroups.get(markKey(event))!.size > 1) {
           holding.mark = null
           holding.markAt = event.timestamp
@@ -377,10 +382,15 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
   }
 
   function project(asOf: string, positionsAtCutoff: typeof positions) {
-    const staleMark = (markAt: string | null) => markAt === null || Date.parse(asOf) - Date.parse(markAt) > 86_400_000
+    const staleMark = ({ markAt, marketReference }: typeof positions extends Map<string, infer Holding> ? Holding : never) => {
+      if (markAt === null) return true
+      return marketReference?.source === 'hyperliquid_outcome_book'
+        ? Date.parse(asOf) - Date.parse(marketReference.observedAt ?? markAt) > 120_000
+        : Date.parse(asOf) - Date.parse(markAt) > 86_400_000
+    }
     const partial = discrepancies.length > 0 || providerEvidencePresent
       || [...cash.values()].some((entry) => entry.opening === null || entry.inventoryOpeningAt === null || entry.incomplete || entry.pnlIncomplete)
-      || [...positionsAtCutoff.values()].some((entry) => !entry.quantity.isZero() && (entry.basis === null || entry.mark === null || staleMark(entry.markAt)))
+      || [...positionsAtCutoff.values()].some((entry) => !entry.quantity.isZero() && (entry.basis === null || entry.mark === null || staleMark(entry)))
     const inventoryValues = new Map<string, Decimal | null>()
     const referenceValues = new Map<string, Decimal | null>()
     for (const holding of positionsAtCutoff.values()) {
@@ -392,7 +402,7 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
       const previous = inventoryValues.has(key) ? inventoryValues.get(key)! : zero()
       if (previous === null) continue
       if (holding.quantity.isZero()) inventoryValues.set(key, previous.plus(holding.pending))
-      else if (holding.mark === null || staleMark(holding.markAt)) inventoryValues.set(key, null)
+      else if (holding.mark === null || staleMark(holding)) inventoryValues.set(key, null)
       else inventoryValues.set(key, previous.plus(holding.pending).plus(holding.mark.mul(holding.quantity)))
     }
     const accountBalances = [...cash.entries()].map(([key, entry]) => {
@@ -435,19 +445,19 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
           : entry.declaredOpening || cash.get(JSON.stringify([entry.venue, entry.account, entry.asset]))?.inventoryOpeningAt
             ? 'selected_events_only' : 'known_component',
         valueAvailability: entry.quantity.isZero() ? 'zero_selected_inventory'
-          : entry.mark === null || staleMark(entry.markAt) ? 'unavailable' : 'estimated_known_quantity',
+          : entry.mark === null || staleMark(entry) ? 'unavailable' : 'estimated_known_quantity',
         settlementAvailability: positionAffected(entry) ? 'known_component' : 'selected_entitlements_only',
         entitlements: [...entry.entitlements.entries()].map(([id, value]) => ({
           id, quantity: value.quantity.toFixed(), rate: value.rate.toFixed(), amount: value.quantity.mul(value.rate).toFixed(),
         })),
         pendingQuantity: entry.pendingQuantity.toFixed(), pending: entry.pending.toFixed(), mark: entry.mark?.toFixed() ?? null,
         averageCost: entry.basis === null || entry.quantity.isZero() ? null : entry.basis.div(entry.quantity).toFixed(),
-        markStatus: entry.mark === null ? 'unavailable' : staleMark(entry.markAt) ? 'stale' : 'estimated',
+        markStatus: entry.mark === null ? 'unavailable' : staleMark(entry) ? 'stale' : 'estimated',
         valuationQualification: entry.mark === null ? entry.quantity.isZero() ? entry.settledAt ? 'settled_no_open_quantity' : 'no_open_quantity' : 'unavailable'
-          : staleMark(entry.markAt) ? 'last_known_reference' : 'fresh_reference',
+          : staleMark(entry) ? 'last_known_reference' : 'fresh_reference',
         referenceMarketValue: entry.quantity.isZero() ? '0' : entry.mark?.mul(entry.quantity).toFixed() ?? null,
-        marketValue: entry.quantity.isZero() ? '0' : entry.mark === null || staleMark(entry.markAt) ? null : entry.quantity.mul(entry.mark).toFixed(),
-        unrealized: positionAffected(entry) || (!entry.declaredOpening && !cash.get(JSON.stringify([entry.venue, entry.account, entry.asset]))?.inventoryOpeningAt) || entry.mark === null || staleMark(entry.markAt) || entry.basis === null
+        marketValue: entry.quantity.isZero() ? '0' : entry.mark === null || staleMark(entry) ? null : entry.quantity.mul(entry.mark).toFixed(),
+        unrealized: positionAffected(entry) || (!entry.declaredOpening && !cash.get(JSON.stringify([entry.venue, entry.account, entry.asset]))?.inventoryOpeningAt) || entry.mark === null || staleMark(entry) || entry.basis === null
           ? null : entry.quantity.mul(entry.mark).minus(entry.basis).toFixed(),
       })),
       cash: accountBalances,

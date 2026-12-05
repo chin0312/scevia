@@ -162,6 +162,13 @@
       "when": 1795686038297,
       "tag": "0022_historical_replays",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1796488931423,
+      "tag": "0023_outcome_book_liquidity",
+      "breakpoints": true
     }
   ]
 }

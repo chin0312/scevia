@@ -430,6 +430,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         200: {
           type: 'object',
           properties: {
+            marketData: { type: 'array', items: { type: 'object', properties: {
+              providerCode: { type: 'string' }, denomination: { type: 'string' }, enabled: { type: 'boolean' },
+              families: { type: 'array', items: { type: 'string' } }, authorization: { type: 'string' },
+              discovery: { type: 'boolean' }, currentReferences: { type: 'boolean' }, historicalObservations: { type: 'boolean' },
+              onDemandRefresh: { type: 'boolean' }, continuousTracking: { type: 'boolean' }, scenarioLab: { type: 'boolean' },
+              historicalReplay: { type: 'boolean' }, actualAccountTracking: { type: 'boolean' }, financialReconciliation: { type: 'boolean' },
+            } } },
             forecast: { type: 'object', additionalProperties: { type: 'string' } },
             items: {
               type: 'array',
@@ -465,7 +472,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         },
       },
     },
-  }, async () => ({ forecast: {
+  }, async () => ({ marketData: [
+    { providerCode: 'hyperliquid', denomination: 'USDC', enabled: Boolean(hyperliquid), families: ['btc_usdc_perpetual_mark_touch'] },
+    { providerCode: 'manifold', denomination: 'MANA', enabled: Boolean(manifold), families: ['virtual_binary_cpmm'] },
+  ].map((source) => ({ ...source, authorization: source.enabled ? 'internal_evaluation_only' : 'disabled',
+    discovery: true, currentReferences: true, historicalObservations: true, onDemandRefresh: true,
+    continuousTracking: false, scenarioLab: true, historicalReplay: true, actualAccountTracking: false, financialReconciliation: false,
+  })), forecast: {
     venue: 'jupiter',
     discovery: options.config.jupiterForecastKey ? 'enabled' : 'disabled',
     identityVerification: helius ? 'enabled' : 'disabled',
@@ -716,13 +729,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     registerMarketReferences(privateApi, options.database,
       options.config.kalshi?.environment === 'production' || options.config.nodeEnv === 'test' ? kalshiMarketData : undefined,
       liveAllowed || options.marketData ? marketData : undefined, manifold, hyperliquid)
-    registerMarketEvidence(privateApi, options.database,
+    const refreshMarketEvidence = registerMarketEvidence(privateApi, options.database,
       options.config.kalshi?.environment === 'production' || options.config.nodeEnv === 'test' ? kalshiMarketData : undefined,
       liveAllowed || options.marketData ? marketData : undefined,
       options.config.jupiterForecastKey ? new JupiterForecastService(options.config.jupiterForecastKey) : undefined,
-      helius, options.config.coingeckoForecastKey, manifold, hyperliquid)
+      helius, options.config.coingeckoForecastKey, manifold, hyperliquid, options.config.coingeckoHyperliquidKey)
     registerTrackingRoutes(privateApi, options.database, (portfolioId) => reconcileTracking(portfolioId), () => trackingRuntime)
-    registerDemoRoutes(privateApi, options.database, options.config.demoDataset)
+    registerDemoRoutes(privateApi, options.database, options.config.demoDataset, { refresh: refreshMarketEvidence, hyperliquid: Boolean(hyperliquid), manifold: Boolean(manifold) })
     reconcileTracking = registerAccountingRoutes(privateApi, options.database, liveAllowed || options.marketData || kalshiMarketData ? async (url, type, assetId) => {
       try {
         if (type === 'kalshi_outcome') {

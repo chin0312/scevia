@@ -1,3 +1,4 @@
+import { HyperliquidOutcomes } from '../src/providers/hyperliquid/outcomes.js'
 import { readFile } from 'node:fs/promises'
 import { captureDemo, demoCapturePlanSchema } from '../src/demo/capture.js'
 import { writeFile } from 'node:fs/promises'
@@ -30,11 +31,12 @@ async function processDataset(action: 'validate' | 'refresh' | 'capture', path: 
   const kalshi = config.kalshi?.environment === 'production' && config.kalshi.publicAuthorized
     ? new KalshiMarketDataService(new KalshiClient(fetch, 'production'), '', true) : null
   const polymarket = config.polymarketLiveEnabled ? new PolymarketMarketDataService() : null
-  if (!kalshi && !polymarket) throw new Error('No authorized public market source is enabled')
+  const hyperliquid = config.hyperliquidEvaluationAuthorized ? new HyperliquidOutcomes() : null
+  if (!kalshi && !polymarket && !(hyperliquid && action === 'capture')) throw new Error('No authorized public market source is enabled')
   if (action === 'capture') {
     const plan = await readFile(path, 'utf8')
     if (Buffer.byteLength(plan) > 100_000) throw new Error('demo_capture_plan_too_large')
-    const captured = await captureDemo(JSON.parse(plan), { kalshi, polymarket })
+    const captured = await captureDemo(JSON.parse(plan), { kalshi, polymarket, hyperliquid })
     await writeFile(output, JSON.stringify(captured.manifest, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
     process.stdout.write(JSON.stringify({ revision: captured.revision, markets: captured.manifest.markets.length }) + '\n')
     return

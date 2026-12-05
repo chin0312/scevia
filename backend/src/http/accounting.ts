@@ -619,7 +619,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         const reconstructedAverageCost = holding?.averageCost ?? null
         const quote = input.tracking.reportedMarks.get(JSON.stringify([row.instrument, row.asset]))
         const eligible = quote && (!row.markAt || quote.effectiveAt > row.markAt)
-          && Date.parse(asOf) - quote.effectiveAt.getTime() <= 86_400_000
+          && Date.parse(asOf) - quote.effectiveAt.getTime() <= (quote.source === 'hyperliquid_outcome_book' ? 120_000 : 86_400_000)
         return { ...row, knownQuantity, sharedReference: eligible ? {
           price: new Decimal(quote.price).toFixed(), source: quote.source, method: quote.method,
           observedAt: quote.observedAt, retrievedAt: quote.retrievedAt, revision: quote.revision,
@@ -1025,7 +1025,8 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       instrument: sharedMarketObservations.instrumentId, price: sharedMarketObservations.price, effectiveAt: sharedMarketObservations.effectiveAt,
       retrievedAt: sharedMarketObservations.retrievedAt, source: sharedMarketObservations.source,
     }).from(sharedMarketObservations).where(and(inArray(sharedMarketObservations.instrumentId, catalog),
-      eq(sharedMarketObservations.asset, asset), lte(sharedMarketObservations.retrievedAt, new Date(asOf))))
+      eq(sharedMarketObservations.asset, asset), lte(sharedMarketObservations.retrievedAt, new Date(asOf)),
+      lte(sharedMarketObservations.effectiveAt, new Date(asOf)), sql`${sharedMarketObservations.source} <> 'hyperliquid_historical_reference'`))
       .orderBy(sharedMarketObservations.instrumentId, desc(sharedMarketObservations.effectiveAt), desc(sharedMarketObservations.retrievedAt)) : []
     const baselineInstruments = new Map(normalizedPublic.map((row) => [row.id, row]))
     for (const id of catalog) {
@@ -1037,7 +1038,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         && evidence.tradingClosesAt.getTime() <= Date.parse(asOf) ? 'closed' : evidence?.lifecycle
       const meta = { ...metadataFor(entry), ...(observedLifecycle ? { lifecycle: observedLifecycle } : {}) }
       const quote = quotes.find((item) => item.instrument === id)
-      const usable = quote && meta.lifecycle === 'open' && Date.parse(asOf) - quote.effectiveAt.getTime() <= 86_400_000
+      const usable = quote && meta.lifecycle === 'open' && Date.parse(asOf) - quote.effectiveAt.getTime() <= (entry.provider === 'hyperliquid' ? 120_000 : 86_400_000)
       baselineInstruments.set(id, { id, mark: usable ? new Decimal(quote.price).toFixed() : null,
         ...(usable ? { markAt: quote.retrievedAt.toISOString(), markSource: 'public_retrieval_at_cutoff' as const } : {}),
         ...baselineInstruments.get(id), ...meta })
@@ -1105,7 +1106,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       }
     }
     for (const [id, instrument] of baselineInstruments) {
-      if (!listings.has(id) || instrument.mark !== null || !actual) continue
+      if (!listings.has(id) || instrument.mark !== null || !actual || listings.get(id)?.provider === 'hyperliquid') continue
       const observations = new Map(holdings.filter((row) => row.instrument === id && row.quantityKnown && row.mark !== null && row.markAt !== null)
         .map((row) => [row.bucket, { scope: row.bucket, price: row.mark!, asOf: row.markAt! }]))
       const markedScopes = new Map<string, { scope: string; asOf: string; prices: Set<string> }>()
@@ -1378,12 +1379,12 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const asOf = new Date().toISOString()
       const input = await loadEvidence(portfolioId, asOf, undefined, tx)
       if (input.truncated || input.tracking.truncated) return reply.code(422).send({ error: { code: 'valuation_work_limit' } })
-      const financial = input.evidence.filter((row) => (!row.marketReference || row.observation.terminalMarketReference) && row.observation.timestamp <= asOf)
+      const financial = input.evidence.filter((row) => (!row.marketReference || row.observation.terminalMarketReference || row.marketReference.method === 'catalog_presence_unverified') && row.observation.timestamp <= asOf)
       const financialRevision = digest([financial.filter((row) => row.observation.type !== 'mark' || row.observation.simulatedResolution),
         input.positions.map(({ mark: _mark, markAt: _time, ...row }) => ({ ...row, observedAt: row.observedAt.toISOString() })),
         input.balances.map((row) => ({ ...row, observedAt: row.observedAt.toISOString() }))])
       const preparedRevision = digest(financial)
-      const overlays = input.tracking.evidence.filter((row) => row.marketReference && !row.observation.terminalMarketReference)
+      const overlays = input.tracking.evidence.filter((row) => row.marketReference && !row.observation.terminalMarketReference && row.marketReference.method !== 'catalog_presence_unverified')
       const marketRevision = digest([financial.filter((row) => row.observation.type === 'mark' && !row.observation.simulatedResolution),
         input.positions.map((row) => [row.instrument, row.mark, row.markAt?.toISOString()]),
         input.tracking.evidence, [...input.tracking.reportedMarks.values()].map((row) => row.revision).sort()])
@@ -1392,7 +1393,8 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       valuationCache.delete(portfolioId)
       valuationCache.set(portfolioId, { revision: preparedRevision, prepared })
       if (valuationCache.size > 10) valuationCache.delete(valuationCache.keys().next().value!)
-      const state = prepared(asOf, overlays) ?? replayAccounting(input.evidence, asOf)
+      const catalogAvailabilityChanged = financial.some((row) => row.marketReference?.method === 'catalog_presence_unverified')
+      const state = (catalogAvailabilityChanged ? null : prepared(asOf, overlays)) ?? replayAccounting(input.evidence, asOf)
       const exposure = query.data.asset ? (await loadExposureInputs(tx, portfolioId, asOf, query.data.asset, {}, [], { input, state })).response : null
       const [preference] = await tx.select({ currency: users.reportingCurrency, fiatSource: users.fiatReferenceSource, stablecoinSource: users.stablecoinReferenceSource }).from(users)
         .where(eq(users.id, request.principalId!)).limit(1)

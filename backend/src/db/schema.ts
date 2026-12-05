@@ -707,6 +707,7 @@ export const sharedMarketObservations = scevia.table('shared_market_observations
   retrievedAt: timestamp('retrieved_at', { withTimezone: true }).notNull(),
   effectiveAt: timestamp('effective_at', { withTimezone: true }).notNull(),
   source: text('source').notNull(),
+  liquidity: jsonb('liquidity').$type<import('../providers/hyperliquid/outcomes.js').OutcomeBookEvidence>(),
   revision: text('revision').notNull(),
 }, (table) => [
   uniqueIndex('shared_market_observations_revision_unique').on(table.revision),

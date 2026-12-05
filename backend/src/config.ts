@@ -49,6 +49,7 @@ export interface ServerConfig extends DatabaseConfig {
   manifoldEvaluationAuthorized?: boolean
   hyperliquidEvaluationAuthorized?: boolean
   coingeckoForecastKey?: string
+  coingeckoHyperliquidKey?: string
   coingeckoPusdKey?: CoinGeckoAccess
   fxReferenceRetentionDays?: number
   polymarketResolutionRpcAuthorized?: boolean
@@ -120,6 +121,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const heliusKey = z.string().min(1).max(256).safeParse(providerCredential('helius', env)).data
   if (jupiterForecast && (!jupiterKey || !heliusKey)) throw new Error('Configure JUPITER_API_KEY and HELIUS_API_KEY for approved Forecast access')
   const cgProKey = providerCredential('coingecko', env)
+  const hyperliquid = localDevelopment && env.HYPERLIQUID_OUTCOMES_EVALUATION_AUTHORIZED === 'YES'
   return {
     ...database,
     ...(polymarketPolygonRpc ? { polymarketPolygonRpc,
@@ -133,9 +135,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
         : z.string().min(1).max(256).parse(env.COINGECKO_DEMO_API_KEY),
     } : {}),
     historicalReplayMaxDays: z.coerce.number().int().min(1).max(365).parse(env.HISTORICAL_REPLAY_MAX_DAYS ?? '365'),
-    ...(jupiterForecast && cgProKey && env.COINGECKO_FORECAST_CONTEXT_AUTHORIZED === 'YES' ? { coingeckoForecastKey: cgProKey } : {}),
+    ...(cgProKey && jupiterForecast && env.COINGECKO_FORECAST_CONTEXT_AUTHORIZED === 'YES' ? { coingeckoForecastKey: cgProKey } : {}),
+    ...(cgProKey && hyperliquid && env.COINGECKO_HYPERLIQUID_CONTEXT_AUTHORIZED === 'YES' ? { coingeckoHyperliquidKey: cgProKey } : {}),
     ...(jupiterForecast && jupiterKey && heliusKey ? { jupiterForecastKey: jupiterKey, heliusForecastKey: heliusKey } : {}),
-    hyperliquidEvaluationAuthorized: localDevelopment && env.HYPERLIQUID_OUTCOMES_EVALUATION_AUTHORIZED === 'YES',
+    hyperliquidEvaluationAuthorized: hyperliquid,
     manifoldEvaluationAuthorized: localDevelopment && env.MANIFOLD_INTERNAL_EVALUATION_AUTHORIZED === 'YES',
     krakenFxAuthorized: localDevelopment && env.KRAKEN_USDC_REFERENCE_AUTHORIZED === 'YES',
     polymarketStreamAuthorized: localDevelopment && env.POLYMARKET_MARKET_STREAM_AUTHORIZED === 'YES',

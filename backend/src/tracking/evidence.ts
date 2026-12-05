@@ -60,6 +60,11 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
   for (const { row } of latest) {
     const close = closes.get(row.instrumentId)
     if (['jupiter_forecast', 'manifold_cpmm', 'hyperliquid_outcome_book'].includes(row.source) && (!close || close.time <= new Date(cutoff))) continue
+    if (row.source === 'hyperliquid_outcome_book') {
+      const identity = forecast.find((item) => item.instrument === row.instrumentId)
+      const status = identity && forecastJournal.get(identity.market)?.at(-1)
+      if (Date.parse(cutoff) - row.effectiveAt.getTime() > 120_000 || status?.lifecycle !== 'open') continue
+    }
     reportedMarks.set(JSON.stringify([row.instrumentId, row.asset]), row)
   }
   const availability = retrospective
@@ -114,6 +119,20 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
         retrievedAt: row.retrievedAt.toISOString(), observedAt: row.observedAt?.toISOString() ?? null }, observation: { ...scope, id: 'shared-mark:' + row.id, type: 'mark',
         timestamp: timestamp(row).toISOString(), sequence: null, price: new Decimal(row.price).toFixed(),
         quantity: null, amount: null, fee: null, feeAsset: null } })
+    }
+  }
+  for (const { instrument, market, provider } of forecast) {
+    if (provider !== 'hyperliquid') continue
+    const history = forecastJournal.get(market) ?? []
+    for (const item of history.filter((row, index) => row.lifecycle === 'unknown' && !row.tradingClosesAt
+      && (index === 0 || history[index - 1]!.lifecycle !== 'unknown' || history[index - 1]!.tradingClosesAt))) {
+      for (const scope of scoped.get(instrument)?.values() ?? []) {
+        if (projected.length === 5000) return { evidence: projected, truncated: true, reportedMarks }
+        projected.push({ batchId: item.revision, row: 0, marketReference: { source: 'hyperliquid_outcome_book',
+          method: 'catalog_presence_unverified', revision: item.revision, retrievedAt: item.retrievedAt.toISOString(), observedAt: null },
+        observation: { ...scope, id: 'outcome-absent:' + item.revision + ':' + instrument, type: 'mark',
+          timestamp: item.retrievedAt.toISOString(), sequence: null, price: null, quantity: null, amount: null, fee: null, feeAsset: null } })
+      }
     }
   }
   for (const [instrument, close] of closes) {
