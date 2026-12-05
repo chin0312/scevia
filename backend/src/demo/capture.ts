@@ -129,7 +129,7 @@ export async function captureDemo(value: unknown, sources: Sources, clock = () =
         if (last - start > 48 * 3_600_000 || last >= Date.parse(market.tradingClosesAt!)) {
           throw new Error('demo_trade_history_window_invalid')
         }
-        const rows = await sources.hyperliquid!.history(instrument, start, last, signal())
+        const rows = await sources.hyperliquid!.history(instrument, Math.min(start, last - 1), last, signal())
         const retrievedAt = clock()
         for (const row of rows) quotes.push({ provider: venue, nativeMarket: market.nativeMarket,
           instrument, method: 'historical_close', source: 'authorized_capture', price: row.price, observedAt: row.at, retrievedAt })

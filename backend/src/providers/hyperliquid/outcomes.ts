@@ -130,7 +130,7 @@ export class HyperliquidOutcomes {
     const first = Math.max(from, through - 48 * 3_600_000)
     const data = z.array(z.object({ s: z.literal(coin), i: z.literal('1h'),
       t: timestamp, T: timestamp, c: price, n: z.number().int().nonnegative() })).max(50)
-      .parse(await this.info({ type: 'candleSnapshot', req: { coin, interval: '1h', startTime: first, endTime: through } }, signal))
+      .parse(await this.info({ type: 'candleSnapshot', req: { coin, interval: '1h', startTime: Math.floor(first / 3_600_000) * 3_600_000, endTime: through } }, signal))
     return data.filter((row) => row.n > 0 && row.T === row.t + 3_599_999 && row.T >= first && row.T <= through)
       .map((row) => ({ at: new Date(row.T).toISOString(), price: row.c }))
   }
