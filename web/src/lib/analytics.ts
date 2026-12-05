@@ -245,3 +245,45 @@ export function pathSummary(hs: { eventId: string; side: string; shares: number;
   const unsupported = held.length - inPath.length
   return { payout, pnl: payout - cost, change: value == null ? null : payout - value, unsupported, complete: unsupported === 0 }
 }
+
+/* ───────────── Drawdown episodes ───────────── */
+export interface DrawdownEpisode { peakDate: string; troughDate: string; recoveredOn: string | null; depth: number; days: number }
+/** Every fall of the flow-adjusted index below a prior peak, from that peak to its trough and recovery (or still
+ *  open at the end), deepest first. Same basis and sampling as `maximumDrawdown`; nothing when the chain is broken
+ *  (any null point), so a partial history never yields episodes for the whole period. */
+export function drawdownEpisodes(index: IndexPoint[]): DrawdownEpisode[] {
+  if (index.length < 2 || index.some((p) => p.index == null || p.drawdown == null)) return []
+  const out: DrawdownEpisode[] = []
+  let peak = 0, cur: { peak: number; trough: number } | null = null
+  index.forEach((p, i) => {
+    const dd = p.drawdown as number
+    if (dd >= 0) {
+      if (cur) { out.push(ep(cur.peak, cur.trough, i)); cur = null }
+      peak = i
+    } else {
+      if (!cur) cur = { peak, trough: i }
+      else if (dd < (index[cur.trough].drawdown as number)) cur.trough = i
+    }
+  })
+  if (cur) out.push(ep((cur as { peak: number }).peak, (cur as { trough: number }).trough, null))
+  return out.sort((a, b) => a.depth - b.depth)
+  function ep(pk: number, tr: number, rec: number | null): DrawdownEpisode {
+    const end = rec == null ? index[index.length - 1].date : index[rec].date
+    return { peakDate: index[pk].date, troughDate: index[tr].date, recoveredOn: rec == null ? null : index[rec].date, depth: index[tr].drawdown as number, days: daysBetween(index[pk].date, end) }
+  }
+}
+
+/* ───────────── Attribution bridge ───────────── */
+export interface BridgeStep { key: 'realizedGross' | 'closedFees' | 'unrealized' | 'net'; label: string; value: number; total?: boolean }
+/** Net P&L for a period as additive steps: realized before fees, fees on closed trades, change in unrealized (which
+ *  already includes purchase fees on positions still open, so they aren't subtracted again), and the net total. The
+ *  steps reconcile exactly to net P&L; deposits and withdrawals never appear. */
+export function attributionBridge(s: { realized: number; unrealizedChange: number; netPnl: number; trades: ClosedTrade[] }): BridgeStep[] {
+  const closedFees = sum(s.trades, (t) => t.fees)
+  return [
+    { key: 'realizedGross', label: 'Realized before fees', value: s.realized + closedFees },
+    { key: 'closedFees', label: 'Fees on closed trades', value: -closedFees },
+    { key: 'unrealized', label: 'Change in unrealized', value: s.unrealizedChange },
+    { key: 'net', label: 'Net P&L', value: s.netPnl, total: true },
+  ]
+}

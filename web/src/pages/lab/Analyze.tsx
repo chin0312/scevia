@@ -34,28 +34,29 @@ export function AnalyzeView({ E, onEdit }: { E: Evaluation; onEdit: (id: string)
   const errs = Object.keys(S.errors).length
   return (<>
     {errs > 0 && <div className="callout warn"><span><b>{errs} position{errs > 1 ? 's are' : ' is'} incomplete or invalid</b> and left out of this analysis. <button type="button" className="link" onClick={() => onEdit(Object.keys(S.errors)[0])}>Fix in Build</button></span></div>}
-    <section className="an-summary anchor" id="a-summary" aria-label="Scenario summary">
-      <div className="an-primary">
-        <div className="an-big">
-          <div className="l">Value at reference marks <InfoTip text="Cash plus positions at reference prices. These are sample prices, not quotes. Trades at your assumed price move value between cash and contracts. Only the gap to the mark and fees change it. Added capital is part of the start, never a gain." /></div>
-          <div className="v">{A.totalValue == null ? 'Unavailable' : fmt(A.totalValue)}</div>
-          <div className="f">{B.totalValue == null ? 'Start unavailable' : `Start ${fmt(B.totalValue)}`}, <span className={cx(dv == null || Math.abs(dv) < 0.5 ? 't3' : dv > 0 ? 'gain' : 'loss')}>{dv == null ? 'change unavailable' : Math.abs(dv) < 0.5 ? 'no change' : `${sfmt(dv)} from start`}</span></div>
+    <section className="an-area section-stack anchor" id="a-portfolio" aria-labelledby="a-portfolio-h">
+      <h2 className="an-area-h" id="a-portfolio-h">Portfolio impact</h2>
+      <section className="an-summary anchor" id="a-summary" aria-label="Scenario summary">
+        <div className="an-primary">
+          <div className="an-big">
+            <div className="l">Value at reference marks <InfoTip text="Cash plus positions at reference prices. These are sample prices, not quotes. Trades at your assumed price move value between cash and contracts. Only the gap to the mark and fees change it. Added capital is part of the start, never a gain." /></div>
+            <div className="v">{A.totalValue == null ? 'Unavailable' : fmt(A.totalValue)}</div>
+            <div className="f">{B.totalValue == null ? 'Start unavailable' : `Start ${fmt(B.totalValue)}`}, <span className={cx(dv == null || Math.abs(dv) < 0.5 ? 't3' : dv > 0 ? 'gain' : 'loss')}>{dv == null ? 'change unavailable' : Math.abs(dv) < 0.5 ? 'no change' : `${sfmt(dv)} from start`}</span></div>
+          </div>
+          <div className="an-big">
+            <div className="l">Feasible settlement range <InfoTip text="Cash + $1 per winning share, in the worst and best joint outcome that verified relationships and this scenario’s constraints allow. Not a forecast: no outcome is weighted by likelihood." /></div>
+            <div className="v">{A.worstValue == null || A.bestValue == null ? 'Unavailable' : <>{fmt(A.worstValue)} <span className="t3">to</span> {fmt(A.bestValue)}</>}</div>
+            <div className="f">{B.worstValue == null || B.bestValue == null ? 'Start unavailable' : `Start ${fmt(B.worstValue)} to ${fmt(B.bestValue)}`}{A.rangeIssue === 'too-many-events' ? `. More than ${MAX_JOINT_EVENTS} events` : A.rangeIssue === 'no-feasible-outcome' ? '. The constraints leave no possible outcome' : ''}</div>
+          </div>
         </div>
-        <div className="an-big">
-          <div className="l">Feasible settlement range <InfoTip text="Cash + $1 per winning share, in the worst and best joint outcome that verified relationships and this scenario’s constraints allow. Not a forecast: no outcome is weighted by likelihood." /></div>
-          <div className="v">{A.worstValue == null || A.bestValue == null ? 'Unavailable' : <>{fmt(A.worstValue)} <span className="t3">to</span> {fmt(A.bestValue)}</>}</div>
-          <div className="f">{B.worstValue == null || B.bestValue == null ? 'Start unavailable' : `Start ${fmt(B.worstValue)} to ${fmt(B.bestValue)}`}{A.rangeIssue === 'too-many-events' ? `. More than ${MAX_JOINT_EVENTS} events` : A.rangeIssue === 'no-feasible-outcome' ? '. The constraints leave no possible outcome' : ''}</div>
+        <div className="an-secondary">
+          <Mini l="Cash after trades" v={fmt(A.cash)} f={`start ${fmt(B.cash)}`} tone={A.cash < -0.005 ? 'loss' : undefined} />
+          <Mini l="Capital committed" v={fmt(A.committed)} f={`start ${fmt(B.committed)}`} info="Cost basis of open positions, including acquisition fees." />
+          <Mini l="Est. fees on trades" v={fmt(A.fees, 2)} f={A.feesUnavailable ? `+ ${A.feesUnavailable} unavailable` : 'hypothetical trades only'} tone={A.feesUnavailable ? 'warn' : undefined} />
+          <Mini l="Funding required" v={A.shortfall > 0 ? fmt(A.shortfall, 2) : 'None'} f={A.shortfall > 0 ? 'beyond cash on its venue' : 'fits available cash'} tone={A.shortfall > 0 ? 'warn' : undefined} />
         </div>
-      </div>
-      <div className="an-secondary">
-        <Mini l="Cash after trades" v={fmt(A.cash)} f={`start ${fmt(B.cash)}`} tone={A.cash < -0.005 ? 'loss' : undefined} />
-        <Mini l="Capital committed" v={fmt(A.committed)} f={`start ${fmt(B.committed)}`} info="Cost basis of open positions, including acquisition fees." />
-        <Mini l="Est. fees on trades" v={fmt(A.fees, 2)} f={A.feesUnavailable ? `+ ${A.feesUnavailable} unavailable` : 'hypothetical trades only'} tone={A.feesUnavailable ? 'warn' : undefined} />
-        <Mini l="Funding required" v={A.shortfall > 0 ? fmt(A.shortfall, 2) : 'None'} f={A.shortfall > 0 ? 'beyond cash on its venue' : 'fits available cash'} tone={A.shortfall > 0 ? 'warn' : undefined} />
-      </div>
-    </section>
+      </section>
 
-    <div className="grid g-lab anchor" id="a-value">
       <Card id="a-bridge">
         <CardHeader title="Value bridge" sub="From start to scenario value at reference prices" info={HELP.valueBridge} />
         <div className="card-b">{bridge == null ? <p className="t3">Unavailable: a position has no reference price, so value at mark can’t be computed.</p> : (<>
@@ -69,7 +70,21 @@ export function AnalyzeView({ E, onEdit }: { E: Evaluation; onEdit: (id: string)
           {bridge.feesUnavailable > 0 && <p className="t3 chart-note stale">{count(bridge.feesUnavailable, 'trade fee')} unavailable and not included.</p>}
         </>)}</div>
       </Card>
-      <Card id="a-range">
+    </section>
+
+    <section className="an-area section-stack anchor" id="a-exposure-area" aria-labelledby="a-exposure-h">
+      <h2 className="an-area-h" id="a-exposure-h">Exposure impact</h2>
+      <Allocation E={E} focus={focus} onFocus={setFocus} />
+      <div className="grid g-lab top" id="a-events">
+        <Exposure E={E} onFocus={(ev) => setFocus(ev ? { by: 'event', key: ev.id, label: ev.title } : null)} />
+        <Timeline E={E} />
+      </div>
+    </section>
+
+    <section className="an-area section-stack anchor" id="a-settle" aria-labelledby="a-settle-h">
+      <h2 className="an-area-h" id="a-settle-h">Settlement impact</h2>
+      <div className="grid g-lab top">
+        <Card id="a-range">
         <CardHeader title="Settlement range" sub="Worst and best value at settlement, before and after" info={HELP.settlementRange} />
         <div className="card-b">
           <RangeRows label="Settlement range" rows={[
@@ -84,27 +99,21 @@ export function AnalyzeView({ E, onEdit }: { E: Evaluation; onEdit: (id: string)
           {A.excluded > 0 && <p className="t3 chart-note">{count(A.excluded, 'impossible joint outcome')} excluded by constraints.</p>}
         </div>
       </Card>
-    </div>
-
-    <Allocation E={E} focus={focus} onFocus={setFocus} />
-
-    <div className="grid g-lab anchor" id="a-events">
-      <Exposure E={E} onFocus={(ev) => setFocus(ev ? { by: 'event', key: ev.id, label: ev.title } : null)} />
-      <Timeline E={E} />
-    </div>
-
-    <div className="grid g-lab anchor" id="a-settle">
-      <Card id="matrix">
+        <Card id="matrix">
         <CardHeader title="Outcome matrix" sub="Settlement P&L of two events’ positions in each joint outcome" />
         <div className="card-b"><OutcomeMatrix start={start} after={S} rels={E.rels} /></div>
       </Card>
+      </div>
       <Card id="payoff">
         <CardHeader title="Payoff by event" sub="Settlement P&L by outcome for each event this scenario changes" />
         <div className="card-b"><Dumbbell eventIds={[...new Set(Object.keys(S.trades).map((id) => S.holdings[id]?.eventId).filter((x): x is string => !!x))]} start={start} after={S} /></div>
       </Card>
-    </div>
+    </section>
 
-    <PositionDetail E={E} focus={focus} onClear={() => setFocus(null)} onEdit={onEdit} />
+    <section className="an-area section-stack anchor" id="a-positions-area" aria-labelledby="a-positions-h">
+      <h2 className="an-area-h" id="a-positions-h">Positions</h2>
+      <PositionDetail E={E} focus={focus} onClear={() => setFocus(null)} onEdit={onEdit} />
+    </section>
   </>)
 }
 

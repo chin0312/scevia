@@ -103,7 +103,7 @@ function readInstrument(v: unknown): InstrumentRef | undefined | false {
     provider: i.provider as Platform, eventId: i.eventId as string, eventTitle: i.eventTitle as string, marketId: i.marketId as string, marketTitle: i.marketTitle as string,
     outcome: i.outcome, category: i.category as InstrumentRef['category'], resolves: i.resolves as string, refPrice: i.refPrice as number | null,
     refAsOf: typeof i.refAsOf === 'string' ? i.refAsOf : null, source: i.source === 'provider' ? 'provider' : 'sample',
-    ...(typeof i.nativeOutcomeId === 'string' ? { nativeOutcomeId: i.nativeOutcomeId } : {}), ...(i.denomination === 'USD' || i.denomination === 'USDC' || i.denomination === 'PUSD' ? { denomination: i.denomination } : {}),
+    ...(typeof i.canonicalId === 'string' && i.canonicalId ? { canonicalId: i.canonicalId } : {}), ...(typeof i.nativeOutcomeId === 'string' ? { nativeOutcomeId: i.nativeOutcomeId } : {}), ...(i.denomination === 'USD' || i.denomination === 'USDC' || i.denomination === 'PUSD' ? { denomination: i.denomination } : {}),
     fee: readSchedule(i.fee),
   }
 }

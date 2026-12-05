@@ -416,7 +416,7 @@ test('exchange rates: stale, missing and other providers are presented from the 
 test('analytics depth: performance, attribution, trading patterns and trade analysis keep one scope', async ({ page }) => {
   await fresh(page, '/analytics')
   const rail = page.getByRole('complementary', { name: 'Sections on this page' })
-  for (const s of ['Performance', 'Attribution', 'Trading patterns', 'Trade analysis']) await expect(rail.getByRole('link', { name: s, exact: true })).toBeVisible()
+  for (const s of ['Performance', 'Attribution', 'Trading research']) await expect(rail.getByRole('link', { name: s, exact: true })).toBeVisible()
   // Flow-adjusted return is labelled as an estimate; metrics without evidence say why instead of showing a number.
   await expect(page.locator('#highlights')).toContainText('Time-weighted return')
   await expect(page.locator('#highlights')).toContainText('est.')
@@ -425,8 +425,9 @@ test('analytics depth: performance, attribution, trading patterns and trade anal
   await ret.locator('.ret-na .itip').click()
   await expect(page.getByRole('tooltip')).toContainText('Needs dated investor cash flows from the accounting service')
   await expect(page.getByRole('tooltip')).toContainText('Needs daily valuations')
-  await ret.getByRole('tab', { name: 'Drawdown' }).click()
-  await expect(ret.locator('svg')).toBeVisible()
+  await ret.getByRole('tab', { name: 'Return' }).click()
+  await expect(ret.getByRole('img', { name: /^Flow-adjusted return/ })).toBeVisible()
+  await expect(ret.getByRole('img', { name: 'Drawdown from prior peak' })).toBeVisible()
   await expect(page.getByRole('list', { name: 'Monthly returns' }).getByRole('listitem').first()).toHaveAccessibleName(/partial month/)
   // Attribution keeps fees separate and drills down with the page scope.
   await page.getByRole('radiogroup', { name: 'Group by' }).getByRole('radio', { name: 'Side' }).click()
@@ -448,10 +449,11 @@ test('analytics depth: performance, attribution, trading patterns and trade anal
   await pat.locator('tbody tr').first().click()
   await expect(page.getByRole('dialog')).toContainText(/^Holding period:/)
   await page.keyboard.press('Escape')
-  // Trade analysis.
+  // Trade results.
   await expect(page.locator('#largest .list-btn').first()).toBeVisible()
   await page.locator('#largest').getByRole('tab', { name: 'Largest losses' }).click()
   await expect(page.locator('#largest .list-btn').first().locator('.loss')).toBeVisible()
+  await page.locator('#results').getByRole('tab', { name: 'Activity' }).click()
   await expect(page.locator('#activity')).toContainText('of entry notional')
   await expectCleanCopy(page.locator('main'), 'analytics')
 })
@@ -462,7 +464,7 @@ test('analytics depth: a portfolio without closed trades shows empty states, not
   await page.getByRole('link', { name: 'Analytics' }).click()
   await expect(page.locator('#attribution')).toContainText('No trades closed in this period.')
   await expect(page.locator('#patterns')).toContainText('No trades closed in this period.')
-  await expect(page.locator('#trades')).toContainText('No trades closed in this period.')
+  await expect(page.locator('#results')).toContainText('No trades closed in this period.')
   await expectCleanCopy(page.locator('main'), 'analytics, fixture B')
 })
 
@@ -504,6 +506,13 @@ const cardLayoutIssues = async (page: Page) => page.evaluate(() => {
       .sort((x, y) => x.r.top - y.r.top)[0]
     if (below && below.r.top - a.r.bottom < 8) issues.push(`${a.id} → ${below.id}: ${Math.round(below.r.top - a.r.bottom)}px`)
   }
+  for (const c of cards) {
+    const r = c.getBoundingClientRect()
+    for (const el of c.querySelectorAll('.seg, .tabs, select, .btn')) {
+      const e = el.getBoundingClientRect()
+      if (e.width > 0 && (e.left < r.left - 1 || e.right > r.right + 1)) issues.push(`control outside its card: ${(el as HTMLElement).getAttribute('aria-label') ?? el.className}`)
+    }
+  }
   const over = document.documentElement.scrollWidth - window.innerWidth
   if (over > 1) issues.push(`page overflows by ${over}px`)
   for (const t of document.querySelectorAll('main .hl-tile, main .tile, main .conc-stats > div, main .timing-b')) {
@@ -518,7 +527,7 @@ test('layout: analytical cards keep their spacing and nothing overflows at deskt
     await page.setViewportSize({ width: w, height: h })
     for (const path of ['/analytics', '/risk']) {
       await fresh(page, path)
-      await page.locator(path === '/analytics' ? '#activity' : '#calendar').waitFor()
+      await page.locator(path === '/analytics' ? '#results' : '#calendar').waitFor()
       await page.locator('main .card').last().scrollIntoViewIfNeeded()
       expect(await cardLayoutIssues(page), `${path} at ${w}px`).toEqual([])
     }
@@ -558,6 +567,8 @@ test('analytics interaction: comparison includes return metrics, rankings are co
   await expect(cmp.getByRole('row', { name: /P&L drawdown \(weekly\)/ })).toBeVisible()
   // Every market is reachable: the top of the ranking first, the rest on request.
   await page.getByRole('radiogroup', { name: 'Period' }).getByRole('radio', { name: 'All' }).click()
+  await expect(page.locator('#largest').getByRole('button', { name: /^View all \d+$/ })).toBeVisible()
+  await page.locator('#results').getByRole('tab', { name: 'By market' }).click()
   const markets = page.locator('#by-market tbody tr')
   await expect(markets).toHaveCount(8)
   const more = page.locator('#by-market').getByRole('button', { name: /Show all \d+ markets/ })
@@ -567,10 +578,10 @@ test('analytics interaction: comparison includes return metrics, rankings are co
   await page.locator('#by-market').getByRole('radiogroup', { name: 'Sort markets by' }).getByRole('radio', { name: 'Trades' }).click()
   const counts = await markets.evaluateAll((rs) => rs.map((r) => Number((r.children[1] as HTMLElement).innerText)))
   expect(counts).toEqual([...counts].sort((a, b) => b - a))
-  await expect(page.locator('#largest').getByRole('button', { name: /^View all \d+$/ })).toBeVisible()
   // A multi-year period labels months with their year; months are labelled approximate.
-  await expect(page.locator('#monthly')).toContainText('Approximate')
+  await expect(page.locator('#monthly')).toContainText('approximate')
   await expect(page.locator('#monthly .heat-c').first()).toContainText(/\d{2}/)
+  await page.locator('#results').getByRole('tab', { name: 'Activity' }).click()
   await expect(page.locator('#activity')).toContainText('Closed-trade activity')
 })
 
@@ -627,5 +638,81 @@ test('provider readiness: filters, groups and sources follow the portfolio’s o
   await page.goto('/portfolio/coverage')
   await expect(page.locator('#coverage')).toContainText('via Example RPC (fixture)')
   await page.goto('/overview')
+  expect(await cardLayoutIssues(page)).toEqual([])
+})
+
+
+/* Research workflows: a selection in a chart recalculates the page for that range; a drawdown episode, a month, an
+   attribution group, a cohort cell and a trade point each lead to their scoped evidence. */
+test('research: selecting a range or a drawdown episode recalculates the whole Analytics page for that period', async ({ page }) => {
+  await fresh(page, '/analytics')
+  const report = page.locator('#performance-report')
+  const before = await report.locator('#highlights .hl-tile').first().locator('.v').innerText()
+  // Drag across the main chart.
+  const chart = report.getByRole('img', { name: /^Cumulative net P&L/ })
+  const box = (await chart.boundingBox())!
+  await page.mouse.move(box.x + box.width * 0.3, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width * 0.7, box.y + box.height / 2, { steps: 8 })
+  await page.mouse.up()
+  await expect(report.getByText('Selected range')).toBeVisible()
+  await expect(page.getByRole('radiogroup', { name: 'Period' }).getByRole('radio', { name: 'Custom' })).toHaveAttribute('aria-checked', 'true')
+  const after = await report.locator('#highlights .hl-tile').first().locator('.v').innerText()
+  expect(after).not.toBe(before)
+  // The page caption, attribution and trading research use the same range.
+  const caption = (await page.locator('main .page-head .caps').textContent())!
+  await page.locator('#attribution tbody tr').first().click()
+  await expect(page.getByRole('dialog')).toContainText(caption.split(',')[0])
+  await page.keyboard.press('Escape')
+  await report.getByRole('button', { name: 'Reset range' }).click()
+  await expect(report.getByText('Selected range')).toHaveCount(0)
+  // A drawdown episode becomes the period; its depth is the maximum drawdown of that period.
+  const ep = report.locator('#drawdowns tbody tr').first()
+  const depth = await ep.locator('td').nth(3).innerText()
+  await ep.click()
+  await expect(report.locator('#highlights .hl-tile').nth(2).locator('.v')).toContainText(depth.replace('+', ''))
+  // A month in the heatmap becomes the period too.
+  await report.getByRole('button', { name: /Reset range/ }).click()
+  await report.getByRole('list', { name: 'Monthly returns' }).getByRole('listitem').nth(1).click()
+  await expect(report.getByText('Selected range')).toBeVisible()
+})
+
+test('research: the bridge reconciles, cohorts cross two attributes, and a trade point opens that trade', async ({ page }) => {
+  await fresh(page, '/analytics')
+  const bridge = page.locator('#attribution').getByRole('img', { name: /^Net P&L bridge/ })
+  const name = (await bridge.getAttribute('aria-label'))!
+  const num = (label: string) => { const m = name.match(new RegExp(`${label} ([+−-]?\\$[\\d,]+)`)); return m ? Number(m[1].replace(/[$,+]/g, '').replace('−', '-')) : NaN }
+  expect(num('Realized before fees') + num('Fees on closed trades') + num('Change in unrealized')).toBeCloseTo(num('Net P&L'), -1)
+  const research = page.locator('#patterns')
+  await research.getByRole('tab', { name: 'Two-way' }).click()
+  await research.getByLabel('Columns').selectOption('Side')
+  const cell = research.locator('.mx-btn').first()
+  const label = (await cell.getAttribute('aria-label'))!
+  const n = Number(label.match(/(\d+) trades?/)![1])
+  await cell.click()
+  await expect(page.getByRole('dialog').locator('.pos-li, .list-row, tbody tr').first()).toBeVisible()
+  await expect(page.getByRole('dialog')).toContainText(/Entry price: .*, Side: (YES|NO)/)
+  expect(n).toBeGreaterThan(0)
+  await page.keyboard.press('Escape')
+  await research.getByRole('tab', { name: 'Entry price vs. return' }).click()
+  const pt = research.locator('.sc-pt').first()
+  const market = (await pt.getAttribute('aria-label'))!.split(':')[0]
+  await pt.click()
+  await expect(page.getByRole('dialog')).toContainText(market)
+  await page.keyboard.press('Escape')
+  await expectCleanCopy(page.locator('main'), 'analytics research')
+})
+
+test('research: concentration profile, settlement range and scheduled curve open their evidence', async ({ page }) => {
+  await fresh(page, '/risk')
+  const curve = page.locator('#curve')
+  await expect(curve.getByRole('img', { name: /largest \d+ events? hold half/ })).toBeVisible()
+  await curve.locator('.cc-pt').first().click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await page.keyboard.press('Escape')
+  const st = page.locator('#settlement')
+  await expect(st.getByRole('img', { name: /Feasible settlement value with cash: worst/ })).toBeVisible()
+  await expect(page.locator('#settlement-area #rel')).toBeVisible()
+  await expect(page.locator('#calendar').getByRole('img', { name: /scheduled to resolve by each date/ })).toBeVisible()
   expect(await cardLayoutIssues(page)).toEqual([])
 })

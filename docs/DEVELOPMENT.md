@@ -270,6 +270,61 @@ Audited against `main` (`backend/docs/ANALYTICS.md`, `backend/src/analytics/{con
 | Relationships | Reviewed equivalence, exclusion, implication; thematic stores; connected components | Classification chips and grouped list; unclassified pair count | Add implication when present; keep thematic and unknown non-constraining |
 | Liquidity (spread, depth, exit proceeds, slippage) | Not available | Not shown | Evidence-dependent: needs permitted, reliable orderbook data (Phase 9 evaluation) |
 
+### Research workspace (information architecture)
+
+**Audit (before this change).**
+- Analytics answered one question, how the portfolio performed, across five cards: Highlights, Cumulative P&L, Returns, Monthly returns and Period comparison. Each had its own chart and an index-based x axis, and nothing was linked.
+- The cumulative P&L line and the monthly realized bars were positioned independently by array index.
+- Trade research sat in a cohort table plus four small cards (largest results, distribution, by market, activity).
+- Risk listed relationships and the downside ladder apart from the settlement results they qualify, and timing appeared as a calendar plus separate tiles.
+- Scenario Analyze was seven peer cards.
+- Replay comparison divided values by the first value at each array index and called it performance.
+- Shared `LineChart` assumed evenly spaced points (x = i ÷ (n − 1)), divided by zero for one point, had no gaps or real dates, and couldn't be synchronized or select a range.
+
+**Organization now.**
+
+| Module | Research areas |
+| --- | --- |
+| Overview | Summary, composition (allocation, upcoming), holdings and activity: unchanged, it stays the simple tracker. |
+| Analytics | **Performance** (one report: summary, main chart with a synchronized drawdown panel, monthly returns, drawdown periods, statistics), **Attribution** (reconciled bridge + grouped breakdown), **Trading research** (cohorts / entry price vs. return / two-way matrix, then trade results). |
+| Risk | **Exposure** (concentration list + concentration profile), **Settlement analysis** (outcomes with range, downside ladder, relationships, payoffs), **Resolution and capital timing** (scheduled curve, windows, calendar). |
+| Scenario Lab › Analyze | **Portfolio impact**, **Exposure impact**, **Settlement impact**, **Positions** (shared event focus across areas). |
+
+**Context and controls.** Page-level controls (period, venue, comparison) define the analysis context for every area on the page. A range chosen on a chart, a monthly cell or a drawdown episode becomes the page's period, so every figure is recalculated for it. There's no visual-only highlight. *Reset range* returns to the last preset. Chart-local controls (chart view, cohort dimension, matrix metric, scatter axis) change only their own view.
+
+**Visualizations and the question each answers.**
+- `TimeChart`: how did value, P&L or return move, and what happened on one date? Dates are real, gaps stay gaps, series of any length align, and month bars span their months.
+- Synchronized drawdown panel: when was the portfolio below its prior peak?
+- Drawdown periods: which falls were deepest, and how long did they last? Each period can be analyzed as a range.
+- `Waterfall`: what made up net P&L (realized before fees, fees on closed trades, change in unrealized)? It reconciles exactly.
+- Trade scatter: does return on entry relate to entry price or holding period? Each point opens its trade.
+- Two-way matrix: where do two attributes together gain or lose? Each cell shows its count; sparse cells (< 5) aren't colored.
+- Concentration profile: how much of the exposure do the largest few hold, against an equal-weight line?
+- Settlement range: where is today's value between the worst and best feasible settlement value?
+- Scheduled curve: how much committed capital is scheduled to resolve by each date? This isn't a cash release.
+- Replay comparison: the flow-adjusted return of each replay on its own dates.
+
+**Charting library.** I evaluated mature libraries (Recharts, visx, ECharts) against the existing hand-rolled SVG and kept the SVG primitives:
+- The needed features (time scale, gaps, sync, brush, waterfall, scatter) are small, and they now share one pure, tested scale module (`lib/timescale.ts`).
+- Styling stays on design tokens.
+- No dependency or bundle cost is added (ECharts ≈ 300 kB gzip; Recharts adds D3 modules).
+- Keyboard inspection and accessible names are under our control.
+
+Revisit this if canvas-scale data (thousands of points per series) arrives with real histories.
+
+**Capability classification.**
+- *A. Frontend and backend exist; improved here:* period P&L, attribution totals, cohort explorer, concentration, settlement extrema with same-path contributions, resolution buckets.
+- *B. Backend exists, presentation prepared:* TWR, maximum drawdown, calendar-period returns and index history (`/analytics/performance`); attribution with unmapped and residual rows; posted trading activity and fee-to-notional; HHI, effective exposures and allocation bases; component settlement results. Shapes are mirrored in `lib/analytics.ts`.
+- *C. Development estimates (qualified in the UI):* weekly-sample index, drawdown, drawdown episodes and monthly returns; trade-level cohorts, scatter and matrix from bundled closed trades; the scheduled curve from catalog dates.
+- *D. Missing authoritative evidence (not built):* rolling returns and volatility (need daily valuations; candidate windows 30/90 days), drawdown-episode attribution beyond recalculating the episode's range, historical exposure evolution, hierarchical exposure treemap (needs canonical event/market hierarchy), liquidity and slippage, verified underlying-asset context.
+
+**Deferred, deliberately.**
+- Rolling analysis (needs daily valuations from the accounting service).
+- Exposure treemap and composition-over-time area chart (need hierarchy and history from the backend).
+- Overview composition by account or event (Overview stays simple; Risk owns concentration).
+- Scenario Compare visual redesign (the existing compatibility checks and shared scenario colors are kept).
+- A calibration chart with uncertainty bands (the cohort table already compares win rate with entry price for resolved trades).
+
 ### Provider readiness (multi-venue presentation)
 
 The frontend no longer assumes exactly Polymarket and Kalshi in reusable components. Presentation reads a small registry (`web/src/data/venues.ts`) and the selected portfolio's own data. Nothing here integrates a provider: no provider is called, no credential is held, and no capability is claimed beyond what the registry entry states.
@@ -299,7 +354,7 @@ The frontend no longer assumes exactly Polymarket and Kalshi in reusable compone
 - Position-size cohorts mixing USD, USDC and pUSD notionals. Bands are now per settlement asset (`ClosedTrade.denomination`), or labelled *asset unknown*.
 - Stored funding, scope and instrument readers that rejected other venue ids. They accept any short venue id.
 
-**Duplicate prevention.** `catalogMarketKey` uses the service's `canonicalId`, else venue + native market id, never the title. `mergeCatalogEvents` combines results from several acquisition providers into one entry per market and unions `acquiredVia`. Same-title markets with different identities stay separate, and unmapped markets are never merged. Cross-provider reconciliation stays in the backend.
+**Duplicate prevention.** `catalogMarketKey` uses the service's `canonicalId`, else venue + native market id, never the title. `mergeCatalogEvents` combines results from several acquisition providers into one entry per market and unions `acquiredVia`. When records of the same market disagree on prices, outcome ids, settlement asset, resolution or status, the field is listed in `conflicts`, set unavailable (never decided by response order), and *Add markets* shows *Sources disagree*. `InstrumentRef.canonicalId` flows from discovery into the instrument key and saved scenarios. Same-title markets with different identities stay separate, and unmapped markets are never merged. Cross-provider reconciliation stays in the backend.
 
 **Not generalized (deferred, documented)**
 

@@ -1,103 +1,48 @@
 import { useMemo, useRef, useState } from 'react'
-import { PeriodControl, type PeriodValue } from '../components/PeriodControl'
+import { PeriodControl, isCustom, type PeriodValue } from '../components/PeriodControl'
+import { PerformanceReport } from './analytics/performance'
 import { useSettings } from '../lib/settings'
-import { useWidth } from '../components/charts'
 import { useDetails } from '../components/details'
 import { SectionRail, useHashScroll, type RailSection } from '../components/shell'
-import { Button, Card, CardHeader, Delta, Legend, PageHead, Tabs, cx } from '../components/ui'
+import { Button, Delta, PageHead } from '../components/ui'
 import { PLATFORM_NAME } from '../data/labels'
-import { attribution, fmtDate, tradeNet, type PeriodStats, type PlatformFilter } from '../lib/finance'
+import { attribution, fmtDate, tradeNet, type PeriodStats } from '../lib/finance'
 import { performanceFromSeries, type QualityMetric } from '../lib/analytics'
-import { AttributionCard, MetricValue, MonthlyReturns, PatternExplorer, ReturnsCard, TradeAnalysis } from './analytics/sections'
-import { fmt, kfmt, pct, sfmt } from '../lib/format'
+import { AttributionCard, TradeAnalysis } from './analytics/sections'
+import { TradingResearch } from './analytics/research'
+import { fmt, pct, sfmt } from '../lib/format'
 import type { ClosedTrade } from '../data/types'
 import { useFinance } from '../lib/financeContext'
 import { DataIssues } from '../components/Workspace'
 import { count } from '../lib/text'
 import { VenueFilter, useVenueFilter } from '../components/VenueFilter'
-import { venueColor, venueName, venuesOf } from '../data/venues'
 
 const RAIL: RailSection[] = [
-  { id: 'performance', label: 'Performance', icon: 'trend', children: [{ id: 'highlights', label: 'Highlights' }, { id: 'pnl', label: 'P&L over time' }, { id: 'returns', label: 'Returns' }, { id: 'metrics', label: 'Period comparison' }] },
+  { id: 'performance', label: 'Performance', icon: 'trend', children: [{ id: 'highlights', label: 'Summary' }, { id: 'returns', label: 'P&L, value and return' }, { id: 'drawdowns', label: 'Monthly and drawdowns' }, { id: 'metrics', label: 'Statistics' }] },
   { id: 'attribution', label: 'Attribution', icon: 'bars' },
-  { id: 'patterns', label: 'Trading patterns', icon: 'spark' },
-  { id: 'trades', label: 'Trade analysis', icon: 'table', children: [{ id: 'largest', label: 'Largest results' }, { id: 'by-market', label: 'By market' }, { id: 'activity', label: 'Activity' }] },
+  { id: 'research', label: 'Trading research', icon: 'spark', children: [{ id: 'patterns', label: 'Patterns' }, { id: 'results', label: 'Trade results' }] },
 ]
 const monthLabel = (m: string) => fmtDate(`${m}-01`, { month: 'short' })
 
-function PnlChart({ f, start, end, prior, stats, tab, onMonth }: { f: PlatformFilter; start: string; end: string; prior: { start: string; end: string } | null; stats: PeriodStats; tab: 'Net' | 'Realized' | 'By platform'; onMonth: (m: string) => void }) {
-  const { series, ACCOUNTS } = useFinance()
-  const [wrap, W] = useWidth<HTMLDivElement>(760)
-  const H = 400, P = { l: 52, r: 12, t: 16, b: 26 }
-  const base = (pts: { netPnl: number }[]) => pts.map((p) => p.netPnl - pts[0].netPnl)
-  const cur = useMemo(() => base(series(f, start, end)), [f, start, end])
-  const pri = useMemo(() => (prior ? base(series(f, prior.start, prior.end)) : null), [f, prior])
-  const venues = useMemo(() => venuesOf(ACCOUNTS), [ACCOUNTS])
-  const byPlat = useMemo(() => venues.map((p) => base(series(p, start, end))), [venues, start, end])
-  const realizedCum = stats.months.reduce<number[]>((a, m) => [...a, (a.at(-1) ?? 0) + m.realized], [])
-  const lines = tab === 'Net' ? [cur, ...(pri ? [pri] : [])] : tab === 'By platform' ? byPlat : [realizedCum]
-  const all = [0, ...lines.flat(), ...(tab === 'By platform' ? [] : stats.months.map((m) => m.realized))]
-  const step = Math.max(500, Math.ceil((Math.max(...all) - Math.min(...all)) / 5 / 500) * 500)
-  const min = Math.floor(Math.min(...all) / step) * step, max = Math.ceil(Math.max(...all) / step) * step
-  const y = (v: number) => P.t + (1 - (v - min) / (max - min || 1)) * (H - P.t - P.b)
-  const xOf = (i: number, n: number) => P.l + (i / Math.max(1, n - 1)) * (W - P.l - P.r)
-  const months = stats.months, bw = (W - P.l - P.r) / Math.max(1, months.length)
-  const path = (d: number[]) => d.map((v, i) => `${i ? 'L' : 'M'}${xOf(i, d.length).toFixed(1)},${y(v).toFixed(1)}`).join('')
-  const [hover, setHover] = useState<number | null>(null)
-  const ref = useRef<SVGSVGElement>(null)
-  const ticks: number[] = []
-  for (let t = min; t <= max; t += step) ticks.push(t)
-  const end1 = cur.at(-1) ?? 0
-  return (
-    <div className="chart" ref={wrap}>
-      <svg ref={ref} role="group" aria-label={`Cumulative ${tab === 'Realized' ? 'realized' : 'net'} P&L ${fmtDate(start)} to ${fmtDate(end)}: ${sfmt(tab === 'Realized' ? realizedCum.at(-1) ?? 0 : end1)}`} viewBox={`0 0 ${W} ${H}`} width="100%" style={{ overflow: 'visible' }} onPointerLeave={() => setHover(null)}>
-        <g className="axis">
-          {ticks.map((t) => <g key={t}><line className={t ? 'grid-l' : 'zero'} x1={P.l} x2={W - P.r} y1={y(t)} y2={y(t)} strokeDasharray={t ? '2 4' : undefined} /><text x={P.l - 10} y={y(t) + 4} textAnchor="end">{t ? kfmt(t) : '$0'}</text></g>)}
-          {months.map((m, i) => (bw >= 34 || i % Math.ceil(34 / bw) === 0) && <text key={m.month} x={P.l + i * bw + bw / 2} y={H - 6} textAnchor="middle">{monthLabel(m.month)}</text>)}
-        </g>
-        {tab !== 'By platform' && months.map((m, i) => {
-          const bx = P.l + i * bw + bw * 0.25, w = bw * 0.5, col = m.realized >= 0 ? 'var(--color-gain-fg)' : 'var(--color-loss-fg)'
-          return (
-            <g key={m.month} className="hoverable step" onPointerEnter={() => setHover(i)} onFocus={() => setHover(i)} onBlur={() => setHover(null)} role="button" tabIndex={0}
-              aria-label={`${fmtDate(`${m.month}-01`, { month: 'long', year: 'numeric' })}: ${sfmt(m.realized)} realized. View trades closed that month`}
-              onClick={() => onMonth(m.month)} onKeyDown={(ev) => (ev.key === 'Enter' || ev.key === ' ') && (ev.preventDefault(), onMonth(m.month))}>
-              <rect x={P.l + i * bw} y={P.t} width={bw} height={H - P.t - P.b} className="hit" />
-              <rect x={bx} y={Math.min(y(m.realized), y(0))} width={w} height={Math.max(1, Math.abs(y(m.realized) - y(0)))} rx={4} style={{ fill: col }} opacity={hover === i ? 0.5 : 0.28} />
-              {months.length <= 12 && bw >= 44 && <text className="lbl" x={bx + w / 2} y={m.realized >= 0 ? y(m.realized) - 6 : y(m.realized) + 14} textAnchor="middle" style={{ fill: col }}>{sfmt(m.realized)}</text>}
-            </g>
-          )
-        })}
-        {tab === 'Net' && pri && <path d={path(pri)} fill="none" style={{ stroke: 'var(--color-text-tertiary)' }} strokeDasharray="4 4" strokeWidth={1.3} />}
-        {tab === 'Net' && <path d={path(cur)} fill="none" style={{ stroke: 'var(--color-text-primary)' }} strokeWidth={2.2} strokeLinejoin="round" />}
-        {tab === 'Realized' && <path d={realizedCum.map((v, i) => `${i ? 'L' : 'M'}${P.l + i * bw + bw / 2},${y(v)}`).join('')} fill="none" style={{ stroke: 'var(--color-text-primary)' }} strokeWidth={2.2} />}
-        {tab === 'By platform' && <>
-          {byPlat.map((d, i) => <path key={venues[i]} d={path(d)} fill="none" style={{ stroke: venueColor(venues[i]) }} strokeWidth={2.2} />)}
-        </>}
-      </svg>
-      {hover != null && tab !== 'By platform' && months[hover] && (
-        <div className="tip" style={{ left: `${((P.l + hover * bw + bw / 2) / W) * 100}%`, top: 0, transform: 'translateX(-50%)' }}>
-          <div className="t3">{fmtDate(`${months[hover].month}-01`, { month: 'long', year: 'numeric' })}</div><b className={months[hover].realized >= 0 ? 'gain' : 'loss'}>{sfmt(months[hover].realized, 2)}</b> realized<div className="t3">Select for its trades</div>
-        </div>
-      )}
-    </div>
-  )
-}
-
 export default function Analytics() {
-  const { ACCOUNTS, HISTORY_START, periodAvailable, periodRange, periodStats, series } = useFinance()
+  const { ACCOUNTS, CASH_FLOWS, HISTORY_START, periodAvailable, periodRange, periodStats, series } = useFinance()
   useHashScroll()
   const vf = useVenueFilter(ACCOUNTS)
   const plat = vf.label
   const [chosen, setPeriod] = useState<PeriodValue>(useSettings().settings.defaultPeriod)
   const period: PeriodValue = typeof chosen === 'string' && !periodAvailable(chosen) ? 'All' : chosen
+  // The last preset, so a range picked on a chart can be reset to it.
+  const lastPreset = useRef<PeriodValue>(typeof period === 'string' ? period : 'All')
+  if (typeof period === 'string') lastPreset.current = period
   const [compareOn, setCompareOn] = useState(true)
-  const [tab, setTab] = useState<'Net' | 'Realized' | 'By platform'>('Net')
   const details = useDetails()
 
   const f = vf.f
   const range = periodRange(period)
   const stats = useMemo(() => periodStats(f, periodRange(period)), [f, period])
-  const perf = useMemo(() => performanceFromSeries(series(f, range.start, range.end)), [f, range.start, range.end])
+  const pts = useMemo(() => series(f, range.start, range.end), [f, range.start, range.end])
+  const priorPts = useMemo(() => (range.prior ? series(f, range.prior.start, range.prior.end) : null), [f, range.prior?.start, range.prior?.end])
+  const perf = useMemo(() => performanceFromSeries(pts), [pts])
   const priorPerf = useMemo(() => (range.prior ? performanceFromSeries(series(f, range.prior.start, range.prior.end)) : null), [f, range.prior?.start, range.prior?.end])
   const prior = useMemo(() => { const p = periodRange(period).prior; return p ? periodStats(f, p) : null }, [f, period])
   const compare = compareOn && prior !== null
@@ -122,6 +67,7 @@ export default function Analytics() {
   ]
   // Drill-downs keep the page's period and platform scope and say so in the panel subtitle.
   const openTrades = (title: string, trades: ClosedTrade[]) => details.open({ kind: 'trades', title, sub: `${range.label}, ${scope}, worst first`, trades: [...trades].sort((a, b) => tradeNet(a) - tradeNet(b)) })
+  const openOne = (t: ClosedTrade) => details.open({ kind: 'trades', title: t.market, sub: `Closed on ${PLATFORM_NAME[t.platform]}, ${fmtDate(t.closed, { month: 'short', day: 'numeric', year: 'numeric' })}`, trades: [t] })
   const openMonth = (m: string) => openTrades(`Trades closed in ${fmtDate(`${m}-01`, { month: 'long', year: 'numeric' })}`, stats.trades.filter((t) => t.closed.startsWith(m)))
 
   return (
@@ -145,36 +91,10 @@ export default function Analytics() {
         </p>
 
         <section className="anchor section-stack" id="performance" aria-label="Performance">
-        <Card id="highlights">
-          <CardHeader title="Highlights" sub={compare ? 'Compared with the prior period' : prior ? undefined : 'No earlier period to compare with'} />
-          <div className="card-b hl hl-4">
-            <div className={cx('hl-tile', stats.netPnl >= 0 ? 'good' : 'bad')}><div className="l">Net P&amp;L</div><div className={cx('v', stats.netPnl >= 0 ? 'gain' : 'loss')}>{sfmt(stats.netPnl)}</div><div className="f">{compare && prior ? `${stats.netPnl >= prior.netPnl ? '▲' : '▼'} ${sfmt(stats.netPnl - prior.netPnl)} vs. prior` : `${sfmt(stats.realized)} realized`}</div></div>
-            <div className="hl-tile neutral"><div className="l">Time-weighted return</div><div className={cx('v', (perf.twr.value ?? 0) > 0 && 'gain', (perf.twr.value ?? 0) < 0 && 'loss')}><MetricValue m={perf.twr} f={(v) => `${v >= 0 ? '+' : '−'}${pct(Math.abs(v) * 100)}`} /></div><div className="f">{perf.twr.value == null ? perf.twr.reason : 'Deposits and withdrawals excluded'}</div></div>
-            <div className={cx('hl-tile', (perf.maximumDrawdown.value ?? 0) < 0 ? 'bad' : 'neutral')}><div className="l">Maximum drawdown <small className="t3">sampled</small></div><div className={cx('v', (perf.maximumDrawdown.value ?? 0) < 0 && 'loss')}><MetricValue m={perf.maximumDrawdown} f={(v) => (v < 0 ? `−${pct(Math.abs(v) * 100)}` : 'None')} /></div><div className="f">{perf.drawdownDetail ? `${fmtDate(perf.drawdownDetail.peakDate)} to ${fmtDate(perf.drawdownDetail.troughDate)}, ${perf.drawdownDetail.recoveredOn ? `recovered ${fmtDate(perf.drawdownDetail.recoveredOn)}` : 'not yet recovered'}` : perf.maximumDrawdown.value == null ? perf.maximumDrawdown.reason : 'No fall below an earlier peak'}</div></div>
-            <div className="hl-tile neutral"><div className="l">Resolved win rate</div><div className="v">{stats.winRate == null ? 'No data' : pct(stats.winRate * 100, 0)}</div><div className="f">{count(stats.resolved, 'resolved trade')}{stats.resolved < 30 ? '. Limited sample size' : `, profit factor ${fmtOpt(stats.profitFactor, (v) => v.toFixed(2))}`}</div></div>
-          </div>
-        </Card>
-
-        <Card id="pnl">
-          <CardHeader title="Cumulative P&L" right={<Tabs label="Chart view" options={(vf.venues.length > 1 ? ['Net', 'Realized', 'By platform'] : ['Net', 'Realized']) as ('Net' | 'Realized' | 'By platform')[]} value={tab} onChange={setTab} />} />
-          <div className="card-b">
-            <PnlChart f={f} start={range.start} end={range.end} prior={compare ? range.prior : null} stats={stats} tab={tab} onMonth={openMonth} />
-            <div style={{ marginTop: 'var(--space-3)' }}>
-              <Legend items={tab === 'By platform'
-                ? vf.venues.map((v) => ({ label: venueName(v), color: venueColor(v), kind: 'ln' as const }))
-                : [{ label: tab === 'Net' ? 'Cumulative net P&L' : 'Cumulative realized', color: 'var(--color-text-primary)', kind: 'ln' }, { label: 'Realized gain month', color: 'var(--color-gain-fg)' }, { label: 'Realized loss month', color: 'var(--color-loss-fg)' }, ...(compare && tab === 'Net' ? [{ label: 'Prior period', kind: 'dash' as const }] : [])]} />
-            </div>
-          </div>
-        </Card>
-
-        <div className="grid g-2 top">
-          <ReturnsCard perf={perf} />
-          <MonthlyReturns perf={perf} />
-        </div>
-
-        <Card id="metrics" flush>
-          <CardHeader pad title="Period comparison" sub={compare ? 'This period and the prior period' : prior ? undefined : 'No earlier period to compare with'} />
-          <div className="dt-wrap"><table className="dt cmp">
+          <PerformanceReport pts={pts} priorPts={priorPts} perf={perf} stats={stats} prior={prior} compare={compare} range={range}
+            flows={CASH_FLOWS.filter((c) => f === 'all' || c.platform === f)} custom={isCustom(period)}
+            onRange={(from, to) => setPeriod({ start: from < HISTORY_START ? HISTORY_START : from, end: to })} onReset={() => setPeriod(lastPreset.current)} onMonth={openMonth}
+            statistics={<div className="dt-wrap"><table className="dt cmp">
             <thead><tr><th scope="col">Metric</th><th scope="col" className="r">This period</th>{compare && <><th scope="col" className="r">Prior period</th><th scope="col" className="r">Change</th></>}</tr></thead>
             <tbody>{([['Time-weighted return', perf.twr, priorPerf?.twr], ['Maximum drawdown (sampled)', perf.maximumDrawdown, priorPerf?.maximumDrawdown]] as const).map(([k, cur, pri]) => {
               const show = (m: QualityMetric | undefined) => (m == null ? '—' : m.value == null ? 'Unavailable' : `${m.value >= 0 ? '+' : '−'}${pct(Math.abs(m.value) * 100)}${m.quality === 'estimate' ? ' est.' : ''}`)
@@ -186,14 +106,13 @@ export default function Analytics() {
               const d = compare && prior && diff ? diff(stats, prior) : null
               return <tr key={k}><td>{k}</td><td className="r">{val(stats)}</td>{compare && prior && <><td className="r t3">{val(prior)}</td><td className="r">{d ? <Delta tone={d.good ? 'gain' : 'loss'}>{d.text}</Delta> : <span className="t3">—</span>}</td></>}</tr>
             })}</tbody>
-          </table></div>
-        </Card>
+          </table></div>} />
         </section>
 
         <AttributionCard stats={stats} open={openTrades} initial={useSettings().settings.defaultGrouping === 'platform' ? 'Platform' : 'Category'} />
-        <PatternExplorer trades={stats.trades} open={openTrades} scope={f === 'all' ? range.label : `${range.label}, ${scope}`} />
-        <section className="anchor section-stack" id="trades" aria-label="Trade analysis">
-          <TradeAnalysis trades={stats.trades} open={openTrades} openOne={(t) => details.open({ kind: 'trades', title: t.market, sub: `Closed on ${PLATFORM_NAME[t.platform]}, ${fmtDate(t.closed, { month: 'short', day: 'numeric', year: 'numeric' })}`, trades: [t] })} />
+        <section className="anchor section-stack" id="research" aria-label="Trading research">
+          <TradingResearch trades={stats.trades} open={openTrades} openOne={openOne} scope={f === 'all' ? range.label : `${range.label}, ${scope}`} />
+          <TradeAnalysis trades={stats.trades} open={openTrades} openOne={openOne} />
         </section>
       </main>
 

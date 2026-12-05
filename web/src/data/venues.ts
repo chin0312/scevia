@@ -76,6 +76,8 @@ export function orderVenues(ids: Iterable<VenueId>): VenueId[] {
 }
 /** The venues a portfolio actually holds accounts on: the source for filters, loops and per-venue figures. */
 export const venuesOf = (accounts: { venue: VenueId }[]) => orderVenues(accounts.map((a) => a.venue))
+/** Display names of venues whose market links can be resolved (for messages; never a fixed list). */
+export const linkVenueNames = () => knownVenues().filter((v) => v.linkHosts.length > 0).map((v) => v.name)
 /** The venue whose link host matches exactly, or null. Hosts come only from the registry. */
 export function venueForHost(host: string): VenueId | null {
   const h = host.toLowerCase().replace(/^www\./, '')

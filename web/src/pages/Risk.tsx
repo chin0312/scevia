@@ -18,14 +18,14 @@ import { DataIssues } from '../components/Workspace'
 import { concentration, knownSubtotal, pathContributions, pathSummary, resolutionBuckets } from '../lib/analytics'
 import { accountName } from '../lib/useWorkspace'
 import { HELP } from '../lib/help'
+import { ConcentrationCurve, ScheduledCurve, SettlementRange } from './risk/visuals'
 import { categoryLabel, orderCategories, venuesOf } from '../data/venues'
 
 const RAIL: RailSection[] = [
   { id: 'summary', label: 'Exposure summary', icon: 'home' },
-  { id: 'exposure', label: 'Exposure', icon: 'bars', children: [{ id: 'conc', label: 'Concentration' }, { id: 'ladder', label: 'Downside ladder' }] },
-  { id: 'settlement', label: 'Settlement risk', icon: 'table', children: [{ id: 'payoffs', label: 'Outcome payoffs' }] },
-  { id: 'rel', label: 'Event relationships', icon: 'link' },
-  { id: 'calendar', label: 'Resolution timing', icon: 'cal' },
+  { id: 'exposure', label: 'Exposure', icon: 'bars', children: [{ id: 'conc', label: 'Concentration' }, { id: 'curve', label: 'Concentration profile' }] },
+  { id: 'settlement-area', label: 'Settlement analysis', icon: 'table', children: [{ id: 'settlement', label: 'Settlement outcomes' }, { id: 'ladder', label: 'Downside ladder' }, { id: 'rel', label: 'Event relationships' }, { id: 'payoffs', label: 'Outcome payoffs' }] },
+  { id: 'calendar', label: 'Resolution and capital timing', icon: 'cal' },
 ]
 
 /** Largest capital resolving inside any 7-day window within `days`. */
@@ -158,7 +158,7 @@ export default function Risk() {
           <Tile label="Resolving within 30 days" info="Capital committed to events that resolve within 30 days." value={fmt(soon.reduce((a, e) => a + e.cost, 0))} foot={soon.length ? `${count(soon.length, 'event')}, first on ${fmtDate([...soon].sort((a, b) => a.days - b.days)[0].resolves)}` : 'None'} />
         </div>
 
-        <div className="grid g-21 anchor" id="exposure">
+        <div className="grid g-21 top anchor" id="exposure">
           <Card id="conc">
             <CardHeader title={`${groupBy.replace('By ', '').replace(/^./, (c) => c.toUpperCase())} concentration`} sub={basis === 'Cost basis' ? 'Capital committed' : 'Market value of open positions'} info={HELP.exposureBasis}
               right={<Seg label="Concentration basis" options={['Cost basis', 'Market value'] as const} value={basis} onChange={setBasis} />} />
@@ -186,6 +186,39 @@ export default function Risk() {
               {groupBy === 'By event' && basis === 'Cost basis' && <div style={{ marginTop: 'var(--space-3)' }}><Button size="sm" variant="ghost" onClick={() => setEditLimit(limit)}>Edit {limit}% limit</Button></div>}
             </div>
           </Card>
+          <Card id="curve">
+            <CardHeader title="Concentration profile" sub={`Cumulative share of ${basis === 'Cost basis' ? 'capital committed' : 'market value'}, largest first`} info={HELP.concentrationCurve} />
+            <div className="card-b"><ConcentrationCurve groups={groups} denom={denom} noun={unitNoun} onPick={(g) => (groupBy === 'By event' ? openEvent(g.key) : details.open({ kind: 'group', title: g.name, sub: basis === 'Cost basis' ? 'Capital committed' : 'Market value', ids: g.ids }))} /></div>
+          </Card>
+        </div>
+
+        <section className="anchor section-stack" id="settlement-area" aria-label="Settlement analysis">
+        <Card id="settlement" flush>
+          <CardHeader pad title="Settlement outcomes" info={HELP.settlementPaths} right={<Tabs label="Settlement path" options={['Worst case', 'Best case'] as const} value={pathView} onChange={setPathView} />} />
+          {!portfolio ? <div className="card-b"><p className="unavailable">{issue === 'too-many-events' ? `More than ${MAX_JOINT_EVENTS} events to check every combination in this build.` : issue === 'no-feasible-outcome' ? 'Recorded relationships leave no possible outcome.' : 'Not available for this portfolio.'}</p></div> : (() => {
+            const path = pathView === 'Worst case' ? portfolio.argmin : portfolio.argmax
+            const sum = pathSummary(Object.values(baseHoldings()), path)
+            const parts = pathContributions(exps, path), pMax = Math.max(1, ...parts.map((x) => Math.abs(x.pnl)))
+            return (<>
+              <div className="card-b"><SettlementRange worst={acct.cash + pathSummary(Object.values(baseHoldings()), portfolio.argmin).payout} best={acct.cash + pathSummary(Object.values(baseHoldings()), portfolio.argmax).payout} current={acct.totalValue} path={pathView} partial={!sum.complete} />
+                <dl className="conc-stats settle-stats" aria-label={sum.complete ? 'Settlement values' : 'Settlement values, supported holdings only'}>
+                <div><dt>Gross payout</dt><dd>{fmt(sum.payout)}</dd></div>
+                <div><dt>Settlement P&amp;L</dt><dd className={sum.pnl >= 0 ? 'gain' : 'loss'}>{sfmt(sum.pnl)}</dd></div>
+                <div><dt>Change from current value</dt><dd className={sum.change == null ? 't3' : sum.change >= 0 ? 'gain' : 'loss'}>{sum.change == null ? 'Unavailable' : sfmt(sum.change)}</dd></div>
+                <div><dt>{sum.complete ? 'With cash' : 'With cash, known subtotal'}</dt><dd>{fmt(acct.cash + sum.payout)}</dd></div>
+              </dl>
+              {!sum.complete && <p className="stale conc-note">Partial: {count(sum.unsupported, 'holding')} without a supported settlement rule {sum.unsupported === 1 ? 'is' : 'are'} not included in these values</p>}</div>
+              <div className="dt-wrap"><table className="dt">
+                <thead><tr><th scope="col">Event</th><th scope="col">Outcome</th><th scope="col" aria-label="Contribution" /><th scope="col" className="r">Settlement P&amp;L</th></tr></thead>
+                <tbody>{parts.map(({ e, outcome, pnl }) => <tr key={e.event.id} className="clickable" tabIndex={0} onClick={() => openEvent(e.event.id)} onKeyDown={(ev) => { if (ev.key === 'Enter') { ev.preventDefault(); openEvent(e.event.id) } }}>
+                  <td className="mkt">{e.event.name}</td><td className="t2">{outcome}</td><td className="contrib"><span className="pat-track signed"><i className={pnl >= 0 ? 'pos' : 'neg'} style={{ width: `${(Math.abs(pnl) / pMax) * 50}%`, ...(pnl >= 0 ? { left: '50%' } : { right: '50%' }) }} /></span></td><td className={cx('r', pnl >= 0 ? 'gain' : 'loss')}>{sfmt(pnl)}</td></tr>)}</tbody>
+              </table></div>
+              <div className="foot"><span>{sentences(`One feasible joint outcome of ${count(portfolio.feasible, 'possible combination')}`, portfolio.excluded > 0 && `${count(portfolio.excluded, 'combination')} excluded by verified constraints`)}</span><span /></div>
+            </>)
+          })()}
+        </Card>
+
+        <div className="grid g-2 top">
           <Card id="ladder">
             <CardHeader title="Downside ladder" info={HELP.downsideLadder} />
             <div className="card-b">
@@ -217,32 +250,27 @@ export default function Risk() {
               </div>
             </div>
           </Card>
+          <Card id="rel">
+            <CardHeader title="Event relationships" info={HELP.relationships} />
+            <div className="card-b">
+              {(() => { const held = exps.map((e) => e.event.id), pairs = (held.length * (held.length - 1)) / 2
+                const classified = rels.filter((r) => held.includes(r.a) && held.includes(r.b) && r.cls !== 'unknown')
+                const by = (c: RelClass) => classified.filter((r) => r.cls === c).length
+                const merged = exps.filter((e) => e.positions.length > 1).length
+                return <div className="rel-sum">{merged > 0 && <Chip tone="yes">{count(merged, 'combined event')}</Chip>}{(['equivalent', 'mutex', 'related'] as RelClass[]).filter((c) => by(c)).map((c) => <Chip key={c} tone={REL_TEXT[c].tone}>{by(c)} {REL_TEXT[c].short.toLowerCase()}</Chip>)}<Chip>{count(Math.max(0, pairs - classified.length), 'unclassified pair')}</Chip></div> })()}
+              {exps.filter((e) => e.positions.length > 1).map((e) => (
+                <div className="rel" key={e.event.id}><div className="h"><button type="button" className="link" onClick={() => openEvent(e.event.id)}><b>{e.event.name}</b></button><Chip tone="yes">Confirmed equivalent</Chip></div>
+                  {e.positions.map((p) => <div className="leg" key={p.id}><PlatformBadge p={p.platform} />{p.market} {p.side}</div>)}
+                  <p>Same source and date, combined as one event. If it resolves {e.worst.outcome}: <span className={e.worst.pnl < 0 ? 'loss' : 'gain'}>{sfmt(e.worst.pnl)}</span>.</p></div>
+              ))}
+              {relGroups.map((g) => (
+                <div className="rel" key={g.key}><div className="h"><b>{g.title}</b><Chip tone={REL_TEXT[g.cls].tone}>{REL_TEXT[g.cls].label}</Chip><small className="t3">{PROVENANCE_TEXT[g.provenance]}</small></div>
+                  <p>{g.events.map((e) => `${e.event.short} (${e.side === 'Mixed' ? 'YES and NO' : e.side})`).join(', ')}. {g.cls === 'related' ? 'They may share drivers, but every combination of outcomes stays possible and nothing is netted.' : g.cls === 'mutex' ? 'Verified: they can’t both resolve YES, so that combination is excluded.' : g.cls === 'equivalent' ? 'Verified: they settle the same way.' : 'No constraint.'}{' '}
+                    <button type="button" className="link" onClick={() => nav(handoffPath(g.events.flatMap((e) => e.positions.map((p) => p.id)), `${g.title} in Risk`))} title="Choose a scenario and which of these holdings to add">Model them together in Scenario Lab…</button></p></div>
+              ))}
+            </div>
+          </Card>
         </div>
-
-        <Card id="settlement" flush>
-          <CardHeader pad title="Settlement outcomes" info={HELP.settlementPaths} right={<Tabs label="Settlement path" options={['Worst case', 'Best case'] as const} value={pathView} onChange={setPathView} />} />
-          {!portfolio ? <div className="card-b"><p className="unavailable">{issue === 'too-many-events' ? `More than ${MAX_JOINT_EVENTS} events to check every combination in this build.` : issue === 'no-feasible-outcome' ? 'Recorded relationships leave no possible outcome.' : 'Not available for this portfolio.'}</p></div> : (() => {
-            const path = pathView === 'Worst case' ? portfolio.argmin : portfolio.argmax
-            const sum = pathSummary(Object.values(baseHoldings()), path)
-            const parts = pathContributions(exps, path), pMax = Math.max(1, ...parts.map((x) => Math.abs(x.pnl)))
-            return (<>
-              <div className="card-b"><dl className="conc-stats settle-stats" aria-label={sum.complete ? 'Settlement values' : 'Settlement values, supported holdings only'}>
-                <div><dt>Gross payout</dt><dd>{fmt(sum.payout)}</dd></div>
-                <div><dt>Settlement P&amp;L</dt><dd className={sum.pnl >= 0 ? 'gain' : 'loss'}>{sfmt(sum.pnl)}</dd></div>
-                <div><dt>Change from current value</dt><dd className={sum.change == null ? 't3' : sum.change >= 0 ? 'gain' : 'loss'}>{sum.change == null ? 'Unavailable' : sfmt(sum.change)}</dd></div>
-                <div><dt>{sum.complete ? 'With cash' : 'With cash, known subtotal'}</dt><dd>{fmt(acct.cash + sum.payout)}</dd></div>
-              </dl>
-              {!sum.complete && <p className="stale conc-note">Partial: {count(sum.unsupported, 'holding')} without a supported settlement rule {sum.unsupported === 1 ? 'is' : 'are'} not included in these values</p>}</div>
-              <div className="dt-wrap"><table className="dt">
-                <thead><tr><th scope="col">Event</th><th scope="col">Outcome</th><th scope="col" aria-label="Contribution" /><th scope="col" className="r">Settlement P&amp;L</th></tr></thead>
-                <tbody>{parts.map(({ e, outcome, pnl }) => <tr key={e.event.id} className="clickable" tabIndex={0} onClick={() => openEvent(e.event.id)} onKeyDown={(ev) => { if (ev.key === 'Enter') { ev.preventDefault(); openEvent(e.event.id) } }}>
-                  <td className="mkt">{e.event.name}</td><td className="t2">{outcome}</td><td className="contrib"><span className="pat-track signed"><i className={pnl >= 0 ? 'pos' : 'neg'} style={{ width: `${(Math.abs(pnl) / pMax) * 50}%`, ...(pnl >= 0 ? { left: '50%' } : { right: '50%' }) }} /></span></td><td className={cx('r', pnl >= 0 ? 'gain' : 'loss')}>{sfmt(pnl)}</td></tr>)}</tbody>
-              </table></div>
-              <div className="foot"><span>{sentences(`One feasible joint outcome of ${count(portfolio.feasible, 'possible combination')}`, portfolio.excluded > 0 && `${count(portfolio.excluded, 'combination')} excluded by verified constraints`)}</span><span /></div>
-            </>)
-          })()}
-        </Card>
-
         <Card id="payoffs" flush>
           <CardHeader pad title="Outcome payoffs" info={HELP.payoffs} right={<Tabs label="Filter events" options={['All events', 'Next 30 days', 'Above limit'] as const} value={filter} onChange={setFilter} />} />
           <div className="po-row h"><span>Event and side</span><span>Resolves</span><span>Better outcome</span><span>Worse outcome</span><span className="r">Share</span></div>
@@ -268,31 +296,12 @@ export default function Risk() {
             table?.excluded ? `${count(table.excluded, 'combination')} excluded by verified constraints` : null,
             filter !== 'All events' && `Portfolio-wide: ${portfolio ? `${sfmt(portfolio.min)} to ${sfmt(portfolio.max)}` : na}`)}</span></div>}
         </Card>
+        </section>
 
-        <div className="grid g-12 anchor" id="context">
-          <Card id="rel">
-            <CardHeader title="Event relationships" info={HELP.relationships} />
-            <div className="card-b">
-              {(() => { const held = exps.map((e) => e.event.id), pairs = (held.length * (held.length - 1)) / 2
-                const classified = rels.filter((r) => held.includes(r.a) && held.includes(r.b) && r.cls !== 'unknown')
-                const by = (c: RelClass) => classified.filter((r) => r.cls === c).length
-                const merged = exps.filter((e) => e.positions.length > 1).length
-                return <div className="rel-sum">{merged > 0 && <Chip tone="yes">{count(merged, 'combined event')}</Chip>}{(['equivalent', 'mutex', 'related'] as RelClass[]).filter((c) => by(c)).map((c) => <Chip key={c} tone={REL_TEXT[c].tone}>{by(c)} {REL_TEXT[c].short.toLowerCase()}</Chip>)}<Chip>{count(Math.max(0, pairs - classified.length), 'unclassified pair')}</Chip></div> })()}
-              {exps.filter((e) => e.positions.length > 1).map((e) => (
-                <div className="rel" key={e.event.id}><div className="h"><button type="button" className="link" onClick={() => openEvent(e.event.id)}><b>{e.event.name}</b></button><Chip tone="yes">Confirmed equivalent</Chip></div>
-                  {e.positions.map((p) => <div className="leg" key={p.id}><PlatformBadge p={p.platform} />{p.market} {p.side}</div>)}
-                  <p>Same source and date, combined as one event. If it resolves {e.worst.outcome}: <span className={e.worst.pnl < 0 ? 'loss' : 'gain'}>{sfmt(e.worst.pnl)}</span>.</p></div>
-              ))}
-              {relGroups.map((g) => (
-                <div className="rel" key={g.key}><div className="h"><b>{g.title}</b><Chip tone={REL_TEXT[g.cls].tone}>{REL_TEXT[g.cls].label}</Chip><small className="t3">{PROVENANCE_TEXT[g.provenance]}</small></div>
-                  <p>{g.events.map((e) => `${e.event.short} (${e.side === 'Mixed' ? 'YES and NO' : e.side})`).join(', ')}. {g.cls === 'related' ? 'They may share drivers, but every combination of outcomes stays possible and nothing is netted.' : g.cls === 'mutex' ? 'Verified: they can’t both resolve YES, so that combination is excluded.' : g.cls === 'equivalent' ? 'Verified: they settle the same way.' : 'No constraint.'}{' '}
-                    <button type="button" className="link" onClick={() => nav(handoffPath(g.events.flatMap((e) => e.positions.map((p) => p.id)), `${g.title} in Risk`))} title="Choose a scenario and which of these holdings to add">Model them together in Scenario Lab…</button></p></div>
-              ))}
-            </div>
-          </Card>
           <Card id="calendar">
             <CardHeader title="Resolution calendar" sub="Capital committed by scheduled resolution date" info={HELP.calendar} right={<Seg label="Range" options={['90 days', '12 months'] as const} value={range} onChange={setRange} />} />
             <div className="card-b">
+              <ScheduledCurve exps={exps} today={TODAY} />
               {(() => { const bs = resolutionBuckets(exps, TODAY).filter((b) => b.cost > 0), tot = bs.reduce((a, b) => a + b.cost, 0)
                 return tot > 0 && <div className="timing-stack" aria-hidden="true">{bs.map((b, i) => <i key={b.label} className={`ts-${i % 5}`} style={{ flexGrow: b.cost / tot }} title={`${b.label}: ${fmt(b.cost)}`} />)}</div> })()}
               <div className="timing" role="list" aria-label="Capital committed by resolution window">{resolutionBuckets(exps, TODAY).filter((b) => b.n > 0 || b.label === 'Within 30 days').map((b) => (
@@ -311,7 +320,6 @@ export default function Risk() {
               {week.n > 1 && <div style={{ marginTop: 'var(--space-3)' }}><Callout tone="warn"><b>{fmt(week.cost)}</b> resolves between {fmtDate(week.from)} and {fmtDate(week.to)}. If those {count(week.n, 'event')} all settled against you, you’d lose {fmt(week.loss)} ({pct((week.loss / acct.totalValue) * 100, 0)} of portfolio value).</Callout></div>}
             </div>
           </Card>
-        </div>
       </main>
 
       {editLimit != null && (

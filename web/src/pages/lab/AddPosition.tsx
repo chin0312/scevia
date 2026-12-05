@@ -16,6 +16,8 @@ import { accountName } from '../../lib/useWorkspace'
 import { useFinance } from '../../lib/financeContext'
 import { count } from '../../lib/text'
 import { categoryLabel, knownVenues, orderCategories } from '../../data/venues'
+import { linkVenueNames } from '../../data/venues'
+import { joinList } from '../../lib/text'
 
 type Source = 'Your holdings' | 'Search markets' | 'Paste link'
 /** One pick: an instrument, and the actual holding it refers to when picked from your holdings (account-specific). */
@@ -168,12 +170,12 @@ function PasteLink({ inScenario, isPicked, toggle }: PickProps) {
       <input data-autofocus autoFocus className="text-input" style={{ flex: 1, minWidth: 220 }} inputMode="url" placeholder="Market link, or a Polymarket / Kalshi market id" aria-label="Market link" value={url} onChange={(e) => { setUrl(e.target.value); seq.current++; setState({ loading: false, res: null }) }} />
       <Button type="submit" disabled={!url.trim() || state.loading}>{state.loading ? 'Resolving market…' : 'Find market'}</Button>
     </form>
-    <p className="t3 note">Supported: Polymarket and Kalshi market links. {MARKET_CATALOG.live ? '' : `Links resolve only against the ${MARKET_CATALOG.label.toLowerCase()}.`}</p>
+    <p className="t3 note">Supported: {joinList(linkVenueNames())} market links. {MARKET_CATALOG.live ? '' : `Links resolve only against the ${MARKET_CATALOG.label.toLowerCase()}.`}</p>
     <div aria-live="polite">
       {state.loading && <div className="skeleton" style={{ height: 80 }} />}
       {state.failed && <Callout tone="warn" icon="alert">The link couldn’t be looked up. <button type="button" className="link" onClick={() => void resolve()}>Try again</button></Callout>}
       {r?.status === 'invalid' && <Callout tone="warn" icon="alert">{r.message}</Callout>}
-      {r?.status === 'unsupported' && <Callout tone="warn" icon="alert">Links from {r.host} aren’t supported. Use a Polymarket or Kalshi market link.</Callout>}
+      {r?.status === 'unsupported' && <Callout tone="warn" icon="alert">Links from {r.host} aren’t supported. Use a {joinList(linkVenueNames(), 'or')} market link.</Callout>}
       {r?.status === 'not-found' && <Callout icon="info">No {PLATFORM_NAME[r.provider]} market for this link in the {MARKET_CATALOG.label.toLowerCase()}. {MARKET_CATALOG.live ? '' : 'Live link lookup isn’t connected in this version, so real links aren’t resolved.'}</Callout>}
       {r?.status === 'unavailable' && <Callout tone="warn" icon="alert">{r.eventTitle} on {PLATFORM_NAME[r.provider]}: market data is unavailable, so it can’t be added.</Callout>}
       {r?.status === 'unsupported-market' && <Callout tone="warn" icon="alert">This {PLATFORM_NAME[r.provider]} market type isn’t supported: {r.reason}</Callout>}
@@ -224,6 +226,7 @@ export function EvidenceBadges({ m }: { m: CatalogMarket }) {
   const items: [string, string][] = [['Price', e.price], ['History', e.history], ['Fees', e.fee], ['Resolution', e.resolution]]
   return (
     <span className="ev-badges" aria-label="Evidence">
+      {m.conflicts?.length ? <span className="ev-b partial" title={`Sources disagree on ${m.conflicts.join(', ')}`}>Sources disagree</span> : null}
       {items.filter(([k, v]) => !(k === 'Resolution' && v === 'not-resolved')).map(([k, v]) => <span key={k} className={cx('ev-b', v)}>{k}: {v === 'available' ? 'yes' : v === 'partial' ? 'partial' : v === 'loading' ? 'loading…' : 'none'}</span>)}
     </span>
   )

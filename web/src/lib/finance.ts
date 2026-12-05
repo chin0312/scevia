@@ -277,6 +277,8 @@ export const sumCash = (c: Record<string, number>) => Object.values(c).reduce((a
  *  (provider + external event / market / outcome ids) without copying its schema. Reference prices are
  *  snapshots with a timestamp; they are never quotes. */
 export interface InstrumentRef {
+  /** Canonical market identity from the market service, when established. Only present when known. */
+  canonicalId?: string
   provider: Platform; eventId: string; eventTitle: string; marketId: string; marketTitle: string
   outcome: Outcome; category: Category; resolves: string
   refPrice: number | null; refAsOf: string | null
@@ -290,7 +292,9 @@ export interface InstrumentRef {
   /** Native settlement asset when established (null = not established). */
   denomination?: Denomination | null
 }
-export const instrumentKey = (i: Pick<InstrumentRef, 'provider' | 'marketId' | 'outcome'>) => `${i.provider}:${i.marketId}:${i.outcome}`
+/** An instrument's identity: the market service's canonical id when it has one, else venue + native market id; plus
+ *  the outcome. Never a title or a display label. */
+export const instrumentKey = (i: Pick<InstrumentRef, 'provider' | 'marketId' | 'outcome'> & { canonicalId?: string }) => (i.canonicalId ? `${i.canonicalId}:${i.outcome}` : `${i.provider}:${i.marketId}:${i.outcome}`)
 /** A hypothetical change: hold `to` shares of an instrument, trading at the assumed `price`.
  *  `id` is the actual position id when the instrument is held, otherwise its instrument key.
  *  null `to` / `price` mean "not entered yet": the row is excluded from results and blocks Save. */

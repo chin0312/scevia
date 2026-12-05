@@ -42,12 +42,10 @@ const RAILS: Record<View | 'home', RailSection[]> = {
   home: [{ id: 'summary', label: 'Start', icon: 'flask' }, { id: 'saved', label: 'Your scenarios', icon: 'layers' }],
   Build: [{ id: 'setup', label: 'Setup', icon: 'sliders' }, { id: 'positions', label: 'Positions', icon: 'list' }, { id: 'build-summary', label: 'Cash & value', icon: 'db' }],
   Analyze: [
-    { id: 'a-summary', label: 'Summary', icon: 'spark' },
-    { id: 'a-value', label: 'Value & range', icon: 'bars', children: [{ id: 'a-bridge', label: 'Value bridge' }, { id: 'a-range', label: 'Settlement range' }] },
-    { id: 'a-alloc', label: 'Allocation', icon: 'pie' },
-    { id: 'a-events', label: 'Exposure & timing', icon: 'target', children: [{ id: 'a-exposure', label: 'Event exposure' }, { id: 'a-timeline', label: 'Resolution timeline' }] },
-    { id: 'a-settle', label: 'Outcomes', icon: 'grid', children: [{ id: 'matrix', label: 'Outcome matrix' }, { id: 'payoff', label: 'Payoff by event' }] },
-    { id: 'a-positions', label: 'Positions in detail', icon: 'table' },
+    { id: 'a-portfolio', label: 'Portfolio impact', icon: 'spark', children: [{ id: 'a-summary', label: 'Summary' }, { id: 'a-bridge', label: 'Value bridge' }] },
+    { id: 'a-exposure-area', label: 'Exposure impact', icon: 'pie', children: [{ id: 'a-alloc', label: 'Allocation' }, { id: 'a-exposure', label: 'Event exposure' }, { id: 'a-timeline', label: 'Resolution timeline' }] },
+    { id: 'a-settle', label: 'Settlement impact', icon: 'grid', children: [{ id: 'a-range', label: 'Settlement range' }, { id: 'matrix', label: 'Outcome matrix' }, { id: 'payoff', label: 'Payoff by event' }] },
+    { id: 'a-positions', label: 'Positions', icon: 'table' },
   ],
   Compare: [{ id: 'c-pick', label: 'Scenarios', icon: 'layers' }, { id: 'c-charts', label: 'Charts', icon: 'compare' }, { id: 'c-table', label: 'Detailed table', icon: 'table' }],
 }

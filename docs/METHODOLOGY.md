@@ -144,6 +144,19 @@ Implementation: `web/src/lib/analytics.ts` (`performanceFromSeries`), shaped lik
 - **Resolution windows** (`resolutionBuckets`): capital committed by scheduled resolution date in six windows: overdue (date passed without a recorded settlement), within 30 days, 31 to 90 days, 91 to 365 days, later, and no date. A scheduled date isn't a settlement, redemption or cash date.
 - The bundled enumeration is limited to 16 events. At integration the backend's connected-component solver replaces it (with its own documented bounds and per-component availability), so the 16-event limit isn't a product limitation.
 
+## Research workspace calculations
+
+- **Range selection.** A range picked on a chart, a monthly cell or a drawdown episode becomes the page period (`{ start, end }`), and every figure is recalculated by the same functions as a preset period. Sampled snap points are the series' observation dates.
+- **Drawdown episodes** (`drawdownEpisodes`): each fall of the flow-adjusted index below a prior peak, from that peak to the deepest point and the first sampled date back at or above the peak (or *not yet*), deepest first. Same index as the maximum drawdown, so the deepest episode's depth equals it. None for a flat series (a calculated zero drawdown) or a broken chain (unavailable).
+- **Attribution bridge** (`attributionBridge`): realized before fees (realized + fees on closed trades), minus fees on closed trades, plus change in unrealized (which already includes purchase fees on positions still open), equals net P&L. Deposits never appear. Tested to reconcile for several periods.
+- **Trade scatter:** each closed trade with an entry notional (and, for holding period, known dates) at (entry price or days held, return on entry). Excluded trades are counted.
+- **Two-way matrix:** cohorts of one attribute split by a second (the same `cohorts` definitions). A cell shows its metric and trade count. No trades shows "—", a metric without eligible trades (e.g. win rate with none resolved) shows "n/a", and cells under 5 trades aren't colored.
+- **Concentration profile:** groups with a known positive value, largest first, against cumulative share of the known total, with an equal-weight line. Groups without a known value are counted, not included.
+- **Settlement range:** worst and best feasible settlement value = cash + gross payout of that joint outcome, and today's marked value, on one money axis.
+- **Scheduled-resolution curve:** capital committed to events scheduled to resolve by each date. Overdue capital starts at today; undated events are counted, not placed. It isn't a cash release.
+- **Replay comparison:** flow-adjusted return from each replay's start on its own observation dates (a replay has no contributions after its start), replacing a value index on a shared array grid.
+- **Time axes:** positions come from dates (`lib/timescale.ts`). Unavailable values end the line, a single point or flat series gets a padded domain, and a prior period is shown only aligned by elapsed time and labelled so.
+
 ## Descriptive patterns
 
 The fixed Longshots, Early exits and Largest contributor cards are generalized into the trading-pattern explorer above (entry price covers longshots, category covers the largest contributor). The early-exit hindsight measure remains under the exit-type view: what holding would have paid on exits whose event later resolved in your favour. The outcome wasn't known at exit time, so it doesn't show an exit was a mistake. Patterns describe what happened; they aren't statistical tests or predictions.

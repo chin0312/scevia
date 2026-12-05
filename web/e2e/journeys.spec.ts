@@ -266,7 +266,7 @@ test('section rail: one active entry; an explicit choice survives reaching the b
   await expect(rail.getByRole('link', { name: 'Event relationships' })).toHaveAttribute('aria-current', 'location')
   await expect(page.locator('#rel')).toBeFocused()
   await page.waitForTimeout(800) // smooth scroll settles at the bottom of the page
-  await expect(rail.getByRole('link', { name: 'Resolution timing' })).not.toHaveAttribute('aria-current', 'location')
+  await expect(rail.getByRole('link', { name: 'Resolution and capital timing' })).not.toHaveAttribute('aria-current', 'location')
   await expect(rail.locator('[aria-current]')).toHaveCount(1)
 
   await rail.getByRole('link', { name: 'Downside ladder' }).click()

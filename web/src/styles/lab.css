@@ -333,3 +333,4 @@ a.menu-i { text-decoration: none; }
 .scn-flags { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 .chip-mode { margin-left: var(--space-2); padding-left: var(--space-2); border-left: 1px solid currentColor; opacity: 0.8; }
 .head-row { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.an-area-h { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); color: var(--color-text-secondary); margin: var(--space-2) 0 0; }

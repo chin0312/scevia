@@ -200,3 +200,73 @@
 .ts-dot.ts-3 { background: var(--color-data-4); }
 .ts-dot.ts-4 { background: var(--color-data-5); }
 .ret-na { font-size: var(--font-size-xs); margin-top: var(--space-3); }
+/* Performance report: one container, sections divided by rules instead of separate cards. */
+.perf-report { padding: 0; }
+.perf-summary { padding: var(--space-5) var(--space-6); }
+.perf-sec { padding: var(--space-5) var(--space-6); border-top: 1px solid var(--color-border-subtle); min-width: 0; }
+.perf-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-3); }
+.perf-range { gap: var(--space-2); align-items: center; }
+.perf-dd { margin-top: var(--space-3); }
+.perf-dd .caps { margin-bottom: var(--space-1); }
+.perf-legend { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); font-size: var(--font-size-xs); margin-top: var(--space-3); }
+.perf-legend span { display: inline-flex; align-items: center; gap: var(--space-1); }
+.perf-legend i { display: inline-block; width: 12px; height: 2px; border-radius: var(--radius-pill); }
+.perf-legend i.sq { width: 8px; height: 8px; border-radius: 2px; opacity: 0.5; }
+.perf-legend i.mk { width: 6px; height: 6px; border-radius: var(--radius-pill); border: 1.5px solid var(--color-accent-fg); }
+.perf-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-6); }
+@container (max-width: 760px) { .perf-split { grid-template-columns: minmax(0, 1fr); } }
+@container (max-width: 520px) { .perf-summary, .perf-sec { padding-left: var(--space-4); padding-right: var(--space-4); } }
+.perf-h { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-3); display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.tip-kv { display: grid; grid-template-columns: auto auto; gap: 2px var(--space-3); margin-top: var(--space-1); font-variant-numeric: tabular-nums; }
+.tip-kv dt { color: var(--color-text-tertiary); }
+.heat button.heat-c { border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.heat button.heat-c:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
+.dt.compact td, .dt.compact th { padding-top: var(--space-2); padding-bottom: var(--space-2); }
+.waterfall .wf-up { fill: var(--color-gain-fg); opacity: 0.75; }
+.waterfall .wf-down { fill: var(--color-loss-fg); opacity: 0.75; }
+.waterfall .wf-total { fill: var(--color-accent-solid); }
+.waterfall .wf-link { stroke: var(--color-border-strong); stroke-dasharray: 2 2; }
+.waterfall .wf-v { font-size: var(--font-size-xs); fill: var(--color-text-primary); font-variant-numeric: tabular-nums; }
+.waterfall .wf-l { font-size: var(--font-size-xs); fill: var(--color-text-tertiary); }
+.attr-bridge { padding-bottom: var(--space-2); }
+.attr-tools { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-2); padding: 0 var(--space-6) var(--space-3); }
+.res-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); padding: 0 var(--space-6) var(--space-3); }
+.res-sub { padding: 0 var(--space-6); margin-bottom: var(--space-2); font-size: var(--font-size-xs); }
+.res-block .card-b { padding-top: 0; }
+.research-view { min-width: 0; }
+.scatter .sc-pt { stroke: var(--color-bg-surface); stroke-width: 1; opacity: 0.85; cursor: pointer; }
+.scatter .sc-pt.gain { fill: var(--color-gain-fg); }
+.scatter .sc-pt.loss { fill: var(--color-loss-fg); }
+.scatter .sc-pt:hover, .scatter .sc-pt:focus-visible { opacity: 1; stroke: var(--color-text-primary); stroke-width: 2; outline: none; }
+.perf-legend i.dot { width: 8px; height: 8px; border-radius: var(--radius-pill); }
+.perf-legend i.dot.gain { background: var(--color-gain-fg); }
+.perf-legend i.dot.loss { background: var(--color-loss-fg); }
+.matrix-t th[scope="row"] { font-weight: var(--font-weight-medium); white-space: nowrap; }
+.matrix-t td.mx-cell { padding: var(--space-1); }
+.mx-btn { position: relative; overflow: hidden; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; width: 100%; min-width: 88px; padding: var(--space-2) var(--space-3); border: 0; border-radius: var(--radius-sm); background: var(--color-bg-raised); color: inherit; font: inherit; cursor: pointer; font-variant-numeric: tabular-nums; }
+.mx-btn:hover { box-shadow: inset 0 0 0 1px var(--color-border-strong); }
+.mx-btn:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 1px; }
+.mx-btn > b, .mx-btn > small { position: relative; }
+.mx-fill { position: absolute; inset: 0; }
+.mx-fill.gain { background: var(--color-gain-bg); }
+.mx-fill.loss { background: var(--color-loss-bg); }
+.mx-cell.sparse .mx-btn { opacity: 0.6; }
+.mx-empty { color: var(--color-text-tertiary); }
+.conc-curve .cc-line { stroke: var(--color-accent-fg); stroke-width: 2; }
+.conc-curve .cc-ref { stroke: var(--color-text-tertiary); stroke-dasharray: 4 4; }
+.conc-curve .cc-pt { fill: var(--color-bg-surface); stroke: var(--color-accent-fg); stroke-width: 2; cursor: pointer; }
+.conc-curve .cc-pt:hover, .conc-curve .cc-pt:focus-visible { fill: var(--color-accent-fg); outline: none; }
+.perf-legend i.dash { width: 12px; height: 0; border-top: 1.5px dashed var(--color-text-tertiary); }
+.settle-range { margin-bottom: var(--space-3); }
+.settle-range .sr-band { fill: var(--color-bg-raised); stroke: var(--color-border-default); }
+.settle-range line { stroke-width: 2; }
+.settle-range text { font-size: var(--font-size-xs); fill: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
+.settle-range .sr-end line { stroke: var(--color-text-tertiary); }
+.settle-range .sr-sel line { stroke: var(--color-accent-fg); stroke-width: 3; }
+.settle-range .sr-sel text { fill: var(--color-text-primary); font-weight: var(--font-weight-semibold); }
+.settle-range .sr-now line { stroke: var(--color-gain-fg); }
+.sched-curve { margin-bottom: var(--space-3); }
+/* Toolbars inside cards: controls never push off the edge; a wide segmented control scrolls within the card. */
+.attr-tools .seg, .res-tools .seg, .perf-bar .tabs, .card-h .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.attr-tools > *, .res-tools > * { min-width: 0; }
+@container (max-width: 560px) { .attr-tools, .res-tools { justify-content: flex-start; padding-left: var(--space-4); padding-right: var(--space-4); } }

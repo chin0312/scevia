@@ -37,6 +37,9 @@ import { useSessionState } from '../lib/useSessionState'
 import { COLORS } from './lab/model'
 import { EvidenceBadges } from './lab/AddPosition'
 import { knownVenues } from '../data/venues'
+import { TimeChart } from '../components/TimeChart'
+import { performanceFromSeries } from '../lib/analytics'
+import { linkVenueNames } from '../data/venues'
 
 export const REPLAYS_KEY = 'scevia-replays-v1'
 type View = 'Build' | 'Analyze' | 'Compare'
@@ -320,7 +323,7 @@ function AddReplayMarkets({ r, onClose, onAdd }: { r: Replay; onClose: () => voi
         {!current ? <><small className="t3" role="status">{mode === 'Search' ? 'Searching' : 'Resolving market'}{q.trim() ? ` “${q.trim()}”` : ''}…</small><div className="skeleton" style={{ height: 200 }} aria-busy="true" /></>
           : current.error ? <Callout tone="warn" icon="alert">Market search isn’t available right now. Your replay is unaffected and nothing is shown in its place.</Callout>
           : o && o.status === 'invalid' ? <Callout tone="warn" icon="alert">{o.message}</Callout>
-          : o && o.status === 'unsupported' ? <Callout tone="warn" icon="alert">Links from {o.host} aren’t supported. Use a Polymarket or Kalshi link or market id.</Callout>
+          : o && o.status === 'unsupported' ? <Callout tone="warn" icon="alert">Links from {o.host} aren’t supported. Use a {joinList(linkVenueNames(), 'or')} link or market id.</Callout>
           : o && o.status === 'unsupported-market' ? <Callout tone="warn" icon="alert">This {PLATFORM_NAME[o.provider]} market type isn’t supported: {o.reason}</Callout>
           : o && o.status === 'not-found' ? <Callout icon="info">No {PLATFORM_NAME[o.provider]} market found for this link.</Callout>
           : o && o.status === 'unavailable' ? <Callout tone="warn" icon="alert">{o.eventTitle}: market data is unavailable.</Callout>
@@ -469,7 +472,7 @@ function AnalyzeReplay({ res, onChange, currency, latest }: { res: ReplayResult;
 }
 
 /* ───────────── Compare ─────────────
-   Normalized value (index = 100 at each replay's start) only where every compared replay has a complete series over
+   Flow-adjusted return from each replay's start, on actual observation dates, only where every compared replay has a complete series over
    the same period; otherwise an unavailable state. Figures whose basis differs are marked. */
 function CompareReplays({ replays, today, activeKey }: { replays: Replay[]; today: string; activeKey: string }) {
   const [picked, setPicked] = useState<string[]>(() => [activeKey, ...replays.filter((r) => r.key !== activeKey).slice(-2).map((r) => r.key)])
@@ -478,8 +481,9 @@ function CompareReplays({ replays, today, activeKey }: { replays: Replay[]; toda
   const cmp = ready.length >= 2 ? compareReplays(ready.map((x) => x.res)) : null
   const diffs = cmp?.differences.filter((d) => d.differs) ?? []
   const indexable = !!cmp && !diffs.some((d) => d.key === 'period') && ready.every((x) => x.res.quality.complete && (x.res.series[0].value ?? 0) > 0)
-  const idx = (res: ReplayResult) => res.series.map((p) => ((p.value as number) / (res.series[0].value as number)) * 100)
-  const all = indexable ? ready.flatMap(({ res }) => idx(res)) : []
+  // Flow-adjusted return per replay on actual dates: capital is set at the start and no contributions follow in a
+  // replay, so the starting value is the only flow. Each series keeps its own observation dates (no shared index grid).
+  const ret = (res: ReplayResult) => performanceFromSeries(res.series.map((p) => ({ date: p.date, deposits: res.series[0].value as number, value: p.value ?? Number.NaN, netPnl: 0 })))
   const amounts = (x: ReplayResult, f: (d: ReplayResult['byDenomination'][number]) => number | null, signed = false) => x.byDenomination.map((d) => { const v = f(d); return v == null ? `${d.denomination} unavailable` : signed ? sNative(v, d.denomination, 0) : fmtNative(v, d.denomination, 0) }).join(', ')
   const mark = (ok: boolean | undefined, text: string) => (cmp && !ok ? <span className="t3">{text} (not comparable)</span> : text)
   return (
@@ -494,8 +498,9 @@ function CompareReplays({ replays, today, activeKey }: { replays: Replay[]; toda
         {cmp && (diffs.length ? <Callout icon="info">These replays differ in: {diffs.map((d) => d.label.toLowerCase()).join(', ')}.{cmp.reasons.length ? ` Not compared where ${cmp.reasons.join('; ')}.` : ''}</Callout> : <small className="t3">Same setup apart from the replay name.</small>)}
         {cmp && (indexable ? (
           <div>
-            <div className="caps" style={{ marginBottom: 'var(--space-2)' }}>Value, indexed to 100 at the start</div>
-            <LineChart label="Replay values indexed to 100 at the start" series={ready.map(({ r, res }) => ({ data: idx(res), color: r.color }))} min={Math.min(...all, 90)} max={Math.max(...all, 110)} yTicks={[90, 100, 110]} yFmt={(v) => v.toFixed(0)} xTicks={[[0, fmtDate(ready[0].res.series[0].date)], [ready[0].res.series.length - 1, fmtDate(ready[0].res.series.at(-1)!.date)]]} />
+            <div className="caps" style={{ marginBottom: 'var(--space-2)' }}>Flow-adjusted return from each replay’s start</div>
+            <TimeChart label="Flow-adjusted return of each replay, on actual dates" xFmt={(t) => fmtDate(t)} yFmt={(v) => `${v >= 0 ? '+' : '−'}${pct(Math.abs(v) * 100, 0)}`}
+              series={ready.map(({ r, res }) => ({ id: r.key, label: r.name, color: r.color, points: ret(res).index.map((p) => ({ t: p.date, v: p.index == null ? null : p.index - 1 })) }))} />
           </div>
         ) : <div className="unavailable" role="status">A normalized performance chart needs a complete value history over the same period for every replay. {ready.some((x) => !x.res.quality.complete) ? 'At least one replay has dates without recorded prices.' : 'The periods differ.'} Nothing is filled in.</div>)}
         {ready.length >= 1 && (

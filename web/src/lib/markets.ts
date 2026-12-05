@@ -50,11 +50,26 @@ export interface CatalogMarket {
   network?: string
   /** Acquisition providers that returned this market (data sources, not venues). Merged, never duplicated. */
   acquiredVia?: string[]
+  /** Fields on which acquisition providers disagreed when merged. Those fields are left unavailable (never decided by
+   *  response order) until the backend's normalized result settles them. */
+  conflicts?: string[]
 }
 
 /** The market's economic identity: the service's canonical id, else venue + native market id. Never the title. */
 export const catalogMarketKey = (m: Pick<CatalogMarket, 'provider' | 'marketId' | 'canonicalId'>) => m.canonicalId ?? `${m.provider}:${m.marketId}`
 
+/** Authoritative fields on which two records of the same market disagree. Titles and descriptions aren't compared. */
+function conflictsBetween(a: CatalogMarket, b: CatalogMarket): string[] {
+  const out: string[] = []
+  const prices = (m: CatalogMarket) => JSON.stringify(m.outcomes.map((o) => [o.outcome, o.refPrice]))
+  const ids = (m: CatalogMarket) => JSON.stringify(m.outcomes.map((o) => [o.outcome, o.nativeId ?? null]))
+  if (prices(a) !== prices(b) || (a.refAsOf ?? null) !== (b.refAsOf ?? null)) out.push('prices')
+  if (ids(a) !== ids(b)) out.push('outcomes')
+  if ((a.denomination ?? null) !== (b.denomination ?? null)) out.push('settlement asset')
+  if (JSON.stringify(a.resolution ?? null) !== JSON.stringify(b.resolution ?? null)) out.push('resolution')
+  if (a.status !== b.status) out.push('status')
+  return out
+}
 /** Combines results from several acquisition providers without duplicating a market. Events are keyed by venue and
  *  native event id, markets by catalogMarketKey; the first record's fields win and `acquiredVia` is unioned. Markets
  *  with matching titles but different identities stay separate, and nothing unmapped is merged. */
@@ -65,7 +80,18 @@ export function mergeCatalogEvents(lists: CatalogEvent[][]): CatalogEvent[] {
     const target = events.get(ek) ?? { ...ev, markets: [] }
     for (const m of ev.markets) {
       const mk = catalogMarketKey(m), prior = seen.get(mk)
-      if (prior) { prior.acquiredVia = [...new Set([...(prior.acquiredVia ?? []), ...(m.acquiredVia ?? [])])]; continue }
+      if (prior) {
+        prior.acquiredVia = [...new Set([...(prior.acquiredVia ?? []), ...(m.acquiredVia ?? [])])]
+        const differs = conflictsBetween(prior, m)
+        if (differs.length) {
+          prior.conflicts = [...new Set([...(prior.conflicts ?? []), ...differs])]
+          if (differs.includes('prices')) { prior.outcomes = prior.outcomes.map((o) => ({ ...o, refPrice: null })); prior.refAsOf = null }
+          if (differs.includes('settlement asset')) prior.denomination = null
+          if (differs.includes('resolution')) prior.resolution = null
+          if (differs.includes('outcomes')) prior.outcomes = prior.outcomes.map((o) => ({ ...o, nativeId: null }))
+        }
+        continue
+      }
       const copy = { ...m, acquiredVia: m.acquiredVia ? [...m.acquiredVia] : undefined }
       seen.set(mk, copy); target.markets.push(copy)
     }
@@ -124,6 +150,7 @@ export function instrumentFrom(ev: CatalogEvent, m: CatalogMarket, o: CatalogOut
   return {
     provider: m.provider, eventId: m.settlementGroup, eventTitle: ev.eventTitle, marketId: m.marketId, marketTitle: m.marketTitle,
     outcome: o.outcome, category: m.category, resolves: m.resolves, refPrice: o.refPrice, refAsOf: m.refAsOf, source, fee: m.fee,
+    ...(m.canonicalId ? { canonicalId: m.canonicalId } : {}),
     ...(o.nativeId ? { nativeOutcomeId: o.nativeId } : {}), ...(m.denomination ? { denomination: m.denomination } : {}),
   }
 }
