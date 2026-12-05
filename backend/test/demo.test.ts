@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { demoMarketAt, parseDemoDataset } from '../src/demo/dataset.js'
 import { captureDemo } from '../src/demo/capture.js'
 import { KalshiClient } from '../src/providers/kalshi/client.js'
