@@ -1,3 +1,4 @@
+import { providerCredential } from '../src/providers/credentials.js'
 import { strict as assert } from 'node:assert'
 import { PGlite } from '@electric-sql/pglite'
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket'
@@ -6,10 +7,11 @@ import { runMigrations } from '../src/db/migrate.js'
 import { users } from '../src/db/schema.js'
 import { buildApp } from '../src/http/app.js'
 import { JupiterForecastService } from '../src/providers/jupiter/market-data.js'
+import { HeliusMintVerifier } from '../src/providers/jupiter/solana.js'
 import { Decimal } from 'decimal.js'
 
-const jupiter = process.env.JUPITER_API_KEY
-const helius = process.env.HELIUS_API_KEY
+const jupiter = providerCredential('jupiter')
+const helius = providerCredential('helius')
 if (process.argv[2] !== '--confirm-internal-forecast-evaluation' || !jupiter || !helius) {
   throw new Error('Confirm internal Forecast evaluation and configure local Jupiter and Helius keys')
 }
@@ -23,8 +25,11 @@ if (mode === 'wallet' && process.env.JUPITER_VALIDATION_WALLET_AUTHORIZED !== 'Y
   throw new Error('Explicit approval and a populated public wallet are required')
 }
 const walletEvent = process.env.JUPITER_VALIDATION_EVENT
-if (mode === 'wallet' && (!wallet || !walletEvent)) {
-  throw new Error('Configure JUPITER_VALIDATION_WALLET and its exact JUPITER_VALIDATION_EVENT locally')
+const expectedMint = process.env.JUPITER_VALIDATION_MINT
+const expectedQuantity = process.env.JUPITER_VALIDATION_QUANTITY
+if (mode === 'wallet' && (!wallet || !walletEvent || !expectedMint || !expectedQuantity
+  || !/^\d+(?:\.\d{1,6})?$/.test(expectedQuantity) || !new Decimal(expectedQuantity).gt(0))) {
+  throw new Error('Configure JUPITER_VALIDATION_WALLET and exact JUPITER_VALIDATION_EVENT, JUPITER_VALIDATION_MINT and positive JUPITER_VALIDATION_QUANTITY locally')
 }
 
 const { markets, diagnostics } = mode === 'wallet' && walletEvent
@@ -46,7 +51,7 @@ if (mode === 'history' || mode === 'payout') {
   }
   process.exit(2)
 }
-const proKey = process.env.COINGECKO_PRO_API_KEY || process.env.COINGECKO_ANALYST_API_KEY || process.env.COINGEKCO_API_KEY
+const proKey = providerCredential('coingecko')
 const coingeckoKey = process.argv.includes('--confirm-coingecko-evaluation') ? proKey : undefined
 const pg = new PGlite()
 const socket = new PGLiteSocketServer({ db: pg, host: '127.0.0.1', port: 0 })
@@ -81,7 +86,15 @@ try {
     const sync = await request('POST', '/provider-accounts/' + source.id + '/sync?scope=current')
     const observed = await request('GET', '/portfolios/' + portfolio.id + '/positions')
     const positions = Array.isArray(observed.items) ? observed.items : []
-    process.stdout.write(JSON.stringify({ mode, sync: sync.status, matchedPositions: positions.length,
+    const position = positions.find((item: { instrumentId: string }) => catalog.outcomes.some(
+      (leg: { id: string; nativePosition: string }) => leg.nativePosition === expectedMint && leg.id === item.instrumentId))
+    assert(position && new Decimal(position.quantity).eq(expectedQuantity!), 'Expected positive position was not observed')
+    const independent = await new HeliusMintVerifier(helius).inventory(wallet!, signal)
+    const independentlyObserved = independent.accounts.filter((row) => row.mint === expectedMint)
+    assert(independentlyObserved.length && independentlyObserved.every((row) => row.tokenAmount.decimals === 6))
+    assert(new Decimal(independentlyObserved.reduce((sum, row) => sum + BigInt(row.tokenAmount.amount), 0n).toString())
+      .div(1_000_000).eq(expectedQuantity!), 'Independent finalized balance did not match')
+    process.stdout.write(JSON.stringify({ mode, sync: sync.status, matchedPositions: positions.length, independentlyVerified: true,
       accountingCoverage: 'registered_mint_inventory_only' }) + '\n')
     if (!positions.length) process.exitCode = 2
   } else {

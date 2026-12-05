@@ -32,6 +32,7 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
     let generation: string | null = null
     let quotes: Array<{ id: string; price: string; retrievedAt: Date; asset: string }> = []
     let metadata: unknown
+    let forecastMetadata: Awaited<ReturnType<JupiterForecastService['lookup']>> | undefined
     let tradingOpensAt: Date | null = null
     let tradingClosesAt: Date | null = null
     let resolution: TrackedResolution | null = null
@@ -39,6 +40,7 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
       const row = await jupiter.lookup(input.market, signal)
       if (!solana) return { status: 'verification_disabled' as const }
       const proofs = await solana.verify(row.outcomes.map((leg) => leg.id), signal)
+      forecastMetadata = row
       metadata = { ...row, chain: 'solana-mainnet', collateralMint: solanaUsdcMint, proofs }
       tradingOpensAt = row.openTime
       tradingClosesAt = row.closeTime
@@ -102,6 +104,11 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
       }
       if (input.provider === 'jupiter') {
         if (previous) {
+          const [window] = await tx.select({ opens: marketLifecycleEvidence.tradingOpensAt, closes: marketLifecycleEvidence.tradingClosesAt })
+            .from(marketLifecycleEvidence).where(eq(marketLifecycleEvidence.marketId, previous.id))
+            .orderBy(desc(marketLifecycleEvidence.retrievedAt)).limit(1)
+          if (window && (window.opens?.getTime() !== tradingOpensAt?.getTime()
+            || window.closes?.getTime() !== tradingClosesAt?.getTime())) return { status: 'identity_conflict' as const }
           const existing = await tx.select().from(instruments).where(eq(instruments.marketId, previous.id))
           if (existing.length !== catalog.outcomes.length || existing.some((leg) => !catalog.outcomes.some((incoming) =>
             leg.externalId === incoming.externalId && leg.outcomeType === incoming.outcomeType
@@ -147,7 +154,7 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
           source, retrievedAt: quote.retrievedAt, effectiveAt: quote.retrievedAt,
           revision: digest([leg.id, quote.asset, source, quote.retrievedAt.toISOString()]) }).onConflictDoNothing()
       }
-      return { status: 'identified' as const, marketId: entry!.id, metadata, outcomes: legs.map((leg) => ({
+      return { status: 'identified' as const, marketId: entry!.id, metadata, forecastMetadata, outcomes: legs.map((leg) => ({
         id: leg.id, nativePosition: leg.externalId, denomination: leg.settlementAssetCode, outcome: leg.outcomeName,
       })), quoteAvailability: eligibleQuotes === 2 ? 'observed' : eligibleQuotes ? 'partial' : 'unavailable' }
     })
@@ -164,12 +171,15 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
   app.get('/market-evidence/jupiter/:id/underlying', async (request, reply) => {
     if (!jupiter || !coingeckoKey) return reply.code(503).send({ error: { code: 'provider_disabled' } })
     const params = z.object({ id: z.string().regex(jupiterForecastId) }).safeParse(request.params)
-    if (!params.success) return reply.code(422).send({ error: { code: 'invalid_market_evidence_request' } })
+    const query = z.object({ asOf: z.iso.datetime({ offset: true }).optional() }).strict().safeParse(request.query)
+    if (!params.success || !query.success || query.data.asOf && Date.parse(query.data.asOf) > Date.now()) {
+      return reply.code(422).send({ error: { code: 'invalid_market_evidence_request' } })
+    }
     try {
       const signal = AbortSignal.timeout(12_000)
       const round = await jupiter.lookup(params.data.id, signal)
       if (round.underlying !== 'BTC') return reply.code(422).send({ error: { code: 'underlying_rule_unverified' } })
-      return await forecastBtcContext({ proKey: coingeckoKey }, round.openTime, round.closeTime, signal)
+      return await forecastBtcContext({ proKey: coingeckoKey }, round.openTime, round.closeTime, signal, query.data.asOf)
     } catch { return reply.code(502).send({ error: { code: 'underlying_evidence_unavailable' } }) }
   })
   app.post('/market-evidence', async (request, reply) => {
@@ -184,7 +194,14 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
       pending.set(key, { value, expires: Date.now() + 30_000 })
     }
     try {
-      const result = await pending.get(key)!.value
+      const acquired = await pending.get(key)!.value
+      if (acquired.status !== 'identified') return acquired
+      const { forecastMetadata, ...result } = acquired
+      if (forecastMetadata && forecastMetadata.closeTime.getTime() <= Date.now()) {
+        const details = result.metadata as typeof forecastMetadata & { proofs: unknown; chain: string; collateralMint: string }
+        return { ...result, quoteAvailability: 'unavailable', metadata: { ...details, lifecycle: 'closed',
+          outcomes: details.outcomes.map((leg) => ({ ...leg, price: null })) } }
+      }
       if (result.status !== 'identified' || !('follow' in input) || !input.follow) return result
       const ownerId = request.principalId!
       const expiresAt = new Date(Date.now() + 30 * 60_000)

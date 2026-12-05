@@ -3512,12 +3512,14 @@ it('independently registers a verified Forecast pair and rejects changed mints w
   expect(legs.map((leg) => leg.externalId).sort()).toEqual([mint, other])
 
   const { JupiterInventoryAdapter } = await import('../src/providers/jupiter/adapter.js')
+  let slot = 99
+  let held = true
   const adapter = new JupiterInventoryAdapter(database, { ...verifier, inventory: vi.fn(async () => ({
-    slot: 99, retrievedAt: at.toISOString(), accounts: [
+    slot, retrievedAt: new Date(at.getTime() + slot).toISOString(), accounts: held ? [
       { owner: '6'.repeat(32), mint, tokenAmount: { amount: '2250000', decimals: 6 } },
       { owner: '6'.repeat(32), mint, tokenAmount: { amount: '500000', decimals: 6 } },
       { owner: '6'.repeat(32), mint: current, tokenAmount: { amount: '1000000', decimals: 6 } },
-    ],
+    ] : [],
   })) })
   const page = await adapter.fetchPage({ streamName: 'positions', providerAccountId: MULTI_ACCOUNT_ROW_ID,
     externalAccountId: '6'.repeat(32), cursor: null, checkpoint: null, signal: AbortSignal.timeout(1000) })
@@ -3547,5 +3549,33 @@ it('independently registers a verified Forecast pair and rejects changed mints w
   const afterClose = await sharedTrackingEvidence(database, [], cutoff, undefined, undefined,
     [{ instrument: instrument.id, asset: 'USDC' }])
   expect(afterClose.reportedMarks.size).toBe(0)
+  slot = 98
+  held = false
+  await ingestion.syncProviderAccount(account!.id, 'current')
+  const currentPositions = () => database.select().from(positionSnapshots)
+    .where(and(eq(positionSnapshots.providerAccountId, account!.id), eq(positionSnapshots.isCurrent, true)))
+  expect(Number((await currentPositions())[0]!.quantity)).toBe(2.75)
+  slot = 100
+  await ingestion.syncProviderAccount(account!.id, 'current')
+  expect(Number((await currentPositions())[0]!.quantity)).toBe(0)
+  slot = 99
+  held = true
+  await ingestion.syncProviderAccount(account!.id, 'current')
+  expect(Number((await currentPositions())[0]!.quantity)).toBe(0)
   await database.delete(providerAccounts).where(eq(providerAccounts.id, account!.id))
+})
+
+it('serializes configured Forecast capabilities without implying reference coverage', async () => {
+  const base = { url: 'postgresql://localhost/scevia_test', ssl: false, nodeEnv: 'test' as const,
+    authMode: 'development' as const, devPrincipalId: OWNER_ID, devAuthToken: TOKEN, host: '127.0.0.1', port: 3001, corsOrigins: [] }
+  const disabled = await buildApp({ database, config: base })
+  openApps.push(disabled)
+  expect((await disabled.inject('/v1/providers')).json().forecast).toMatchObject({ discovery: 'disabled', reportedInventory: 'disabled' })
+  const configured = await buildApp({ database, config: { ...base, jupiterForecastKey: 'fixture', heliusForecastKey: 'fixture',
+    coingeckoForecastKey: 'fixture' } })
+  openApps.push(configured)
+  const response = (await configured.inject('/v1/providers')).json()
+  expect(response.forecast).toMatchObject({ discovery: 'enabled', reportedInventory: 'partial_registered_mints',
+    underlyingContext: 'enabled', historicalObservations: 'unavailable' })
+  expect(response.items.find((item: { providerCode: string }) => item.providerCode === 'jupiter')).toMatchObject({ liveAccess: 'enabled' })
 })

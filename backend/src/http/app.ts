@@ -426,6 +426,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         200: {
           type: 'object',
           properties: {
+            forecast: { type: 'object', additionalProperties: { type: 'string' } },
             items: {
               type: 'array',
               items: {
@@ -460,9 +461,20 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         },
       },
     },
-  }, async () => ({ items: registry.listCapabilities().map((item) => ({ ...item,
+  }, async () => ({ forecast: {
+    venue: 'jupiter',
+    discovery: options.config.jupiterForecastKey ? 'enabled' : 'disabled',
+    identityVerification: helius ? 'enabled' : 'disabled',
+    walletRegistration: helius ? 'enabled' : 'disabled',
+    reportedInventory: helius ? 'partial_registered_mints' : 'disabled',
+    currentReferences: options.config.jupiterForecastKey && helius ? 'conditional_no_live_quote_validated' : 'disabled',
+    historicalObservations: 'unavailable', financialReconciliation: 'unavailable', settlement: 'unavailable',
+    underlyingContext: options.config.coingeckoForecastKey ? 'enabled' : 'disabled',
+    externalUse: 'unconfirmed',
+  }, items: registry.listCapabilities().map((item) => ({ ...item,
     accountAccess: item.providerCode === 'kalshi' ? kalshiLive?.accountId ? 'credential_verification_required' : 'disabled' : undefined,
-    liveAccess: item.providerCode === 'kalshi' ? kalshiLive ? 'authorized' : 'disabled' : item.providerCode === 'polymarket' && liveAllowed ? 'enabled' : 'unavailable' })) }))
+    liveAccess: item.providerCode === 'kalshi' ? kalshiLive ? 'authorized' : 'disabled' : item.providerCode === 'jupiter' ? options.config.jupiterForecastKey && helius ? 'enabled' : 'disabled'
+      : item.providerCode === 'polymarket' && liveAllowed ? 'enabled' : 'unavailable' })) }))
 
   app.get<{ Querystring: { q: string; limit: number; page: number } }>('/v1/market-data/search', {
     config: { rateLimit: { max: 30, timeWindow: '1 minute' } },

@@ -1,4 +1,5 @@
 import 'dotenv/config'
+import { providerCredential } from './providers/credentials.js'
 import type { CoinGeckoAccess } from './fx/coingecko.js'
 import { z } from 'zod'
 
@@ -113,10 +114,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     } catch { throw new Error('Configure a valid HTTPS Polygon RPC endpoint for authorized Polymarket balance reads') }
   }
   const jupiterForecast = localDevelopment && env.JUPITER_FORECAST_DATA_AUTHORIZED === 'YES'
-  const jupiterKey = z.string().min(1).max(256).safeParse(env.JUPITER_API_KEY).data
-  const heliusKey = z.string().min(1).max(256).safeParse(env.HELIUS_API_KEY).data
+  const jupiterKey = z.string().min(1).max(256).safeParse(providerCredential('jupiter', env)).data
+  const heliusKey = z.string().min(1).max(256).safeParse(providerCredential('helius', env)).data
   if (jupiterForecast && (!jupiterKey || !heliusKey)) throw new Error('Configure JUPITER_API_KEY and HELIUS_API_KEY for approved Forecast access')
-  const cgProKey = env.COINGECKO_PRO_API_KEY || env.COINGECKO_ANALYST_API_KEY || env.COINGEKCO_API_KEY
+  const cgProKey = providerCredential('coingecko', env)
   return {
     ...database,
     ...(polymarketPolygonRpc ? { polymarketPolygonRpc,

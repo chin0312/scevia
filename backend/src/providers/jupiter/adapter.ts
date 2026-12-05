@@ -1,7 +1,7 @@
 import { and, eq, inArray } from 'drizzle-orm'
 import { Decimal } from 'decimal.js'
 import type { Database } from '../../db/client.js'
-import { instruments, markets, positionSnapshots } from '../../db/schema.js'
+import { instruments, markets, positionSnapshots, sourceRecords } from '../../db/schema.js'
 import type { ProviderCapabilities, NormalizedRecord } from '../../domain/model.js'
 import { ProviderAdapterError, type ProviderAdapter, type FetchPageRequest, type ProviderPage } from '../adapter.js'
 import { solanaUsdcMint, type HeliusMintVerifier } from './solana.js'
@@ -13,7 +13,7 @@ export class JupiterInventoryAdapter implements ProviderAdapter {
     accountKinds: ['public_wallet'],
     operations: { positions: 'supported', markets: 'unsupported', prices: 'unsupported', fills: 'unsupported',
       activity: 'unsupported', cash_balances: 'unsupported', cash_movements: 'unsupported', settlements: 'unsupported' },
-    streams: [{ name: 'positions', entities: ['positions'], strategy: 'full_refresh', snapshotSemantics: { positions: 'incremental' } }],
+    streams: [{ name: 'positions', entities: ['positions'], strategy: 'provider_checkpoint', snapshotSemantics: { positions: 'incremental' } }],
     pagination: 'unsupported', incrementalSync: 'unsupported',
   }
 
@@ -25,9 +25,17 @@ export class JupiterInventoryAdapter implements ProviderAdapter {
     }
     try {
       const snapshot = await this.verifier.inventory(request.externalAccountId, request.signal)
-      const previous = await this.db.select({ mint: instruments.externalId }).from(positionSnapshots)
+      if (request.checkpoint !== null && (!/^\d+$/.test(request.checkpoint)
+        || BigInt(request.checkpoint) > BigInt(snapshot.slot))) {
+        throw new ProviderAdapterError('jupiter_inventory_slot_regressed', true)
+      }
+      const previous = await this.db.select({ mint: instruments.externalId, payload: sourceRecords.payload }).from(positionSnapshots)
         .innerJoin(instruments, eq(positionSnapshots.instrumentId, instruments.id))
+        .innerJoin(sourceRecords, eq(positionSnapshots.sourceRecordId, sourceRecords.id))
         .where(and(eq(positionSnapshots.providerAccountId, request.providerAccountId), eq(positionSnapshots.isCurrent, true))).limit(513)
+      if (previous.some((row) => typeof row.payload.finalizedSlot === 'number' && row.payload.finalizedSlot > snapshot.slot)) {
+        throw new ProviderAdapterError('jupiter_inventory_slot_regressed', true)
+      }
       if (previous.length > 512) throw new Error('jupiter_inventory_scope_limit')
       const candidates = [...new Set([...previous.map((row) => row.mint), ...snapshot.accounts.map((row) => row.mint)])]
       const known = candidates.length ? await this.db.select({ mint: instruments.externalId, market: markets.externalId })
@@ -49,11 +57,14 @@ export class JupiterInventoryAdapter implements ProviderAdapter {
           averageCostPrice: null, markPrice: null, markAt: null,
           rawPayload: { chain: 'solana-mainnet', tokenProgram: token2022Program, collateralMint: solanaUsdcMint, finalizedSlot: snapshot.slot } }
       })
-      return { payload: records, nextCursor: null, checkpoint: null, coverage: { positions: {
+      return { payload: records, nextCursor: null, checkpoint: String(snapshot.slot), coverage: { positions: {
         status: 'partial', sourceAsOf: snapshot.retrievedAt, coverageStart: null, coverageEnd: null,
         reasonCode: 'registered_forecast_mints_only',
       } } }
-    } catch { throw new ProviderAdapterError('jupiter_inventory_unavailable', true) }
+    } catch (error) {
+      if (error instanceof ProviderAdapterError) throw error
+      throw new ProviderAdapterError('jupiter_inventory_unavailable', true)
+    }
   }
 
   normalizePage(page: ProviderPage): NormalizedRecord[] { return page.payload as NormalizedRecord[] }

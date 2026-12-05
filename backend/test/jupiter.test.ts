@@ -67,3 +67,31 @@ describe('Jupiter Forecast evidence', () => {
       expect.objectContaining({ headers: { 'x-cg-demo-api-key': 'test-demo' }, redirect: 'error' }))
   })
 })
+
+it('loads dotted and legacy aliases, rejecting conflicts without including values', async () => {
+  const { parse } = await import('dotenv')
+  const { providerCredential } = await import('../src/providers/credentials.js')
+  const env = parse('PREDICTION.COM_API_KEY=fixture-prediction\nCOINGEKCO_API_KEY=fixture-analyst')
+  expect(providerCredential('prediction', env)).toBe('fixture-prediction')
+  expect(providerCredential('coingecko', env)).toBe('fixture-analyst')
+  expect(providerCredential('predexon', { PREDEXON_API_KEY: 'fixture' })).toBe('fixture')
+  expect(providerCredential('helius', {})).toBeUndefined()
+  expect(() => providerCredential('prediction', { ...env, PREDICTION_COM_API_KEY: 'different-fixture' }))
+    .toThrow(/^Conflicting credential aliases for prediction$/)
+})
+
+it('keeps historical BTC samples bounded by the cutoff and withholds sparse volatility', async () => {
+  const { eligibleBtcHistory, btcDailyVolatility } = await import('../src/providers/jupiter/underlying.js')
+  const history = [
+    { observedAt: '2026-01-01T00:00:00Z', rate: '100' },
+    { observedAt: '2026-01-01T00:00:00.000Z', rate: '100' },
+    { observedAt: '2026-01-02T00:00:00Z', rate: '101' },
+    { observedAt: '2026-01-02T00:00:00Z', rate: '102' },
+    { observedAt: '2026-01-03T00:00:00Z', rate: '0' },
+    { observedAt: '2026-01-04T00:00:00Z', rate: '105' },
+    { observedAt: '2026-01-05T00:00:00Z', rate: '120' },
+  ]
+  const selected = eligibleBtcHistory(history, new Date('2026-01-04T12:00:00Z'))
+  expect(selected.map((row) => row.rate)).toEqual(['100', '105'])
+  expect(btcDailyVolatility(selected)).toBeNull()
+})
