@@ -998,7 +998,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       return { ...row, id: exact?.id ?? row.id }
     })
     const catalog = [...new Set([...source.catalog, ...Object.values(aliases)])]
-    const venueFor = (provider: string) => ['polymarket', 'kalshi'].includes(provider) ? provider : undefined
+    const venueFor = (provider: string) => ['polymarket', 'kalshi', 'jupiter'].includes(provider) ? provider : undefined
     const metadataFor = (entry: Awaited<ReturnType<typeof loadExposureCatalog>>['metadata'][number]) => {
       const venue = venueFor(entry.provider)
       const view = capture ? demoMarketAt(capture, entry.provider, entry.providerMarket, asOf) : null
@@ -1032,7 +1032,9 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const entry = listings.get(id)
       if (!entry) throw new ScenarioError('catalog_instrument_unavailable')
       if ((entry.settlementAsset ?? entry.marketAsset) && (entry.settlementAsset ?? entry.marketAsset) !== asset) throw new ScenarioError('catalog_instrument_asset_mismatch')
-      const observedLifecycle = lifecycle.get(entry.market)?.filter((row) => !row.conflict).at(-1)?.lifecycle
+      const evidence = lifecycle.get(entry.market)?.filter((row) => !row.conflict).at(-1)
+      const observedLifecycle = entry.provider === 'jupiter' && evidence?.tradingClosesAt
+        && evidence.tradingClosesAt.getTime() <= Date.parse(asOf) ? 'closed' : evidence?.lifecycle
       const meta = { ...metadataFor(entry), ...(observedLifecycle ? { lifecycle: observedLifecycle } : {}) }
       const quote = quotes.find((item) => item.instrument === id)
       const usable = quote && meta.lifecycle === 'open' && Date.parse(asOf) - quote.effectiveAt.getTime() <= 86_400_000

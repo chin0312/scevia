@@ -2,7 +2,7 @@ import { and, desc, eq, gte, inArray, lt, lte, notLike } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { Database } from '../db/client.js'
-import { instruments, marketHistoryWindows, marketInstrumentMappings, markets, marketTracking, sharedMarketObservations } from '../db/schema.js'
+import { instruments, marketLifecycleEvidence, marketHistoryWindows, marketInstrumentMappings, markets, marketTracking, sharedMarketObservations } from '../db/schema.js'
 import type { PolymarketMarketDataService } from '../providers/polymarket/market-data.js'
 import type { KalshiMarketDataService } from '../providers/kalshi/market-data.js'
 import { digest } from '../accounting/decisions.js'
@@ -20,18 +20,26 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
     }
     const now = new Date()
     const rows = await db.select({ id: instruments.id, marketId: markets.id, nativeMarket: markets.externalId,
-      nativeInstrument: instruments.externalId, asset: instruments.settlementAssetCode,
+      nativeInstrument: instruments.externalId, provider: markets.providerCode, asset: instruments.settlementAssetCode,
       lifecycle: markets.lifecycle, tracked: marketTracking }).from(instruments).innerJoin(markets, eq(markets.id, instruments.marketId))
       .leftJoin(marketTracking, eq(marketTracking.marketId, markets.id)).where(and(inArray(instruments.id, ids), notLike(markets.externalId, 'simulation:%')))
     const prices = await db.selectDistinctOn([quotes.instrumentId, quotes.asset]).from(quotes)
       .where(and(inArray(quotes.instrumentId, ids), lte(quotes.effectiveAt, now), lte(quotes.retrievedAt, now)))
       .orderBy(quotes.instrumentId, quotes.asset, desc(quotes.effectiveAt), desc(quotes.retrievedAt), desc(quotes.revision))
+    const forecastIds = rows.filter((row) => row.provider === 'jupiter').map((row) => row.marketId)
+    const forecastWindows = forecastIds.length ? await db.selectDistinctOn([marketLifecycleEvidence.marketId], {
+      marketId: marketLifecycleEvidence.marketId, close: marketLifecycleEvidence.tradingClosesAt,
+    }).from(marketLifecycleEvidence).where(and(inArray(marketLifecycleEvidence.marketId, forecastIds),
+      lte(marketLifecycleEvidence.retrievedAt, now)))
+      .orderBy(marketLifecycleEvidence.marketId, desc(marketLifecycleEvidence.retrievedAt)) : []
     const references = ids.map((id) => {
       const row = rows.find((entry) => entry.id === id)
       if (!row) return { instrumentId: id, availability: 'unavailable' }
       const { tracked, ...meta } = row
-      const lifecycle = tracked?.lifecycle ?? row.lifecycle
-      const mark = prices.find((price) => price.instrumentId === id && price.asset === row.asset)
+      const close = forecastWindows.find((window) => window.marketId === row.marketId)?.close
+      const expired = row.provider === 'jupiter' && (!close || close <= now)
+      const lifecycle = close && close <= now ? 'closed' : tracked?.lifecycle ?? row.lifecycle
+      const mark = expired ? undefined : prices.find((price) => price.instrumentId === id && price.asset === row.asset)
       const terminal = Boolean(tracked?.resolution) || lifecycle === 'resolved'
       return { ...meta, lifecycle, availability: terminal ? 'terminal' : !mark ? 'unavailable'
         : now.getTime() - mark.effectiveAt.getTime() > 360_000 ? 'stale_reference' : 'recent_reference',

@@ -1,4 +1,5 @@
 import 'dotenv/config'
+import type { CoinGeckoAccess } from './fx/coingecko.js'
 import { z } from 'zod'
 
 const databaseEnvironmentSchema = z.object({
@@ -42,7 +43,8 @@ export interface ServerConfig extends DatabaseConfig {
   ecbReferenceAuthorized?: boolean
   historicalReplayMaxDays?: number
   krakenFxAuthorized?: boolean
-  coingeckoPusdKey?: string
+  jupiterForecastKey?: string
+  coingeckoPusdKey?: CoinGeckoAccess
   fxReferenceRetentionDays?: number
   polymarketResolutionRpcAuthorized?: boolean
   polymarketStreamAuthorized?: boolean
@@ -108,6 +110,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
         || polymarketPolygonRpc.hash) throw new Error('invalid endpoint')
     } catch { throw new Error('Configure a valid HTTPS Polygon RPC endpoint for authorized Polymarket balance reads') }
   }
+  const jupiterForecast = localDevelopment && env.JUPITER_FORECAST_DATA_AUTHORIZED === 'YES'
+  const jupiterKey = z.string().min(1).max(256).safeParse(env.JUPITER_API_KEY).data
+  if (jupiterForecast && !jupiterKey) throw new Error('Configure JUPITER_API_KEY for approved Forecast access')
+  const cgProKey = env.COINGECKO_PRO_API_KEY || env.COINGECKO_ANALYST_API_KEY || env.COINGEKCO_API_KEY
   return {
     ...database,
     ...(polymarketPolygonRpc ? { polymarketPolygonRpc,
@@ -117,9 +123,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     ...(localDevelopment && env.FX_REFERENCE_RETENTION_DAYS ? { fxReferenceRetentionDays:
       z.coerce.number().int().min(1).max(366).parse(env.FX_REFERENCE_RETENTION_DAYS) } : {}),
     ...(localDevelopment && env.COINGECKO_PUSD_REFERENCE_AUTHORIZED === 'YES' ? {
-      coingeckoPusdKey: z.string().min(1).max(256).parse(env.COINGECKO_DEMO_API_KEY),
+      coingeckoPusdKey: cgProKey ? { proKey: z.string().max(256).parse(cgProKey) }
+        : z.string().min(1).max(256).parse(env.COINGECKO_DEMO_API_KEY),
     } : {}),
     historicalReplayMaxDays: z.coerce.number().int().min(1).max(365).parse(env.HISTORICAL_REPLAY_MAX_DAYS ?? '365'),
+    ...(jupiterForecast && jupiterKey ? { jupiterForecastKey: jupiterKey } : {}),
     krakenFxAuthorized: localDevelopment && env.KRAKEN_USDC_REFERENCE_AUTHORIZED === 'YES',
     polymarketStreamAuthorized: localDevelopment && env.POLYMARKET_MARKET_STREAM_AUTHORIZED === 'YES',
     ...(localDevelopment && env.CONTINUOUS_TRACKING_ENABLED === 'YES' ? { tracking: {

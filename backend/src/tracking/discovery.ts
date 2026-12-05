@@ -1,3 +1,4 @@
+import { jupiterForecastId, type JupiterForecastService } from '../providers/jupiter/market-data.js'
 import { IdentityConflict, registerInstrumentMappings } from './instrument-mapping.js'
 import { and, desc, eq, gt, sql } from 'drizzle-orm'
 import { z } from 'zod'
@@ -12,6 +13,7 @@ import { conflictingResolution } from './lifecycle.js'
 import { digest } from '../accounting/decisions.js'
 
 const selection = z.discriminatedUnion('provider', [
+  z.object({ provider: z.literal('jupiter'), market: z.string().regex(jupiterForecastId) }).strict(),
   z.object({ provider: z.literal('kalshi'), market: z.string().regex(/^[A-Z0-9][A-Z0-9_.-]{0,127}$/), follow: z.boolean().default(false) }).strict(),
   z.object({ provider: z.literal('polymarket'), market: z.string().regex(/^0x[0-9a-f]{64}$/i), follow: z.boolean().default(false) }).strict(),
 ])
@@ -19,7 +21,7 @@ const selection = z.discriminatedUnion('provider', [
 type Choice = z.infer<typeof selection>
 
 export function registerMarketEvidence(app: FastifyInstance, db: Database,
-  kalshi?: Pick<KalshiMarketDataService, 'lookup'>, polymarket?: Pick<PolymarketMarketDataService, 'discoverCondition' | 'trackingSnapshot'>) {
+  kalshi?: Pick<KalshiMarketDataService, 'lookup'>, polymarket?: Pick<PolymarketMarketDataService, 'discoverCondition' | 'trackingSnapshot'>, jupiter?: JupiterForecastService) {
   const pending = new Map<string, { expires: number; value: ReturnType<typeof acquire> }>()
   async function acquire(input: Choice) {
     const signal = AbortSignal.timeout(12_000)
@@ -31,7 +33,20 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
     let tradingOpensAt: Date | null = null
     let tradingClosesAt: Date | null = null
     let resolution: TrackedResolution | null = null
-    if (input.provider === 'kalshi' && kalshi) {
+    if (input.provider === 'jupiter' && jupiter) {
+      const row = await jupiter.lookup(input.market, signal)
+      metadata = row
+      tradingOpensAt = row.openTime
+      tradingClosesAt = row.closeTime
+      market = normalizedRecordSchema.parse({ kind: 'market', externalEventId: row.eventId, externalMarketId: row.eventId,
+        eventName: row.title, marketTitle: row.title, marketLifecycle: row.lifecycle, eventLifecycle: 'unknown',
+        eventDescription: null, resolutionRules: null, settlementRules: null, eventSourceUpdatedAt: row.retrievedAt.toISOString(),
+        settlementAssetCode: 'USDC', sourceUpdatedAt: row.retrievedAt.toISOString(), eventResolvesAt: null,
+        outcomes: row.outcomes.map((leg) => ({ externalId: leg.id, name: leg.side === 'up' ? 'Up' : 'Down',
+          outcomeType: leg.side, payoutAmount: null, settlementAssetCode: 'USDC' })), rawPayload: {} })
+      quotes = row.outcomes.flatMap((leg) => leg.price === null ? []
+        : [{ id: leg.id, price: leg.price, retrievedAt: row.retrievedAt, asset: 'USDC' }])
+    } else if (input.provider === 'kalshi' && kalshi) {
       const row = await kalshi.lookup(input.market, signal)
       if (row.marketTicker !== input.market || row.establishedPayoutUnit !== '1') return { status: 'unsupported_contract' as const, metadata: row }
       metadata = row
@@ -103,9 +118,10 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
         const leg = legs.find((item) => item.externalId === quote.id && item.settlementAssetCode === quote.asset)
         if (!leg) continue
         eligibleQuotes++
-        const source = input.provider === 'kalshi' ? 'kalshi_book' : 'polymarket_clob'
+        const source = input.provider === 'jupiter' ? 'jupiter_forecast' : input.provider === 'kalshi' ? 'kalshi_book' : 'polymarket_clob'
         await tx.insert(sharedMarketObservations).values({ instrumentId: leg.id, asset: quote.asset, price: quote.price,
-          method: 'book_midpoint', source, retrievedAt: quote.retrievedAt, effectiveAt: quote.retrievedAt,
+          method: input.provider === 'jupiter' ? 'indicative_quote_midpoint' : 'book_midpoint',
+          source, retrievedAt: quote.retrievedAt, effectiveAt: quote.retrievedAt,
           revision: digest([leg.id, quote.asset, source, quote.retrievedAt.toISOString()]) }).onConflictDoNothing()
       }
       return { status: 'identified' as const, marketId: entry!.id, metadata, outcomes: legs.map((leg) => ({
@@ -113,6 +129,13 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
       })), quoteAvailability: eligibleQuotes === 2 ? 'observed' : eligibleQuotes ? 'partial' : 'unavailable' }
     })
   }
+  app.get('/market-evidence/jupiter', async (request, reply) => {
+    if (!jupiter) return reply.code(503).send({ error: { code: 'provider_disabled' } })
+    const query = z.object({ start: z.coerce.number().int().min(0).max(1000).default(0) }).strict().safeParse(request.query)
+    if (!query.success) return reply.code(422).send({ error: { code: 'invalid_market_evidence_request' } })
+    try { return await jupiter.list(query.data.start, AbortSignal.timeout(8000)) }
+    catch { return reply.code(502).send({ error: { code: 'market_evidence_unavailable' } }) }
+  })
   app.post('/market-evidence', async (request, reply) => {
     const parsed = selection.safeParse(request.body)
     if (!parsed.success) return reply.code(422).send({ error: { code: 'invalid_market_evidence_request' } })
@@ -126,7 +149,7 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
     }
     try {
       const result = await pending.get(key)!.value
-      if (result.status !== 'identified' || !input.follow) return result
+      if (result.status !== 'identified' || !('follow' in input) || !input.follow) return result
       const ownerId = request.principalId!
       const expiresAt = new Date(Date.now() + 30 * 60_000)
       const followed = await db.transaction(async (tx) => {

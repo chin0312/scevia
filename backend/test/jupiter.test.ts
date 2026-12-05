@@ -1,0 +1,69 @@
+import { describe, expect, it, vi } from 'vitest'
+import { JupiterForecastService, normalizeForecast, token2022Program } from '../src/providers/jupiter/market-data.js'
+import { HeliusMintVerifier, solanaUsdcMint } from '../src/providers/jupiter/solana.js'
+import { readUnderlyingReferences } from '../src/fx/coingecko.js'
+
+const pda = '11111111111111111111111111111111'
+const eventId = 'BISON-' + pda
+const at = new Date('2026-01-01T00:05:00Z')
+const timestamp = at.getTime() / 1000
+const example = {
+  eventId, metadata: { title: 'Synthetic BTC round' },
+  markets: (['up', 'down'] as const).map((outcomeSide, index) => ({
+    marketId: eventId + '-' + outcomeSide.toUpperCase(), marketPda: pda, provider: 'bisonfi', outcomeSide,
+    outcomeMint: String(index + 2).repeat(32), outcomeTokenProgram: token2022Program,
+    openTime: timestamp - 60, closeTime: timestamp + 60, status: 'open', tradable: true,
+    pricing: { buyYesPriceUsd: 650000, sellYesPriceUsd: 630000 },
+  })),
+}
+const signal = new AbortController().signal
+
+describe('Jupiter Forecast evidence', () => {
+  it('uses exact complementary mints and never reuses closed-round marks', () => {
+    expect(normalizeForecast(example, at)).toMatchObject({ lifecycle: 'open', outcomes: [{ side: 'up', price: '0.64' }, { side: 'down', price: '0.64' }] })
+    expect(normalizeForecast(example, new Date(at.getTime() + 61_000))).toMatchObject({
+      lifecycle: 'closed', outcomes: [{ price: null }, { price: null }],
+    })
+    expect(() => normalizeForecast({ ...example, markets: [example.markets[0], example.markets[0]] }, at))
+      .toThrow('jupiter_forecast_identity')
+    const wrongFamily = { ...example, markets: [{ ...example.markets[0], provider: 'polymarket' }, example.markets[1]] }
+    expect(() => normalizeForecast(wrongFamily, at)).toThrow()
+  })
+
+  it('uses the fixed API gateway, bounds pagination, and redacts transport failures', async () => {
+    const gateway = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ data: [example], pagination: { hasNext: false } }))
+    expect((await new JupiterForecastService('test-key', gateway).list(4, signal)).markets).toHaveLength(1)
+    expect(gateway).toHaveBeenCalledWith(expect.stringContaining('start=4&end=8'), expect.objectContaining({
+      redirect: 'error', headers: { 'x-api-key': 'test-key' },
+    }))
+    const denied = new JupiterForecastService('test-key', async () => { throw new Error('secret test-key') })
+    await expect(denied.lookup(eventId, signal)).rejects.toThrow(/^jupiter_response_unavailable$/)
+    const throttled = new JupiterForecastService('test-key', async () => new Response(null, { status: 429 }))
+    await expect(throttled.lookup(eventId, signal)).rejects.toThrow('jupiter_rate_limited')
+  })
+
+  it('requires mainnet and verifies the exact finalized mint and token program', async () => {
+    const request = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ jsonrpc: '2.0', id: 1, result: '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d' }))
+      .mockResolvedValueOnce(Response.json({ jsonrpc: '2.0', id: 1, result: { context: { slot: 1 }, value: {
+        owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', executable: false,
+        data: { parsed: { type: 'mint', info: { decimals: 6, isInitialized: true } } },
+      } } }))
+    expect(await new HeliusMintVerifier('test-key', request).verify([], signal)).toMatchObject([{ mint: solanaUsdcMint, finalizedSlot: 1 }])
+    expect(JSON.parse(String(request.mock.lastCall?.[1]?.body)).params[1].commitment).toBe('finalized')
+    const failed = new HeliusMintVerifier('test-key', async () => { throw new Error('secret test-key') })
+    await expect(failed.verify([], signal)).rejects.toThrow(/^helius_read_unavailable$/)
+  })
+
+  it('uses isolated CoinGecko hosts and headers for Pro and Demo credentials', async () => {
+    const request = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({
+      bitcoin: { usd: 100000, last_updated_at: timestamp },
+    }))
+    await readUnderlyingReferences({ proKey: 'test-pro' }, signal, request)
+    await readUnderlyingReferences('test-demo', signal, request)
+    expect(request).toHaveBeenNthCalledWith(1, expect.stringMatching(/^https:\/\/pro-api\.coingecko\.com\//),
+      expect.objectContaining({ headers: { 'x-cg-pro-api-key': 'test-pro' }, redirect: 'error' }))
+    expect(request).toHaveBeenNthCalledWith(2, expect.stringMatching(/^https:\/\/api\.coingecko\.com\//),
+      expect.objectContaining({ headers: { 'x-cg-demo-api-key': 'test-demo' }, redirect: 'error' }))
+  })
+})

@@ -1,3 +1,4 @@
+import { JupiterForecastService } from '../providers/jupiter/market-data.js'
 import { registerMarketReferences } from '../tracking/market-references.js'
 import { refreshPusd } from '../fx/coingecko.js'
 import { refreshUsdc } from '../fx/kraken.js'
@@ -696,7 +697,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       liveAllowed || options.marketData ? marketData : undefined)
     registerMarketEvidence(privateApi, options.database,
       options.config.kalshi?.environment === 'production' || options.config.nodeEnv === 'test' ? kalshiMarketData : undefined,
-      liveAllowed || options.marketData ? marketData : undefined)
+      liveAllowed || options.marketData ? marketData : undefined,
+      options.config.jupiterForecastKey ? new JupiterForecastService(options.config.jupiterForecastKey) : undefined)
     registerTrackingRoutes(privateApi, options.database, (portfolioId) => reconcileTracking(portfolioId), () => trackingRuntime)
     registerDemoRoutes(privateApi, options.database, options.config.demoDataset)
     reconcileTracking = registerAccountingRoutes(privateApi, options.database, liveAllowed || options.marketData || kalshiMarketData ? async (url, type, assetId) => {
