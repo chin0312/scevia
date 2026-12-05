@@ -1,3 +1,5 @@
+import { hyperliquidOutcomeId, type HyperliquidOutcomes } from '../providers/hyperliquid/outcomes.js'
+import { manifoldMarketId, manifoldPrice, type ManifoldMarketData } from '../providers/manifold/market-data.js'
 import { forecastBtcContext } from '../providers/jupiter/underlying.js'
 import { solanaUsdcMint, type HeliusMintVerifier } from '../providers/jupiter/solana.js'
 import { jupiterForecastId, type JupiterForecastService } from '../providers/jupiter/market-data.js'
@@ -15,6 +17,8 @@ import { conflictingResolution } from './lifecycle.js'
 import { digest } from '../accounting/decisions.js'
 
 const selection = z.discriminatedUnion('provider', [
+  z.object({ provider: z.literal('hyperliquid'), market: hyperliquidOutcomeId }).strict(),
+  z.object({ provider: z.literal('manifold'), market: manifoldMarketId }).strict(),
   z.object({ provider: z.literal('jupiter'), market: z.string().regex(jupiterForecastId) }).strict(),
   z.object({ provider: z.literal('kalshi'), market: z.string().regex(/^[A-Z0-9][A-Z0-9_.-]{0,127}$/), follow: z.boolean().default(false) }).strict(),
   z.object({ provider: z.literal('polymarket'), market: z.string().regex(/^0x[0-9a-f]{64}$/i), follow: z.boolean().default(false) }).strict(),
@@ -23,20 +27,49 @@ const selection = z.discriminatedUnion('provider', [
 type Choice = z.infer<typeof selection>
 
 export function registerMarketEvidence(app: FastifyInstance, db: Database,
-  kalshi?: Pick<KalshiMarketDataService, 'lookup'>, polymarket?: Pick<PolymarketMarketDataService, 'discoverCondition' | 'trackingSnapshot'>, jupiter?: Pick<JupiterForecastService, 'list' | 'lookup'>, solana?: Pick<HeliusMintVerifier, 'verify'>, coingeckoKey?: string) {
+  kalshi?: Pick<KalshiMarketDataService, 'lookup'>, polymarket?: Pick<PolymarketMarketDataService, 'discoverCondition' | 'trackingSnapshot'>, jupiter?: Pick<JupiterForecastService, 'list' | 'lookup'>, solana?: Pick<HeliusMintVerifier, 'verify'>, coingeckoKey?: string, manifold?: ManifoldMarketData, hyperliquid?: HyperliquidOutcomes) {
   const pending = new Map<string, { expires: number; value: ReturnType<typeof acquire> }>()
   async function acquire(input: Choice) {
     const signal = AbortSignal.timeout(12_000)
     let market: ReturnType<typeof normalizedRecordSchema.parse>
     let mappings: Array<{ position: string; clobToken: string }> = []
     let generation: string | null = null
-    let quotes: Array<{ id: string; price: string; retrievedAt: Date; asset: string }> = []
+    let quotes: Array<{ id: string; price: string; retrievedAt: Date; observedAt?: Date; asset: string }> = []
     let metadata: unknown
     let forecastMetadata: Awaited<ReturnType<JupiterForecastService['lookup']>> | undefined
     let tradingOpensAt: Date | null = null
     let tradingClosesAt: Date | null = null
     let resolution: TrackedResolution | null = null
-    if (input.provider === 'jupiter' && jupiter) {
+    if (input.provider === 'hyperliquid' && hyperliquid) {
+      const row = await hyperliquid.lookup(input.market, signal)
+      metadata = { denomination: 'USDC', lifecycle: 'open', closeTime: row.deadline.getTime(),
+        retrievedAt: row.retrievedAt, threshold: row.threshold, rule: 'BTC-USDC perpetual mark touch for three seconds' }
+      tradingClosesAt = row.deadline
+      market = normalizedRecordSchema.parse({ kind: 'market', externalEventId: row.id, externalMarketId: row.id,
+        eventName: row.title, marketTitle: row.title, marketLifecycle: 'open', eventLifecycle: 'unknown',
+        settlementAssetCode: 'USDC', rawPayload: {}, sourceUpdatedAt: row.retrievedAt.toISOString(),
+        eventSourceUpdatedAt: row.retrievedAt.toISOString(), eventResolvesAt: null, eventDescription: null,
+        resolutionRules: row.title, settlementRules: null,
+        outcomes: row.outcomes.map((leg) => ({ externalId: leg.id, name: leg.side.toUpperCase(), outcomeType: leg.side,
+          payoutAmount: null, settlementAssetCode: 'USDC' })) })
+      quotes = row.quotes
+    } else if (input.provider === 'manifold' && manifold) {
+      const row = await manifold.lookup(input.market, signal)
+      const lifecycle = row.isResolved ? 'resolved' : row.closeTime <= row.retrievedAt.getTime() ? 'closed' : 'open'
+      metadata = { denomination: 'MANA', virtualCurrency: true, lifecycle, closeTime: row.closeTime, retrievedAt: row.retrievedAt }
+      tradingOpensAt = new Date(row.createdTime)
+      tradingClosesAt = new Date(row.closeTime)
+      const outcomes = (['yes', 'no'] as const).map((side) => ({
+        externalId: row.id + ':' + side, name: side.toUpperCase(), outcomeType: side, payoutAmount: null, settlementAssetCode: 'MANA',
+      }))
+      market = normalizedRecordSchema.parse({ kind: 'market', externalEventId: row.id, externalMarketId: row.id,
+        eventName: row.question, marketTitle: row.question, marketLifecycle: lifecycle, eventLifecycle: 'unknown',
+        settlementAssetCode: 'MANA', rawPayload: {}, sourceUpdatedAt: row.retrievedAt.toISOString(),
+        eventSourceUpdatedAt: row.retrievedAt.toISOString(), eventResolvesAt: null, eventDescription: null,
+        resolutionRules: null, settlementRules: null, outcomes })
+      if (lifecycle === 'open') quotes = outcomes.map((leg) => ({ id: leg.externalId, asset: 'MANA',
+        price: manifoldPrice(row.probability, leg.outcomeType), retrievedAt: row.retrievedAt }))
+    } else if (input.provider === 'jupiter' && jupiter) {
       const row = await jupiter.lookup(input.market, signal)
       if (!solana) return { status: 'verification_disabled' as const }
       const proofs = await solana.verify(row.outcomes.map((leg) => leg.id), signal)
@@ -148,11 +181,11 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
         const leg = legs.find((item) => item.externalId === quote.id && item.settlementAssetCode === quote.asset)
         if (!leg) continue
         eligibleQuotes++
-        const source = input.provider === 'jupiter' ? 'jupiter_forecast' : input.provider === 'kalshi' ? 'kalshi_book' : 'polymarket_clob'
+        const source = input.provider === 'hyperliquid' ? 'hyperliquid_outcome_book' : input.provider === 'manifold' ? 'manifold_cpmm' : input.provider === 'jupiter' ? 'jupiter_forecast' : input.provider === 'kalshi' ? 'kalshi_book' : 'polymarket_clob'
         await tx.insert(sharedMarketObservations).values({ instrumentId: leg.id, asset: quote.asset, price: quote.price,
-          method: input.provider === 'jupiter' ? 'indicative_quote_midpoint' : 'book_midpoint',
-          source, retrievedAt: quote.retrievedAt, effectiveAt: quote.retrievedAt,
-          revision: digest([leg.id, quote.asset, source, quote.retrievedAt.toISOString()]) }).onConflictDoNothing()
+          method: input.provider === 'manifold' ? 'indicative_cpmm_reference' : input.provider === 'jupiter' ? 'indicative_quote_midpoint' : 'book_midpoint',
+          source, retrievedAt: quote.retrievedAt, observedAt: quote.observedAt ?? null, effectiveAt: quote.observedAt ?? quote.retrievedAt,
+          revision: digest([leg.id, quote.asset, source, (quote.observedAt ?? quote.retrievedAt).toISOString(), quote.price]) }).onConflictDoNothing()
       }
       return { status: 'identified' as const, marketId: entry!.id, metadata, forecastMetadata, outcomes: legs.map((leg) => ({
         id: leg.id, nativePosition: leg.externalId, denomination: leg.settlementAssetCode, outcome: leg.outcomeName,
@@ -182,6 +215,18 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
       return await forecastBtcContext({ proKey: coingeckoKey }, round.openTime, round.closeTime, signal, query.data.asOf)
     } catch { return reply.code(502).send({ error: { code: 'underlying_evidence_unavailable' } }) }
   })
+  app.get('/market-evidence/hyperliquid', { config: { rateLimit: { max: 12, timeWindow: '1 minute' } } }, async (_request, reply) => {
+    if (!hyperliquid) return reply.code(503).send({ error: { code: 'provider_disabled' } })
+    try { return { markets: await hyperliquid.discover(AbortSignal.timeout(8000)), denomination: 'USDC' } }
+    catch { return reply.code(502).send({ error: { code: 'market_evidence_unavailable' } }) }
+  })
+  app.get('/market-evidence/manifold', { config: { rateLimit: { max: 12, timeWindow: '1 minute' } } }, async (request, reply) => {
+    if (!manifold) return reply.code(503).send({ error: { code: 'provider_disabled' } })
+    const query = z.object({ q: z.string().trim().min(1).max(100) }).strict().safeParse(request.query)
+    if (!query.success) return reply.code(422).send({ error: { code: 'invalid_market_evidence_request' } })
+    try { return { markets: await manifold.discover(query.data.q, AbortSignal.timeout(8000)), virtualCurrency: true } }
+    catch { return reply.code(502).send({ error: { code: 'market_evidence_unavailable' } }) }
+  })
   app.post('/market-evidence', async (request, reply) => {
     const parsed = selection.safeParse(request.body)
     if (!parsed.success) return reply.code(422).send({ error: { code: 'invalid_market_evidence_request' } })
@@ -197,6 +242,9 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
       const acquired = await pending.get(key)!.value
       if (acquired.status !== 'identified') return acquired
       const { forecastMetadata, ...result } = acquired
+      if (['manifold', 'hyperliquid'].includes(input.provider) && (result.metadata as { closeTime: number }).closeTime <= Date.now()) {
+        return { ...result, quoteAvailability: 'unavailable', metadata: { ...(result.metadata as object), lifecycle: 'closed' } }
+      }
       if (forecastMetadata && forecastMetadata.closeTime.getTime() <= Date.now()) {
         const details = result.metadata as typeof forecastMetadata & { proofs: unknown; chain: string; collateralMint: string }
         return { ...result, quoteAvailability: 'unavailable', metadata: { ...details, lifecycle: 'closed',

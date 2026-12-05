@@ -48,7 +48,11 @@ export function validateReplay(config: ReplayConfig, evidenceAt: string, maxDays
     || new Set(config.cashFlows.map((row) => row.id)).size !== config.cashFlows.length
     || new Set(config.positions.map((row) => row.id)).size !== config.positions.length) throw new ReplayError('duplicate_replay_identifier')
   for (const bucket of config.buckets) {
-    if (new D(bucket.capital).gt(100_000_000) || (bucket.venue === 'kalshi') !== (bucket.asset === 'USD')) {
+    if (new D(bucket.capital).gt(100_000_000) || (bucket.venue === 'kalshi') !== (bucket.asset === 'USD')
+      || (bucket.venue === 'manifold') !== (bucket.asset === 'MANA') || (config.currency === 'MANA') !== (bucket.asset === 'MANA')
+      || config.currency === 'USDC' && bucket.asset !== 'USDC'
+      || bucket.venue === 'hyperliquid' && bucket.asset !== 'USDC'
+      || bucket.asset === 'MANA' && (config.reportingBudget || config.assumedUsdPerUnit)) {
       throw new ReplayError('invalid_replay_funding_bucket', { bucket: bucket.id })
     }
   }

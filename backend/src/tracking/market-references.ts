@@ -1,3 +1,5 @@
+import type { HyperliquidOutcomes } from '../providers/hyperliquid/outcomes.js'
+import { manifoldPrice, type ManifoldMarketData } from '../providers/manifold/market-data.js'
 import { and, desc, eq, gte, inArray, lt, lte, notLike } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
@@ -11,7 +13,7 @@ const quotes = sharedMarketObservations
 const iso = z.iso.datetime({ offset: true }).transform((value) => new Date(value).toISOString())
 
 export function registerMarketReferences(app: FastifyInstance, db: Database,
-  kalshi?: Pick<KalshiMarketDataService, 'historicalPrices'>, polymarket?: Pick<PolymarketMarketDataService, 'priceHistory'>) {
+  kalshi?: Pick<KalshiMarketDataService, 'historicalPrices'>, polymarket?: Pick<PolymarketMarketDataService, 'priceHistory'>, manifold?: ManifoldMarketData, hyperliquid?: HyperliquidOutcomes) {
   app.get('/market-references', async (request, reply) => {
     const query = z.object({ instruments: z.string().max(1900) }).strict().safeParse(request.query)
     const ids = query.success ? [...new Set(query.data.instruments.split(','))].sort() : []
@@ -26,7 +28,7 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
     const prices = await db.selectDistinctOn([quotes.instrumentId, quotes.asset]).from(quotes)
       .where(and(inArray(quotes.instrumentId, ids), lte(quotes.effectiveAt, now), lte(quotes.retrievedAt, now)))
       .orderBy(quotes.instrumentId, quotes.asset, desc(quotes.effectiveAt), desc(quotes.retrievedAt), desc(quotes.revision))
-    const forecastIds = rows.filter((row) => row.provider === 'jupiter').map((row) => row.marketId)
+    const forecastIds = rows.filter((row) => ['jupiter', 'manifold', 'hyperliquid'].includes(row.provider)).map((row) => row.marketId)
     const forecastWindows = forecastIds.length ? await db.selectDistinctOn([marketLifecycleEvidence.marketId], {
       marketId: marketLifecycleEvidence.marketId, close: marketLifecycleEvidence.tradingClosesAt,
     }).from(marketLifecycleEvidence).where(and(inArray(marketLifecycleEvidence.marketId, forecastIds),
@@ -37,7 +39,7 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
       if (!row) return { instrumentId: id, availability: 'unavailable' }
       const { tracked, ...meta } = row
       const close = forecastWindows.find((window) => window.marketId === row.marketId)?.close
-      const expired = row.provider === 'jupiter' && (!close || close <= now)
+      const expired = ['jupiter', 'manifold', 'hyperliquid'].includes(row.provider) && (!close || close <= now)
       const lifecycle = close && close <= now ? 'closed' : tracked?.lifecycle ?? row.lifecycle
       const mark = expired ? undefined : prices.find((price) => price.instrumentId === id && price.asset === row.asset)
       const terminal = Boolean(tracked?.resolution) || lifecycle === 'resolved'
@@ -77,7 +79,16 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
       let points: Array<{ at: string; price: string }>
       const signal = AbortSignal.timeout(12_000)
       try {
-        if (selected.market.providerCode === 'kalshi' && kalshi && asset === 'USD' && !cursor
+        if (selected.market.providerCode === 'hyperliquid' && hyperliquid && asset === 'USDC' && !cursor
+          && selected.leg.externalId === '#' + selected.market.externalId + (selected.leg.outcomeType === 'yes' ? '0' : '1')) {
+          points = await hyperliquid.history(selected.leg.externalId, openingFloor.getTime(), Date.parse(through), signal)
+        } else if (selected.market.providerCode === 'manifold' && manifold && asset === 'MANA'
+          && (selected.leg.outcomeType === 'yes' || selected.leg.outcomeType === 'no')) {
+          const side = selected.leg.outcomeType
+          const result = await manifold.history(selected.market.externalId, openingFloor.getTime(), Date.parse(through), cursor ?? null, signal)
+          points = result.points.map((row) => ({ at: row.at, price: manifoldPrice(row.probability, side) }))
+          nextCursor = result.nextCursor
+        } else if (selected.market.providerCode === 'kalshi' && kalshi && asset === 'USD' && !cursor
           && (selected.leg.outcomeType === 'yes' || selected.leg.outcomeType === 'no')) {
           const side = selected.leg.outcomeType
           const result = await kalshi.historicalPrices({ marketTicker: selected.market.externalId, side, minutes: 1440,
@@ -93,7 +104,7 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
           nextCursor = result.nextCursor
         } else return reply.code(503).send({ error: { code: 'market_history_provider_unavailable' } })
       } catch { return reply.code(502).send({ error: { code: 'market_history_acquisition_failed' } }) }
-      const method = selected.market.providerCode === 'kalshi' ? 'historical_close' : 'historical_sample'
+      const method = ['kalshi', 'hyperliquid'].includes(selected.market.providerCode) ? 'historical_close' : 'historical_sample'
       const retrievedAt = new Date()
       await db.transaction(async (tx) => {
         const rows = points.filter((row) => Date.parse(row.at) >= openingFloor.getTime() && row.at <= through)
@@ -107,12 +118,10 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
     }
     const historical = and(eq(quotes.instrumentId, instrumentId), eq(quotes.asset, asset),
       inArray(quotes.method, ['historical_close', 'historical_sample']))
-    const [observations, opening] = await Promise.all([
-      db.select().from(quotes).where(and(historical, gte(quotes.effectiveAt, new Date(from)), lte(quotes.effectiveAt, new Date(through))))
-        .orderBy(desc(quotes.effectiveAt), desc(quotes.retrievedAt), desc(quotes.revision)).limit(501),
-      db.select().from(quotes).where(and(historical, gte(quotes.effectiveAt, openingFloor), lt(quotes.effectiveAt, new Date(from))))
-        .orderBy(desc(quotes.effectiveAt), desc(quotes.retrievedAt), desc(quotes.revision)).limit(1),
-    ])
+    const observations = await db.select().from(quotes).where(and(historical, gte(quotes.effectiveAt, new Date(from)), lte(quotes.effectiveAt, new Date(through))))
+        .orderBy(desc(quotes.effectiveAt), desc(quotes.retrievedAt), desc(quotes.revision)).limit(501)
+    const opening = await db.select().from(quotes).where(and(historical, gte(quotes.effectiveAt, openingFloor), lt(quotes.effectiveAt, new Date(from))))
+        .orderBy(desc(quotes.effectiveAt), desc(quotes.retrievedAt), desc(quotes.revision)).limit(1)
     const page = observations.slice(0, 500)
     return { instrumentId, coverage: observations.length || opening.length ? 'observations_only' : 'unavailable',
       openingReference: page.find((row) => row.effectiveAt.toISOString() === from) ?? opening[0] ?? null,

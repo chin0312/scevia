@@ -46,6 +46,8 @@ export interface ServerConfig extends DatabaseConfig {
   krakenFxAuthorized?: boolean
   jupiterForecastKey?: string
   heliusForecastKey?: string
+  manifoldEvaluationAuthorized?: boolean
+  hyperliquidEvaluationAuthorized?: boolean
   coingeckoForecastKey?: string
   coingeckoPusdKey?: CoinGeckoAccess
   fxReferenceRetentionDays?: number
@@ -133,6 +135,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     historicalReplayMaxDays: z.coerce.number().int().min(1).max(365).parse(env.HISTORICAL_REPLAY_MAX_DAYS ?? '365'),
     ...(jupiterForecast && cgProKey && env.COINGECKO_FORECAST_CONTEXT_AUTHORIZED === 'YES' ? { coingeckoForecastKey: cgProKey } : {}),
     ...(jupiterForecast && jupiterKey && heliusKey ? { jupiterForecastKey: jupiterKey, heliusForecastKey: heliusKey } : {}),
+    hyperliquidEvaluationAuthorized: localDevelopment && env.HYPERLIQUID_OUTCOMES_EVALUATION_AUTHORIZED === 'YES',
+    manifoldEvaluationAuthorized: localDevelopment && env.MANIFOLD_INTERNAL_EVALUATION_AUTHORIZED === 'YES',
     krakenFxAuthorized: localDevelopment && env.KRAKEN_USDC_REFERENCE_AUTHORIZED === 'YES',
     polymarketStreamAuthorized: localDevelopment && env.POLYMARKET_MARKET_STREAM_AUTHORIZED === 'YES',
     ...(localDevelopment && env.CONTINUOUS_TRACKING_ENABLED === 'YES' ? { tracking: {

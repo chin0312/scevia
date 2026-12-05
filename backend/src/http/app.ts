@@ -1,3 +1,5 @@
+import { HyperliquidOutcomes } from '../providers/hyperliquid/outcomes.js'
+import { ManifoldMarketData } from '../providers/manifold/market-data.js'
 import { z } from 'zod'
 import { JupiterInventoryAdapter } from '../providers/jupiter/adapter.js'
 import { HeliusMintVerifier, solanaAddress } from '../providers/jupiter/solana.js'
@@ -333,6 +335,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const kalshiLive = createKalshiLive(options.config, options.database, options.kalshiTransport)
   const polygonRpc = options.config.nodeEnv === 'development' && ['127.0.0.1', '::1'].includes(options.config.host)
     && options.config.polymarketLiveEnabled ? options.config.polymarketPolygonRpc : undefined
+  const hyperliquid = options.config.hyperliquidEvaluationAuthorized ? new HyperliquidOutcomes() : undefined
+  const manifold = options.config.manifoldEvaluationAuthorized ? new ManifoldMarketData() : undefined
   const helius = options.config.heliusForecastKey ? new HeliusMintVerifier(options.config.heliusForecastKey) : undefined
   const registry = options.registry ?? createProviderRegistry(kalshiLive?.adapter,
     polygonRpc ? new PolymarketAdapter(undefined, new PolymarketCollateralReader(polygonRpc)) : undefined,
@@ -711,12 +715,12 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     registerHistoricalReplay(privateApi, options.database, options.config.historicalReplayMaxDays)
     registerMarketReferences(privateApi, options.database,
       options.config.kalshi?.environment === 'production' || options.config.nodeEnv === 'test' ? kalshiMarketData : undefined,
-      liveAllowed || options.marketData ? marketData : undefined)
+      liveAllowed || options.marketData ? marketData : undefined, manifold, hyperliquid)
     registerMarketEvidence(privateApi, options.database,
       options.config.kalshi?.environment === 'production' || options.config.nodeEnv === 'test' ? kalshiMarketData : undefined,
       liveAllowed || options.marketData ? marketData : undefined,
       options.config.jupiterForecastKey ? new JupiterForecastService(options.config.jupiterForecastKey) : undefined,
-      helius, options.config.coingeckoForecastKey)
+      helius, options.config.coingeckoForecastKey, manifold, hyperliquid)
     registerTrackingRoutes(privateApi, options.database, (portfolioId) => reconcileTracking(portfolioId), () => trackingRuntime)
     registerDemoRoutes(privateApi, options.database, options.config.demoDataset)
     reconcileTracking = registerAccountingRoutes(privateApi, options.database, liveAllowed || options.marketData || kalshiMarketData ? async (url, type, assetId) => {

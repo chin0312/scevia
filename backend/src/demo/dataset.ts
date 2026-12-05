@@ -5,24 +5,25 @@ import { decimalTextSchema } from '../domain/model.js'
 import { Decimal } from 'decimal.js'
 
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/)
+const instrumentId = z.union([id, z.string().regex(/^#[1-9][0-9]{0,8}[01]$/)])
 const instant = z.iso.datetime({ offset: true }).transform((value) => new Date(value).toISOString())
 const nonnegative = decimalTextSchema.refine((value) => new Decimal(value).gte(0))
 const positive = nonnegative.refine((value) => new Decimal(value).gt(0))
-const asset = z.enum(['USD', 'USDC', 'PUSD'])
-const provider = z.enum(['kalshi', 'polymarket'])
+const asset = z.enum(['USD', 'USDC', 'PUSD', 'MANA'])
+const provider = z.enum(['kalshi', 'polymarket', 'manifold', 'hyperliquid'])
 const scope = z.object({ provider, asset })
 const market = scope.extend({
   nativeMarket: id, nativeEvent: id, publicLink: z.url().max(2048).optional(), title: z.string().min(1).max(500), eventTitle: z.string().min(1).max(500), category: z.string().max(100).nullable(),
   lifecycle: z.enum(['open', 'closed', 'resolved']), tradingOpensAt: instant.nullable().optional(), tradingClosesAt: instant.nullable().optional(), resolvesAt: instant.nullable(), retrievedAt: instant,
   source: z.enum(['kalshi_trade_api', 'polymarket_gamma', 'authorized_capture']),
-  outcomes: z.array(z.object({ instrument: id, name: z.enum(['YES', 'NO']) }).strict()).length(2),
+  outcomes: z.array(z.object({ instrument: instrumentId, name: z.enum(['YES', 'NO']) }).strict()).length(2),
   feeSchedule: z.object({ version: z.literal('kalshi-centicent-quadratic-v1'), rate: nonnegative, makerRate: nonnegative,
     retrievedAt: instant, source: z.enum(['kalshi_series', 'kalshi_event_override']), denomination: z.literal('USD') }).strict().optional(),
   resolution: z.object({ knownAt: instant, winningInstrument: id, unitPayout: z.literal('1'), simulatedPayoutAt: instant.optional(), evidence: z.object({ source: z.literal('reviewed_provider_evidence'), reference: z.string().min(1).max(500), verifiedAt: instant }).strict().optional() }).strict().optional(),
 }).strict()
 const quote = z.object({
-  provider, nativeMarket: id, instrument: id, price: nonnegative.refine((value) => new Decimal(value).lte(1)),
-  method: z.enum(['historical_close', 'book_midpoint', 'last_trade']),
+  provider, nativeMarket: id, instrument: instrumentId, price: nonnegative.refine((value) => new Decimal(value).lte(1)),
+  method: z.enum(['historical_close', 'book_midpoint', 'last_trade', 'post_trade_reference', 'indicative_cpmm_reference']),
   source: z.enum(['kalshi_candlesticks', 'kalshi_book', 'polymarket_clob', 'polymarket_price_history', 'authorized_capture']),
   observedAt: instant.nullable(), retrievedAt: instant,
 }).strict()
@@ -36,7 +37,7 @@ export const demoDatasetSchema = z.object({
 export type DemoDataset = z.infer<typeof demoDatasetSchema>
 export const accountKey = ({ provider: venue, asset: denomination }: { provider: string; asset: string }) => venue + ':' + denomination
 export const marketKey = ({ provider: venue, nativeMarket }: { provider: string; nativeMarket: string }) => venue + ':' + nativeMarket
-export const availableAt = (quote: DemoDataset['quotes'][number]) => quote.method === 'historical_close' && quote.observedAt
+export const availableAt = (quote: DemoDataset['quotes'][number]) => ['historical_close', 'post_trade_reference'].includes(quote.method) && quote.observedAt
   ? quote.observedAt : quote.retrievedAt
 
 export const executionAt = (trade: DemoDataset['trades'][number], quote: DemoDataset['quotes'][number]) =>
@@ -58,7 +59,9 @@ export function parseDemoDataset(value: unknown, allowFixture = false) {
     || new Set(manifest.trades.map((trade) => trade.id)).size !== manifest.trades.length) throw new Error('duplicate_demo_identity')
   for (const row of manifest.markets) {
     if (row.retrievedAt > manifest.capturedAt || !capital.has(accountKey(row)) || (row.provider === 'kalshi' && row.asset !== 'USD')
-      || (row.provider === 'polymarket' && row.asset === 'USD') || row.nativeMarket.startsWith('demo:')
+      || (row.provider === 'hyperliquid' && row.asset !== 'USDC') || (row.provider === 'manifold') !== (row.asset === 'MANA') || (row.provider === 'polymarket' && row.asset === 'USD') || row.nativeMarket.startsWith('demo:')
+      || row.outcomes.some((leg) => row.provider === 'hyperliquid'
+        ? leg.instrument !== '#' + row.nativeMarket + (leg.name === 'YES' ? '0' : '1') : leg.instrument.startsWith('#'))
       || new Set(row.outcomes.map((leg) => leg.instrument)).size !== 2 || new Set(row.outcomes.map((leg) => leg.name)).size !== 2
       || (row.feeSchedule && (row.provider !== 'kalshi' || row.feeSchedule.retrievedAt > manifest.capturedAt))
       || (row.tradingOpensAt && row.tradingClosesAt && row.tradingOpensAt >= row.tradingClosesAt)
@@ -71,7 +74,8 @@ export function parseDemoDataset(value: unknown, allowFixture = false) {
   for (const row of manifest.quotes) {
     const source = markets.get(marketKey(row))
     if (!source || !source.outcomes.some((leg) => leg.instrument === row.instrument) || row.retrievedAt > manifest.capturedAt
-      || (row.observedAt && row.observedAt > row.retrievedAt) || (row.method === 'historical_close' && !row.observedAt)) {
+      || (row.observedAt && row.observedAt > row.retrievedAt) || (['historical_close', 'post_trade_reference'].includes(row.method) && !row.observedAt)
+      || (['post_trade_reference', 'indicative_cpmm_reference'].includes(row.method) && row.provider !== 'manifold')) {
       throw new Error('invalid_demo_quote_scope')
     }
   }

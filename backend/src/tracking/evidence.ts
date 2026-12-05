@@ -47,19 +47,19 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
   const latestAt = (through: string) => db.selectDistinctOn([table.instrumentId, table.asset], { row: table }).from(table)
     .where(eligible(through)).orderBy(table.instrumentId, table.asset, desc(table.effectiveAt), desc(table.id)).limit(5001)
   const latest = await latestAt(cutoff)
-  const forecast = await db.select({ instrument: instruments.id, market: markets.id }).from(instruments)
+  const forecast = await db.select({ instrument: instruments.id, market: markets.id, provider: markets.providerCode }).from(instruments)
     .innerJoin(markets, eq(instruments.marketId, markets.id))
-    .where(and(inArray(instruments.id, ids), eq(markets.providerCode, 'jupiter')))
+    .where(and(inArray(instruments.id, ids), inArray(markets.providerCode, ['jupiter', 'manifold', 'hyperliquid'])))
   const forecastJournal = await lifecycleAt(db, [...new Set(forecast.map((item) => item.market))], cutoff)
-  const closes = new Map(forecast.flatMap(({ instrument, market }) => {
+  const closes = new Map(forecast.flatMap(({ instrument, market, provider }) => {
     const close = forecastJournal.get(market)?.findLast((item) => !item.conflict && item.tradingClosesAt)
     return close?.tradingClosesAt ? [[instrument, {
-      time: close.tradingClosesAt, known: close.retrievedAt, revision: close.revision,
+      time: close.tradingClosesAt, known: close.retrievedAt, provider, revision: close.revision,
     }] as const] : []
   }))
   for (const { row } of latest) {
     const close = closes.get(row.instrumentId)
-    if (row.source === 'jupiter_forecast' && (!close || close.time <= new Date(cutoff))) continue
+    if (['jupiter_forecast', 'manifold_cpmm', 'hyperliquid_outcome_book'].includes(row.source) && (!close || close.time <= new Date(cutoff))) continue
     reportedMarks.set(JSON.stringify([row.instrumentId, row.asset]), row)
   }
   const availability = retrospective
@@ -102,7 +102,7 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
   rows.sort((a, b) => timestamp(a.row).getTime() - timestamp(b.row).getTime() || a.row.effectiveAt.getTime() - b.row.effectiveAt.getTime())
   for (const { row } of rows) {
     const close = closes.get(row.instrumentId)
-    if (row.source === 'jupiter_forecast' && (!close || row.effectiveAt >= close.time || row.retrievedAt >= close.time)) continue
+    if (['jupiter_forecast', 'manifold_cpmm', 'hyperliquid_outcome_book'].includes(row.source) && (!close || row.effectiveAt >= close.time || row.retrievedAt >= close.time)) continue
     for (const scope of (scoped.get(row.instrumentId)?.values() ?? [])) {
       if (scope.asset !== row.asset) continue
       const key = JSON.stringify([scope.venue, scope.account, scope.instrument, scope.asset])
@@ -121,7 +121,7 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
     if (closedAt > new Date(cutoff)) continue
     for (const scope of scoped.get(instrument)?.values() ?? []) {
       if (projected.length === 5000) return { evidence: projected, truncated: true, reportedMarks }
-      projected.push({ batchId: close.revision, row: 0, marketReference: { source: 'jupiter_forecast',
+      projected.push({ batchId: close.revision, row: 0, marketReference: { source: close.provider === 'manifold' ? 'manifold_cpmm' : close.provider === 'hyperliquid' ? 'hyperliquid_outcome_book' : 'jupiter_forecast',
         method: 'trading_window_closed', revision: close.revision, retrievedAt: close.known.toISOString(), observedAt: null },
       observation: { ...scope, id: 'jupiter-close:' + instrument, type: 'mark', terminalMarketReference: true,
         timestamp: closedAt.toISOString(), sequence: null, price: null, quantity: null, amount: null, fee: null, feeAsset: null } })

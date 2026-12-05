@@ -102,7 +102,7 @@ export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?
         const incoming = marketRevisions.get(marketKey(quote))
         const observedMarket = capturedMarkets.get(marketKey(quote))
         return original && observedMarket && matches(original, observedMarket) && incoming?.lifecycle === 'open' && original.outcomes.some((leg) => leg.instrument === quote.instrument)
-          && quote.method === 'book_midpoint'
+          && (quote.method === 'book_midpoint' || quote.provider === 'manifold' && quote.method === 'indicative_cpmm_reference')
           && quote.retrievedAt > (previousQuoteTimes.get(JSON.stringify([marketKey(quote), quote.instrument])) ?? '')
       })
       if (!latest.length && digest(marketRetrievedAt) === digest(demo.marketRetrievedAt ?? {})) {
