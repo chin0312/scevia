@@ -1,3 +1,6 @@
+import { z } from 'zod'
+import { JupiterInventoryAdapter } from '../providers/jupiter/adapter.js'
+import { HeliusMintVerifier, solanaAddress } from '../providers/jupiter/solana.js'
 import { JupiterForecastService } from '../providers/jupiter/market-data.js'
 import { registerMarketReferences } from '../tracking/market-references.js'
 import { refreshPusd } from '../fx/coingecko.js'
@@ -330,8 +333,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const kalshiLive = createKalshiLive(options.config, options.database, options.kalshiTransport)
   const polygonRpc = options.config.nodeEnv === 'development' && ['127.0.0.1', '::1'].includes(options.config.host)
     && options.config.polymarketLiveEnabled ? options.config.polymarketPolygonRpc : undefined
+  const helius = options.config.heliusForecastKey ? new HeliusMintVerifier(options.config.heliusForecastKey) : undefined
   const registry = options.registry ?? createProviderRegistry(kalshiLive?.adapter,
-    polygonRpc ? new PolymarketAdapter(undefined, new PolymarketCollateralReader(polygonRpc)) : undefined)
+    polygonRpc ? new PolymarketAdapter(undefined, new PolymarketCollateralReader(polygonRpc)) : undefined,
+    helius ? new JupiterInventoryAdapter(options.database, helius) : undefined)
   const ingestion = new IngestionService(options.database, registry)
   const liveAllowed = options.config.polymarketLiveEnabled === true
   const marketData = options.marketData ?? new PolymarketMarketDataService()
@@ -698,7 +703,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     registerMarketEvidence(privateApi, options.database,
       options.config.kalshi?.environment === 'production' || options.config.nodeEnv === 'test' ? kalshiMarketData : undefined,
       liveAllowed || options.marketData ? marketData : undefined,
-      options.config.jupiterForecastKey ? new JupiterForecastService(options.config.jupiterForecastKey) : undefined)
+      options.config.jupiterForecastKey ? new JupiterForecastService(options.config.jupiterForecastKey) : undefined,
+      helius, options.config.coingeckoForecastKey)
     registerTrackingRoutes(privateApi, options.database, (portfolioId) => reconcileTracking(portfolioId), () => trackingRuntime)
     registerDemoRoutes(privateApi, options.database, options.config.demoDataset)
     reconcileTracking = registerAccountingRoutes(privateApi, options.database, liveAllowed || options.marketData || kalshiMarketData ? async (url, type, assetId) => {
@@ -866,6 +872,33 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         return reply.code(200).send({ ...existing, alreadyRegistered: true })
       },
     )
+
+    privateApi.post<{ Params: PortfolioParams }>('/portfolios/:portfolioId/sources/jupiter', async (request, reply) => {
+      const params = z.object({ portfolioId: z.uuid() }).safeParse(request.params)
+      const body = z.object({ walletAddress: solanaAddress, label: z.string().trim().min(1).max(100).default('Jupiter Forecast') })
+        .strict().safeParse(request.body)
+      if (!params.success || !body.success || /^1+$/.test(body.data.walletAddress)) {
+        return reply.code(422).send(errorBody(request.id, 'invalid_wallet_address', 'Enter a Solana wallet address.'))
+      }
+      const [portfolio] = await options.database.select({ id: portfolios.id, isDemo: portfolios.demo })
+        .from(portfolios).where(and(eq(portfolios.id, params.data.portfolioId),
+          eq(portfolios.ownerId, request.principalId!), eq(portfolios.simulationOnly, false))).limit(1)
+      if (!portfolio) return reply.code(404).send(errorBody(request.id, 'not_found', 'The requested resource was not found.'))
+      if (!helius || portfolio.isDemo) {
+        return reply.code(422).send(errorBody(request.id, 'jupiter_wallet_tracking_unavailable', 'Jupiter wallet tracking requires an authorized actual workspace.'))
+      }
+      const { walletAddress, label } = body.data
+      const fields = { id: providerAccounts.id, providerCode: providerAccounts.providerCode, label: providerAccounts.label, kind: providerAccounts.kind }
+      const [created] = await options.database.insert(providerAccounts).values({
+        portfolioId: portfolio.id, providerCode: 'jupiter', externalAccountId: walletAddress, label, kind: 'public_wallet',
+      }).onConflictDoNothing().returning(fields)
+      if (created) return reply.code(201).send({ ...created, alreadyRegistered: false })
+      const [existing] = await options.database.select(fields).from(providerAccounts).where(and(
+        eq(providerAccounts.portfolioId, portfolio.id), eq(providerAccounts.providerCode, 'jupiter'),
+        eq(providerAccounts.externalAccountId, walletAddress),
+      )).limit(1)
+      return { ...existing, alreadyRegistered: true }
+    })
 
     privateApi.get<{ Params: PortfolioParams } & { Querystring: SourcePageQuery }>('/portfolios/:portfolioId/positions', {
       schema: {

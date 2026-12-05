@@ -3469,3 +3469,82 @@ function emptyFixtureAdapter(
 function emptyPage(): ProviderPage {
   return { payload: {}, nextCursor: null, checkpoint: 'checkpoint-1', coverage: COMPLETE_COVERAGE }
 }
+
+it('independently registers a verified Forecast pair and rejects changed mints without altering the catalog', async () => {
+  const { registerMarketEvidence } = await import('../src/tracking/discovery.js')
+  const { default: Fastify } = await import('fastify')
+  const id = 'BISON-' + '2'.repeat(32)
+  const mint = '3'.repeat(32)
+  const other = '4'.repeat(32)
+  const at = new Date()
+  let current = mint
+  const verifier = { verify: vi.fn(async (mints: readonly string[]) => mints.map((value) => ({
+    mint: value, program: 'fixture-program', decimals: 6 as const, finalizedSlot: 100,
+  }))) }
+  const lookup = vi.fn(async () => ({
+    eventId: id, title: 'Fixture Forecast', underlying: null, lifecycle: 'closed' as const, retrievedAt: at,
+    openTime: new Date(at.getTime() - 1_000_000), closeTime: new Date(at.getTime() - 100_000), outcomes: [
+      { id: current, nativeMarket: id + '-UP', side: 'up' as const, price: null },
+      { id: other, nativeMarket: id + '-DOWN', side: 'down' as const, price: null },
+    ],
+  }))
+  const register = async () => {
+    const app = Fastify()
+    openApps.push(app)
+    registerMarketEvidence(app, database, undefined, undefined, { lookup, list: vi.fn() }, verifier)
+    const result = await app.inject({ method: 'POST', url: '/market-evidence', payload: { provider: 'jupiter', market: id } })
+    expect(result.statusCode, result.body).toBe(200)
+    return result.json()
+  }
+  const first = await register()
+  expect(first.status).toBe('identified')
+  expect((await register()).outcomes).toEqual(first.outcomes)
+  verifier.verify.mockRejectedValueOnce(new Error('interrupted'))
+  const failedApp = Fastify()
+  openApps.push(failedApp)
+  registerMarketEvidence(failedApp, database, undefined, undefined, { lookup, list: vi.fn() }, verifier)
+  const failed = await failedApp.inject({ method: 'POST', url: '/market-evidence', payload: { provider: 'jupiter', market: id } })
+  expect(failed.statusCode).toBe(502)
+  current = '5'.repeat(32)
+  expect((await register()).status).toBe('identity_conflict')
+  expect(lookup).toHaveBeenCalledTimes(4)
+  const legs = await database.select().from(instruments).where(eq(instruments.marketId, first.marketId))
+  expect(legs.map((leg) => leg.externalId).sort()).toEqual([mint, other])
+
+  const { JupiterInventoryAdapter } = await import('../src/providers/jupiter/adapter.js')
+  const adapter = new JupiterInventoryAdapter(database, { ...verifier, inventory: vi.fn(async () => ({
+    slot: 99, retrievedAt: at.toISOString(), accounts: [
+      { owner: '6'.repeat(32), mint, tokenAmount: { amount: '2250000', decimals: 6 } },
+      { owner: '6'.repeat(32), mint, tokenAmount: { amount: '500000', decimals: 6 } },
+      { owner: '6'.repeat(32), mint: current, tokenAmount: { amount: '1000000', decimals: 6 } },
+    ],
+  })) })
+  const page = await adapter.fetchPage({ streamName: 'positions', providerAccountId: MULTI_ACCOUNT_ROW_ID,
+    externalAccountId: '6'.repeat(32), cursor: null, checkpoint: null, signal: AbortSignal.timeout(1000) })
+  expect(page.coverage.positions).toMatchObject({ status: 'partial' })
+  expect(adapter.normalizePage(page)).toMatchObject([{ externalInstrumentId: mint,
+    quantity: '2.75', markPrice: null, averageCostPrice: null, origin: 'provider_reported' }])
+  const [account] = await database.insert(providerAccounts).values({
+    portfolioId: PORTFOLIO_ID, providerCode: 'jupiter', kind: 'public_wallet',
+    externalAccountId: '6'.repeat(32), label: 'Fixture Jupiter',
+  }).returning({ id: providerAccounts.id })
+  const ingestion = new IngestionService(database, new ProviderRegistry([adapter]))
+  await ingestion.syncProviderAccount(account!.id, 'current')
+  await ingestion.syncProviderAccount(account!.id, 'current')
+  const observed = await database.select().from(positionSnapshots)
+    .where(and(eq(positionSnapshots.providerAccountId, account!.id), eq(positionSnapshots.isCurrent, true)))
+  expect(observed).toHaveLength(1)
+  expect(Number(observed[0]!.quantity)).toBe(2.75)
+  expect(observed[0]).toMatchObject({ markPrice: null, averageCostPrice: null, origin: 'provider_reported' })
+  const cutoff = at.toISOString()
+  const instrument = legs.find((row) => row.externalId === mint)!
+  const beforeClose = new Date(at.getTime() - 150_000)
+  await database.insert(sharedMarketObservations).values({
+    instrumentId: instrument.id, asset: 'USDC', price: '0.50', source: 'jupiter_forecast',
+    method: 'indicative_quote_midpoint', retrievedAt: beforeClose, effectiveAt: beforeClose,
+    revision: 'fixture-jupiter-price',
+  })
+  const afterClose = await sharedTrackingEvidence(database, [], cutoff, undefined, undefined,
+    [{ instrument: instrument.id, asset: 'USDC' }])
+  expect(afterClose.reportedMarks.size).toBe(0)
+})

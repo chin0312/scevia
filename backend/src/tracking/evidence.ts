@@ -47,7 +47,21 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
   const latestAt = (through: string) => db.selectDistinctOn([table.instrumentId, table.asset], { row: table }).from(table)
     .where(eligible(through)).orderBy(table.instrumentId, table.asset, desc(table.effectiveAt), desc(table.id)).limit(5001)
   const latest = await latestAt(cutoff)
-  for (const { row } of latest) reportedMarks.set(JSON.stringify([row.instrumentId, row.asset]), row)
+  const forecast = await db.select({ instrument: instruments.id, market: markets.id }).from(instruments)
+    .innerJoin(markets, eq(instruments.marketId, markets.id))
+    .where(and(inArray(instruments.id, ids), eq(markets.providerCode, 'jupiter')))
+  const forecastJournal = await lifecycleAt(db, [...new Set(forecast.map((item) => item.market))], cutoff)
+  const closes = new Map(forecast.flatMap(({ instrument, market }) => {
+    const close = forecastJournal.get(market)?.findLast((item) => !item.conflict && item.tradingClosesAt)
+    return close?.tradingClosesAt ? [[instrument, {
+      time: close.tradingClosesAt, known: close.retrievedAt, revision: close.revision,
+    }] as const] : []
+  }))
+  for (const { row } of latest) {
+    const close = closes.get(row.instrumentId)
+    if (row.source === 'jupiter_forecast' && (!close || close.time <= new Date(cutoff))) continue
+    reportedMarks.set(JSON.stringify([row.instrumentId, row.asset]), row)
+  }
   const availability = retrospective
     ? sql`case when ${table.method} in ('historical_close', 'historical_sample') then ${table.effectiveAt} else greatest(${table.effectiveAt}, ${table.retrievedAt}) end`
     : sql`greatest(${table.effectiveAt}, ${table.retrievedAt})`
@@ -87,6 +101,8 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
   const sourceTimes = new Map<string, number>()
   rows.sort((a, b) => timestamp(a.row).getTime() - timestamp(b.row).getTime() || a.row.effectiveAt.getTime() - b.row.effectiveAt.getTime())
   for (const { row } of rows) {
+    const close = closes.get(row.instrumentId)
+    if (row.source === 'jupiter_forecast' && (!close || row.effectiveAt >= close.time || row.retrievedAt >= close.time)) continue
     for (const scope of (scoped.get(row.instrumentId)?.values() ?? [])) {
       if (scope.asset !== row.asset) continue
       const key = JSON.stringify([scope.venue, scope.account, scope.instrument, scope.asset])
@@ -98,6 +114,17 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
         retrievedAt: row.retrievedAt.toISOString(), observedAt: row.observedAt?.toISOString() ?? null }, observation: { ...scope, id: 'shared-mark:' + row.id, type: 'mark',
         timestamp: timestamp(row).toISOString(), sequence: null, price: new Decimal(row.price).toFixed(),
         quantity: null, amount: null, fee: null, feeAsset: null } })
+    }
+  }
+  for (const [instrument, close] of closes) {
+    const closedAt = retrospective || close.known <= close.time ? close.time : close.known
+    if (closedAt > new Date(cutoff)) continue
+    for (const scope of scoped.get(instrument)?.values() ?? []) {
+      if (projected.length === 5000) return { evidence: projected, truncated: true, reportedMarks }
+      projected.push({ batchId: close.revision, row: 0, marketReference: { source: 'jupiter_forecast',
+        method: 'trading_window_closed', revision: close.revision, retrievedAt: close.known.toISOString(), observedAt: null },
+      observation: { ...scope, id: 'jupiter-close:' + instrument, type: 'mark', terminalMarketReference: true,
+        timestamp: closedAt.toISOString(), sequence: null, price: null, quantity: null, amount: null, fee: null, feeAsset: null } })
     }
   }
   if (!demo && scoped.size) {

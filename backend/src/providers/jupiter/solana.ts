@@ -4,16 +4,16 @@ import { token2022Program } from './market-data.js'
 const mainnetGenesis = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d'
 const splToken = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
 export const solanaUsdcMint = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
-const address = z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/)
+export const solanaAddress = z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/)
 const mintAccount = z.object({ context: z.object({ slot: z.number().int().positive() }),
-  value: z.object({ owner: address, executable: z.literal(false), data: z.object({
+  value: z.object({ owner: solanaAddress, executable: z.literal(false), data: z.object({
     parsed: z.object({ type: z.literal('mint'), info: z.object({ decimals: z.literal(6), isInitialized: z.literal(true) }) }),
   }) }).nullable() })
 
 export class HeliusMintVerifier {
   constructor(private readonly key: string, private readonly transport = fetch) {}
 
-  private async call(method: 'getGenesisHash' | 'getAccountInfo', params: unknown[], signal: AbortSignal) {
+  private async call(method: 'getGenesisHash' | 'getAccountInfo' | 'getTokenAccountsByOwner', params: unknown[], signal: AbortSignal) {
     try {
       const response = await this.transport('https://mainnet.helius-rpc.com/?' + new URLSearchParams({ 'api-key': this.key }), {
         method: 'POST', headers: { 'content-type': 'application/json' }, redirect: 'error',
@@ -28,7 +28,7 @@ export class HeliusMintVerifier {
           const { done, value } = await reader.read()
           if (done) break
           bytes += value.byteLength
-          if (bytes > 16_000) throw new Error('response_size')
+          if (bytes > (method === 'getTokenAccountsByOwner' ? 512_000 : 16_000)) throw new Error('response_size')
           chunks.push(value)
         }
       } finally { void reader.cancel().catch(() => undefined) }
@@ -37,9 +37,28 @@ export class HeliusMintVerifier {
     } catch { throw new Error('helius_read_unavailable') }
   }
 
+  async inventory(owner: string, signal: AbortSignal) {
+    if (!solanaAddress.safeParse(owner).success || /^1+$/.test(owner)) throw new Error('solana_wallet_invalid')
+    if (await this.call('getGenesisHash', [], signal) !== mainnetGenesis) throw new Error('solana_mainnet_unverified')
+    const raw = await this.call('getTokenAccountsByOwner',
+      [owner, { programId: token2022Program }, { commitment: 'finalized', encoding: 'jsonParsed' }], signal)
+    const response = z.object({
+      context: z.object({ slot: z.number().int().positive() }),
+      value: z.array(z.object({ pubkey: solanaAddress, account: z.object({ owner: z.literal(token2022Program),
+        executable: z.literal(false), data: z.object({ parsed: z.object({ type: z.literal('account'), info: z.object({
+          owner: z.literal(owner), mint: solanaAddress, tokenAmount: z.object({
+            amount: z.string().regex(/^\d{1,20}$/), decimals: z.number().int().min(0).max(255),
+          }),
+        }) }) }) }) })).max(512),
+    }).parse(raw)
+    if (new Set(response.value.map((item) => item.pubkey)).size !== response.value.length) throw new Error('solana_duplicate_token_account')
+    return { slot: response.context.slot, retrievedAt: new Date().toISOString(),
+      accounts: response.value.map((item) => item.account.data.parsed.info) }
+  }
+
   async verify(outcomeMints: readonly string[], signal: AbortSignal) {
     if (outcomeMints.length > 2 || new Set(outcomeMints).size !== outcomeMints.length
-      || outcomeMints.some((mint) => mint === solanaUsdcMint || !address.safeParse(mint).success)) throw new Error('solana_mint_scope')
+      || outcomeMints.some((mint) => mint === solanaUsdcMint || !solanaAddress.safeParse(mint).success)) throw new Error('solana_mint_scope')
     if (await this.call('getGenesisHash', [], signal) !== mainnetGenesis) throw new Error('solana_mainnet_unverified')
     const verified = []
     for (const mint of [solanaUsdcMint, ...outcomeMints]) {

@@ -1,6 +1,8 @@
+import { forecastBtcContext } from '../providers/jupiter/underlying.js'
+import { solanaUsdcMint, type HeliusMintVerifier } from '../providers/jupiter/solana.js'
 import { jupiterForecastId, type JupiterForecastService } from '../providers/jupiter/market-data.js'
 import { IdentityConflict, registerInstrumentMappings } from './instrument-mapping.js'
-import { and, desc, eq, gt, sql } from 'drizzle-orm'
+import { and, desc, eq, gt, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import type { FastifyInstance } from 'fastify'
 import type { Database } from '../db/client.js'
@@ -21,7 +23,7 @@ const selection = z.discriminatedUnion('provider', [
 type Choice = z.infer<typeof selection>
 
 export function registerMarketEvidence(app: FastifyInstance, db: Database,
-  kalshi?: Pick<KalshiMarketDataService, 'lookup'>, polymarket?: Pick<PolymarketMarketDataService, 'discoverCondition' | 'trackingSnapshot'>, jupiter?: JupiterForecastService) {
+  kalshi?: Pick<KalshiMarketDataService, 'lookup'>, polymarket?: Pick<PolymarketMarketDataService, 'discoverCondition' | 'trackingSnapshot'>, jupiter?: Pick<JupiterForecastService, 'list' | 'lookup'>, solana?: Pick<HeliusMintVerifier, 'verify'>, coingeckoKey?: string) {
   const pending = new Map<string, { expires: number; value: ReturnType<typeof acquire> }>()
   async function acquire(input: Choice) {
     const signal = AbortSignal.timeout(12_000)
@@ -35,7 +37,9 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
     let resolution: TrackedResolution | null = null
     if (input.provider === 'jupiter' && jupiter) {
       const row = await jupiter.lookup(input.market, signal)
-      metadata = row
+      if (!solana) return { status: 'verification_disabled' as const }
+      const proofs = await solana.verify(row.outcomes.map((leg) => leg.id), signal)
+      metadata = { ...row, chain: 'solana-mainnet', collateralMint: solanaUsdcMint, proofs }
       tradingOpensAt = row.openTime
       tradingClosesAt = row.closeTime
       market = normalizedRecordSchema.parse({ kind: 'market', externalEventId: row.eventId, externalMarketId: row.eventId,
@@ -86,11 +90,30 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
     if (market.kind !== 'market') throw new Error('market_evidence_invalid')
     const catalog = market
     return db.transaction(async (tx) => {
+      if (input.provider === 'jupiter') {
+        const lockKeys = [catalog.externalMarketId, ...catalog.outcomes.map((leg) => leg.externalId)].sort()
+        for (const key of lockKeys) await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'jupiter:' + key}, 0))`)
+      }
       const [previous] = await tx.select({ id: markets.id, asset: markets.settlementAssetCode, event: events.externalId }).from(markets)
         .innerJoin(events, eq(events.id, markets.eventId)).where(and(eq(markets.providerCode, input.provider),
           eq(markets.externalId, catalog.externalMarketId))).for('update')
       if (previous && (previous.asset && previous.asset !== catalog.settlementAssetCode || previous.event !== catalog.externalEventId)) {
         return { status: 'identity_conflict' as const, metadata }
+      }
+      if (input.provider === 'jupiter') {
+        if (previous) {
+          const existing = await tx.select().from(instruments).where(eq(instruments.marketId, previous.id))
+          if (existing.length !== catalog.outcomes.length || existing.some((leg) => !catalog.outcomes.some((incoming) =>
+            leg.externalId === incoming.externalId && leg.outcomeType === incoming.outcomeType
+            && leg.settlementAssetCode === incoming.settlementAssetCode))) {
+            return { status: 'identity_conflict' as const }
+          }
+        }
+        const collision = await tx.select({ id: instruments.id }).from(instruments)
+          .innerJoin(markets, eq(markets.id, instruments.marketId))
+          .where(and(eq(markets.providerCode, 'jupiter'), sql`${markets.externalId} <> ${catalog.externalMarketId}`,
+            inArray(instruments.externalId, catalog.outcomes.map((leg) => leg.externalId)))).limit(1)
+        if (collision.length) return { status: 'identity_conflict' as const }
       }
       await upsertMarket(tx, input.provider, catalog)
       const [entry] = await tx.select({ id: markets.id }).from(markets).where(and(eq(markets.providerCode, input.provider),
@@ -131,10 +154,23 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
   }
   app.get('/market-evidence/jupiter', async (request, reply) => {
     if (!jupiter) return reply.code(503).send({ error: { code: 'provider_disabled' } })
-    const query = z.object({ start: z.coerce.number().int().min(0).max(1000).default(0) }).strict().safeParse(request.query)
+    const query = z.object({ start: z.coerce.number().int().min(0).max(1000).default(0),
+      category: z.enum(['crypto', 'finance']).optional(), tag: z.enum(['5m', '15m', 'spcx']).optional(),
+      filter: z.enum(['live', 'new', 'upcoming']).optional() }).strict().safeParse(request.query)
     if (!query.success) return reply.code(422).send({ error: { code: 'invalid_market_evidence_request' } })
-    try { return await jupiter.list(query.data.start, AbortSignal.timeout(8000)) }
+    try { return await jupiter.list(query.data.start, AbortSignal.timeout(8000), query.data) }
     catch { return reply.code(502).send({ error: { code: 'market_evidence_unavailable' } }) }
+  })
+  app.get('/market-evidence/jupiter/:id/underlying', async (request, reply) => {
+    if (!jupiter || !coingeckoKey) return reply.code(503).send({ error: { code: 'provider_disabled' } })
+    const params = z.object({ id: z.string().regex(jupiterForecastId) }).safeParse(request.params)
+    if (!params.success) return reply.code(422).send({ error: { code: 'invalid_market_evidence_request' } })
+    try {
+      const signal = AbortSignal.timeout(12_000)
+      const round = await jupiter.lookup(params.data.id, signal)
+      if (round.underlying !== 'BTC') return reply.code(422).send({ error: { code: 'underlying_rule_unverified' } })
+      return await forecastBtcContext({ proKey: coingeckoKey }, round.openTime, round.closeTime, signal)
+    } catch { return reply.code(502).send({ error: { code: 'underlying_evidence_unavailable' } }) }
   })
   app.post('/market-evidence', async (request, reply) => {
     const parsed = selection.safeParse(request.body)

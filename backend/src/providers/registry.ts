@@ -24,9 +24,10 @@ export class ProviderRegistry {
   }
 }
 
-export const createProviderRegistry = (kalshi = new KalshiAdapter(), polymarket = new PolymarketAdapter()) => new ProviderRegistry([
+export const createProviderRegistry = (kalshi = new KalshiAdapter(), polymarket = new PolymarketAdapter(), jupiter?: ProviderAdapter) => new ProviderRegistry([
   polymarket,
   kalshi,
+  ...(jupiter ? [jupiter] : []),
   new MultiOutcomeFixtureAdapter(),
   new SnapshotFixtureAdapter(),
 ])
