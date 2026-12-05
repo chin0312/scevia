@@ -3525,7 +3525,7 @@ it('independently registers a verified Forecast pair and rejects changed mints w
   expect(adapter.normalizePage(page)).toMatchObject([{ externalInstrumentId: mint,
     quantity: '2.75', markPrice: null, averageCostPrice: null, origin: 'provider_reported' }])
   const [account] = await database.insert(providerAccounts).values({
-    portfolioId: PORTFOLIO_ID, providerCode: 'jupiter', kind: 'public_wallet',
+    portfolioId: OTHER_PORTFOLIO_ID, providerCode: 'jupiter', kind: 'public_wallet',
     externalAccountId: '6'.repeat(32), label: 'Fixture Jupiter',
   }).returning({ id: providerAccounts.id })
   const ingestion = new IngestionService(database, new ProviderRegistry([adapter]))
@@ -3547,4 +3547,5 @@ it('independently registers a verified Forecast pair and rejects changed mints w
   const afterClose = await sharedTrackingEvidence(database, [], cutoff, undefined, undefined,
     [{ instrument: instrument.id, asset: 'USDC' }])
   expect(afterClose.reportedMarks.size).toBe(0)
+  await database.delete(providerAccounts).where(eq(providerAccounts.id, account!.id))
 })
