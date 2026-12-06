@@ -5,6 +5,7 @@
    stays in storage untouched while another workspace is open. */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { FIXTURE_ID, bundledService, fixtureSnapshot, type WorkspaceService, type WorkspaceSnapshot, type WorkspaceSummary } from '../data/workspace'
+import { liveEnabled, liveWorkspaceService } from '../data/liveWorkspace'
 import { readStored, writeStored } from './storage'
 
 export const WORKSPACE_KEY = 'scevia-workspace'
@@ -25,7 +26,7 @@ const placeholder = (s: WorkspaceSummary): WorkspaceSnapshot => ({
 const WorkspaceCtx = createContext<Ctx | null>(null)
 
 export function WorkspaceProvider({ children, service: given, autoRefreshMin = 0 }: { children: ReactNode; service?: WorkspaceService; autoRefreshMin?: number }) {
-  const service = useMemo(() => given ?? bundledService(), [given])
+  const service = useMemo(() => given ?? (liveEnabled ? liveWorkspaceService() : bundledService()), [given])
   const [list, setList] = useState<WorkspaceSummary[]>(() => [fixtureSnapshot().summary])
   const [selected] = useState(() => readStored<string>(WORKSPACE_KEY, FIXTURE_ID, (v) => (typeof v === 'string' && v.length < 100 ? v : null)))
   // The bundled fixture is available synchronously, so the first paint never flashes a loading state for it.
@@ -66,7 +67,7 @@ export function WorkspaceProvider({ children, service: given, autoRefreshMin = 0
     try {
       const r = await service.refresh(cur)
       if (req.current !== n) return null
-      setSnapshot({ ...r.snapshot, reason: null })
+      setSnapshot(r.snapshot)
       const res = { at: r.snapshot.checkedAt ?? new Date().toISOString(), changed: r.changed }
       setLastRefresh(res)
       return { changed: r.changed }

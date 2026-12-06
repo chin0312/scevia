@@ -51,6 +51,7 @@ export interface WorkspaceSnapshot {
   /** The workspace's portfolio read model, or null when it has none (loading, unavailable, failed, not connected).
    *  Never another workspace's data. */
   data: PortfolioData | null
+  live?: import('./liveWorkspace').LivePortfolio
   /** The workspace's own initial records (records management), when it provides them. */
   recordsSeed?: (() => RecordsSeed) | null
 }
