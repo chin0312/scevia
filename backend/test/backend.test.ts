@@ -3984,3 +3984,58 @@ it('projects chain-verified Jupiter fills as execution evidence that never becom
   // The book is older than the execution, and the execution still never displaces it.
   expect([...(await read()).reportedMarks.values()].map((row) => row.method)).toEqual(['book_midpoint'])
 })
+
+it('stresses reviewed underlying-mapped holdings through the settlement solver and freezes the run', async () => {
+  const app = await buildApp({ database, config: { ...testConfig(), coingeckoUnderlyingKey: 'fixture-pro-key' } })
+  openApps.push(app)
+  const headers = { authorization: `Bearer ${TOKEN}` }
+  const prefix = '/v1/portfolios/' + PORTFOLIO_ID
+  const [event] = await database.insert(events).values({ providerCode: 'kalshi', externalId: 'KX-STRESS-E', name: 'Stress fixture event' }).returning()
+  const [market] = await database.insert(markets).values({ providerCode: 'kalshi', externalId: 'KX-STRESS', eventId: event!.id,
+    title: 'BTC above 100k', settlementAssetCode: 'USD', lifecycle: 'open' }).returning()
+  const legs = await database.insert(instruments).values(['yes', 'no'].map((side) => ({ marketId: market!.id, externalId: 'KX-STRESS:' + side,
+    outcomeName: side, outcomeType: side, settlementAssetCode: 'USD' }))).returning()
+  const yes = legs.find((row) => row.outcomeType === 'yes')!
+  await database.insert(reviewedBinaryRules).values({ marketId: market!.id, yesInstrumentId: yes.id,
+    noInstrumentId: legs.find((row) => row.outcomeType === 'no')!.id, assetCode: 'USD', evidence: 'Reviewed stress fixture rule',
+    reviewedAt: new Date('2026-11-01T00:00:00Z') })
+  const csv = ['venue,account,id,timestamp,sequence,type,instrument,asset,quantity,price,amount,fee,fee_asset,canonical_instrument_id',
+    'isolated,stress,opening,2026-11-24T00:00:00Z,,opening_cash,,USD,,,100,,,',
+    'isolated,stress,inventory,2026-11-24T00:00:00Z,,opening_inventory,,USD,,,,,,',
+    `isolated,stress,position,2026-11-24T00:00:00Z,,opening_position,${yes.id},USD,10,,4,,,${yes.id}`].join('\n')
+  const preview = await app.inject({ method: 'POST', url: prefix + '/imports/preview', headers, payload: { csv } })
+  expect(preview.statusCode, preview.body).toBe(200)
+  const review = preview.json()
+  expect((await app.inject({ method: 'POST', url: prefix + '/imports/' + review.batchId + '/confirm?reviewRevision=' + review.reviewRevision, headers })).statusCode).toBe(200)
+  const mapping = { marketId: market!.id, underlying: 'bitcoin', condition: 'close_above', threshold: '100000', referenceId: 'BTC-USD',
+    observationStartsAt: null, observationEndsAt: '2027-12-31T00:00:00Z', settlementSource: 'Fixture index', yesOutcome: 'condition_true',
+    evidence: 'Fixture rule text reviewed for this test.' }
+  expect((await app.inject({ method: 'PUT', url: '/v1/underlying-mappings', headers, payload: { ...mapping, threshold: null } })).statusCode).toBe(422)
+  expect((await app.inject({ method: 'PUT', url: '/v1/underlying-mappings', headers, payload: mapping })).statusCode).toBe(200)
+  const spotAt = Math.floor(Date.now() / 1000) - 30
+  const fetchMock = vi.fn<typeof fetch>(async () => Response.json({ bitcoin: { usd: 90000, last_updated_at: spotAt } }))
+  vi.stubGlobal('fetch', fetchMock)
+  try {
+    const stress = await app.inject({ method: 'POST', url: prefix + '/analytics/underlying-stress', headers, payload: { asset: 'USD', venue: 'isolated',
+      underlying: 'bitcoin', scenarios: [{ label: 'up', terminal: '120000', path: 'monotonic' }, { label: 'down', terminal: '80000', path: 'monotonic' }] } })
+    expect(stress.statusCode, stress.body).toBe(200)
+    const body = stress.json()
+    expect(String(fetchMock.mock.calls[0]![0])).toMatch(/^https:\/\/pro-api\.coingecko\.com\//)
+    expect(body).toMatchObject({ probability: 'not_a_forecast', spot: { rate: '90000', source: 'coingecko' } })
+    const [up, down] = body.scenarios
+    expect(up.determinations).toEqual([{ market: market!.id, outcome: 'yes', reason: 'terminal_vs_threshold' }])
+    expect(down.determinations[0].outcome).toBe('no')
+    expect(up.settlement, JSON.stringify(up.settlement).slice(0, 800)).toMatchObject({ status: 'exact' })
+    expect(Number(up.settlement.worst.payout)).toBe(Number(up.settlement.best.payout))
+    expect(Number(up.comparison.scenarioWorst) - Number(down.comparison.scenarioWorst)).toBe(10)
+    const held = up.positions.worst.find((row: { instrument: string }) => row.instrument === yes.id)
+    expect(Number(held.gross)).toBe(10)
+    expect(Number(held.net)).toBe(6)
+    const frozen = await app.inject({ method: 'GET', url: prefix + '/analytics/underlying-stress/' + body.id, headers })
+    expect(frozen.json()).toMatchObject({ frozen: true, revision: body.revision, scenarios: body.scenarios })
+    fetchMock.mockImplementation(async () => Response.json({ bitcoin: { usd: 90000, last_updated_at: spotAt - 7200 } }))
+    const stale = await app.inject({ method: 'POST', url: prefix + '/analytics/underlying-stress', headers, payload: { asset: 'USD',
+      underlying: 'bitcoin', scenarios: [{ label: 'up', terminal: '120000', path: 'monotonic' }] } })
+    expect(stale.json()).toEqual({ error: { code: 'underlying_spot_unavailable' } })
+  } finally { vi.unstubAllGlobals() }
+})

@@ -98,7 +98,7 @@ settlement rule:
 - a threshold or opening reference;
 - an observation window, a settlement source, which side is YES, and evidence text.
 
-A mapping is never inferred from a title.
+A mapping is never inferred from a title. The market also needs the reviewed binary rule that the settlement solver already uses. Without one, the result reports `no_supported_groups`.
 
 For each scenario:
 - A determined mapping fixes that market's group in the existing reviewed settlement solver (`analyzeExposure` with outcome overrides). Every other market stays free and is enumerated.

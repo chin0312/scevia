@@ -1343,8 +1343,9 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     }
     if (!spot || Date.now() - Date.parse(spot.observedAt) > 3_600_000) return reply.code(422).send({ error: { code: 'underlying_spot_unavailable' } })
     const current = spot
+    let computed
     try {
-      return await database.transaction(async (tx) => {
+      computed = await database.transaction(async (tx) => {
         const inputs = await loadExposureInputs(tx, portfolioId, asOf, body.data.asset, body.data)
         const { context } = inputs.response
         const mapped = new Set(mappings.map((row) => row.marketId))
@@ -1384,14 +1385,19 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           baseline, scenarios: runs,
           evidence: { settlement: inputs.response.settlementEvidenceRevision, snapshot: inputs.response.snapshotRevision, catalog: inputs.response.catalogRevision } }
         const revision = digest({ request: body.data, spot: current, openings: [...openings], evidence: payload.evidence, mappings: payload.mappings, asOf })
-        const [stored] = await database.insert(underlyingStressRuns).values({ portfolioId, revision, request: body.data, result: { ...payload, revision } })
-          .onConflictDoNothing().returning({ id: underlyingStressRuns.id })
-        return { id: stored?.id ?? null, revision, ...payload }
+        return { revision, payload }
       }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
     } catch (error) {
       if (error instanceof ScenarioError) return reply.code(422).send({ error: { code: error.message } })
       throw error
     }
+    // The run is frozen after the read-only snapshot commits; an identical revision reads back the existing run.
+    const { revision, payload } = computed
+    const [stored] = await database.insert(underlyingStressRuns).values({ portfolioId, revision, request: body.data, result: { ...payload, revision } })
+      .onConflictDoNothing().returning({ id: underlyingStressRuns.id })
+    const id = stored?.id ?? (await database.select({ id: underlyingStressRuns.id }).from(underlyingStressRuns)
+      .where(and(eq(underlyingStressRuns.portfolioId, portfolioId), eq(underlyingStressRuns.revision, revision))).limit(1))[0]?.id ?? null
+    return { id, revision, ...payload }
   })
 
   app.get<{ Params: { portfolioId: string; runId: string } }>(prefix + '/analytics/underlying-stress/:runId', {
