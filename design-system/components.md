@@ -19,7 +19,7 @@ Required states for every interactive component: **default, hover, focus-visible
 - **VenueFilter** (`components/VenueFilter.tsx`): platform `Pills` built from the venues the selected portfolio holds; hidden with one venue; the value is a venue id used by every figure on the page. Venue names, colors and logos come from `data/venues.ts` (`venueName`, `venueColor`, `PlatformBadge` with a neutral initials badge for unregistered venues).
 - **Categories:** listed from the data (`orderCategories`); unknown categories keep their label with a stable color from a bounded palette (`categoryColor`); empty is *Uncategorized*.
 - **TimeChart** (`components/TimeChart.tsx`, `.tchart`): time-aware line or step chart for dates or full UTC timestamps, with gaps, interval bars, event markers and synchronized inspection (`hover` / `onHover`). Ticks and labels follow the domain's duration (`timeTicks`, `tickFormat`); `xFmt` only overrides label text. The hit area sits under the data, so interval bars get their own clicks; a press that moves more than a few pixels becomes a drag that selects a range (`onSelect`), with pointer capture so leaving the plot doesn't cancel it. Keyboard: arrows inspect, Home / End jump, Shift + arrows then Enter select a range, Enter opens the bar at the inspected instant, Escape clears. Touch: tap inspects, horizontal drag selects. Geometry is clipped to the plot and the readout is clamped inside the chart; the default readout is the observation's date or UTC timestamp (`fmtInstant`).
-- **MarketReference** (`components/MarketReference.tsx`, `.mref`): an instrument's reference in its own asset (no currency symbol), best bid and ask with quantities, spread (absolute and %), midpoint labelled indicative, lifecycle, observed and retrieved times. Stale shows *Last known price* and *Out of date*; resolved and unavailable say so. Only inside position or market details, fed by `useInstrumentEvidence(instrumentId)`; integration-test fixtures carry a chip.
+- **MarketReference** (`components/MarketReference.tsx`, `.mref`): an instrument's reference in its own asset (no currency symbol), best bid and ask with quantities, spread (absolute and %), midpoint labelled indicative, lifecycle. Prices use `fmtContractPrice` at the source's precision (`pricePlaces`, shared by bid, ask and spread; the midpoint gets one more place only when halving needs it). Observed and retrieved times sit in a *Source and timing* disclosure while current (`.mref-src`), and stay visible when stale. Stale shows *Last known price* and *Out of date*; resolved and unavailable say so. Only inside position or market details, fed by `useInstrumentEvidence(instrumentId)`; integration-test fixtures carry a chip.
 - **UnderlyingContext** (same file): underlying asset's indicative price, history (TimeChart), sample volatility and, when the contract defines them, threshold, deadline and settlement terms. States when spot isn't the settlement reference and keeps a hypothetical payout apart from a verified one. Never a forecast or a probability.
 - **Waterfall** (`components/Waterfall.tsx`): reconciling steps that float from the running total, totals from zero; labels wrap on narrow widths.
 - **Performance report** (`pages/analytics/performance.tsx`, `.perf-report`, `.perf-sec`): one container with summary, the dominant main chart, a smaller synchronized drawdown panel (`.perf-sub`), subordinate monthly returns and drawdown periods (`.perf-minor`), and statistics in a collapsed `details` (`.perf-stats`), separated by rules (no nested cards).
@@ -50,13 +50,14 @@ Desktop-first and **fluid**:
 - From 1680px, gutters and the rail grow; from 2200px, tiles get more room.
 - Charts draw at their measured width, and line charts grow a little in height on wide screens.
 
-Smaller screens reflow instead of shrinking.
-- **≤1400px:** three-card rows weight the first card (1.3fr).
-- **≤1100px:**
-  - one column;
+Smaller screens reflow instead of shrinking. **Page columns follow the width of `<main>`** (`main` is the `page` container), not the viewport, so the rail and page padding are already accounted for:
+- **main ≤980px:** three-card rows become 2 + full-width first card; Scenario Build stacks its summary; the Analyze summary stacks its supporting figures under the headline ones.
+- **main ≤860px:** `.g-lab` and `.joined` become one column.
+- **main ≤760px:** `.g-21`, `.g-12`, `.g-2` become one column.
+- **main ≤600px:** three-card rows become one column.
+- **Viewport ≤1100px:**
   - the SectionRail becomes a sticky horizontal section bar (children, context cards and counts hidden; Scenario Lab keeps its scenario switcher via `.rail-keep`; page-only extras use `.rail-extra`);
-  - the search button becomes icon-only;
-  - 3-card rows become 2 + full-width first card.
+  - the search button becomes icon-only.
 - **≤900px:** primary nav moves to its own row; the data chip drops the date.
 - **≤640px:**
   - the top bar scrolls away;
@@ -74,6 +75,13 @@ Smaller screens reflow instead of shrinking.
 
 ## Layout and text
 - **PageHeader** `.page-head`: caption (scope + period), H1 answering the page's question, actions on the right (max one primary). Don't put KPIs in it.
+- **Layout patterns** (`components.css`). Choose one per section by what the panels are; never `align-items: start` everywhere, and no masonry:
+  - comparable metrics side by side: `.grid` (equal height is the point, e.g. KPI tiles);
+  - independent panels: `.grid.top` (each keeps its own height), e.g. Overview chart + Summary, Allocation + Upcoming resolutions;
+  - two analyses of one subject with different heights: `.joined` (cards fused into one container, divided by a rule), e.g. Event exposure + Resolution timeline, Settlement range + Outcome matrix;
+  - related sections that read as one report: `.report` with `.report-sec` / `.report-split` and `.report-h` (Scenario Compare, Risk ladder + relationships);
+  - a compact strip for status (`.cov-strip`, Overview data coverage) instead of a column-height card;
+  - otherwise one column (`.section-stack`). All grid tracks use `minmax(0, …)`.
 - **Card** `.card` + `.card-h` + `.card-b`: the only container. Use for any chart, table, or grouped content. Don't nest cards. Use `.divider` inside.
 - **NarrativeSummary** `.summary`: 2–3 sentences explaining the numbers, with inline links. Use at the top of Overview and Analytics, and below any complex chart. Don't use it for marketing copy or advice. Partial data → must mention coverage.
 
@@ -177,3 +185,12 @@ Smaller screens reflow instead of shrinking.
 - **Transactions:** filters in the URL (`role="search"`), selection scope bar `.sel-scope` (`role="toolbar"`: count and scope, *Select all N matching*, *Clear selection*, primary actions, *More…* resets, *Undo*), paginated `.rec-table`, `ConfirmBulk` preview, `RecordDetail` drawer (original vs. effective values, membership, identity, duplicate candidates as radio choices, explicit resets, correction form with *Fee unknown*).
 - **Imports:** review and duplicate counters, import history table (batch id, account, relationship, status, *Records*, *Replace…*), `ImportFlow` (File → Account → Preview → Confirm → Result).
 - **Data coverage:** the sample portfolio's per-account coverage table, the availability vocabulary, and the record-management sample's counts.
+
+## Adaptive compositions (this pass)
+- **Overview breakdown** `.g-21.top.ov-break`: Allocation (donut beside a list with share bars `.al-bar` on a wide card) next to Upcoming resolutions (next four); the two share the width evenly once the page narrows. Data coverage below as `.cov-strip`. Holdings full width.
+- **Risk exposure** (`#conc`): one panel. Header carries sort and basis; stats; then `.exp-body` (breakdown `.exp-list` beside the cumulative profile `.exp-profile` `#curve`, stacked under 820px).
+- **Event relationships** (`#rel`): one compact row per relationship (`details.rel`): name, class chip, provenance and the events (or, for a combined event, its combined outcome) stay visible; legs and explanation open on demand.
+- **Analyze summary** `.an-summary`: one container; headline figures (`.an-big`) and supporting figures (`.an-mini`) divided by rules, no card-in-card borders, long amounts wrap.
+- **Scenario Compare** `.cmp-report`: selected scenarios and basis, headline value per scenario (`.cmp-keys`), settlement range beside capital deployment, allocation, detailed comparison.
+- **Performance minor row**: `.perf-split` only when both the heatmap and at least two drawdown periods have content; otherwise `.perf-stack`.
+- **Replay results** `.rp-kpis`: one figure per settlement asset, a combined total only with more than one asset, drawdown only when measurable (`.rp-na` says why otherwise). Value over time: the combined chart when there is more than one asset and it can be drawn; each asset's native history (`.rp-native`, `[data-native]`) whenever that asset can be valued, independently of the combined chart; an asset that can't gets one line, not an empty chart.

@@ -406,6 +406,8 @@ Reviewed against backend PR #11 (`backend/docs/FRONTEND_INTEGRATION.md`, provide
 | Underlying evidence | `lib/underlying.ts`, `UnderlyingContext` | See above. |
 | Canonical outcome UUIDs | `CatalogOutcome.canonicalOutcomeId`, `InstrumentRef.canonicalOutcomeId`, `OpenPosition.instrumentId` | Preferred by `instrumentKey`, kept by scenario sanitizing, used for reference lookups (`useInstrumentEvidence`). Conflicting sources clear it. |
 
+**Re-checked against PR #11 head `51b5d77` (two commits after `41bb994`).** Additive changes only for this boundary: references now carry `source` (typed as optional in `MarketReferenceDto`, not displayed yet), and history accepts an optional `source` (`native` | `auto` | `predexon` | `prediction`) that stays fixed across pages like the range; aggregate cursors are opaque `page:` tokens returned unchanged (covered by `collectHistory`). New provider sections (`acquisitionSources[]`, `dflow`) and the exposure `liquidity` known-subset measure are not consumed yet; they belong to the Phase 10A integration, and nothing was invented in their place. No live request was made.
+
 In development (`?devWorkspaces=1`, fixture E) the first positions carry fixture instrument ids, so their details show the reference and context components with an *Integration-test fixture* chip. The bundled service provides no evidence, so the Sample portfolio shows none.
 
 ### Backend dependencies (remaining)

@@ -9,6 +9,7 @@
 
    A reference price is indicative: it is never Scevia's forecast and never a probability of the outcome. The midpoint
    is shown only as an indicative value between bid and ask. `relativeSpread` is a ratio (0.02 = 2%). */
+import { pricePlaces } from './format'
 import { toMs } from './timescale'
 
 /* ───────────── Contract shapes ───────────── */
@@ -23,6 +24,8 @@ export interface MarketReferenceDto {
   price?: string | null; lastKnownPrice?: string | null
   liquidity?: ReferenceLiquidity | null
   method?: string | null
+  /** The acquisition source of the observation behind this reference (PR #11 head 51b5d77). Not shown yet. */
+  source?: string | null
   observedAt?: string | null; retrievedAt?: string | null; marketRevision?: string | null
 }
 export interface MarketReferencesResponse { asOf: string; revision: string; references: MarketReferenceDto[] }
@@ -69,6 +72,9 @@ export interface ReferenceView {
     /** Indicative midpoint of bid and ask; null unless both sides are present and not crossed. */
     mid: number | null
   }
+  /** Decimal places the source used for prices (pricePlaces of price, last known, bid and ask), so a recorded
+   *  0.046905 isn't shown as 0.047 and a distinct bid and ask never look equal. The midpoint may need one more. */
+  places: number
   method: string | null
   acquisition: string | null
   observedAt: string | null
@@ -88,6 +94,7 @@ export function referenceView(r: MarketReferenceDto): ReferenceView {
       spreadRatio: decimal(l.relativeSpread),
       mid: bid != null && ask != null && ask >= bid ? (bid + ask) / 2 : null,
     } : null,
+    places: pricePlaces(r.price, r.lastKnownPrice, l?.bestBid, l?.bestAsk, l?.absoluteSpread),
     method: r.method ?? null, acquisition: r.acquisition ?? null,
     observedAt: state === 'terminal' ? null : r.observedAt ?? null, retrievedAt: state === 'terminal' ? null : r.retrievedAt ?? null,
   }
@@ -100,7 +107,9 @@ export function referenceBatches(ids: string[]): string[][] {
 }
 
 /* ───────────── History pagination ───────────── */
-export interface HistoryRequest { instrumentId: string; from: string; through: string }
+/** `source` (PR #11, optional) selects an acquisition source; like the range it stays fixed across pages, and the
+ *  returned cursor (possibly an opaque `page:` token) is sent back unchanged. */
+export interface HistoryRequest { instrumentId: string; from: string; through: string; source?: 'native' | 'auto' | 'predexon' | 'prediction' }
 export interface HistoryResult {
   instrumentId: string
   /** The fixed range every page was requested with. */

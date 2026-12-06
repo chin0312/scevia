@@ -4,7 +4,7 @@ import { Icon } from '../components/Icon'
 import { useWidth } from '../components/charts'
 import { useDetails } from '../components/details'
 import { handoffPath } from '../lib/handoff'
-import { Modal, useToast } from '../components/overlays'
+import { InfoTip, Modal, useToast } from '../components/overlays'
 import { SectionRail, useHashScroll, type RailSection } from '../components/shell'
 import { Button, Callout, Card, CardHeader, Chip, Legend, PageHead, PlatformBadge, Seg, Tabs, Tile, cx } from '../components/ui'
 import { CAT_COLOR, PLATFORM_NAME } from '../data/labels'
@@ -158,10 +158,11 @@ export default function Risk() {
           <Tile label="Resolving within 30 days" info="Capital committed to events that resolve within 30 days." value={fmt(soon.reduce((a, e) => a + e.cost, 0))} foot={soon.length ? `${count(soon.length, 'event')}, first on ${fmtDate([...soon].sort((a, b) => a.days - b.days)[0].resolves)}` : 'None'} />
         </div>
 
-        <div className="grid g-21 top anchor" id="exposure">
+        {/* One exposure panel: shared controls and stats, then the breakdown beside its cumulative profile. */}
+        <div className="anchor" id="exposure">
           <Card id="conc">
             <CardHeader title={`${groupBy.replace('By ', '').replace(/^./, (c) => c.toUpperCase())} concentration`} sub={basis === 'Cost basis' ? 'Capital committed' : 'Market value of open positions'} info={HELP.exposureBasis}
-              right={<Seg label="Concentration basis" options={['Cost basis', 'Market value'] as const} value={basis} onChange={setBasis} />} />
+              right={<div className="row exp-tools"><Seg label="Sort exposures" options={['Largest first', 'A to Z'] as const} value={concSort} onChange={setConcSort} /><Seg label="Concentration basis" options={['Cost basis', 'Market value'] as const} value={basis} onChange={setBasis} /></div>} />
             <div className="card-b">
               {conc && <dl className="conc-stats">
                 {conc.top.filter((t) => t.count <= groups.length && (t.count === 1 || t.count < groups.length)).map((t) => <div key={t.count}><dt>{t.count === 1 ? `Largest ${unitNoun}` : `Top ${t.count}`}</dt><dd>{pct(t.weight * 100)}</dd></div>)}
@@ -169,7 +170,8 @@ export default function Risk() {
                 <div><dt>Effective {unitNoun === 'category' ? 'categories' : `${unitNoun}s`}</dt><dd>{conc.effective.toFixed(1)}</dd></div>
               </dl>}
               {groups.some((g) => g.missing > 0) && <p className="stale conc-note">Known values only: {count(groups.reduce((a, g) => a + g.missing, 0), 'position')} without a {basis === 'Cost basis' ? 'cost basis' : 'market value'}</p>}
-              <div className="conc-tools"><Seg label="Sort exposures" options={['Largest first', 'A to Z'] as const} value={concSort} onChange={setConcSort} /></div>
+              <div className="exp-body">
+              <div className="exp-list">
               {basis === 'Cost basis' && <div className="conc-legend"><Legend items={[{ label: 'Within limit', color: 'var(--color-data-1)' }, { label: `Over ${groupLimit}%`, color: 'var(--color-warn-fg)' }]} /></div>}
               {groups.map((g) => {
                 const s = shareOfBasis(g.amt ?? 0)
@@ -184,11 +186,14 @@ export default function Risk() {
                 )
               })}
               {groupBy === 'By event' && basis === 'Cost basis' && <div style={{ marginTop: 'var(--space-3)' }}><Button size="sm" variant="ghost" onClick={() => setEditLimit(limit)}>Edit {limit}% limit</Button></div>}
+              </div>
+              <div className="exp-profile anchor" id="curve" tabIndex={-1}>
+                <h4 className="perf-h">Concentration profile <InfoTip text={HELP.concentrationCurve} /></h4>
+                <p className="t3 exp-sub">Cumulative share of {basis === 'Cost basis' ? 'capital committed' : 'market value'}, largest first</p>
+                <ConcentrationCurve groups={groups} noun={unitNoun} onPick={(g) => (groupBy === 'By event' ? openEvent(g.key) : details.open({ kind: 'group', title: g.name, sub: basis === 'Cost basis' ? 'Capital committed' : 'Market value', ids: g.ids }))} />
+              </div>
+              </div>
             </div>
-          </Card>
-          <Card id="curve">
-            <CardHeader title="Concentration profile" sub={`Cumulative share of ${basis === 'Cost basis' ? 'capital committed' : 'market value'}, largest first`} info={HELP.concentrationCurve} />
-            <div className="card-b"><ConcentrationCurve groups={groups} noun={unitNoun} onPick={(g) => (groupBy === 'By event' ? openEvent(g.key) : details.open({ kind: 'group', title: g.name, sub: basis === 'Cost basis' ? 'Capital committed' : 'Market value', ids: g.ids }))} /></div>
           </Card>
         </div>
 
@@ -219,10 +224,12 @@ export default function Risk() {
           })()}
         </Card>
 
-        <div className="grid g-2 top">
-          <Card id="ladder">
-            <CardHeader title="Downside ladder" info={HELP.downsideLadder} />
-            <div className="card-b">
+        {/* Downside ladder and relationships: one container, two sections, so unequal heights never leave a gap. */}
+        <div className="report">
+          <div className="report-split">
+          <section id="ladder" className="report-sec anchor" aria-labelledby="ladder-h">
+            <div className="report-h"><h3 id="ladder-h">Downside ladder <InfoTip text={HELP.downsideLadder} /></h3></div>
+            <div>
               <div ref={ladderRef}><svg viewBox={`0 0 ${LW} 220`} width="100%" style={{ overflow: 'visible' }} className="chart" role="group" aria-label={`Downside ladder: largest event ${sfmt(-(byLoss[0]?.maxLoss ?? 0))}, top three ${sfmt(-top3Loss)}, all events ${sfmt(-(ladder.at(-1) ?? 0))}`} onPointerLeave={() => setHotStep(null)}>
                 <g className="axis">{ladderTicks.map((t) => <g key={t}><line className="grid-l" x1={48} x2={LW - 10} y1={10 + (t / ladderMax) * 182} y2={10 + (t / ladderMax) * 182} strokeDasharray="2 4" /><text x={40} y={14 + (t / ladderMax) * 182} textAnchor="end">{t ? `−${kfmt(t)}` : '$0'}</text></g>)}
                   {byLoss.map((_, i) => <text key={i} x={48 + (i + 0.5) * ((LW - 58) / byLoss.length)} y={212} textAnchor="middle">{i + 1}</text>)}</g>
@@ -250,27 +257,30 @@ export default function Risk() {
                 </>}
               </div>
             </div>
-          </Card>
-          <Card id="rel">
-            <CardHeader title="Event relationships" info={HELP.relationships} />
-            <div className="card-b">
+          </section>
+          <section id="rel" className="report-sec anchor" aria-labelledby="rel-h">
+            <div className="report-h"><h3 id="rel-h">Event relationships <InfoTip text={HELP.relationships} /></h3></div>
+            <div>
               {(() => { const held = exps.map((e) => e.event.id), pairs = (held.length * (held.length - 1)) / 2
                 const classified = rels.filter((r) => held.includes(r.a) && held.includes(r.b) && r.cls !== 'unknown')
                 const by = (c: RelClass) => classified.filter((r) => r.cls === c).length
                 const merged = exps.filter((e) => e.positions.length > 1).length
                 return <div className="rel-sum">{merged > 0 && <Chip tone="yes">{count(merged, 'combined event')}</Chip>}{(['equivalent', 'mutex', 'related'] as RelClass[]).filter((c) => by(c)).map((c) => <Chip key={c} tone={REL_TEXT[c].tone}>{by(c)} {REL_TEXT[c].short.toLowerCase()}</Chip>)}<Chip>{count(Math.max(0, pairs - classified.length), 'unclassified pair')}</Chip></div> })()}
               {exps.filter((e) => e.positions.length > 1).map((e) => (
-                <div className="rel" key={e.event.id}><div className="h"><button type="button" className="link" onClick={() => openEvent(e.event.id)}><b>{e.event.name}</b></button><Chip tone="yes">Confirmed equivalent</Chip></div>
+                <details className="rel" key={e.event.id}><summary className="h"><b>{e.event.name}</b><Chip tone="yes">Confirmed equivalent</Chip>
+                  <span className="rel-k">If it resolves {e.worst.outcome}: <span className={e.worst.pnl < 0 ? 'loss' : 'gain'}>{sfmt(e.worst.pnl)}</span> combined</span></summary>
                   {e.positions.map((p) => <div className="leg" key={p.id}><PlatformBadge p={p.platform} />{p.market} {p.side}</div>)}
-                  <p>Same source and date, combined as one event. If it resolves {e.worst.outcome}: <span className={e.worst.pnl < 0 ? 'loss' : 'gain'}>{sfmt(e.worst.pnl)}</span>.</p></div>
+                  <p>Same source and date, combined as one event. <button type="button" className="link" onClick={() => openEvent(e.event.id)}>View event exposure</button></p></details>
               ))}
               {relGroups.map((g) => (
-                <div className="rel" key={g.key}><div className="h"><b>{g.title}</b><Chip tone={REL_TEXT[g.cls].tone}>{REL_TEXT[g.cls].label}</Chip><small className="t3">{PROVENANCE_TEXT[g.provenance]}</small></div>
-                  <p>{g.events.map((e) => `${e.event.short} (${e.side === 'Mixed' ? 'YES and NO' : e.side})`).join(', ')}. {g.cls === 'related' ? 'They may share drivers, but every combination of outcomes stays possible and nothing is netted.' : g.cls === 'mutex' ? 'Verified: they can’t both resolve YES, so that combination is excluded.' : g.cls === 'equivalent' ? 'Verified: they settle the same way.' : 'No constraint.'}{' '}
-                    <button type="button" className="link" onClick={() => nav(handoffPath(g.events.flatMap((e) => e.positions.map((p) => p.id)), `${g.title} in Risk`))} title="Choose a scenario and which of these holdings to add">Model them together in Scenario Lab…</button></p></div>
+                <details className="rel" key={g.key}><summary className="h"><b>{g.title}</b><Chip tone={REL_TEXT[g.cls].tone}>{REL_TEXT[g.cls].label}</Chip><small className="t3">{PROVENANCE_TEXT[g.provenance]}</small>
+                  <span className="rel-k">{g.events.map((e) => `${e.event.short} (${e.side === 'Mixed' ? 'YES and NO' : e.side})`).join(', ')}</span></summary>
+                  <p>{g.cls === 'related' ? 'They may share drivers, but every combination of outcomes stays possible and nothing is netted.' : g.cls === 'mutex' ? 'Verified: they can’t both resolve YES, so that combination is excluded.' : g.cls === 'equivalent' ? 'Verified: they settle the same way.' : 'No constraint.'}{' '}
+                    <button type="button" className="link" onClick={() => nav(handoffPath(g.events.flatMap((e) => e.positions.map((p) => p.id)), `${g.title} in Risk`))} title="Choose a scenario and which of these holdings to add">Model them together in Scenario Lab…</button></p></details>
               ))}
             </div>
-          </Card>
+          </section>
+          </div>
         </div>
         <Card id="payoffs" flush>
           <CardHeader pad title="Outcome payoffs" info={HELP.payoffs} right={<Tabs label="Filter events" options={['All events', 'Next 30 days', 'Above limit'] as const} value={filter} onChange={setFilter} />} />

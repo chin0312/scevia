@@ -169,7 +169,9 @@ test('historical replay: virtual funding, trading-close validation, funding stat
   await expect(lines).toContainText('Resolved YES')
   await expect(lines).toContainText('+194.00 USDC')
   await expect(lines).toContainText('Open, observed')
-  await expect(page.locator('#rp-value')).toContainText('Value over time is unavailable')
+  // No combined history (the open USD position has no recorded prices), but the USDC side keeps its own line.
+  await expect(page.locator('#rp-value')).toContainText('No combined chart')
+  await expect(page.locator('#rp-value')).toContainText('Unavailable in USD')
   // Combined reporting uses reference rates automatically; an override is an explicit, labelled hypothetical rate.
   await page.locator('#rp-results').getByText('Exchange rates').click()
   await expect(page.locator('#rp-results')).toContainText('Combined using rates saved on')
@@ -807,10 +809,17 @@ test('market reference and underlying context appear in position details, labell
   await expect(ref).toContainText('830.5 shares')
   await expect(ref).toContainText('2.4% of the price')
   await expect(ref).toContainText('Midpoint (indicative)')
-  await expect(ref).toContainText(/Observed Nov 24, 2026, 13:59 UTC/)
+  // Prices keep the source's precision, shared across bid, ask and spread so distinct prices never look equal.
+  await expect(ref).toContainText('0.410 USDC')
+  await expect(ref).toContainText('0.420 USDC')
+  // Provenance opens on demand while the reference is current.
+  await expect(ref.getByText(/Observed Nov 24, 2026, 13:59 UTC/)).toBeHidden()
+  await ref.getByText('Source and timing').click()
+  await expect(ref.getByText(/Observed Nov 24, 2026, 13:59 UTC/)).toBeVisible()
   const ctx = page.getByRole('dialog').getByRole('region', { name: 'Underlying asset context' })
   await expect(ctx).toContainText('isn’t used for settlement')
   await expect(ctx).toContainText('hypothetical assumption, not a verified payout')
+  await expect(ctx).not.toContainText('isn’t a forecast')
   await page.keyboard.press('Escape')
   // A holding without a canonical instrument id has no reference section (nothing is invented).
   await page.locator('#holdings tbody tr', { hasText: 'Government shutdown' }).first().click()

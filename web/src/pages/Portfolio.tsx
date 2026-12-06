@@ -552,7 +552,7 @@ function Coverage({ ws }: { ws: Workspace }) {
       <div className="foot"><span>Portfolio value {fmt(a.totalValue)} at prices as of {fmtDate(TODAY)}</span><span /></div>
     </Card>
     <Card><CardHeader title="Exchange rates" /><div className="card-b"><RatesInUse currency={settings.reportingCurrency} open /></div></Card>
-    <div className="grid g-2">
+    <div className="grid g-2 top">
       <Card><CardHeader title="How values are labelled" />
         <div className="card-b"><dl className="kv">
           <dt>Known</dt><dd>From complete source records.</dd>

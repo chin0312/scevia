@@ -75,7 +75,7 @@ export function AnalyzeView({ E, onEdit }: { E: Evaluation; onEdit: (id: string)
     <section className="an-area section-stack anchor" id="a-exposure-area" aria-labelledby="a-exposure-h">
       <h2 className="an-area-h" id="a-exposure-h">Exposure impact</h2>
       <Allocation E={E} focus={focus} onFocus={setFocus} />
-      <div className="grid g-lab top" id="a-events">
+      <div className="joined" id="a-events">
         <Exposure E={E} onFocus={(ev) => setFocus(ev ? { by: 'event', key: ev.id, label: ev.title } : null)} />
         <Timeline E={E} />
       </div>
@@ -83,7 +83,7 @@ export function AnalyzeView({ E, onEdit }: { E: Evaluation; onEdit: (id: string)
 
     <section className="an-area section-stack anchor" id="a-settle" aria-labelledby="a-settle-h">
       <h2 className="an-area-h" id="a-settle-h">Settlement impact</h2>
-      <div className="grid g-lab top">
+      <div className="joined">
         <Card id="a-range">
         <CardHeader title="Settlement range" sub="Worst and best value at settlement, before and after" info={HELP.settlementRange} />
         <div className="card-b">

@@ -2,7 +2,8 @@
    starting point, so a $10,000 scratch portfolio isn't "worse" than an inherited $50,000 one because it is smaller.
    Normalized views are shown only where the denominator (the scenario's own starting value) is positive. */
 import { useState } from 'react'
-import { Callout, Card, CardHeader, Seg, cx } from '../../components/ui'
+import { Callout, Card, Seg, cx } from '../../components/ui'
+import { InfoTip } from '../../components/overlays'
 import { CAT_COLOR, PLATFORM_NAME } from '../../data/labels'
 import type { Category } from '../../data/types'
 import { fmtDate, holdingsAllocation } from '../../lib/finance'
@@ -42,12 +43,14 @@ export function CompareView({ scenarios, evals, actual, activeKey, onOpen }: { s
   }
   const fmtN = (v: number) => (basis === '% of own start' ? `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(1)}%` : basis === 'Absolute' ? fmt(v) : sfmt(v))
   const entries = [...(withActual ? [{ key: 'actual', name: 'Current portfolio', color: 'var(--color-text-tertiary)', e: actual, s: null as Scenario | null }] : []), ...list.map((s) => ({ key: s.key, name: s.name, color: s.color, e: evals[s.key], s }))]
-  const legendName = (x: (typeof entries)[number]) => <tspan><tspan style={{ fill: x.color }}>● </tspan>{x.name.length > 22 ? `${x.name.slice(0, 21)}…` : x.name}</tspan>
-  return (<>
-    <Card id="c-pick">
-      <CardHeader title="Scenarios to compare" sub={`Pick up to ${MAX_PICK}`}
-        right={<Seg label="Comparison basis" options={['Absolute', 'Change from start', '% of own start'] as const} value={basis} onChange={setBasis} />} />
-      <div className="card-b cmp-pick">
+  const legendName = (x: (typeof entries)[number]) => <tspan><tspan style={{ fill: x.color }}>● </tspan>{x.name.length > 30 ? `${x.name.slice(0, 29)}…` : x.name}<title>{x.name}</title></tspan>
+  // One report: what is compared and on which basis, the headline figures, the charts, then every difference.
+  return (
+    <div className="report cmp-report">
+    <section className="report-sec anchor" id="c-pick" aria-labelledby="c-pick-h">
+      <div className="report-h"><div><h3 id="c-pick-h">Scenarios to compare</h3><p>Pick up to {MAX_PICK}</p></div>
+        <Seg label="Comparison basis" options={['Absolute', 'Change from start', '% of own start'] as const} value={basis} onChange={setBasis} /></div>
+      <div className="cmp-pick">
         <label className={cx('pick-chip', withActual && 'on')}><input type="checkbox" checked={withActual} onChange={(e) => setWithActual(e.target.checked)} /><i style={{ background: 'var(--color-text-tertiary)' }} />Current portfolio <small>actual</small></label>
         {scenarios.map((s) => {
           const on = picked.includes(s.key), e = evals[s.key]
@@ -60,44 +63,47 @@ export function CompareView({ scenarios, evals, actual, activeKey, onOpen }: { s
         })}
       </div>
       {differs && <div className="cmp-note"><Callout icon="info">These scenarios start from different portfolios, capital, funding venues or assumptions. Compare their <b>change from start</b> or <b>% of own start</b>; a larger absolute value can simply mean more starting capital.</Callout></div>}
-    </Card>
+      {entries.length > 0 && <><p className="caps cmp-keys-h">{basis === 'Absolute' ? 'Value at reference marks' : basis === 'Change from start' ? 'Value change from own start' : 'Value change, % of own start'}</p><dl className="cmp-keys" aria-label={`Value at reference marks, ${basis.toLowerCase()}`}>
+        {entries.map((x) => { const v = norm(x.e.A.totalValue, x.e)
+          return <div key={x.key}><dt><i className="sw" style={{ background: x.color }} /><span title={x.name}>{x.name}</span></dt><dd>{v == null ? <span className="t3">Unavailable</span> : fmtN(v)}</dd></div> })}
+      </dl></>}
+    </section>
 
-    <div className="grid g-lab anchor" id="c-charts">
-      <Card id="c-range">
-        <CardHeader title="Settlement range" sub={basis === 'Absolute' ? 'Range from worst to best value. The tick is the value at reference prices' : basis === 'Change from start' ? 'Worst → best feasible value minus each scenario’s own starting value' : 'Worst → best feasible value as a change in % of each scenario’s own starting value'} />
-        <div className="card-b">
+    <div className="report-split anchor" id="c-charts">
+      <section className="report-sec" id="c-range" aria-labelledby="c-range-h">
+        <div className="report-h"><div><h3 id="c-range-h">Settlement range</h3><p>{basis === 'Absolute' ? 'Range from worst to best value. The tick is the value at reference prices' : basis === 'Change from start' ? 'Worst → best feasible value minus each scenario’s own starting value' : 'Worst → best feasible value as a change in % of each scenario’s own starting value'}</p></div></div>
+        <div>
           <RangeRows label="Settlement range by scenario" rows={entries.map((x) => {
             const lo = norm(x.e.A.worstValue, x.e), hi = norm(x.e.A.bestValue, x.e), ref = norm(x.e.A.totalValue, x.e)
             return { key: x.key, label: legendName(x), text: `${x.name}: ${lo == null || hi == null ? 'unavailable' : `${fmtN(lo)} to ${fmtN(hi)}`}`, lo, hi, ref, color: x.color }
           })} />
           {basis === '% of own start' && entries.some((x) => x.e.B.totalValue == null || x.e.B.totalValue <= 0) && <p className="t3 chart-note">% is unavailable for a scenario whose starting value is zero or unknown (an empty portfolio with no added capital).</p>}
-          
         </div>
-      </Card>
-      <Card id="c-deploy">
-        <CardHeader title="Capital deployment" sub="Scenario value at reference marks: positions vs. cash" />
-        <div className="card-b">
+      </section>
+      <section className="report-sec" id="c-deploy" aria-labelledby="c-deploy-h">
+        <div className="report-h"><div><h3 id="c-deploy-h">Capital deployment</h3><p>Scenario value at reference marks: positions vs. cash</p></div></div>
+        <div>
           <StackBars label="Positions and cash by scenario" rows={entries.map((x) => {
             const pv = x.e.A.positionsValue, cash = x.e.A.cash
             const segs: StackSeg[] | null = pv == null ? null : [{ key: 'pos', label: 'Positions', value: pv, color: x.color }, { key: 'cash', label: 'Cash', value: Math.max(0, cash), color: 'var(--color-border-strong)' }]
             return { key: x.key, label: <span className="row"><i className="sw" style={{ background: x.color }} />{x.name}</span>, segs, total: pv == null ? null : pv + Math.max(0, cash), note: x.e.A.shortfall > 0 ? <span className="stale">needs {fmt(x.e.A.shortfall)} funding</span> : x.e.A.fees ? `fees ${fmt(x.e.A.fees, 2)}${x.e.A.feesUnavailable ? ' + n/a' : ''}` : undefined }
           })} />
         </div>
-      </Card>
-      <Card id="c-alloc" className="span-all">
-        <CardHeader title="Allocation by category" sub="% of open-position value at reference marks" />
-        <div className="card-b">
+      </section>
+    </div>
+    <section className="report-sec" id="c-alloc" aria-labelledby="c-alloc-h">
+        <div className="report-h"><div><h3 id="c-alloc-h">Allocation by category</h3><p>% of open-position value at reference marks</p></div></div>
+        <div>
           <StackBars label="Category allocation by scenario" rows={entries.map((x) => {
             const a = holdingsAllocation(Object.values(x.e.sim.holdings), 'category')
             return { key: x.key, label: <span className="row"><i className="sw" style={{ background: x.color }} />{x.name}</span>, segs: a.total == null ? null : a.segments.map((s) => ({ key: s.key, label: s.label, value: s.value, color: CAT_COLOR[s.key as Category] })), total: a.total }
           })} />
           <div className="legend chart-note">{(Object.keys(CAT_COLOR) as Category[]).map((c) => <span key={c}><i style={{ background: CAT_COLOR[c] }} />{c}</span>)}</div>
         </div>
-      </Card>
-    </div>
+    </section>
 
-    <Card id="c-table" flush>
-      <CardHeader pad title="Detailed comparison" sub="Change from each scenario’s own start" info={HELP.compareBasis} />
+    <section className="report-sec flush anchor" id="c-table" aria-labelledby="c-table-h">
+      <div className="report-h"><div><h3 id="c-table-h">Detailed comparison <InfoTip text={HELP.compareBasis} /></h3><p>Change from each scenario’s own start</p></div></div>
       <div className="dt-wrap">
         <table className="dt cmp-table">
           <thead><tr>
@@ -139,8 +145,9 @@ export function CompareView({ scenarios, evals, actual, activeKey, onOpen }: { s
         </table>
       </div>
       <div className="foot"><span /><span>{list.length} of {count(scenarios.length, 'scenario')}</span></div>
-    </Card>
-  </>)
+    </section>
+    </div>
+  )
 }
 
 function Meta({ label, actual, list, cell, withActual, activeKey }: { label: string; actual: string; list: Scenario[]; cell: (s: Scenario) => string; withActual: boolean; activeKey: string }) {

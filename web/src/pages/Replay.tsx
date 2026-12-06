@@ -16,7 +16,7 @@ import type { Denomination, Platform } from '../data/types'
 import { addDays, fmtDate, type Outcome } from '../lib/finance'
 import { useFinanceCtx } from '../lib/financeContext'
 import { feeLabel } from '../lib/fees'
-import { fmt, fmtNative, kfmt, pct, qty, sfmt } from '../lib/format'
+import { fmt, fmtNative, int, kfmt, pct, qty, sfmt } from '../lib/format'
 import { useReporting } from '../lib/reporting'
 import { assetLabel } from '../lib/fx'
 import { MarketDataLabel } from '../components/Workspace'
@@ -35,7 +35,7 @@ import { LAB_REPLAYS_KEY, mergeByKey } from './lab/baseline'
 import { useSessionState } from '../lib/useSessionState'
 import { COLORS } from './lab/model'
 import { EvidenceBadges } from './lab/AddPosition'
-import { knownVenues } from '../data/venues'
+import { isVirtualAsset, knownVenues } from '../data/venues'
 import { TimeChart } from '../components/TimeChart'
 import { fmtInstant } from '../lib/timescale'
 import { performanceFromSeries } from '../lib/analytics'
@@ -392,40 +392,55 @@ function AnalyzeReplay({ res, onChange, currency, latest }: { res: ReplayResult;
   const dom: [string, string] | undefined = seg.length ? [seg[0].date, r.end] : undefined
   const nonUsd = res.byDenomination.map((d) => d.denomination).filter((d) => d !== 'USD')
   const short = res.buckets.filter((b) => b.shortfall > 0)
+  // Each asset's own history (its valued suffix), independent of whether the combined chart can be drawn. With one
+  // asset the native chart is the chart: a converted copy of the same line would add nothing.
+  const natives = res.nativeSeries.map((ns) => { let k = ns.points.length; while (k > 0 && ns.points[k - 1].value != null) k--; return { ns, seg: ns.points.slice(k) } })
+  const showCombined = seg.length >= 2 && res.nativeSeries.length > 1
+  const nativeStarts = natives.filter((n) => n.seg.length >= 2).map((n) => n.seg[0].date).sort()
+  const nativeDom: [string, string] | undefined = nativeStarts.length ? [nativeStarts[0], r.end] : undefined
   return (<>
     {res.funding === 'unfunded' && <Callout tone="warn" icon="alert"><b>Not enough virtual funds.</b> {short.map((b) => `${bucketLabel(b.bucket)} needed ${fmtNative(b.shortfall, b.bucket.denomination)} more`).join(', ')}. Returns aren’t calculated until the replay is funded.{' '}
       {short.map((b) => <Button key={b.bucket.id} size="sm" onClick={() => onChange((x) => coverShortfall(x, b.bucket.id, b.shortfall))}>Add {fmtNative(Math.ceil(b.shortfall), b.bucket.denomination, 0)}</Button>)}</Callout>}
     {res.funding === 'unavailable' && <Callout tone="warn" icon="alert"><b>Funding can’t be assessed.</b> A fee before a purchase is unknown, so the cash available at that time is unknown. Known amounts are shown as partial.</Callout>}
     <section className="anchor" id="rp-results" aria-labelledby="rp-results-h">
       <h2 id="rp-results-h" className="sr-only">Results</h2>
+      {/* One figure per settlement asset. A combined total only when there is more than one asset to combine, and the
+          drawdown only when it can be measured (otherwise one line says why). */}
       <div className="rp-kpis">
         {res.byDenomination.map((d) => (
           <div className="rp-kpi" key={d.denomination}><small>Ending value in {assetLabel(d.denomination)}{d.funding !== 'funded' ? ` (${FUNDING_LABEL[d.funding].toLowerCase()})` : ''}</small><b>{d.endValue == null ? 'Unavailable' : fmtNative(d.endValue, d.denomination)}</b>
             <div className="rp-foot">Started with {fmtNative(d.capital, d.denomination)}. Gain {d.netGain == null ? 'unavailable' : sNative(d.netGain, d.denomination)}, return {d.ret == null ? 'unavailable' : `${d.ret >= 0 ? '+' : ''}${pct(d.ret * 100)}`}.</div>
             <div className="rp-foot">Realized {d.realizedPnl == null ? 'unavailable' : sNative(d.realizedPnl, d.denomination)}, fees {d.fees == null ? 'unknown' : fmtNative(d.fees, d.denomination)}.</div></div>
         ))}
-        <div className="rp-kpi"><small>Largest drawdown</small><b>{res.drawdown ? kfmt(-res.drawdown.amount) : 'Unavailable'}</b><div className="rp-foot">{res.drawdown ? `${fmtDate(res.drawdown.from)} → ${fmtDate(res.drawdown.to)}` : 'Needs a value for every date'}</div></div>
-        <div className="rp-kpi"><small>Total in {currency}</small><b>{res.combined ? fmt(res.combined.endValue, 2) : 'Unavailable'}</b>
-          <div className="rp-foot">{res.combined ? <>Started with {fmt(res.combined.capital, 2)}. Gain {sfmt(res.combined.netGain, 2)}{res.combined.ret != null ? ` (${res.combined.ret >= 0 ? '+' : ''}${pct(res.combined.ret * 100)})` : ''}.{res.combined.basis !== 'reference' ? ' Uses your own rates.' : ''}</> : res.combinedMissing === 'rate' ? `No ${joinList(nonUsd.map(assetLabel), 'or')} rate. See the results above.` : 'Needs every result above'}</div></div>
+        {res.byDenomination.length > 1 && <div className="rp-kpi"><small>Total in {currency}</small><b>{res.combined ? fmt(res.combined.endValue, 2) : 'Unavailable'}</b>
+          <div className="rp-foot">{res.combined ? <>Started with {fmt(res.combined.capital, 2)}. Gain {sfmt(res.combined.netGain, 2)}{res.combined.ret != null ? ` (${res.combined.ret >= 0 ? '+' : ''}${pct(res.combined.ret * 100)})` : ''}.{res.combined.basis !== 'reference' ? ' Uses your own rates.' : ''}</> : res.combinedMissing === 'rate' ? `No ${joinList(nonUsd.filter((d) => !isVirtualAsset(d)).map(assetLabel), 'or') || 'conversion'} rate.` : 'Needs every result beside it.'}</div></div>}
+        {res.drawdown && <div className="rp-kpi"><small>Largest drawdown</small><b>{kfmt(-res.drawdown.amount)}</b><div className="rp-foot">{fmtDate(res.drawdown.from)} → {fmtDate(res.drawdown.to)}</div></div>}
       </div>
+      {!res.drawdown && <p className="t3 rp-na">Largest drawdown: unavailable, it needs a value for every date.</p>}
       {nonUsd.length > 0 && !r.refRates && <FrozenRatesLine r={r} latest={latest} needed={nonUsd} onChange={onChange} />}
       {nonUsd.length > 0 && <RatesEditor r={r} onChange={onChange} needed={nonUsd} latest={latest} />}
     </section>
 
     <Card id="rp-value">
-      <CardHeader title="Value over time" sub="Cash plus holdings at historical prices" />
+      <CardHeader title="Value over time" sub={showCombined ? 'Cash plus holdings at historical prices' : 'Cash plus holdings at historical prices, in each settlement asset'} />
       <div className="card-b">
-        {seg.length >= 2 ? (<>
+        {showCombined && (<>
           {from > 0 && <small className="t3">No eligible price before {long(seg[0].date)}: the chart starts there.</small>}
           <TimeChart label={`Replay value from ${long(seg[0].date)} to ${long(r.end)}`} h={240} domain={dom} hover={hover} onHover={setHover} markers={markers} includeZero={false}
-            series={[{ id: 'value', label: `Value in ${currency}`, color: 'var(--color-accent-solid)', points: seg.map((p) => ({ t: p.date, v: p.value })) }]} yFmt={kfmt}
+            series={[{ id: 'value', label: `Value in ${currency}`, color: 'var(--color-accent-solid)', points: seg.map((p) => ({ t: p.date, v: p.value })) }]} yFmt={(v) => (Math.abs(v) >= 10000 ? kfmt(v) : fmt(v))}
             readout={(t) => { const p = seg.find((x) => x.date === t); return p && <><div className="t3">{fmtInstant(t)}</div><b>{p.value == null ? 'Unavailable' : fmt(p.value, 2)}</b><div className="t3">{p.carried ? `${p.carried} price${p.carried === 1 ? '' : 's'} carried forward` : 'Observed prices'}{p.stale ? `, ${p.stale} out of date` : ''}</div></> }} />
-          {res.nativeSeries.length > 1 && <div className="rp-native">{res.nativeSeries.map((ns) => (
-            <div key={ns.denomination}><div className="perf-sub">In {assetLabel(ns.denomination)} <small className="t3">native, not converted</small></div>
-              <TimeChart label={`Replay value in ${assetLabel(ns.denomination)}`} h={110} domain={dom} hover={hover} onHover={setHover} includeZero={false} yFmt={(v) => fmtNative(v, ns.denomination, 0)}
-                series={[{ id: ns.denomination, label: assetLabel(ns.denomination), color: 'var(--color-text-secondary)', points: ns.points.filter((p) => !seg.length || p.date >= seg[0].date).map((p) => ({ t: p.date, v: p.value })) }]} /></div>))}</div>}
-          {markers.length > 0 && <div className="perf-legend t3"><span><i className="mk" />Entries, sales and settlements</span></div>}
-        </>) : (
+        </>)}
+        {!showCombined && res.nativeSeries.length > 1 && natives.some((n) => n.seg.length >= 2) && <p className="t3 rp-na">No combined chart: {res.combinedMissing === 'rate' || res.nativeSeries.some((n) => isVirtualAsset(n.denomination)) ? 'not every asset has a conversion rate' : 'not every asset can be valued on every date'}. Each asset is shown in its own units.</p>}
+        {natives.some((n) => n.seg.length >= 2) && (!showCombined || natives.length > 1) && (
+          <div className={cx('rp-native', !showCombined && natives.length === 1 && 'solo')}>{natives.map(({ ns, seg: ps }) => (
+            <div key={ns.denomination} data-native={ns.denomination}><div className="perf-sub">{natives.length > 1 || showCombined ? <>In {assetLabel(ns.denomination)} <small className="t3">native, not converted</small></> : <>In {assetLabel(ns.denomination)}</>}</div>
+              {ps.length >= 2 ? <TimeChart label={`Replay value in ${assetLabel(ns.denomination)}`} h={showCombined ? 110 : natives.length === 1 ? 240 : 160} domain={nativeDom} hover={hover} onHover={setHover} markers={showCombined ? undefined : res.cash.filter((c) => c.kind !== 'capital' && r.buckets.find((b) => b.id === c.bucketId)?.denomination === ns.denomination).map((c) => ({ t: c.date, label: c.note }))} includeZero={false} yFmt={(v) => int(v)}
+                series={[{ id: ns.denomination, label: assetLabel(ns.denomination), color: showCombined ? 'var(--color-text-secondary)' : 'var(--color-accent-solid)', points: ps.map((p) => ({ t: p.date, v: p.value })) }]}
+                readout={(t) => { const p = ps.find((x) => x.date === t); return p && <><div className="t3">{fmtInstant(t)}</div><b>{p.value == null ? 'Unavailable' : fmtNative(p.value, ns.denomination, 2)}</b></> }} />
+                : <p className="unavailable">Unavailable in {assetLabel(ns.denomination)}: open holdings need a recorded price on or before each date.</p>}
+            </div>))}</div>)}
+        {(showCombined || natives.some((n) => n.seg.length >= 2)) && markers.length > 0 && <div className="perf-legend t3"><span><i className="mk" />Entries, sales and settlements</span></div>}
+        {!showCombined && !natives.some((n) => n.seg.length >= 2) && (
           <div className="unavailable" role="status">
             Value over time is unavailable: {res.series.filter((p) => p.value != null).length} of {count(res.series.length, 'date')} can be valued. {res.series.some((p) => !p.cashComplete) ? 'A fee is unknown, so cash after it is unknown. ' : ''}Open holdings need a recorded price on or before each date, and the sample market data only has today’s reference prices, not price history. Nothing is filled in.
           </div>

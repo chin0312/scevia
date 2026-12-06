@@ -57,7 +57,7 @@
 
 /* ── Scenario Lab entry: three paths ── */
 .start-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-@media (max-width: 1100px) { .start-grid.three { grid-template-columns: minmax(0, 1fr); } }
+@container page (max-width: 860px) { .start-grid.three { grid-template-columns: minmax(0, 1fr); } }
 .scn-kind { font-size: var(--font-size-caption); color: var(--color-text-tertiary); }
 
 /* ── Historical Replay ── */
@@ -121,3 +121,10 @@
 .help-policies { margin: var(--space-2) 0 var(--space-3); padding-left: var(--space-5); display: grid; gap: var(--space-1); color: var(--color-text-secondary); }
 .privacy-state { margin-bottom: var(--space-3); }
 .history-from { font-size: var(--font-size-xs); align-self: center; }
+/* Replay results: figures side by side, divided by rules, never stretched to fill the row. */
+.rp-kpis { display: flex; flex-wrap: wrap; gap: var(--space-4) 0; }
+.rp-kpi { flex: 0 1 300px; min-width: 200px; padding: 0 var(--space-6); border: 0; border-left: 1px solid var(--color-border-subtle); border-radius: 0; }
+.rp-kpi:first-child { padding-left: 0; border-left: 0; }
+.rp-kpi b { overflow-wrap: anywhere; }
+.rp-na { font-size: var(--font-size-xs); margin-top: var(--space-2); }
+.rp-native.solo { grid-template-columns: minmax(0, 1fr); margin-top: 0; }

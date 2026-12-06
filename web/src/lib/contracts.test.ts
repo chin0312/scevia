@@ -6,7 +6,7 @@ import { fromCode, supportFromProviders } from '../data/providers'
 import { applyProviderSupport, assetsNeedingRates, isVirtualAsset, realMoneyTotal, venueInfo, venueName } from '../data/venues'
 import { interpretDemo, interpretRefresh, refreshRequest } from './demo'
 import { fixtureFx, convert } from './fx'
-import { fmtNative } from './format'
+import { fmtContractPrice, fmtNative, pricePlaces } from './format'
 import { instrumentKey } from './finance'
 import { collectHistory, decimal, referenceBatches, referenceView, type HistoryPageDto } from './references'
 import { underlyingFromHyperliquid, underlyingFromJupiter } from './underlying'
@@ -95,6 +95,17 @@ describe('market references', () => {
     expect(c.observedAt).toBe('2026-11-24T13:59:30.000Z')
     expect(c.retrievedAt).toBe('2026-11-24T13:59:31.000Z')
   })
+  it('keeps the source precision of contract prices and never rounds distinct prices to the same text', () => {
+    expect(v[IDS.current].places).toBe(3) // 0.4150, 0.41, 0.42: significant places only
+    expect(pricePlaces('0.046905')).toBe(6)
+    expect(pricePlaces('0.5', '0.55')).toBe(2)
+    expect(pricePlaces('0.123456789')).toBe(8)
+    expect(pricePlaces(null, undefined, 'x')).toBe(2)
+    const p = pricePlaces('0.0469', '0.04691')
+    expect(fmtContractPrice(0.0469, p, 'USDC')).not.toBe(fmtContractPrice(0.04691, p, 'USDC'))
+    expect(fmtContractPrice(0.046905, 6, 'USDC')).toBe('0.046905 USDC')
+    expect(fmtContractPrice(0.01, 3)).toBe('0.010')
+  })
   it('never presents a stale price as current, and terminal or unknown references carry no price', () => {
     expect(v[IDS.stale]).toMatchObject({ state: 'stale', price: null, lastKnown: 0.62, asset: 'MANA' })
     expect(v[IDS.terminal]).toMatchObject({ state: 'terminal', price: null, liquidity: null, lifecycle: 'resolved' })
@@ -112,6 +123,13 @@ describe('market references', () => {
 })
 
 describe('reference history pagination', () => {
+  it('keeps an explicit source fixed across pages and returns an opaque cursor unchanged', async () => {
+    const bodies: { source?: string; cursor?: string }[] = []
+    const opaque = 'page:eyJzY29wZSI6IngifQ'
+    await collectHistory({ ...HISTORY_REQUEST, source: 'auto' }, async (body) => { bodies.push(body); return body.cursor ? { ...HISTORY_PAGES.second, nextCursor: null } : { ...HISTORY_PAGES.first, nextCursor: opaque } })
+    expect(bodies.map((b) => b.source)).toEqual(['auto', 'auto'])
+    expect(bodies[1].cursor).toBe(opaque)
+  })
   it('walks pages for one fixed range, merges them and reports remaining gaps', async () => {
     const bodies: unknown[] = []
     const r = await collectHistory(HISTORY_REQUEST, async (body) => { bodies.push(body); return body.cursor ? HISTORY_PAGES.second : HISTORY_PAGES.first })

@@ -91,7 +91,9 @@ export function PerformanceReport({ pts, priorPts, perf, stats, prior, compare, 
         {[perf.annualizedMwr, perf.annualizedVolatility].some((m) => m.value == null) && <p className="t3 ret-na">Not available for this data: annualized money-weighted return, annualized volatility <InfoTip text={`Annualized money-weighted return: ${perf.annualizedMwr.reason}. Annualized volatility: ${perf.annualizedVolatility.reason}`} /></p>}
       </div>
 
-      <div className="perf-sec perf-split perf-minor">
+      {/* Side by side only when both have enough to show; one short list stacks under the heatmap instead of leaving
+          an empty half. */}
+      <div className={cx('perf-sec perf-minor', episodes.length >= 2 && perf.monthly.length > 0 ? 'perf-split' : 'perf-stack')}>
         <div id="monthly">
           <h4 className="perf-h">Monthly returns <small className="t3">approximate</small> <InfoTip text={HELP.monthly} /></h4>
           <MonthlyHeat perf={perf} onPick={(m) => onRange(`${m}-01` < pts[0]?.date ? pts[0].date : `${m}-01`, (() => { const e = addDays(addDays(`${m}-01`, 31).slice(0, 7) + '-01', -1); return e > range.end ? range.end : e })())} />

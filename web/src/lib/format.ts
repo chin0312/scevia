@@ -47,5 +47,21 @@ export const qty = (v: number) => (Number.isInteger(v) ? nf(0).format(v) : new I
 /** An amount in its native asset: "25,000.00 USDC". USD, USDC and PUSD are never silently treated as the same. */
 /** An amount in its own asset with the asset's code after it ("12.50 USDC", "300 MANA"); never a currency symbol. */
 export const fmtNative = (v: number, denom: string, d = 2) => `${v < 0 ? '−' : ''}${nf(d).format(Math.abs(v))} ${assetDisplay(denom)}`
+/** Decimal places that show a contract price as recorded: the most any of the given values carries (a decimal string
+ *  counts its significant digits, a number its shortest form), at least 2 and at most 8. Use one result for values shown
+ *  together (bid, ask, spread) so two different prices never round to the same text. */
+export function pricePlaces(...vals: (string | number | null | undefined)[]): number {
+  let d = 2
+  for (const v of vals) {
+    if (v == null || (typeof v === 'number' && !Number.isFinite(v))) continue
+    const t = typeof v === 'number' ? (Math.abs(v) < 1e-6 && v !== 0 ? v.toFixed(8) : String(v)) : v.trim()
+    const m = /\.(\d+)$/.exec(t)
+    if (m) d = Math.max(d, m[1].replace(/0+$/, '').length)
+  }
+  return Math.min(d, 8)
+}
+/** A contract price with the given places, in its asset when known ("0.046905 USDC"); a bare decimal otherwise.
+ *  Distinct from money (fmtNative, 2 places) and quantities (qty). */
+export const fmtContractPrice = (v: number, places: number, asset?: string | null) => (asset ? fmtNative(v, asset, places) : `${v < 0 ? '−' : ''}${Math.abs(v).toFixed(places)}`)
 /** A binary contract's market price, as a price (0.64) or as the market-implied probability (64%). Never a forecast. */
 export const fmtPx = (p: number, mode: 'price' | 'implied' = 'price') => (mode === 'implied' ? `${Math.round(p * 100)}%` : p.toFixed(2))

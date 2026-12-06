@@ -134,7 +134,7 @@ export default function Overview() {
         <PageHead caption={f === 'all' ? undefined : `${plat} only`} title="Portfolio overview"
           actions={<VenueFilter venues={vf.venues} f={f} setF={vf.setF} counts={(x) => account(x).openCount} />} />
 
-        <div className="grid g-21">
+        <div className="grid g-21 top">
           <div className="card hero-card">
             <div className="card-h">
               <Tabs label="Chart" options={['Value', 'Net P&L'] as const} value={chartTab} onChange={setChartTab} />
@@ -190,12 +190,12 @@ export default function Overview() {
           <Tile label="Win rate" info="Resolved positions that settled in your favour ÷ all resolved positions (early exits excluded). Small samples are noisy." value={acct.resolved ? `${Math.round((acct.wins / acct.resolved) * 100)}%` : 'No data'} foot={acct.resolved ? `${acct.wins} of ${count(acct.resolved, 'resolved trade')}` : 'No resolved trades yet'} />
         </div>
 
-        <div className="grid g-3 anchor" id="breakdown">
+        <div className="grid g-21 top ov-break anchor" id="breakdown">
           <Card id="allocation">
             <CardHeader title="Allocation" sub="Open positions by market value" right={<Seg label="Group by" options={['Category', 'Platform'] as const} value={allocBy} onChange={setAllocBy} />} />
             <div className="card-b alloc">
               {alloc.length === 0 ? <div className="empty" style={{ gridColumn: '1 / -1' }}><p>No open positions in {scope}.</p></div> : <>
-              <Donut parts={alloc.map((a) => ({ key: a.key, value: a.value, color: a.color }))} active={hotSlice ?? shownBy?.key ?? null} onHover={setHotSlice} onSelect={select}
+              <Donut size={184} thickness={18} parts={alloc.map((a) => ({ key: a.key, value: a.value, color: a.color }))} active={hotSlice ?? shownBy?.key ?? null} onHover={setHotSlice} onSelect={select}
                 center={(() => { const c = hot ?? alloc.find((x) => x.key === shownBy?.key); return <div><b>{fmt(c ? c.value : allocTotal)}</b><span className="t3" style={{ fontSize: 'var(--font-size-xs)' }}>{c ? `${c.label}, ${pct(c.share * 100, 0)}` : `${count(pos.length, 'position')}`}</span></div> })()} />
               <div role="group" aria-label={`Allocation by ${allocBy.toLowerCase()}. Choose a segment to filter holdings.`}>
                 {alloc.map((a) => {
@@ -203,7 +203,7 @@ export default function Overview() {
                   return (
                     <button type="button" key={a.key} aria-pressed={on} className={cx('al-row al-btn', on && 'on')} style={{ opacity: (hotSlice && hotSlice !== a.key) || (active && active.by === allocBy && !on) ? 0.5 : 1 }}
                       onPointerEnter={hoverOnly(() => setHotSlice(a.key))} onPointerLeave={() => setHotSlice(null)} onFocus={() => setHotSlice(a.key)} onBlur={() => setHotSlice(null)} onClick={() => select(a.key)}>
-                      <i style={{ background: a.color }} /><span>{a.label}</span><span>{fmt(a.value)}</span><span className="t3 r">{pct(a.share * 100, 0)}</span>
+                      <i style={{ background: a.color }} /><span>{a.label}</span><span className="al-bar" aria-hidden="true"><b style={{ width: `${a.share * 100}%`, background: a.color }} /></span><span>{fmt(a.value)}</span><span className="t3 r">{pct(a.share * 100, 0)}</span>
                     </button>
                   )
                 })}
@@ -231,7 +231,7 @@ export default function Overview() {
             <CardHeader title="Upcoming resolutions" right={<Link className="btn btn-sm btn-ghost" to="/risk#calendar" title="Open the resolution calendar in Risk">Full calendar →</Link>} />
             <div className="card-b">
               {exps.length === 0 && <div className="empty"><p>No open positions to resolve.</p></div>}
-              {[...exps].sort((a, b) => a.days - b.days).slice(0, 6).map((e) => (
+              {[...exps].sort((a, b) => a.days - b.days).slice(0, 4).map((e) => (
                 <button type="button" key={e.event.id} className="tl-row tl-btn" aria-label={`${e.event.name}: view event exposure`} onClick={() => details.open({ kind: 'event', id: e.event.id, scope: f })}>
                   <div className="date"><b>{fmtDate(e.resolves, { day: 'numeric' })}</b><span>{fmtDate(e.resolves, { month: 'short' })}</span></div>
                   <div className="t">{e.event.name} {e.positions.length > 1 && <Chip tone="accent">{count(e.positions.length, 'contract')}</Chip>}<small>{e.side === 'Mixed' ? 'YES and NO' : e.side} on {e.platforms.map((p) => PLATFORM_NAME[p]).join(' and ')}, in {count(e.days, 'day')}</small></div>
@@ -240,23 +240,24 @@ export default function Overview() {
               ))}
             </div>
           </Card>
+        </div>
 
-          <Card id="coverage">
-            <CardHeader title="Data coverage" />
-            <div className="card-b">
+        <Card id="coverage">
+            <CardHeader title="Data coverage" right={<Link className="btn btn-sm btn-ghost" to="/portfolio/coverage">Full data coverage →</Link>} />
+            <div className="card-b cov-strip">
+              <div>
               {vf.venues.filter((p) => f === 'all' || p === f).map((p) => {
                 const c = coverage(p), src = sourceOf(p)
                 return <div className="cov" key={p}><PlatformBadge p={p} /><span>{accountsOn(p).length > 0 && `${joinList(accountsOn(p).map((a) => accountName(a.id)))}: `}{accountsOn(p).length > 0 && `${fmtNative(account(p).totalValue, accountsOn(p)[0].denomination)}, `}{count(c.fills, 'fill')}, {count(c.settlements, 'settlement')}</span><span className={src.stale ? 'stale' : 't3'} title={src.stale ? 'Older than 24 hours' : undefined}>{src.stale ? 'Out of date, ' : ''}{fmtDate(src.asOf)}</span></div>
               })}
+              </div>
               {(() => { const ps = vf.venues.filter((p) => f === 'all' || p === f).map(coverage); const t = (k: keyof (typeof ps)[number]) => ps.reduce((a, c) => a + c[k], 0)
                 return <div className="cov-mini"><div><b>{t('open')}</b>open positions</div><div><b>{t('fills')}</b>fills</div><div><b>{t('settlements')}</b>settlements</div><div><b>{t('feeEstimates')}</b>fee estimates</div></div> })()}
-              <Link className="link" style={{ display: 'inline-block', marginTop: 'var(--space-3)' }} to="/portfolio/coverage">Full data coverage →</Link>
-              {feeEstimateTrades.length > 0 && <div style={{ marginTop: 'var(--space-3)' }}>
+              {feeEstimateTrades.length > 0 && <div className="cov-note">
                 <Callout tone="warn">{count(feeEstimateTrades.length, 'settlement')} on {joinList([...new Set(feeEstimateTrades.map((t) => PLATFORM_NAME[t.platform]))])} {feeEstimateTrades.length === 1 ? 'has' : 'have'} no fee detail, so their fees ({fmt(feeEstimateTrades.reduce((a, t) => a + t.fees, 0), 2)} total) are estimates. <button type="button" className="link" onClick={() => setFeeReview(true)}>Review</button></Callout>
               </div>}
             </div>
           </Card>
-        </div>
 
 
         <Card id="holdings" flush>
