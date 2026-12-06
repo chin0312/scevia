@@ -191,8 +191,12 @@ export class JupiterAccountAdapter implements ProviderAdapter {
     if (request.cursor !== null && !parsed) throw new ProviderAdapterError('jupiter_account_cursor_invalid', false)
     const position = parsed ? { start: Number(parsed[1]), top: Number(parsed[2]), cap: parsed[3] === '-' ? null : Number(parsed[3]) }
       : { start: 0, top: 0, cap: null as number | null }
-    if (request.checkpoint !== null && !/^\d{1,15}$/.test(request.checkpoint)) throw new ProviderAdapterError('jupiter_account_checkpoint_invalid', false)
-    const floor = request.checkpoint === null ? 0 : Number(request.checkpoint)
+    // `v2:<id>` checkpoints were written under instruction-level verification and verified notional. A bare id comes
+    // from the earlier verification generation; it is accepted but forces one full re-verification pass, which
+    // upgrades stored fills in place (same external ids) and re-attributes their chain evidence.
+    const checkpoint = request.checkpoint === null ? null : /^v2:(\d{1,15})$/.exec(request.checkpoint)
+    if (request.checkpoint !== null && !checkpoint && !/^\d{1,15}$/.test(request.checkpoint)) throw new ProviderAdapterError('jupiter_account_checkpoint_invalid', false)
+    const floor = checkpoint ? Number(checkpoint[1]) : 0
     const result = await this.prediction!.history(request.externalAccountId, position.start, request.signal)
     const fresh = result.events.filter((row) => row.id > floor)
     const verification = new Map<number, ChainVerification>()
@@ -218,7 +222,7 @@ export class JupiterAccountAdapter implements ProviderAdapter {
     const coverage: EntityCoverageReport = { status: done ? 'complete' : 'partial', sourceAsOf: result.retrievedAt.toISOString(),
       coverageStart: null, coverageEnd: result.retrievedAt.toISOString(), reasonCode: done ? null : 'jupiter_history_pass_in_progress' }
     return { payload: [...unique.values()], nextCursor: done ? null : 's' + result.nextStart + ':t' + top + ':c' + (cap ?? '-'),
-      checkpoint: done ? String(Math.max(floor, Math.min(top, cap ?? top))) : request.checkpoint, coverage: { fills: coverage, settlements: coverage },
+      checkpoint: done ? 'v2:' + Math.max(floor, Math.min(top, cap ?? top)) : request.checkpoint, coverage: { fills: coverage, settlements: coverage },
       diagnostics: { upstreamRowsReceived: result.received, sourceRowsRetained: unique.size, excludedRecords: excluded,
         invalidRecords: result.received - result.events.length } }
   }

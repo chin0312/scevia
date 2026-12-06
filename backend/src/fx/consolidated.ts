@@ -29,7 +29,11 @@ export function consolidatePerformance(evidence: Evidence[], rates: Rates, asset
     return { asOf: time, ...amounts, completeValue: completeFinancial ? amounts.completeValue : null,
       financialCoverage: completeFinancial ? 'selected_complete' : 'partial_or_unavailable',
       fxCoverage: points.length && amounts.components.every((item) => item.reportingValue !== null) ? 'eligible' : 'partial_or_unavailable',
-      eligible: completeFinancial && amounts.completeValue !== null && points.every(({ point }) => point?.returnEligible) }
+      eligible: completeFinancial && amounts.completeValue !== null && points.every(({ point }) => point?.returnEligible),
+      // Financial incompleteness and FX incompleteness are reported separately, financial first.
+      ineligibleReason: unsupportedScope ? 'unsupported_financial_scope' : !points.length ? 'no_supported_assets'
+        : !completeFinancial ? 'native_valuation_incomplete' : amounts.completeValue === null ? 'fx_reference_missing'
+        : points.find(({ point }) => !point?.returnEligible)?.point?.returnIneligibleReason ?? null }
   }
   const flows = times.map((time) => {
     const contributions = !financialKnown(time) ? [] : native.flatMap(({ asset, data }) => data.cashFlowBoundaries.filter((row) => row.timestamp === time)
@@ -64,7 +68,10 @@ export function consolidatePerformance(evidence: Evidence[], rates: Rates, asset
   const sampled = history.length && history.every((point) => point.index !== null) ? drawdowns(history.map((point) => point.index!)) : null
   const ending = history.at(-1)
   return { currency, evidenceMode: mode, ...(mode === 'knowledge' ? { financialKnowledge: 'conservative_current_evidence_only' } : {}), methodology: 'consolidated_cash_flow_boundary_twr', opening, ending: ending ?? null,
-    twr: ending?.twr ?? null, maximumDrawdown: sampled?.maximum ?? null, cashFlowBoundaries: flows,
+    twr: ending?.twr ?? null,
+    twrUnavailableReason: ending?.twr != null ? null : !ending ? 'no_valuation_point' : opening.ineligibleReason ?? ending.ineligibleReason
+      ?? (flows.some((flow) => !flow.valid) ? 'cash_flow_boundary_not_valued' : 'financial_knowledge_or_unclassified_flow'),
+    maximumDrawdown: sampled?.maximum ?? null, cashFlowBoundaries: flows,
     history: history.map((item, index) => ({ ...item, drawdown: sampled?.series[index] ?? null })),
     native: mode === 'knowledge' && !financialPeriodKnown(through) ? [] : native.map(({ asset, data }) => ({ asset, opening: data.opening, ending: data.ending, returns: data.returns })) }
 }

@@ -132,6 +132,12 @@ function valuation(replay: ValuationReplay, accounts: string[], asset: string, o
         ? 'carry_forward_reference_estimate' as const : 'reconstructed_selected_value' as const,
     returnEligible: complete && balances.every((bucket) => ['user_declared_complete', 'simulated_ledger_complete'].includes(bucket.historyCoverage)
       && bucket.historyFrom !== null && bucket.historyFrom <= openingCutoff && bucket.netContributions !== null),
+    // The precise missing input when a valuation cannot anchor a return.
+    returnIneligibleReason: !complete ? 'valuation_incomplete'
+      : balances.some((bucket) => bucket.historyCoverage === 'outside_declared_interval') ? 'cutoff_outside_declared_history_interval'
+      : balances.some((bucket) => !['user_declared_complete', 'simulated_ledger_complete'].includes(bucket.historyCoverage)) ? 'complete_history_not_declared'
+      : balances.some((bucket) => bucket.historyFrom === null || bucket.historyFrom > openingCutoff) ? 'history_starts_after_period_start'
+      : balances.some((bucket) => bucket.netContributions === null) ? 'net_contributions_unclassified' : null,
   }
 }
 
@@ -402,7 +408,7 @@ export function analyzePerformance(evidence: Evidence[], accounts: string[], ass
       knownNetContributions: netFlows.toFixed(),
       netInvestmentGain: qualityMetric(pnl, 'coverage_or_cash_flow_classification_missing', qualityFor(opening, ending, false)),
     },
-    returns: { twr: qualityMetric(returnTo(ending), 'coverage_value_or_flow_boundary_missing', qualityFor(opening, ending, true)),
+    returns: { twr: qualityMetric(returnTo(ending), ending.returnIneligibleReason ?? opening.returnIneligibleReason ?? 'coverage_value_or_flow_boundary_missing', qualityFor(opening, ending, true)),
       annualizedMwr: qualityMetric(mwr, 'eligible_cash_flow_schedule_or_unique_bounded_root_missing', qualityFor(opening, ending, false)),
       annualizedVolatility: qualityMetric(dailyVolatility(points.map((point, index) => ({ asOf: point.asOf, index: indices[index] ?? null }))),
         'eligible_daily_return_series_missing', sampledQuality),
