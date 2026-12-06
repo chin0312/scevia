@@ -82,3 +82,11 @@ describe('live reference freshness', () => {
     }
   })
 })
+
+it('tracks held general Jupiter markets automatically, never Forecast rounds or foreign denominations', async () => {
+  const { trackableMarket } = await import('../src/tracking/demand.js')
+  expect(trackableMarket({ providerCode: 'jupiter', externalId: 'POLY-1339768', settlementAssetCode: 'JUPUSD' })).toBe(true)
+  expect(trackableMarket({ providerCode: 'jupiter', externalId: 'KXBTC-26DEC31', settlementAssetCode: 'JUPUSD' })).toBe(true)
+  expect(trackableMarket({ providerCode: 'jupiter', externalId: 'BISON-' + '1'.repeat(32), settlementAssetCode: 'JUPUSD' })).toBe(false)
+  expect(trackableMarket({ providerCode: 'jupiter', externalId: 'POLY-1339768', settlementAssetCode: 'USDC' })).toBe(false)
+})

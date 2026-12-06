@@ -3,6 +3,7 @@ import { and, eq, inArray } from 'drizzle-orm'
 import type { Database } from '../db/client.js'
 import { automaticMarketWatches, events, instruments, markets, marketTracking, portfolios } from '../db/schema.js'
 import type { DemoDataset } from '../demo/dataset.js'
+import { jupiterMarketId } from '../providers/jupiter/prediction.js'
 
 type Demo = NonNullable<typeof portfolios.$inferSelect.demo>
 
@@ -11,6 +12,8 @@ export function trackableMarket(row: { providerCode: string; externalId: string;
     || (row.providerCode === 'hyperliquid' && /^[1-9][0-9]{0,8}$/.test(row.externalId) && row.settlementAssetCode === 'USDC')
     || (row.providerCode === 'manifold' && /^[A-Za-z0-9]{8,64}$/.test(row.externalId) && row.settlementAssetCode === 'MANA')
     || (row.providerCode === 'polymarket' && /^0x[0-9a-f]{64}$/i.test(row.externalId) && ['USDC', 'PUSD'].includes(row.settlementAssetCode ?? ''))
+    // General Jupiter Prediction markets settle in JUPUSD. Forecast rounds (`BISON-`) keep their own close-bounded path.
+    || (row.providerCode === 'jupiter' && jupiterMarketId.safeParse(row.externalId).success && row.settlementAssetCode === 'JUPUSD')
 }
 
 export async function nativeDemoMarkets(db: Pick<Database, 'select'>, demo: Demo) {
