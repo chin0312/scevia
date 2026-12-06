@@ -109,7 +109,7 @@ The multi-provider technical foundation merged in PR #8. Only approved populated
 
 | Source | Role | Budget | Status |
 |---|---|---|---|
-| Polymarket native (Gamma, CLOB, Data API) | Identity, books, wallet history. Aggregator Gamma ids resolve to exact conditions first. | Native public limits | Live tracking and wallet history validated |
+| Polymarket native (Gamma, CLOB, Data API) | Identity, books, wallet history. Aggregator Gamma ids resolve to exact conditions first. | Native public limits | Live identity bootstrap and quote tracking validated. Wallet sync is implemented and tested, and needs an approved populated wallet. |
 | Kalshi native | Markets, books, candles (`close_dollars`), signed portfolio | Native limits | Public market tracking validated. Signed portfolio needs maintainer RSA credentials. |
 | Jupiter Prediction API | General markets (Polymarket- and Kalshi-intermediated, JUPUSD), books, wallet positions and history, exchange trades | 57 per minute, paced at 1.05 s | Live, including wallet history |
 | Helius | Finalized transactions, address history, WebSocket logs | 600 per minute, 60,000 per day | Live, with continuous ingestion |
