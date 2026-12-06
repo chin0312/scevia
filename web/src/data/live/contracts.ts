@@ -1,0 +1,230 @@
+/* Typed read models for the authoritative backend (PR #11 contracts: tracking valuation, analytics scope, performance,
+   exposure, market references). Every parser validates the fields the product presents and keeps the qualifiers that
+   make a figure honest: availability, reasons, quality, coverage, clocks and revisions. Nothing here calculates a
+   financial result; amounts stay as the backend's decimal strings until a view formats them.
+
+   Units are explicit. The backend expresses ratios (TWR, drawdown, volatility, allocation weights, HHI, top shares,
+   relative spread, fee-to-notional) as fractions: "0.155" is 15.5%. They are typed `Ratio` and must be formatted with
+   `fmtRatio`, never with `pct` (which takes percentage points). */
+import { readDecimal } from '../workspace'
+
+/** A decimal string from the backend, kept verbatim. */
+export type Dec = string
+/** A fraction (0.155 = 15.5%). */
+export type Ratio = { readonly unit: 'ratio'; readonly value: number }
+export const ratio = (v: unknown): Ratio | null => { const n = readDecimal(v); return n == null ? null : { unit: 'ratio', value: n } }
+
+/** Thrown when a response doesn't match its contract: shown as an invalid response, never as empty data. */
+export class ContractError extends Error {
+  readonly field: string
+  readonly kind = 'invalid_response' as const
+  constructor(field: string) { super(`invalid_response:${field}`); this.field = field }
+}
+
+type Obj = Record<string, unknown>
+const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v)
+const obj = (v: unknown, field: string): Obj => { if (!isObj(v)) throw new ContractError(field); return v }
+const arr = (v: unknown, field: string): unknown[] => { if (!Array.isArray(v)) throw new ContractError(field); return v }
+const str = (v: unknown, field: string): string => { if (typeof v !== 'string' || !v) throw new ContractError(field); return v }
+const optStr = (v: unknown): string | null => (typeof v === 'string' && v ? v : null)
+const dec = (v: unknown, field: string): Dec => { if (typeof v !== 'string' || readDecimal(v) == null) throw new ContractError(field); return v }
+const optDec = (v: unknown, field: string): Dec | null => (v == null ? null : dec(v, field))
+const nat = (v: unknown, field: string): number => { if (typeof v !== 'number' || !Number.isInteger(v) || v < 0) throw new ContractError(field); return v }
+const oneOf = <T extends string>(v: unknown, allowed: readonly T[], field: string): T => { if (!allowed.includes(v as T)) throw new ContractError(field); return v as T }
+
+/* ── Metrics with availability ─────────────────────────────── */
+export type Quality = 'unavailable' | 'carry_forward_reference_estimate' | 'reconstructed_selected_value'
+const QUALITIES = ['unavailable', 'carry_forward_reference_estimate', 'reconstructed_selected_value'] as const
+export interface RatioMetric { value: Ratio | null; reason: string | null; quality: Quality | null }
+function ratioMetric(v: unknown, field: string): RatioMetric {
+  const m = obj(v, field)
+  const availability = oneOf(m.availability, ['calculated', 'unavailable'] as const, field + '.availability')
+  const value = availability === 'calculated' ? ratio(m.value) : null
+  if (availability === 'calculated' && value == null) throw new ContractError(field + '.value')
+  return { value, reason: availability === 'unavailable' ? optStr(m.reason) ?? 'unavailable' : null, quality: m.quality == null ? null : oneOf(m.quality, QUALITIES, field + '.quality') }
+}
+
+/* ── Tracking valuation (GET /portfolios/:id/tracking/valuation?currency=) ── */
+export interface CashBucket { venue: string; account: string; asset: string; balance: Dec | null; portfolioValue: Dec | null; openingInventoryAt: string | null }
+/** One native amount converted by the backend's FX reference. `availability` is the reference state (identity, available,
+    stale, missing, conflict, unsupported, work_limit); a missing rate leaves `reportingValue` null, never converted at 1. */
+export interface ReportingComponent { asset: string; value: Dec | null; reportingValue: Dec | null; rate: Dec | null; availability: string; rateAsOf: string | null; sources: string[]; fallback: boolean; qualification: string | null }
+export interface Valuation {
+  asOf: string; revision: string; financialRevision: string; marketRevision: string; fxRevision: string | null; status: string
+  cash: CashBucket[]
+  reporting: { currency: string; completeValue: Dec | null; knownSubtotal: Dec | null; reconstructedKnownSubtotal: Dec | null; coverage: string; components: ReportingComponent[] }
+}
+export function readValuation(raw: unknown): Valuation {
+  const v = obj(raw, 'valuation')
+  const r = obj(v.reporting, 'reporting')
+  return {
+    asOf: str(v.asOf, 'asOf'), revision: str(v.revision, 'revision'), financialRevision: str(v.financialRevision, 'financialRevision'),
+    marketRevision: str(v.marketRevision, 'marketRevision'), fxRevision: optStr(v.fxRevision), status: optStr(v.status) ?? 'unknown',
+    cash: arr(v.cash, 'cash').map((c, i) => {
+      const o = obj(c, `cash[${i}]`)
+      return { venue: str(o.venue, `cash[${i}].venue`), account: str(o.account, `cash[${i}].account`), asset: str(o.asset, `cash[${i}].asset`),
+        balance: optDec(o.balance, `cash[${i}].balance`), portfolioValue: optDec(o.portfolioValue, `cash[${i}].portfolioValue`), openingInventoryAt: optStr(o.openingInventoryAt) }
+    }),
+    reporting: {
+      currency: str(r.currency, 'reporting.currency'), completeValue: optDec(r.completeValue, 'reporting.completeValue'),
+      knownSubtotal: optDec(r.knownSubtotal, 'reporting.knownSubtotal'), reconstructedKnownSubtotal: optDec(r.reconstructedKnownSubtotal, 'reporting.reconstructedKnownSubtotal'),
+      coverage: optStr(r.coverage) ?? 'partial_or_unavailable',
+      components: (Array.isArray(r.components) ? r.components : []).map((c, i) => {
+        const o = obj(c, `reporting.components[${i}]`), ref = isObj(o.reference) ? o.reference : {}
+        const legs = (Array.isArray(ref.legs) ? ref.legs : []).filter(isObj)
+        const observed = legs.flatMap((l) => optStr(l.observedAt) ?? []).sort()
+        return { asset: str(o.asset, `reporting.components[${i}].asset`), value: optDec(o.value, 'component.value'), reportingValue: optDec(o.reportingValue, 'component.reportingValue'),
+          rate: optDec(ref.rate, 'component.rate'), availability: optStr(ref.availability) ?? 'missing', rateAsOf: observed[0] ?? null,
+          sources: [...new Set(legs.flatMap((l) => optStr(l.source) ?? []))], fallback: ref.fallback === true, qualification: optStr(ref.qualification) }
+      }),
+    },
+  }
+}
+
+/* ── Scope discovery (GET /portfolios/:id/analytics/scope) ── */
+export interface Scope { status: 'available' | 'partial'; accounts: { id: string; venue: string; assets: string[] }[] }
+export function readScope(raw: unknown): Scope {
+  const v = obj(raw, 'scope')
+  return { status: oneOf(v.status, ['available', 'partial'] as const, 'scope.status'),
+    accounts: arr(v.accounts, 'scope.accounts').map((a, i) => { const o = obj(a, `accounts[${i}]`)
+      return { id: str(o.id, `accounts[${i}].id`), venue: str(o.venue, `accounts[${i}].venue`), assets: arr(o.assets, `accounts[${i}].assets`).map((x, j) => str(x, `accounts[${i}].assets[${j}]`)) } }) }
+}
+/** Every evidence asset in scope, each once, in a stable order. Never truncated. */
+export const scopeAssets = (s: Scope) => [...new Set(s.accounts.flatMap((a) => a.assets))].sort()
+
+/* ── Native denominations (GET /analytics/denominations?asOf=) ── */
+/** Native groups only. The backend's indicative USD total needs a user-assumed stablecoin rate, which the product never
+    assumes, so it isn't read here. */
+export interface Denomination { asset: string; value: Dec | null; knownValue: Dec | null; complete: boolean; accounts: { venue: string; account: string; balance: Dec | null; portfolioValue: Dec | null }[] }
+export function readDenominations(raw: unknown): { asOf: string; groups: Denomination[]; unknownAccounts: number } {
+  const v = obj(raw, 'denominations')
+  return { asOf: str(v.asOf, 'denominations.asOf'), unknownAccounts: Array.isArray(v.unknownAccounts) ? v.unknownAccounts.length : 0,
+    groups: arr(v.groups, 'denominations.groups').map((g, i) => { const o = obj(g, `groups[${i}]`), f = `groups[${i}]`
+      return { asset: str(o.asset, f + '.asset'), value: optDec(o.value, f + '.value'), knownValue: optDec(o.knownValue, f + '.knownValue'),
+        complete: o.coverage === 'selected_asset_buckets',
+        accounts: arr(o.accounts, f + '.accounts').map((a, j) => { const x = obj(a, `${f}.accounts[${j}]`)
+          return { venue: str(x.venue, `${f}.accounts[${j}].venue`), account: str(x.account, `${f}.accounts[${j}].account`),
+            balance: optDec(x.balance, `${f}.accounts[${j}].balance`), portfolioValue: optDec(x.portfolioValue, `${f}.accounts[${j}].portfolioValue`) } }) } }) }
+}
+
+/* ── Performance (GET /analytics/performance) ── */
+export interface ValuePoint { asOf: string; value: Dec | null; knownValue: Dec | null; quality: Quality; staleReferenceCount: number; drawdown: Ratio | null; returnIndex: Dec | null
+  /** The backend's investment gain since the period opening (after external flows), or null when unavailable. */
+  gain: Dec | null }
+export interface Performance {
+  asset: string; from: string; asOf: string; evidenceRevision: string; coverageRevision: string; catalogRevision: string
+  opening: ValuePoint; ending: ValuePoint; history: ValuePoint[]
+  twr: RatioMetric; annualizedMwr: RatioMetric; annualizedVolatility: RatioMetric; maximumDrawdown: RatioMetric
+  grossNotional: Dec; feeToNotional: RatioMetric; netExecutionFees: Dec; unknownFeeEffects: number
+}
+function valuePoint(v: unknown, field: string): ValuePoint {
+  const o = obj(v, field)
+  return { asOf: str(o.asOf, field + '.asOf'), value: optDec(o.value, field + '.value'), knownValue: optDec(o.knownValue, field + '.knownValue'),
+    quality: oneOf(o.valuationQuality, QUALITIES, field + '.valuationQuality'), staleReferenceCount: nat(o.staleReferenceCount ?? 0, field + '.staleReferenceCount'),
+    drawdown: ratio(o.drawdown), returnIndex: optDec(o.returnIndex, field + '.returnIndex'), gain: optDec(o.investmentGainSinceOpening, field + '.investmentGainSinceOpening') }
+}
+export function readPerformance(raw: unknown): Performance {
+  const v = obj(raw, 'performance'), ctx = obj(v.context, 'context'), r = obj(v.returns, 'returns')
+  const trading = isObj(v.trading) ? v.trading : {}, fees = isObj(v.fees) ? v.fees : {}
+  return {
+    asset: str(ctx.asset, 'context.asset'), from: str(v.from, 'from'), asOf: str(ctx.asOf, 'context.asOf'),
+    evidenceRevision: str(ctx.evidenceRevision, 'context.evidenceRevision'), coverageRevision: str(ctx.coverageRevision, 'context.coverageRevision'),
+    catalogRevision: str(v.catalogRevision, 'catalogRevision'),
+    opening: valuePoint(v.opening, 'opening'), ending: valuePoint(v.ending, 'ending'),
+    history: arr(v.history, 'history').map((p, i) => valuePoint(p, `history[${i}]`)),
+    twr: ratioMetric(r.twr, 'returns.twr'), annualizedMwr: ratioMetric(r.annualizedMwr, 'returns.annualizedMwr'),
+    annualizedVolatility: ratioMetric(r.annualizedVolatility, 'returns.annualizedVolatility'), maximumDrawdown: ratioMetric(r.maximumDrawdown, 'returns.maximumDrawdown'),
+    grossNotional: typeof trading.grossNotional === 'string' ? trading.grossNotional : '0',
+    feeToNotional: isObj(trading.netExecutionFeeToNotional) ? ratioMetric(trading.netExecutionFeeToNotional, 'trading.netExecutionFeeToNotional') : { value: null, reason: 'unavailable', quality: null },
+    netExecutionFees: typeof fees.netExecutionFees === 'string' ? fees.netExecutionFees : '0', unknownFeeEffects: typeof fees.unknownEffects === 'number' ? fees.unknownEffects : 0,
+  }
+}
+
+/* ── Exposure (GET /analytics/exposure) ── */
+export interface InstrumentRow {
+  account: string; venue: string; instrument: string; market: string | null; event: string | null; outcome: string | null
+  category: string | null; title: string | null; lifecycle: string; quantity: Dec; quantityStatus: string; basis: Dec | null
+  mark: Dec | null; markAt: string | null; markStatus: string; knownMarketValue: Dec | null; resolvesAt: string | null
+}
+export interface Allocation {
+  availability: 'unavailable' | 'known_subset' | 'known_marked_scope'; denominator: Dec | null
+  coverage: { identifiedHoldings: number; unmappedHoldings: number; unmappedKnownValue: Dec; identifiedKnownValue: Dec }
+  rows: { id: string; knownValue: Dec; weight: Ratio | null }[]
+  concentration: { hhi: Ratio; effectiveExposures: Dec; topShares: { count: number; weight: Ratio }[] } | null
+}
+export interface LiquidityRow { instrument: string; source: string | null; observedAt: string | null; retrievedAt: string | null; bestBid: Dec; bestAsk: Dec | null; bidQuantity: Dec; quantity: Dec; visibleBidQuantity: Dec; visibleBidValue: Dec; unpricedBeyondTopBid: Dec; relativeSpread: Ratio | null; absoluteSpread: Dec | null }
+export const BUCKETS = ['overdue', 'within7Days', 'within30Days', 'within90Days', 'later', 'unknown'] as const
+export type Bucket = (typeof BUCKETS)[number]
+export type SettlementView =
+  | { status: 'exact'; worstPayout: Dec; bestPayout: Dec; downside: Dec | null; feasibleCount: string; scope: string; unsupported: number }
+  | { status: 'unavailable'; reason: string; scope: string; unsupported: number; subset: { worstPayout: Dec; bestPayout: Dec } | null }
+export interface Exposure {
+  asset: string; asOf: string; evidenceRevision: string; coverageRevision: string; catalogRevision: string; settlementEvidenceRevision: string
+  instruments: InstrumentRow[]; byEvent: Allocation; byCategory: Allocation; unmarkedPositions: number
+  liquidity: { measured: number; open: number; rows: LiquidityRow[] }
+  settlement: SettlementView
+  /** Schedule hints from the event catalog, not verified market timing. */
+  timeline: { undated: number; buckets: { bucket: Bucket; knownValue: Dec; positions: number; instrumentIds: string[]; unavailableMarks: number }[] }
+  pendingEntitlements: number
+}
+function allocation(v: unknown, field: string): Allocation {
+  const o = obj(v, field), mc = obj(o.mappingCoverage, field + '.mappingCoverage'), c = o.concentration
+  return {
+    availability: oneOf(o.availability, ['unavailable', 'known_subset', 'known_marked_scope'] as const, field + '.availability'),
+    denominator: optDec(o.denominator, field + '.denominator'),
+    coverage: { identifiedHoldings: nat(mc.identifiedHoldings, field + '.identifiedHoldings'), unmappedHoldings: nat(mc.unmappedHoldings, field + '.unmappedHoldings'),
+      unmappedKnownValue: dec(mc.unmappedKnownValue, field + '.unmappedKnownValue'), identifiedKnownValue: dec(mc.identifiedKnownValue, field + '.identifiedKnownValue') },
+    rows: arr(o.rows, field + '.rows').map((r, i) => { const x = obj(r, `${field}.rows[${i}]`); return { id: str(x.id, `${field}.rows[${i}].id`), knownValue: dec(x.knownValue, `${field}.rows[${i}].knownValue`), weight: ratio(x.weight) } }),
+    concentration: isObj(c) ? { hhi: ratio(c.hhi) ?? (() => { throw new ContractError(field + '.hhi') })(), effectiveExposures: dec(c.effectiveExposures, field + '.effectiveExposures'),
+      topShares: arr(c.topShares, field + '.topShares').map((t, i) => { const x = obj(t, `topShares[${i}]`); return { count: nat(x.count, 'topShares.count'), weight: ratio(x.weight) ?? { unit: 'ratio', value: 0 } } }) } : null,
+  }
+}
+function settlementView(v: unknown): SettlementView {
+  const s = obj(v, 'settlement'), r = obj(s.result, 'settlement.result')
+  const unsupported = Array.isArray(s.unsupported) ? s.unsupported.length : 0, scope = optStr(s.scope) ?? 'supported_subset'
+  const payouts = (x: Obj) => ({ worstPayout: dec(obj(x.worst, 'worst').payout, 'worst.payout'), bestPayout: dec(obj(x.best, 'best').payout, 'best.payout') })
+  if (r.status === 'exact') return { status: 'exact', ...payouts(r), downside: optDec(r.downside, 'downside'), feasibleCount: str(r.feasibleCountExact, 'feasibleCountExact'), scope, unsupported }
+  return { status: 'unavailable', reason: str(r.reason, 'settlement.reason'), scope, unsupported, subset: isObj(r.supportedSubset) && r.supportedSubset.status === 'exact' ? payouts(r.supportedSubset) : null }
+}
+export function readExposure(raw: unknown): Exposure {
+  const v = obj(raw, 'exposure'), ctx = obj(v.context, 'context'), ex = obj(v.exposure, 'exposure.exposure'), al = obj(v.allocation, 'allocation')
+  const liq = isObj(v.liquidity) ? v.liquidity : { rows: [] }, res = isObj(v.resolutionExposure) ? v.resolutionExposure : { buckets: [] }
+  return {
+    asset: str(v.asset, 'asset'), asOf: str(ctx.asOf, 'context.asOf'), evidenceRevision: str(ctx.evidenceRevision, 'context.evidenceRevision'),
+    coverageRevision: str(ctx.coverageRevision, 'context.coverageRevision'), catalogRevision: str(v.catalogRevision, 'catalogRevision'),
+    settlementEvidenceRevision: str(v.settlementEvidenceRevision, 'settlementEvidenceRevision'),
+    instruments: arr(ex.instruments, 'exposure.instruments').map((x, i) => {
+      const o = obj(x, `instruments[${i}]`), f = `instruments[${i}]`
+      return { account: str(o.account, f + '.account'), venue: str(o.venue, f + '.venue'), instrument: str(o.instrument, f + '.instrument'),
+        market: optStr(o.market), event: optStr(o.event), outcome: optStr(o.outcome), category: optStr(o.category), title: optStr(o.title),
+        lifecycle: optStr(o.lifecycle) ?? 'unknown', quantity: dec(o.quantity, f + '.quantity'), quantityStatus: optStr(o.quantityStatus) ?? 'unknown',
+        basis: optDec(o.basis, f + '.basis'), mark: optDec(o.mark, f + '.mark'), markAt: optStr(o.markAt), markStatus: optStr(o.markStatus) ?? 'unavailable',
+        knownMarketValue: optDec(o.knownMarketValue, f + '.knownMarketValue'), resolvesAt: optStr(o.resolvesAt) }
+    }),
+    byEvent: allocation(al.byEvent, 'allocation.byEvent'), byCategory: allocation(al.byCategory, 'allocation.byCategory'),
+    unmarkedPositions: typeof al.unmarkedPositions === 'number' ? al.unmarkedPositions : 0,
+    liquidity: { measured: typeof liq.measuredInstruments === 'number' ? liq.measuredInstruments : 0, open: typeof liq.openInstruments === 'number' ? liq.openInstruments : 0,
+      rows: (Array.isArray(liq.rows) ? liq.rows : []).map((x, i) => { const o = obj(x, `liquidity[${i}]`), f = `liquidity[${i}]`
+        return { instrument: str(o.instrument, f + '.instrument'), source: optStr(o.source), observedAt: optStr(o.observedAt), retrievedAt: optStr(o.retrievedAt),
+          bestBid: dec(o.bestBid, f + '.bestBid'), bestAsk: optDec(o.bestAsk, f + '.bestAsk'), bidQuantity: dec(o.bidQuantity, f + '.bidQuantity'),
+          quantity: dec(o.quantity, f + '.quantity'), visibleBidQuantity: dec(o.visibleBidQuantity, f + '.visibleBidQuantity'), visibleBidValue: dec(o.visibleBidValue, f + '.visibleBidValue'),
+          unpricedBeyondTopBid: dec(o.unpricedBeyondTopBid, f + '.unpricedBeyondTopBid'), relativeSpread: ratio(o.relativeSpread), absoluteSpread: optDec(o.absoluteSpread, f + '.absoluteSpread') } }) },
+    settlement: settlementView(v.settlement),
+    timeline: { undated: typeof v.undatedPositions === 'number' ? v.undatedPositions : 0,
+      buckets: (Array.isArray(res.buckets) ? res.buckets : []).map((b, i) => { const o = obj(b, `resolutionExposure.buckets[${i}]`)
+        return { bucket: oneOf(o.bucket, BUCKETS, `buckets[${i}].bucket`), knownValue: dec(o.knownMarkedExposure, `buckets[${i}].knownMarkedExposure`),
+          positions: arr(o.holdings, `buckets[${i}].holdings`).length,
+          instrumentIds: arr(o.holdings, `buckets[${i}].holdings`).flatMap((h) => (typeof h === 'string' ? [h] : isObj(h) && typeof h.instrument === 'string' ? [h.instrument] : [])), unavailableMarks: nat(o.unavailableMarks, `buckets[${i}].unavailableMarks`) } }) },
+    pendingEntitlements: Array.isArray(v.pendingEntitlements) ? v.pendingEntitlements.length : 0,
+  }
+}
+
+/** Revisions that must agree before results computed in separate requests are shown together. */
+export function revisionConflicts(perf: Performance | null, exp: Exposure | null, valuationAsOf: string): string[] {
+  const out: string[] = []
+  if (perf && perf.asOf !== valuationAsOf) out.push('performance_cutoff')
+  if (exp && exp.asOf !== valuationAsOf) out.push('exposure_cutoff')
+  if (perf && exp && perf.evidenceRevision !== exp.evidenceRevision) out.push('evidence_revision')
+  if (perf && exp && perf.catalogRevision !== exp.catalogRevision) out.push('catalog_revision')
+  return out
+}
