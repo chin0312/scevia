@@ -9,7 +9,7 @@ const instrumentId = z.union([id, z.string().regex(/^#[1-9][0-9]{0,8}[01]$/)])
 const instant = z.iso.datetime({ offset: true }).transform((value) => new Date(value).toISOString())
 const nonnegative = decimalTextSchema.refine((value) => new Decimal(value).gte(0))
 const positive = nonnegative.refine((value) => new Decimal(value).gt(0))
-const asset = z.enum(['USD', 'USDC', 'PUSD', 'MANA'])
+const asset = z.enum(['USD', 'USDC', 'PUSD', 'JUPUSD', 'MANA'])
 const provider = z.enum(['kalshi', 'polymarket', 'manifold', 'hyperliquid', 'jupiter', 'dflow'])
 const scope = z.object({ provider, asset })
 const market = scope.extend({

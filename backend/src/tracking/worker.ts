@@ -13,12 +13,13 @@ import type { IngestionService } from '../ingestion/sync.js'
 import type { KalshiMarketDataService } from '../providers/kalshi/market-data.js'
 import type { PolymarketMarketDataService } from '../providers/polymarket/market-data.js'
 
-export type OutcomeTrackingProvider = 'hyperliquid' | 'manifold' | 'kalshi' | 'polymarket'
+export type OutcomeTrackingProvider = 'hyperliquid' | 'manifold' | 'kalshi' | 'polymarket' | 'jupiter'
 type OutcomeRefreshResult = { status: string; marketId?: string; metadata?: unknown; quoteAvailability?: string }
 const outcomeTrackingMetadata = z.object({
   lifecycle: z.enum(['open', 'unknown', 'closed', 'resolved']),
   retrievedAt: z.date(),
-  acquisitionProvider: z.enum(['predexon', 'prediction']).optional(),
+  acquisitionProvider: z.enum(['predexon', 'prediction', 'jupiter']).optional(),
+  observationSource: z.string().max(80).optional(),
 })
 
 type Inputs = {
@@ -71,8 +72,10 @@ export class TrackingWorker {
       const shared = this.input.outcomes?.providers.find((provider) => provider === job.provider)
       if (shared && this.input.outcomes) {
         const coreVenue = shared === 'polymarket' || shared === 'kalshi'
-        const assets = shared === 'polymarket' ? ['USDC', 'PUSD'] : [shared === 'kalshi' ? 'USD' : shared === 'hyperliquid' ? 'USDC' : 'MANA']
-        if ((!coreVenue && job.event !== job.native) || !assets.includes(job.asset ?? '')) {
+        const multiMarketEvents = coreVenue || shared === 'jupiter'
+        const assets = shared === 'polymarket' ? ['USDC', 'PUSD'] : shared === 'jupiter' ? ['JUPUSD', 'USDC']
+          : [shared === 'kalshi' ? 'USD' : shared === 'hyperliquid' ? 'USDC' : 'MANA']
+        if ((!multiMarketEvents && job.event !== job.native) || !assets.includes(job.asset ?? '')) {
           throw new Error('tracking_market_scope')
         }
         const result = await this.input.outcomes.refresh(shared, job.native, taskSignal)
@@ -80,10 +83,10 @@ export class TrackingWorker {
         const observed = result.status === 'identified' && result.marketId === job.job.marketId
         if (!observed && !(shared === 'hyperliquid' && result.status === 'lifecycle_unverified')) throw new Error('tracking_market_unavailable')
         const snapshot = observed ? outcomeTrackingMetadata.parse(result.metadata)
-          : { lifecycle: 'unknown', retrievedAt: new Date(), acquisitionProvider: undefined }
+          : { lifecycle: 'unknown', retrievedAt: new Date(), acquisitionProvider: undefined, observationSource: undefined }
         if (coreVenue && !snapshot.acquisitionProvider) throw new Error('tracking_acquisition_source_missing')
-        const source = snapshot.acquisitionProvider ? snapshot.acquisitionProvider + '_' + shared + '_book'
-          : shared === 'hyperliquid' ? 'hyperliquid_outcome_book' : 'manifold_cpmm'
+        const source = snapshot.observationSource ?? (snapshot.acquisitionProvider ? snapshot.acquisitionProvider + '_' + shared + '_book'
+          : shared === 'hyperliquid' ? 'hyperliquid_outcome_book' : 'manifold_cpmm')
         await this.db.transaction(async (tx) => {
           const [claimed] = await tx.select().from(marketTracking).where(key).for('update')
           if (!claimed) return

@@ -527,9 +527,12 @@ describe('migrations and canonical persistence', () => {
     await restarted.market(signal)
     expect(await database.select().from(sharedMarketObservations)).toHaveLength(2)
     for (const [index, server] of [app, other].entries()) {
-      const response = await server.inject({ method: 'GET', url: roots[index] + '/accounting?view=detail&asOf=2026-01-03T01:00:00Z', headers })
+      const response = await server.inject({ method: 'GET', url: roots[index] + '/accounting?view=detail&asOf=2026-01-03T00:05:00Z', headers })
       expect(response.statusCode, response.body).toBe(200)
       expect(response.json().cash).toContainEqual(expect.objectContaining({ balance: '96', portfolioValue: '102' }))
+      // The same book quote an hour later is a last-known observation, not a current mark: value is unavailable, not zero.
+      const expired = await server.inject({ method: 'GET', url: roots[index] + '/accounting?view=detail&asOf=2026-01-03T01:00:00Z', headers })
+      expect(expired.json().cash).toContainEqual(expect.objectContaining({ balance: '96', portfolioValue: null }))
     }
     expect(syncProviderAccount).not.toHaveBeenCalled()
     lookup.mockRejectedValueOnce(new Error('fixture_outage'))

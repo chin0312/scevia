@@ -4,6 +4,7 @@ import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { Database } from '../db/client.js'
 import { accountTracking, automaticMarketWatches, instruments, markets, marketLifecycleEvidence, marketTracking, marketWatches, portfolios, providerAccounts, sharedMarketObservations } from '../db/schema.js'
+import { isLiveReferenceSource, liveReferenceExpired } from './freshness.js'
 
 const portfolioParam = z.object({ portfolioId: z.uuid() })
 const watchBody = z.object({ markets: z.array(z.uuid()).max(20) }).strict()
@@ -60,8 +61,8 @@ export function registerTrackingRoutes(app: FastifyInstance, db: Database, recon
     const unverified = new Set(states.filter((row) => row.provider === 'hyperliquid'
       && metadata.get(row.marketId)?.lifecycle !== 'open').map((row) => row.marketId))
     const qualified = observations.slice(0, 500).filter((row) => !terminal.has(row.marketId) && !unverified.has(row.marketId)).map((row) => ({
-      ...row, freshness: at.getTime() - (row.observedAt ?? row.retrievedAt).getTime() <= (row.source === 'hyperliquid_outcome_book' ? 120_000 : 360_000)
-        ? 'recent' : 'stale',
+      ...row, freshness: liveReferenceExpired({ source: row.source, effectiveAt: row.retrievedAt, observedAt: row.observedAt }, at)
+        || !isLiveReferenceSource(row.source) && at.getTime() - (row.observedAt ?? row.retrievedAt).getTime() > 360_000 ? 'stale' : 'recent',
       acquisition: row.source === 'polymarket_clob_ws' ? 'stream' : 'poll',
     }))
     const withCoverage = <T extends { marketId: string; resolution: unknown }>(row: T) => ({

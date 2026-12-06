@@ -4,11 +4,16 @@ import { z } from 'zod'
 import { digest } from '../accounting/decisions.js'
 import type { Database } from '../db/client.js'
 import { polygonPusd } from '../providers/polymarket/collateral.js'
+import { solanaJupUsdMint } from '../providers/jupiter/prediction.js'
 import { fxReferences } from '../db/schema.js'
 
 export const reportingCurrency = z.enum(['USD', 'SGD', 'EUR', 'GBP', 'MYR'])
 export const fiatReferenceSource = z.enum(['ecb_euro_reference'])
-export const stablecoinReferenceSource = z.enum(['kraken_usdc_usd_ohlc', 'coingecko_polygon_pusd_usd', 'coingecko_polygon_pusd_usd_daily'])
+export const stablecoinReferenceSource = z.enum(['kraken_usdc_usd_ohlc', 'coingecko_polygon_pusd_usd', 'coingecko_polygon_pusd_usd_daily',
+  'coingecko_solana_jupusd_usd', 'coingecko_solana_jupusd_usd_daily'])
+export const stablecoinAssets = ['USDC', 'PUSD', 'JUPUSD'] as const
+export type StablecoinAsset = typeof stablecoinAssets[number]
+const isStablecoin = (asset: string) => (stablecoinAssets as readonly string[]).includes(asset)
 export const fxReferenceSource = z.union([fiatReferenceSource, stablecoinReferenceSource])
 export const defillamaContracts = { USDC: '0x3c499c542cef5e3811e1192ce70d8cc03d5c3359', PUSD: polygonPusd } as const
 export const defillamaSource = { USDC: 'defillama_polygon_usdc_usd', PUSD: 'defillama_polygon_pusd_usd' } as const
@@ -18,6 +23,11 @@ type TokenReference = { source: string; base: string; quote: string; methodology
 function validTokenReference(row: TokenReference) {
   const coinGecko = row.source.startsWith('coingecko_polygon_pusd_usd')
   const defillama = row.source.startsWith('defillama_polygon_')
+  if (row.source.startsWith('coingecko_solana_jupusd_usd') || row.base === 'JUPUSD') {
+    return row.base === 'JUPUSD' && row.quote === 'USD' && row.methodology === 'stablecoin_market_reference'
+      && row.source.startsWith('coingecko_solana_jupusd_usd') && row.tokenIdentity?.chain === 'solana-mainnet'
+      && row.tokenIdentity.contract === solanaJupUsdMint && row.tokenIdentity.quoteBasis === 'vendor_aggregated_fiat_usd'
+  }
   if (!defillama && !coinGecko && !row.tokenIdentity) return true
   const asset = row.base === 'PUSD' || row.base === 'USDC' && defillama ? row.base : null
   if (!asset || row.quote !== 'USD' || row.methodology !== 'stablecoin_market_reference'
@@ -26,22 +36,24 @@ function validTokenReference(row: TokenReference) {
     && row.tokenIdentity.quoteBasis === 'vendor_aggregated_fiat_usd'
 }
 
-export const referenceFamily = (source: string) => source === 'coingecko_polygon_pusd_usd_daily' ? 'coingecko_polygon_pusd_usd' : source
+export const referenceFamily = (source: string) => source === 'coingecko_polygon_pusd_usd_daily' ? 'coingecko_polygon_pusd_usd'
+  : source === 'coingecko_solana_jupusd_usd_daily' ? 'coingecko_solana_jupusd_usd' : source
 export const fxEvidenceMode = z.enum(['knowledge', 'retrospective'])
 export type FxMode = z.infer<typeof fxEvidenceMode>
 export const referenceInput = z.object({
-  base: z.enum(['USD', 'SGD', 'EUR', 'GBP', 'MYR', 'USDC', 'PUSD']), quote: reportingCurrency,
+  base: z.enum(['USD', 'SGD', 'EUR', 'GBP', 'MYR', 'USDC', 'PUSD', 'JUPUSD']), quote: reportingCurrency,
   rate: z.string().regex(/^\d{1,12}(?:\.\d{1,18})?$/).refine((rate) => new Decimal(rate).gt(0)),
   source: z.string().min(1).max(120), methodology: z.enum(['fiat_reference', 'stablecoin_market_reference']),
-  tokenIdentity: z.object({ chain: z.literal('polygon-pos'), contract: z.enum([polygonPusd, defillamaContracts.USDC]),
-    quoteBasis: z.literal('vendor_aggregated_fiat_usd') }).strict().optional(),
+  tokenIdentity: z.union([z.object({ chain: z.literal('polygon-pos'), contract: z.enum([polygonPusd, defillamaContracts.USDC]),
+    quoteBasis: z.literal('vendor_aggregated_fiat_usd') }).strict(), z.object({ chain: z.literal('solana-mainnet'),
+    contract: z.literal(solanaJupUsdMint), quoteBasis: z.literal('vendor_aggregated_fiat_usd') }).strict()]).optional(),
   publishedAt: z.iso.datetime({ offset: true }).optional(),
   observedAt: z.iso.datetime({ offset: true }), retrievedAt: z.iso.datetime({ offset: true }),
 }).strict().refine((row) => row.base !== row.quote && Date.parse(row.observedAt) <= Date.parse(row.retrievedAt)
   && (!row.publishedAt || Date.parse(row.publishedAt) >= Date.parse(row.observedAt)
     && Date.parse(row.publishedAt) <= Date.parse(row.retrievedAt))
   && validTokenReference(row)
-  && (row.methodology === 'stablecoin_market_reference') === ['USDC', 'PUSD'].includes(row.base))
+  && (row.methodology === 'stablecoin_market_reference') === isStablecoin(row.base))
 
 const D = Decimal.clone({ precision: 60, rounding: Decimal.ROUND_HALF_EVEN })
 type Row = Omit<typeof fxReferences.$inferSelect, 'publishedAt' | 'tokenIdentity'> & { publishedAt?: Date | null; tokenIdentity?: typeof fxReferences.$inferSelect.tokenIdentity }
@@ -59,7 +71,7 @@ function preferredReference(fiat: boolean, options: FxOptions) {
 
 const maxAge = (row: Row) => {
   if (row.methodology === 'fiat_reference') return 5 * 86_400_000
-  if (row.source === 'coingecko_polygon_pusd_usd') return 6 * 3_600_000
+  if (row.source === 'coingecko_polygon_pusd_usd' || row.source === 'coingecko_solana_jupusd_usd') return 6 * 3_600_000
   if (row.source.startsWith('defillama_polygon_')) return 25 * 3_600_000
   return 86_400_000
 }
@@ -123,7 +135,7 @@ export function selectRate(rows: FxRows, base: string, quote: string, asOf: stri
   let directLastKnown: Orientation | null = null
   let conflict = false
   const edge = (from: string, to: string): Orientation | null => {
-    const stablecoin = ['USDC', 'PUSD'].some((asset) => asset === from || asset === to)
+    const stablecoin = isStablecoin(from) || isStablecoin(to)
     const preferredSource = preferredReference(!stablecoin, options)
     const preferred = (row: Row) => referenceFamily(row.source) === preferredSource
     const matching = rows.filter((row) => (row.base === from && row.quote === to || row.base === to && row.quote === from)
@@ -163,7 +175,7 @@ export function selectRate(rows: FxRows, base: string, quote: string, asOf: stri
     const b = edge(cross, quote)
     if (a && b) path = [a, b]
   }
-  if (!path.length && !conflict && ['USDC', 'PUSD'].includes(base) && !['USD', 'EUR'].includes(quote)) {
+  if (!path.length && !conflict && isStablecoin(base) && !['USD', 'EUR'].includes(quote)) {
     const a = edge(base, 'USD'); const b = edge('USD', 'EUR'); const c = edge('EUR', quote)
     if (a && b && c) path = [a, b, c]
   }
@@ -192,9 +204,9 @@ export function convertAmount(value: string | null, rate: string | null) {
 }
 
 export function reportAmounts(rows: FxRows, amounts: Array<{ asset: string; value: string | null }>, currency: string, asOf: string, options: FxOptions = {},
-  assumedUsdPerUnit?: Partial<Record<'USDC' | 'PUSD', string>>) {
+  assumedUsdPerUnit?: Partial<Record<StablecoinAsset, string>>) {
   const components = amounts.map((entry) => {
-    const assumed = entry.asset === currency ? undefined : assumedUsdPerUnit?.[entry.asset as 'USDC' | 'PUSD']
+    const assumed = entry.asset === currency ? undefined : assumedUsdPerUnit?.[entry.asset as StablecoinAsset]
     const reference = selectRate(rows, assumed ? 'USD' : entry.asset, currency, asOf, options)
     const rate = assumed && reference.rate ? new D(assumed).mul(reference.rate).toFixed() : reference.rate
     return { ...entry, reference: assumed ? { ...reference, rate, assumedUsdPerUnit: assumed, qualification: 'hypothetical_stablecoin_override' as const } : reference,

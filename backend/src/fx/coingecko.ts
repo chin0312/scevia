@@ -2,12 +2,18 @@ import { Decimal } from 'decimal.js'
 import { z } from 'zod'
 import type { Database } from '../db/client.js'
 import { polygonPusd } from '../providers/polymarket/collateral.js'
+import { solanaJupUsdMint } from '../providers/jupiter/prediction.js'
 import { storeReferences } from './reference.js'
 
 const chain = 'polygon-pos'
 const source = 'coingecko_polygon_pusd_usd'
 const tokenPricePath = '/simple/token_price/' + chain
   + '?contract_addresses=' + polygonPusd + '&vs_currencies=usd&include_24hr_vol=true&include_last_updated_at=true'
+/** Exact-contract stablecoin references. Each asset is bound to one chain and token address. */
+export const stablecoinContracts = {
+  PUSD: { platform: 'polygon-pos', chain: 'polygon-pos', contract: polygonPusd, source: 'coingecko_polygon_pusd_usd' },
+  JUPUSD: { platform: 'solana', chain: 'solana-mainnet', contract: solanaJupUsdMint, source: 'coingecko_solana_jupusd_usd' },
+} as const
 const quote = z.object({ usd: z.number().positive(), usd_24h_vol: z.number().positive(),
   last_updated_at: z.number().int().positive() })
 
@@ -46,6 +52,38 @@ export async function refreshPusd(db: Pick<Database, 'insert'>, key: CoinGeckoAc
   await storeReferences(db, [{ base: 'PUSD', quote: 'USD', rate: formatRate(row.usd), source,
     methodology: 'stablecoin_market_reference', observedAt, retrievedAt,
     tokenIdentity: identity }])
+}
+
+/** Current exact-token USD reference for an approved stablecoin. Volume must be reported. */
+export async function refreshStablecoin(db: Pick<Database, 'insert'>, asset: keyof typeof stablecoinContracts, key: CoinGeckoAccess,
+  signal: AbortSignal, transport = fetch) {
+  const token = stablecoinContracts[asset]
+  const envelope = z.record(z.string(), z.unknown()).parse(await readJson('/simple/token_price/' + token.platform + '?contract_addresses='
+    + token.contract + '&vs_currencies=usd&include_24hr_vol=true&include_last_updated_at=true', key, signal, transport, 16_000))
+  const row = quote.parse(envelope[token.contract] ?? envelope[token.contract.toLowerCase()])
+  const retrievedAt = new Date().toISOString()
+  const reference = { base: asset, quote: 'USD', rate: formatRate(row.usd), source: token.source, methodology: 'stablecoin_market_reference',
+    observedAt: new Date(row.last_updated_at * 1000).toISOString(), retrievedAt,
+    tokenIdentity: { chain: token.chain, contract: token.contract, quoteBasis: 'vendor_aggregated_fiat_usd' } }
+  await storeReferences(db, [reference])
+  return reference
+}
+
+/** Daily exact-token history where the source reports volume on the same day. */
+export async function archiveStablecoin(db: Pick<Database, 'insert'>, asset: keyof typeof stablecoinContracts, key: CoinGeckoAccess,
+  signal: AbortSignal, transport = fetch, days = 90) {
+  if (!Number.isInteger(days) || days < 1 || days > 365) throw new Error('coingecko_archive_range')
+  const token = stablecoinContracts[asset]
+  const data = z.object({ prices: series, total_volumes: series }).parse(await readJson('/coins/' + token.platform + '/contract/'
+    + token.contract + '/market_chart?vs_currency=usd&days=' + days + '&interval=daily', key, signal, transport, 128_000))
+  const retrievedAt = new Date().toISOString()
+  const volumes = new Map(data.total_volumes)
+  const rows = data.prices.filter(([time, price]) => price > 0 && (volumes.get(time) ?? 0) > 0 && time <= Date.parse(retrievedAt))
+    .map(([time, price]) => ({ base: asset, quote: 'USD', rate: formatRate(price), source: token.source + '_daily',
+      methodology: 'stablecoin_market_reference', observedAt: new Date(time).toISOString(), retrievedAt,
+      tokenIdentity: { chain: token.chain, contract: token.contract, quoteBasis: 'vendor_aggregated_fiat_usd' } }))
+  await storeReferences(db, rows)
+  return rows.length
 }
 
 const series = z.array(z.tuple([z.number().int().positive(), z.number().nonnegative()])).max(600)

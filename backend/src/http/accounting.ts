@@ -26,6 +26,7 @@ import { analyzePerformance } from '../analytics/performance.js'
 import { analyzeExposure, analyzeReportedExposure } from '../analytics/exposure.js'
 import { settlementRisk } from '../analytics/settlement.js'
 import { prepareAccounting, replayAccounting } from '../accounting/ledger.js'
+import { isLiveReferenceSource, liveReferenceExpired } from '../tracking/freshness.js'
 
 const uuid = { type: 'string', format: 'uuid' }
 const portfolioParams = { type: 'object', required: ['portfolioId'], properties: { portfolioId: uuid } }
@@ -619,7 +620,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         const reconstructedAverageCost = holding?.averageCost ?? null
         const quote = input.tracking.reportedMarks.get(JSON.stringify([row.instrument, row.asset]))
         const eligible = quote && (!row.markAt || quote.effectiveAt > row.markAt)
-          && Date.parse(asOf) - quote.effectiveAt.getTime() <= (quote.source === 'hyperliquid_outcome_book' ? 120_000 : 86_400_000)
+          && (isLiveReferenceSource(quote.source) ? !liveReferenceExpired(quote, asOf) : Date.parse(asOf) - quote.effectiveAt.getTime() <= 86_400_000)
         return { ...row, knownQuantity, sharedReference: eligible ? {
           price: new Decimal(quote.price).toFixed(), source: quote.source, method: quote.method,
           observedAt: quote.observedAt, retrievedAt: quote.retrievedAt, revision: quote.revision,
@@ -889,7 +890,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         const reconstructed = new Set(input.evidence.filter(({ observation }) =>
           ['opening_cash', 'opening_inventory', 'opening_position'].includes(observation.type)).map(({ observation }) => assetScope(observation)))
         const assets = [...new Set(input.evidence.map(({ observation }) => observation.asset))].sort()
-        const supported = ['USD', 'USDC', 'PUSD']
+        const supported = ['USD', 'USDC', 'PUSD', 'JUPUSD']
         const observedOnly = [...input.positions, ...input.balances].some((row) => !reconstructed.has(assetScope(row)))
         const unsupported = observedOnly || hasUnrepresentedAccounts(input, asOf) || assets.some((asset) => !supported.includes(asset))
         const knowledge = query.data.evidenceMode === 'knowledge'
@@ -1038,7 +1039,8 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         && evidence.tradingClosesAt.getTime() <= Date.parse(asOf) ? 'closed' : evidence?.lifecycle
       const meta = { ...metadataFor(entry), ...(observedLifecycle ? { lifecycle: observedLifecycle } : {}) }
       const quote = quotes.find((item) => item.instrument === id)
-      const usable = quote && meta.lifecycle === 'open' && Date.parse(asOf) - quote.effectiveAt.getTime() <= (entry.provider === 'hyperliquid' || /^(prediction|predexon)_/.test(quote.source) ? 120_000 : 86_400_000)
+      const usable = quote && meta.lifecycle === 'open' && (isLiveReferenceSource(quote.source) ? !liveReferenceExpired(quote, asOf)
+        : Date.parse(asOf) - quote.effectiveAt.getTime() <= 86_400_000)
       baselineInstruments.set(id, { id, mark: usable ? new Decimal(quote.price).toFixed() : null,
         ...(usable ? { markAt: quote.retrievedAt.toISOString(), markSource: 'public_retrieval_at_cutoff' as const } : {}),
         ...baselineInstruments.get(id), ...meta })

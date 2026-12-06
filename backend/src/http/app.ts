@@ -14,6 +14,8 @@ import { z } from 'zod'
 import { JupiterInventoryAdapter } from '../providers/jupiter/adapter.js'
 import { HeliusMintVerifier, solanaAddress } from '../providers/jupiter/solana.js'
 import { JupiterForecastService } from '../providers/jupiter/market-data.js'
+import { JupiterPredictionService } from '../providers/jupiter/prediction.js'
+import { ProviderBudget, defaultProviderLimits } from '../providers/budget.js'
 import { registerMarketReferences } from '../tracking/market-references.js'
 import { refreshPusd } from '../fx/coingecko.js'
 import { refreshUsdc } from '../fx/kraken.js'
@@ -76,6 +78,8 @@ export interface AppOptions {
   marketData?: PolymarketMarketDataService
   kalshiMarketData?: KalshiMarketDataService
   kalshiTransport?: KalshiTransport
+  jupiterMarkets?: JupiterPredictionService
+  budget?: ProviderBudget
 }
 
 interface PageQuery {
@@ -349,11 +353,14 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const hyperliquid = options.config.hyperliquidEvaluationAuthorized ? new HyperliquidOutcomes() : undefined
   const manifold = options.config.manifoldEvaluationAuthorized ? new ManifoldMarketData() : undefined
   const sourceConfig = options.config.marketAcquisition
+  const budget = options.budget ?? new ProviderBudget(options.database, defaultProviderLimits)
   const prediction = sourceConfig?.prediction
-    ? new PredictionClient(sourceConfig.prediction.key, new Set(sourceConfig.prediction.venues), fetch, Date.now, sourceConfig.prediction.walletAuthorized) : undefined
+    ? new PredictionClient(sourceConfig.prediction.key, new Set(sourceConfig.prediction.venues), fetch, Date.now, sourceConfig.prediction.walletAuthorized, budget) : undefined
   const predexon = sourceConfig?.predexon
     ? new PredexonClient({ apiKey: sourceConfig.predexon.key, permitted: new Set(sourceConfig.predexon.venues),
-      walletPermitted: sourceConfig.predexon.walletAuthorized }) : undefined
+      walletPermitted: sourceConfig.predexon.walletAuthorized, budget }) : undefined
+  const jupiterMarkets = options.jupiterMarkets ?? (options.config.jupiterPredictionKey
+    ? new JupiterPredictionService(options.config.jupiterPredictionKey, fetch, budget) : undefined)
   const router = new MarketRouter([...(predexon ? [new PredexonMarketSource(predexon)] : []), ...(prediction ? [prediction] : [])])
   const helius = options.config.heliusForecastKey ? new HeliusMintVerifier(options.config.heliusForecastKey) : undefined
   const dflowHelius = options.config.dflowMetadata?.heliusKey ? new HeliusMintVerifier(options.config.dflowMetadata.heliusKey) : undefined
@@ -664,6 +671,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     ...(hyperliquid ? ['hyperliquid'] as const : []), ...(manifold ? ['manifold'] as const : []),
     ...(!liveAllowed && router.enabled('polymarket') ? ['polymarket'] as const : []),
     ...(!kalshiMarketData && router.enabled('kalshi') ? ['kalshi'] as const : []),
+    ...(jupiterMarkets ? ['jupiter'] as const : []),
   ]
   const tracking = options.config.tracking
   if (tracking && options.config.nodeEnv === 'development' && ['127.0.0.1', '::1'].includes(options.config.host)) {
@@ -680,7 +688,11 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const loop = async (run: (signal: AbortSignal) => Promise<unknown>, interval = 5000) => {
       while (!stopping.signal.aborted) {
         try { await run(stopping.signal) }
-        catch { app.log.warn('Tracking worker will retry after a local processing failure') }
+        catch (error) {
+          const code = error instanceof Error && /^[a-z0-9_:.-]{1,80}$/i.test(error.message) ? error.message : 'unclassified'
+          if (process.env.SCEVIA_TRACKING_DEBUG === '1') console.error(error)
+          app.log.warn({ code }, 'Tracking worker will retry after a local processing failure')
+        }
         await delay(interval, undefined, { signal: stopping.signal }).catch(() => undefined)
       }
     }
@@ -816,7 +828,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       options.config.kalshi?.environment === 'production' || options.config.nodeEnv === 'test' ? kalshiMarketData : undefined,
       liveAllowed || options.marketData ? marketData : undefined,
       options.config.jupiterForecastKey ? new JupiterForecastService(options.config.jupiterForecastKey) : undefined,
-      helius, options.config.coingeckoForecastKey, manifold, hyperliquid, options.config.coingeckoHyperliquidKey, router)
+      helius, options.config.coingeckoForecastKey, manifold, hyperliquid, options.config.coingeckoHyperliquidKey, router,
+      jupiterMarkets, liveAllowed || options.marketData ? marketData : undefined)
     privateApi.get('/market-evidence/sources/prediction/matches', async (request, reply) => {
       const query = z.object({ q: z.string().trim().min(2).max(100) }).strict().safeParse(request.query)
       if (!query.success) return reply.code(422).send({ error: { code: 'invalid_market_match_scope' } })

@@ -10,7 +10,7 @@ const reportingPreference = { currency: users.reportingCurrency, fiatSource: use
 
 export function registerOwnerPreferences(app: FastifyInstance, db: Database) {
   app.get('/fx/reference', async (request, reply) => {
-    const query = z.object({ base: z.enum(['USD', 'SGD', 'EUR', 'GBP', 'MYR', 'USDC', 'PUSD']),
+    const query = z.object({ base: z.enum(['USD', 'SGD', 'EUR', 'GBP', 'MYR', 'USDC', 'PUSD', 'JUPUSD']),
       currency: reportingCurrency, mode: fxEvidenceMode.optional(), source: fxReferenceSource.optional(), asOf: z.iso.datetime({ offset: true }).optional() }).strict().safeParse(request.query)
     if (!query.success) return reply.code(422).send({ error: { code: 'invalid_fx_scope' } })
     const asOf = new Date(query.data.asOf ?? Date.now()).toISOString()

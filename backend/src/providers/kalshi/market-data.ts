@@ -154,8 +154,15 @@ export class KalshiMarketDataService {
       throw new ProviderAdapterError('kalshi_history_range_invalid', false)
     }
     const query = new URLSearchParams({ start_ts: String(from), end_ts: String(through), period_interval: String(minutes) })
+    // Kalshi publishes fixed-point `close_dollars`; older archive payloads used a dollar string in `close`.
     const schema = z.object({ ticker, candlesticks: z.array(z.object({ end_period_ts: z.number().int().safe(),
-      price: z.object({ close: decimalTextSchema.nullable() }) })).max(501) })
+      price: z.object({ close: decimalTextSchema.nullish(), close_dollars: decimalTextSchema.nullish() })
+        .transform((price, context) => {
+          if (price.close != null && price.close_dollars != null && !new Decimal(price.close).eq(price.close_dollars)) {
+            context.addIssue({ code: 'custom', message: 'kalshi_candle_close_conflict' })
+          }
+          return { close: price.close_dollars ?? price.close ?? null }
+        }) })).max(501) })
     const candles = async (archive: boolean) => {
       const detail = z.object({ market: z.unknown() }).parse(await this.client.read(
         archive ? 'historicalMarket' : 'market', new URLSearchParams(), signal, marketTicker))

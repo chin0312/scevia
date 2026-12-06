@@ -5,10 +5,12 @@ export type AggregatedVenue = 'polymarket' | 'kalshi'
 export type MarketSource = 'prediction' | 'predexon'
 export type DiscoveryScope = { status?: 'active' | 'closed' | 'all' | undefined; q?: string | undefined; category?: string | undefined; cursor?: string | undefined }
 export type MarketPoint = { at: string; price: string; methodology: 'historical_close' | 'historical_sample' }
-export type TimedBook = { nativeInstrument?: string; side: 'yes' | 'no'; bid: string; ask: string; bidQuantity: string; askQuantity: string; observedAt: Date; retrievedAt: Date }
+export type TimedBook = { nativeInstrument?: string; side: 'yes' | 'no'; bid: string; ask: string; bidQuantity: string; askQuantity: string; observedAt: Date; retrievedAt: Date; askBasis?: 'direct_ask' | 'complement_of_opposite_bid' }
 const cents = z.number().finite().min(0).max(100)
 const dollars = z.string().regex(/^(?:0|1)(?:\.\d{1,18})?$/).refine((value) => +value <= 1)
 const date = z.iso.datetime({ offset: true })
+/** Listing timestamps omit the offset. They match the venues' UTC close times, so they are read as UTC. */
+const listingDate = z.union([date, z.iso.datetime({ local: true }).transform((value) => value + 'Z')])
 const side = z.enum(['yes', 'no'])
 const requestId = {
   kalshi: z.string().regex(/^[A-Z0-9][A-Z0-9_.-]{0,127}$/),
@@ -34,7 +36,8 @@ export class PredictionClient {
   private cooldownUntil = 0
 
   constructor(private readonly key: string, private readonly permissions: ReadonlySet<AggregatedVenue>,
-    private readonly fetcher: typeof fetch = fetch, private readonly now = Date.now, private readonly walletAuthorized = false) {}
+    private readonly fetcher: typeof fetch = fetch, private readonly now = Date.now, private readonly walletAuthorized = false,
+    private readonly budget?: { reserve(provider: string, units?: number): Promise<void> }) {}
 
   enabled(venue: AggregatedVenue) { return this.permissions.has(venue) }
 
@@ -45,12 +48,16 @@ export class PredictionClient {
     const month = new Date(now).toISOString().slice(0, 7)
     if (month !== this.month) { this.month = month; this.requests = 0 }
     if (now < this.cooldownUntil || this.nextRequestAt - now > 3000 || this.requests >= 900) throw new AcquisitionError('budget', 429)
-    const turn = Math.max(now, this.nextRequestAt)
+    // Durable monthly and per-minute accounting survives restarts. The in-memory counter is a local backstop.
+    if (this.budget) {
+      try { await this.budget.reserve('prediction') } catch { throw new AcquisitionError('budget', 429) }
+    }
+    const turn = Math.max(this.now(), this.nextRequestAt)
     this.nextRequestAt = turn + 1000
     this.requests++
-    if (turn > now) {
+    if (turn > this.now()) {
       const { setTimeout } = await import('node:timers/promises')
-      await setTimeout(turn - now, undefined, { signal })
+      await setTimeout(Math.max(0, turn - this.now()), undefined, { signal })
     }
     const url = new URL('https://prediction.com/api/v2/' + path)
     url.search = new URLSearchParams(params).toString()
@@ -82,16 +89,25 @@ export class PredictionClient {
   async discover(venue: AggregatedVenue, scope: DiscoveryScope, signal: AbortSignal) {
     const options = z.object({ status: z.enum(['active', 'closed', 'all']).default('active'), q: z.string().max(100).optional(),
       category: z.string().max(100).optional(), cursor: z.string().max(1024).optional() }).parse(scope)
-    const result = z.object({ markets: z.array(z.object({ market_id: z.string(), platform: z.literal(venue), title: z.string(),
-      event_title: z.string().nullish(), category: z.string().nullish(), status: z.enum(['active', 'closed']),
-      expiration_date: date.nullish(),
+    const price = z.object({ yes_bid: cents.nullish(), yes_ask: cents.nullish(), no_bid: cents.nullish(), no_ask: cents.nullish(),
+      last_price: cents.nullish() }).partial().nullish()
+    const result = z.object({ as_of: date.optional(), markets: z.array(z.object({ market_id: z.string().min(1).max(128), platform: z.literal(venue),
+      title: z.string(), event_title: z.string().nullish(), category: z.string().nullish(), status: z.enum(['active', 'closed']),
+      expiration_date: listingDate.nullish(), price,
     })).max(25), next_cursor: z.string().max(1024).nullish() }).parse(await this.get(venue, 'markets', {
       platform: venue, status: options.status, limit: '25', ...(options.q ? { q: options.q } : {}),
       ...(options.category ? { category: options.category } : {}), ...(options.cursor ? { cursor: options.cursor } : {}),
     }, signal))
-    return { markets: result.markets.map((row) => ({ nativeMarket: row.market_id, title: row.title,
-      eventTitle: row.event_title ?? null, category: row.category ?? null, lifecycle: row.status === 'active' ? 'open' : 'closed',
-      expectedExpirationAt: row.expiration_date ?? null })), nextCursor: result.next_cursor ?? null }
+    return { markets: result.markets.map((row) => {
+      // Prediction.com lists Polymarket rows by Gamma market ID. The condition ID is resolved natively before registration.
+      const condition = venue === 'polymarket' && requestId.polymarket.safeParse(row.market_id).success
+      const nativeMarket = venue === 'kalshi' ? row.market_id : condition ? row.market_id.toLowerCase() : null
+      return { nativeMarket, ...(venue === 'polymarket' && !condition ? { gammaMarketId: row.market_id, identity: 'requires_native_condition_lookup' } : {}),
+        title: row.title, eventTitle: row.event_title ?? null, category: row.category ?? null, lifecycle: row.status === 'active' ? 'open' : 'closed',
+        expectedExpirationAt: row.expiration_date ? new Date(row.expiration_date).toISOString() : null,
+        listingQuote: row.price && row.price.yes_bid != null && row.price.yes_ask != null ? { yesBid: centPrice(row.price.yes_bid),
+          yesAsk: centPrice(row.price.yes_ask), asOf: result.as_of ?? null, methodology: 'catalog_listing_indicative' } : null }
+    }), nextCursor: result.next_cursor ?? null }
   }
 
   async kalshiMarket(id: string, signal: AbortSignal) {
@@ -117,13 +133,18 @@ export class PredictionClient {
     const retrievedAt = new Date(this.now())
     const observedAt = new Date(envelope.timestamp)
     if (observedAt > retrievedAt || retrievedAt.getTime() - observedAt.getTime() > 120_000) return []
+    const parsed = { yes: levels.safeParse(envelope.yes ?? { bids: [], asks: [] }).data, no: levels.safeParse(envelope.no ?? { bids: [], asks: [] }).data }
+    const topBid = (side: 'yes' | 'no') => [...(parsed[side]?.bids ?? [])].filter((row) => row.size > 0).sort((a, b) => b.price - a.price)[0]
     return (['yes', 'no'] as const).flatMap((leg) => {
-      const parsed = levels.safeParse(envelope[leg])
-      if (!parsed.success) return []
-      const bid = [...parsed.data.bids].sort((a, b) => b.price - a.price)[0]
-      const ask = [...parsed.data.asks].sort((a, b) => a.price - b.price)[0]
+      if (!parsed[leg]) return []
+      const bid = topBid(leg)
+      const direct = [...parsed[leg]!.asks].filter((row) => row.size > 0).sort((a, b) => a.price - b.price)[0]
+      // Kalshi books are bid ladders on both sides. The ask for one side is the complement of the other side's best bid.
+      const opposite = topBid(leg === 'yes' ? 'no' : 'yes')
+      const ask = direct ?? (venue === 'kalshi' && opposite ? { price: new Decimal(100).minus(opposite.price).toNumber(), size: opposite.size } : undefined)
       return bid && ask && bid.price <= ask.price ? [{ side: leg, bid: centPrice(bid.price), ask: centPrice(ask.price),
-        bidQuantity: String(bid.size), askQuantity: String(ask.size), observedAt, retrievedAt }] : []
+        bidQuantity: String(bid.size), askQuantity: String(ask.size), observedAt, retrievedAt,
+        askBasis: direct ? 'direct_ask' as const : 'complement_of_opposite_bid' as const }] : []
     })
   }
 

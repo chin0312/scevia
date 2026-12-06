@@ -163,6 +163,17 @@ export class PolymarketMarketDataService {
       tradingClosesAt: ['closed', 'resolved'].includes(lifecycle) ? timestamp(row.closedTime) : null }
   }
 
+  /** Resolves an aggregator-reported Gamma market ID to its exact condition, then applies the native identity checks. */
+  async discoverGammaMarket(gammaMarketId: string, signal: AbortSignal) {
+    if (!/^\d{1,12}$/.test(gammaMarketId)) throw new PublicMarketError('invalid_market_id', 400)
+    const rows = z.array(recordSchema).max(2).parse(await this.client.getGamma('markets',
+      new URLSearchParams({ id: gammaMarketId, closed: 'any', limit: '2' }), signal))
+    const found = rows.filter((row) => String(row.id) === gammaMarketId)
+    const condition = found.length === 1 ? stringValue(found[0]!.conditionId)?.toLowerCase() : undefined
+    if (!condition || !/^0x[0-9a-f]{64}$/.test(condition)) throw new PublicMarketError('polymarket_market_identity_unavailable', 502)
+    return this.discoverCondition(condition, signal)
+  }
+
   async discoverCondition(conditionId: string, signal: AbortSignal) {
     const row = await this.exactCondition(conditionId, signal)
     const events = Array.isArray(row.events) ? row.events.flatMap((item) => {

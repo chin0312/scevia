@@ -143,7 +143,8 @@ export class PredexonClient {
   private readonly cache = new Map<string, { value: unknown; retrievedAt: string; expires: number }>()
   private readonly pending = new Map<string, Promise<{ value: unknown; retrievedAt: string }>>()
 
-  constructor(private readonly options: { apiKey: string; permitted: ReadonlySet<PredexonVenue>; walletPermitted?: boolean; fetcher?: typeof fetch; intervalMs?: number }) {}
+  constructor(private readonly options: { apiKey: string; permitted: ReadonlySet<PredexonVenue>; walletPermitted?: boolean; fetcher?: typeof fetch; intervalMs?: number;
+    budget?: { reserve(provider: string, units?: number): Promise<void> } }) {}
 
   enabled(venue: PredexonVenue) { return this.options.permitted.has(venue) && Boolean(this.options.apiKey) }
 
@@ -172,8 +173,11 @@ export class PredexonClient {
   }
 
   private async request(url: URL, signal: AbortSignal) {
+    if (Math.max(Date.now(), this.nextStart, this.pauseUntil) - Date.now() > 6000) throw new PredexonError('rate_limited')
+    if (this.options.budget) {
+      try { await this.options.budget.reserve('predexon') } catch { throw new PredexonError('rate_limited') }
+    }
     const start = Math.max(Date.now(), this.nextStart, this.pauseUntil)
-    if (start - Date.now() > 6000) throw new PredexonError('rate_limited')
     this.nextStart = start + (this.options.intervalMs ?? 1050)
     await wait(Math.max(0, start - Date.now()), undefined, { signal })
     if (Date.now() < this.pauseUntil) throw new PredexonError('rate_limited')

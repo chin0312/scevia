@@ -46,6 +46,11 @@ export interface ServerConfig extends DatabaseConfig {
   historicalReplayMaxDays?: number
   krakenFxAuthorized?: boolean
   jupiterForecastKey?: string
+  /** General Jupiter Prediction markets (Polymarket- and Kalshi-intermediated). Forecast keeps its own gate. */
+  jupiterPredictionKey?: string
+  /** Finalized Helius transaction ingestion for the Jupiter Prediction program and registered Solana scopes. */
+  solanaIngestion?: { heliusKey: string; stream: boolean }
+  coingeckoUnderlyingKey?: string
   heliusForecastKey?: string
   manifoldEvaluationAuthorized?: boolean
   hyperliquidEvaluationAuthorized?: boolean
@@ -156,6 +161,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     ...(cgProKey && jupiterForecast && env.COINGECKO_FORECAST_CONTEXT_AUTHORIZED === 'YES' ? { coingeckoForecastKey: cgProKey } : {}),
     ...(cgProKey && hyperliquid && env.COINGECKO_HYPERLIQUID_CONTEXT_AUTHORIZED === 'YES' ? { coingeckoHyperliquidKey: cgProKey } : {}),
     ...(jupiterForecast && jupiterKey && heliusKey ? { jupiterForecastKey: jupiterKey, heliusForecastKey: heliusKey } : {}),
+    ...(localDevelopment && env.JUPITER_PREDICTION_DATA_AUTHORIZED === 'YES' ? { jupiterPredictionKey: z.string().min(1).max(256).parse(jupiterKey) } : {}),
+    ...(localDevelopment && env.SOLANA_TRANSACTION_INGESTION_AUTHORIZED === 'YES' ? { solanaIngestion: {
+      heliusKey: z.string().min(1).max(256).parse(heliusKey), stream: env.SOLANA_FINALIZED_STREAM_AUTHORIZED === 'YES' } } : {}),
+    ...(localDevelopment && cgProKey && env.COINGECKO_UNDERLYING_CONTEXT_AUTHORIZED === 'YES' ? { coingeckoUnderlyingKey: cgProKey } : {}),
     ...(localDevelopment && env.DFLOW_KALSHI_METADATA_EVALUATION_AUTHORIZED === 'YES' ? { dflowMetadata: {
       storage: env.DFLOW_KALSHI_METADATA_STORAGE_AUTHORIZED === 'YES',
       walletInventory: env.DFLOW_SOLANA_WALLET_INVENTORY_AUTHORIZED === 'YES',

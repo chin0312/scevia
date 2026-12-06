@@ -1,5 +1,6 @@
 import { Decimal } from 'decimal.js'
 import type { Evidence, EvidenceReference, FinancialObservation } from './model.js'
+import { isLiveReferenceSource, liveReferenceExpired } from '../tracking/freshness.js'
 export type { Evidence } from './model.js'
 
 const Money = Decimal.clone({ precision: 70, rounding: Decimal.ROUND_HALF_EVEN })
@@ -384,8 +385,8 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
   function project(asOf: string, positionsAtCutoff: typeof positions) {
     const staleMark = ({ markAt, marketReference }: typeof positions extends Map<string, infer Holding> ? Holding : never) => {
       if (markAt === null) return true
-      return marketReference && /^(hyperliquid_outcome_book$|polymarket_clob_depth$|predexon_.*_book$|prediction_.*_book$)/.test(marketReference.source)
-        ? Date.parse(asOf) - Date.parse(marketReference.observedAt ?? markAt) > 120_000
+      return marketReference && isLiveReferenceSource(marketReference.source)
+        ? liveReferenceExpired({ source: marketReference.source, effectiveAt: markAt, observedAt: marketReference.observedAt }, asOf)
         : Date.parse(asOf) - Date.parse(markAt) > 86_400_000
     }
     const partial = discrepancies.length > 0 || providerEvidencePresent

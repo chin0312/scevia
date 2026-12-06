@@ -5,6 +5,7 @@ import { canonicalInstrumentKeys, instrumentKey } from '../analytics/scope.js'
 import type { Evidence } from '../accounting/model.js'
 import type { Database } from '../db/client.js'
 import { instruments, markets, marketTracking, sharedMarketObservations } from '../db/schema.js'
+import { liveReferenceExpired } from './freshness.js'
 
 export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'selectDistinctOn' | 'execute'>, evidence: Evidence[], cutoff: string, from: string | undefined, demo?: { revision: string; catalogRevision?: string; dataset: import('../demo/dataset.js').DemoDataset } | null,
   reported: Array<{ instrument: string; asset: string | null }> = [], retrospective = false) {
@@ -63,9 +64,9 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
     if (row.source === 'hyperliquid_outcome_book') {
       const identity = forecast.find((item) => item.instrument === row.instrumentId)
       const status = identity && forecastJournal.get(identity.market)?.at(-1)
-      if (Date.parse(cutoff) - row.effectiveAt.getTime() > 120_000 || status?.lifecycle !== 'open') continue
+      if (status?.lifecycle !== 'open') continue
     }
-    if (/^(?:prediction_|predexon_|polymarket_clob_depth$)/.test(row.source) && Date.parse(cutoff) - row.effectiveAt.getTime() > 120_000) continue
+    if (liveReferenceExpired(row, cutoff)) continue
     reportedMarks.set(JSON.stringify([row.instrumentId, row.asset]), row)
   }
   const availability = retrospective

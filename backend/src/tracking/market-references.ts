@@ -9,6 +9,7 @@ import { instruments, marketLifecycleEvidence, marketHistoryWindows, marketInstr
 import type { PolymarketMarketDataService } from '../providers/polymarket/market-data.js'
 import type { KalshiMarketDataService } from '../providers/kalshi/market-data.js'
 import { digest } from '../accounting/decisions.js'
+import { liveReferenceExpired } from './freshness.js'
 
 const quotes = sharedMarketObservations
 const iso = z.iso.datetime({ offset: true }).transform((value) => new Date(value).toISOString())
@@ -48,11 +49,12 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
       const mark = expired || lifecycle === 'closed' || row.provider === 'hyperliquid' && lifecycle !== 'open'
         ? undefined : prices.find((price) => price.instrumentId === id && price.asset === row.asset
           && (row.provider !== 'hyperliquid' || price.source === 'hyperliquid_outcome_book'))
-      const stale = mark && now.getTime() - mark.effectiveAt.getTime() > (row.provider === 'hyperliquid' || /^(?:prediction_|predexon_|polymarket_clob_depth$)/.test(mark.source) ? 120_000 : 360_000)
+      const stale = Boolean(mark && liveReferenceExpired(mark, now))
       return { ...meta, lifecycle, availability: terminal ? 'terminal' : !mark ? 'unavailable'
         : stale ? 'stale_reference' : 'recent_reference',
       acquisition: mark?.source === 'polymarket_clob_ws' ? 'stream' : mark?.method.startsWith('historical_') ? 'archive' : mark ? 'poll' : null,
-      price: terminal || stale && (row.provider === 'hyperliquid' || Boolean(mark?.source.match(/^(prediction|predexon)_/))) ? null : mark?.price ?? null,
+      // An expired live reference is never presented as a current quote. It stays visible as last known.
+      price: terminal || stale ? null : mark?.price ?? null,
       source: mark?.source ?? null, lastKnownPrice: stale && !terminal ? mark?.price ?? null : null, liquidity: terminal ? null : mark?.liquidity ?? null, method: terminal ? null : mark?.method ?? null,
       observedAt: terminal ? null : mark?.observedAt?.toISOString() ?? null,
       retrievedAt: terminal ? null : mark?.retrievedAt.toISOString() ?? null, marketRevision: mark?.revision ?? null }

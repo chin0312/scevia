@@ -9,3 +9,6 @@
 /scevia-backup*.sql
 *.dump
 *.backup
+
+# Local PostgreSQL runtime cluster
+/.local-pg/

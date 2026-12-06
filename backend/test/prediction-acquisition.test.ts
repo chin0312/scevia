@@ -19,7 +19,7 @@ describe('Prediction.com acquisition', () => {
     const client = new PredictionClient('fixture', new Set(['kalshi']), transport, () => cutoff)
     await expect(client.books('polymarket', pm, signal)).rejects.toThrow('prediction_disabled')
     const quotes = await client.books('kalshi', kalshi, signal)
-    expect(quotes).toEqual([{ side: 'yes', bid: '0.255', ask: '0.26', bidQuantity: '3', askQuantity: '4',
+    expect(quotes).toEqual([{ side: 'yes', bid: '0.255', ask: '0.26', askBasis: 'direct_ask', bidQuantity: '3', askQuantity: '4',
       observedAt: new Date(date), retrievedAt: new Date(cutoff) }])
     expect(transport).toHaveBeenCalledTimes(1)
     const [url, init] = transport.mock.calls[0]!
