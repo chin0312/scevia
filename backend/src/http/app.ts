@@ -807,7 +807,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     registerOwnerPreferences(privateApi, options.database)
     registerDFlowRoutes(privateApi, { database: options.database, access: options.config.dflowMetadata, verifier: dflowHelius })
     registerJupiterActivity(privateApi, options.database, options.config.jupiterForecastKey && helius
-      ? new JupiterForecastService(options.config.jupiterForecastKey) : undefined)
+      ? new JupiterForecastService(options.config.jupiterForecastKey) : undefined, helius)
     registerHistoricalReplay(privateApi, options.database, options.config.historicalReplayMaxDays)
     registerMarketReferences(privateApi, options.database,
       options.config.kalshi?.environment === 'production' || options.config.nodeEnv === 'test' ? kalshiMarketData : undefined,

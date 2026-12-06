@@ -81,6 +81,11 @@ export class JupiterForecastService {
     }
   }
 
+  async tradingStatus(signal: AbortSignal) {
+    const response = z.object({ trading_active: z.boolean() }).parse(await this.get('/trading-status', signal))
+    return { acceptingOrders: response.trading_active, retrievedAt: new Date().toISOString() }
+  }
+
   async lookup(id: string, signal: AbortSignal) {
     if (!jupiterForecastId.test(id)) throw new Error('jupiter_forecast_identity')
     const row = normalizeForecast(await this.get('/events/' + id, signal), new Date())

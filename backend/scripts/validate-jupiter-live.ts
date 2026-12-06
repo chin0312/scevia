@@ -17,7 +17,7 @@ if (process.argv[2] !== '--confirm-internal-forecast-evaluation' || !jupiter || 
 }
 const signal = AbortSignal.timeout(35_000)
 const service = new JupiterForecastService(jupiter)
-const modes = (['active', 'history', 'payout', 'wallet'] as const).filter((mode) => process.argv.includes('--' + mode))
+const modes = (['active', 'history', 'payout', 'wallet', 'chain-archive'] as const).filter((mode) => process.argv.includes('--' + mode))
 if (modes.length > 1) throw new Error('Choose a single validation mode')
 const mode = modes[0] ?? 'closed'
 const wallet = process.env.JUPITER_VALIDATION_WALLET
@@ -32,7 +32,7 @@ if (mode === 'wallet' && (!wallet || !walletEvent || !expectedMint || !expectedQ
   throw new Error('Configure JUPITER_VALIDATION_WALLET and exact JUPITER_VALIDATION_EVENT, JUPITER_VALIDATION_MINT and positive JUPITER_VALIDATION_QUANTITY locally')
 }
 
-const { markets, diagnostics } = mode === 'wallet' && walletEvent
+const { markets, diagnostics } = (mode === 'wallet' || mode === 'chain-archive') && walletEvent
   ? { markets: [await service.lookup(walletEvent, signal)], diagnostics: null }
   : await service.list(0, signal, mode === 'active' ? { tag: '15m', filter: 'live' } : { tag: '15m' })
 const market = mode === 'wallet' ? markets[0] : markets.find((item) => mode !== 'active' ? item.lifecycle === 'closed'
@@ -80,7 +80,23 @@ try {
   if (mode === 'closed') assert.equal(catalog.quoteAvailability, 'unavailable')
   if (mode === 'active') assert.notEqual(catalog.quoteAvailability, 'unavailable')
   assert.deepEqual((await request('POST', '/market-evidence', selection)).outcomes, catalog.outcomes)
-  if (mode === 'wallet') {
+  if (mode === 'chain-archive') {
+    const status = await request('GET', '/market-evidence/jupiter/trading-status')
+    const scope = new URLSearchParams({ from: market.openTime.toISOString(), through: market.closeTime.toISOString() })
+    const path = '/market-evidence/jupiter/' + market.eventId + '/chain-history?'
+    const archive = await request('GET', path + scope)
+    assert.equal(archive.eventId, market.eventId)
+    assert.equal(archive.executionPrices, 'unavailable')
+    assert(archive.candidates.length)
+    let next = null
+    if (archive.nextCursor) {
+      scope.set('cursor', archive.nextCursor)
+      next = await request('GET', path + scope)
+      assert(next.candidates.every((row: { signature: string }) =>
+        !archive.candidates.some((first: { signature: string }) => first.signature === row.signature)))
+    }
+    process.stdout.write(JSON.stringify({ mode, status, archive, nextCandidateCount: next?.candidates.length ?? null }) + '\n')
+  } else if (mode === 'wallet') {
     const portfolio = await request('POST', '/portfolios', { name: 'Isolated Forecast verification' })
     const source = await request('POST', '/portfolios/' + portfolio.id + '/sources/jupiter', { walletAddress: wallet })
     const sync = await request('POST', '/provider-accounts/' + source.id + '/sync?scope=current')

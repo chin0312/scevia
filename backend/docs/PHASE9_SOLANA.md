@@ -94,3 +94,35 @@ The read-only DFlow adapter uses the development Metadata host, implements activ
 - `DFLOW_KALSHI_METADATA_STORAGE_AUTHORIZED=YES` adds registration and persistence under the applicable storage scope. `POST /v1/market-evidence/dflow` takes an exact `market` ticker. `POST /v1/market-evidence/dflow/:ticker/history` accepts `from` and `through` in Unix seconds and caps one request at 31 days of hourly data.
 - `DFLOW_SOLANA_WALLET_INVENTORY_AUTHORIZED=YES` with storage and the existing Helius credential permits owner-scoped `POST /v1/portfolios/:portfolioId/sources/dflow` registration. Sync uses the normal provider account API. No upstream private account records, representation of entire wallet cash, or DFlow execution permissions are required.
 - The current DFlow documentation index no longer lists the older prediction Metadata pages. The development Metadata endpoint and prediction-specific methods are documented in DFlow's original materials and the Helius integration reference. Its current API key page offers keyless, rate-limited development access and an application for production capacity, without publishing numeric prediction Metadata quotas or price. Confirm current prediction product operation and the applicable Kalshi evaluation/storage grant with DFlow before enabling. A production key affects support and quota and does not establish the upstream grant. Predexon's publicly documented DFlow route concerns wallet P&L rather than a Solana current or historical quote source. No DFlow market or Predexon DFlow wallet request was made in this continuation. No additional key was requested. [DFlow current docs index](https://pond.dflow.net/llms.txt) · [Official key application](https://pond.dflow.net/get-started/api-key.md) · [Predexon DFlow wallet history](https://docs.predexon.com/api-reference/dflow/pnl)
+
+### Finalized Forecast archive evidence
+
+`GET /v1/market-evidence/jupiter/:eventId/chain-history?from=…&through=…` reads
+one bounded page of finalized transaction candidates for an exact registered
+native Forecast market PDA. Use the returned cursor with the same market and
+time interval. Responses label candidates separately from unavailable execution
+prices and carry the source, slot, block time and retrieval time.
+`GET /v1/market-evidence/jupiter/trading-status` reports exchange-wide status
+independently from eligible quotes for an individual market.
+
+On December 6 the isolated runner registered
+`BISON-DtrKKWUSnyVGWVNJs9GEyxwncnHMCKJLyazrA9dSityH` and verified its two
+outcome mints. The normal route saw one candidate within the round at slot
+`425643483`; the follow-up page returned no candidates. Finalized
+`getTransaction` matched Jupiter's documented Forecast issuer program and
+showed no post-transaction token balances. Enhanced Transactions returned
+`UNKNOWN` with zero token transfers. Exact-mint history queries returned zero
+in-window transactions for both mints. No execution price was established.
+A separate bounded Helius WebSocket probe accepted finalized issuer log
+subscription and unsubscription. This verifies endpoint access and leaves
+continuous ingestion and webhook delivery open. The configured key also
+successfully accessed the indexed archive. Account plan name, credit balance
+and contract-specific rate limits were not established by these calls.
+
+Run locally with the ignored credential file and an exact Forecast ID:
+
+```sh
+JUPITER_VALIDATION_EVENT=BISON-DtrKKWUSnyVGWVNJs9GEyxwncnHMCKJLyazrA9dSityH \
+  node --env-file=/absolute/path/to/backend/.env --import tsx scripts/validate-jupiter-live.ts \
+  --confirm-internal-forecast-evaluation --chain-archive
+```

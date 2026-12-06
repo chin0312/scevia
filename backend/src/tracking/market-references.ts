@@ -64,9 +64,9 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
   })
 
   app.post('/market-references/history', { config: { rateLimit: { max: 12, timeWindow: '1 minute' } } }, async (request, reply) => {
-    const body = z.object({ instrumentId: z.uuid(), from: iso, through: iso, cursor: z.string().max(4096).optional(), source: z.enum(['native', 'auto', 'predexon', 'prediction']).optional() }).strict().safeParse(request.body)
+    const body = z.object({ instrumentId: z.uuid(), from: iso, through: iso, cursor: z.string().max(6000).optional(), source: z.enum(['native', 'auto', 'predexon', 'prediction']).optional() }).strict().safeParse(request.body)
     if (!body.success) return reply.code(422).send({ error: { code: 'invalid_market_history_scope' } })
-    const { instrumentId, from, through, cursor, source } = body.data
+    const { instrumentId, from, through, cursor: requestedCursor, source } = body.data
     if (from >= through || Date.parse(through) > Date.now() || Date.parse(through) - Date.parse(from) > 366 * 86_400_000) {
       return reply.code(422).send({ error: { code: 'invalid_market_history_scope' } })
     }
@@ -84,13 +84,22 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
     if (aggregate && (!router || !router.enabled(venue, source ?? 'auto'))) {
       return reply.code(503).send({ error: { code: 'market_history_provider_unavailable' } })
     }
+    const cursorScope = digest([instrumentId, from, through, source ?? 'default'])
+    const storedCursor = z.object({ scope: z.literal(cursorScope), upstream: z.string().max(4096).nullable(),
+      effectiveAt: iso, retrievedAt: iso, revision: z.string().min(1).max(256) }).strict()
+    let stored: z.infer<typeof storedCursor> | undefined
+    if (requestedCursor?.startsWith('stored:')) {
+      try {
+        stored = storedCursor.parse(JSON.parse(Buffer.from(requestedCursor.slice(7), 'base64url').toString('utf8')))
+      } catch { return reply.code(422).send({ error: { code: 'invalid_market_history_cursor' } }) }
+    }
+    const cursor = stored ? stored.upstream ?? undefined : requestedCursor
     const revision = digest([instrumentId, from, through, cursor ?? null, source ?? 'default', ...(aggregate ? ['paged-v2'] : [])])
     const [cached] = await db.select().from(marketHistoryWindows).where(eq(marketHistoryWindows.revision, revision)).limit(1)
     const openingFloor = new Date(Date.parse(from) - 7 * 86_400_000)
     const hyperliquidWindow = selected.market.providerCode === 'hyperliquid'
     const pageCursor = z.object({ scope: z.string(), through: z.number().int(),
       source: z.enum(['predexon', 'prediction']), page: z.string().min(1).max(2048) }).strict()
-    const cursorScope = digest([instrumentId, from, through, source ?? 'default'])
     let continuation: z.infer<typeof pageCursor> | null = null
     if (aggregate && cursor?.startsWith('page:')) {
       try {
@@ -113,7 +122,8 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
     const lastHourlyClose = Math.floor((queryThrough + 1) / hour) * hour - 1
     const expectedCloses = Math.max(0, Math.floor((lastHourlyClose - queryFrom) / hour) + 1)
     let nextCursor = cached?.nextCursor ?? null
-    if (!cached || Date.now() - cached.retrievedAt.getTime() > 3_600_000) {
+    if (stored && !cached) return reply.code(422).send({ error: { code: 'invalid_market_history_cursor' } })
+    if (!stored && (!cached || Date.now() - cached.retrievedAt.getTime() > 3_600_000)) {
       let points: Array<{ at: string; price: string; methodology?: string }>
       let evidenceSource = selected.market.providerCode + '_historical_reference'
       const signal = AbortSignal.timeout(12_000)
@@ -126,6 +136,12 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
               archiveFrom, queryThrough, continuation?.page ?? null, signal)
             if (continuation) throw new Error('market_history_cursor_unsupported')
             return { points: await candidate.history(venue, selected.market.externalId, outcome, archiveFrom, queryThrough, signal), nextCursor: null }
+          }, {
+            rank: (page) => page.nextCursor || page.points.some((point) => {
+              const at = Date.parse(point.at)
+              return at >= archiveFrom && at <= queryThrough
+            }) ? 1 : 0,
+            sufficient: 1,
           })
           evidenceSource = data.source + '_' + venue + '_history'
           points = data.data.points
@@ -174,11 +190,19 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
     }
     const historical = and(eq(quotes.instrumentId, instrumentId), eq(quotes.asset, asset),
       inArray(quotes.method, ['historical_close', 'historical_sample']))
-    const observations = await db.select().from(quotes).where(and(historical, gte(quotes.effectiveAt, new Date((hyperliquidWindow || aggregate) ? queryFrom : from)), lte(quotes.effectiveAt, new Date((hyperliquidWindow || aggregate) ? queryThrough : through))))
+    const observations = await db.select().from(quotes).where(and(historical, gte(quotes.effectiveAt, new Date((hyperliquidWindow || aggregate) ? queryFrom : from)), lte(quotes.effectiveAt, new Date((hyperliquidWindow || aggregate) ? queryThrough : through)),
+      stored ? sql`(${quotes.effectiveAt}, ${quotes.retrievedAt}, ${quotes.revision}) < (${stored.effectiveAt}::timestamptz, ${stored.retrievedAt}::timestamptz, ${stored.revision})` : undefined))
         .orderBy(desc(quotes.effectiveAt), desc(quotes.retrievedAt), desc(quotes.revision)).limit(501)
     const opening = await db.select().from(quotes).where(and(historical, gte(quotes.effectiveAt, openingFloor), lt(quotes.effectiveAt, new Date(from))))
         .orderBy(desc(quotes.effectiveAt), desc(quotes.retrievedAt), desc(quotes.revision)).limit(1)
     const page = observations.slice(0, 500)
+    if (observations.length > 500) {
+      const last = page.at(-1)!
+      nextCursor = 'stored:' + Buffer.from(JSON.stringify({
+        scope: cursorScope, upstream: cursor ?? null, effectiveAt: last.effectiveAt.toISOString(),
+        retrievedAt: last.retrievedAt.toISOString(), revision: last.revision,
+      })).toString('base64url')
+    }
     const missingHourlyCloses = hyperliquidWindow ? Array.from({ length: expectedCloses },
       (_, index) => new Date(lastHourlyClose - index * hour).toISOString())
       .filter((at) => !page.some((point) => point.effectiveAt.toISOString() === at)) : []

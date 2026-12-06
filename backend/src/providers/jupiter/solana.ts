@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { token2022Program } from './market-data.js'
+import { jupiterForecastId, token2022Program } from './market-data.js'
 
 const mainnetGenesis = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d'
 const splToken = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
@@ -10,10 +10,18 @@ const mintAccount = z.object({ context: z.object({ slot: z.number().int().positi
     parsed: z.object({ type: z.literal('mint'), info: z.object({ decimals: z.number().int().min(0).max(255), isInitialized: z.literal(true) }) }),
   }) }).nullable() })
 
+const archiveCursor = z.string().regex(/^\d{1,16}:\d{1,10}$/)
+const archiveCandidate = z.object({
+  signature: z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{64,88}$/),
+  slot: z.number().int().safe().positive(),
+  blockTime: z.number().int().positive().max(4_102_444_800).nullable(),
+  confirmationStatus: z.literal('finalized'),
+})
+
 export class HeliusMintVerifier {
   constructor(private readonly key: string, private readonly transport = fetch) {}
 
-  private async call(method: 'getGenesisHash' | 'getAccountInfo' | 'getTokenAccountsByOwner', params: unknown[], signal: AbortSignal) {
+  private async call(method: 'getGenesisHash' | 'getAccountInfo' | 'getTokenAccountsByOwner' | 'getTransactionsForAddress', params: unknown[], signal: AbortSignal) {
     try {
       const response = await this.transport('https://mainnet.helius-rpc.com/?' + new URLSearchParams({ 'api-key': this.key }), {
         method: 'POST', headers: { 'content-type': 'application/json' }, redirect: 'error',
@@ -35,6 +43,30 @@ export class HeliusMintVerifier {
       return z.object({ jsonrpc: z.literal('2.0'), id: z.literal(1), result: z.unknown() })
         .parse(JSON.parse(Buffer.concat(chunks).toString('utf8'))).result
     } catch { throw new Error('helius_read_unavailable') }
+  }
+
+  async forecastArchive(eventId: string, from: Date, through: Date, cursor: string | undefined, signal: AbortSignal) {
+    const gte = Math.ceil(from.getTime() / 1000)
+    const lte = Math.floor(through.getTime() / 1000)
+    if (!jupiterForecastId.test(eventId) || !Number.isSafeInteger(gte) || !Number.isSafeInteger(lte)
+      || gte <= 0 || lte < gte || lte * 1000 > Date.now() || lte - gte > 7 * 86_400
+      || cursor && !archiveCursor.safeParse(cursor).success) throw new Error('solana_archive_scope')
+    if (await this.call('getGenesisHash', [], signal) !== mainnetGenesis) throw new Error('solana_mainnet_unverified')
+    const address = eventId.slice('BISON-'.length)
+    const limit = 10
+    const response = z.object({ data: z.array(archiveCandidate).max(limit), paginationToken: archiveCursor.nullish() })
+      .parse(await this.call('getTransactionsForAddress', [address, {
+        commitment: 'finalized', transactionDetails: 'signatures', sortOrder: 'desc', limit,
+        filters: { status: 'succeeded', blockTime: { gte, lte } }, ...(cursor ? { paginationToken: cursor } : {}),
+      }], signal))
+    if (cursor && cursor === response.paginationToken
+      || new Set(response.data.map((row) => row.signature)).size !== response.data.length
+      || response.data.some((row) => row.blockTime === null || row.blockTime < gte || row.blockTime > lte)) {
+      throw new Error('solana_archive_invalid')
+    }
+    return { eventId, address, candidates: response.data, nextCursor: response.paginationToken ?? null,
+      retrievedAt: new Date().toISOString(), source: 'helius_solana_finalized_address_history',
+      evidence: 'transaction_candidates' as const, executionPrices: 'unavailable' as const }
   }
 
   async inventory(owner: string, signal: AbortSignal) {

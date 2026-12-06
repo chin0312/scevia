@@ -3928,4 +3928,27 @@ it('stores routed Kalshi prices and history under the venue identity and gates u
   expect(capture.manifest.quotes).toMatchObject([{ instrument: ticker + ':yes', price: '0.22',
     canonicalEvidence: { source: 'prediction_kalshi_history' } }])
   expect(books).toHaveBeenCalledTimes(1)
+
+  const denseScope = { instrumentId: yes, from: new Date(time - 120_001).toISOString(),
+    through: new Date(time).toISOString(), source: 'prediction' }
+  const dense = Array.from({ length: 501 }, (_, index) => ({
+    at: new Date(time - 10_000 - index * 100).toISOString(), price: '0.31', methodology: 'historical_close' as const,
+  }))
+  paged.mockResolvedValueOnce({ points: dense, nextCursor: 'provider-after-local' })
+  const read = (cursor?: string, scope = denseScope) => app.inject({ method: 'POST', url: '/market-references/history',
+    payload: { ...scope, ...(cursor ? { cursor } : {}) } })
+  const first = (await read()).json()
+  expect(first.observations).toHaveLength(500)
+  expect(first.nextCursor).toMatch(/^stored:/)
+  const callsBeforeStoredRead = paged.mock.calls.length
+  const second = (await read(first.nextCursor)).json()
+  const all = [...first.observations, ...second.observations]
+  expect(all.length).toBe(502)
+  expect(new Set(all.map((row) => row.revision)).size).toBe(502)
+  expect(second.nextCursor).toMatch(/^page:/)
+  expect(paged).toHaveBeenCalledTimes(callsBeforeStoredRead)
+  expect((await read(first.nextCursor, { ...denseScope, source: 'auto' })).statusCode).toBe(422)
+  await read(second.nextCursor)
+  expect(paged.mock.calls.at(-1)?.[5]).toBe('provider-after-local')
+
 })
