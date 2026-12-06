@@ -121,7 +121,7 @@ export async function recordDecoded(db: Pick<Database, 'insert' | 'update'>, sig
   }))).onConflictDoNothing().returning({ id: solanaExecutionEvidence.id })
   if (market) {
     // A later attribution upgrades an earlier unattributed decode of the same instruction.
-    await db.update(solanaExecutionEvidence).set({ nativeMarket: market.marketId, attribution, transferVerified: true, side: market.side })
+    await db.update(solanaExecutionEvidence).set({ nativeMarket: market.marketId, attribution, transferVerified: true, side: market.side, retrievedAt: new Date() })
       .where(and(eq(solanaExecutionEvidence.signature, signature), inArray(solanaExecutionEvidence.instructionIndex, rows.map((item) => item.instructionIndex)),
         inArray(solanaExecutionEvidence.attribution, ['unattributed', 'jupiter_history_attributed'])))
   }
