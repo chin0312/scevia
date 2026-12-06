@@ -243,11 +243,11 @@ export class JupiterPredictionService {
       .parse(await this.get('/events?' + query, signal, 2_000_000))
     const retrievedAt = new Date()
     return { ...this.normalizeEvents(page.data, retrievedAt), retrievedAt,
-      nextStart: page.pagination?.hasNext ? start + page.data.length : null }
+      nextStart: page.pagination?.hasNext && page.data.length && start + page.data.length <= 2000 ? start + page.data.length : null }
   }
 
-  async search(term: string, signal: AbortSignal) {
-    const query = new URLSearchParams({ query: z.string().trim().min(1).max(100).parse(term), limit: '10' })
+  async search(term: string, signal: AbortSignal, provider: 'polymarket' | 'kalshi' = 'polymarket') {
+    const query = new URLSearchParams({ query: z.string().trim().min(1).max(100).parse(term), limit: '10', provider })
     const page = z.object({ data: z.array(z.unknown()).max(20) }).parse(await this.get('/events/search?' + query, signal, 2_000_000))
     return this.normalizeEvents(page.data, new Date())
   }

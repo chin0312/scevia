@@ -33,3 +33,7 @@ Exposure and reporting-performance requests returned HTTP 200. The CoinGecko-bac
 
 
 At 00:04 Singapore time, ordinary historical readback returned 7 Polymarket observations (November 30–December 7), 6 Kalshi observations (November 30–December 6 UTC), 41 Hyperliquid observations in the newest bounded window with another window available, and zero observations for the curated Jupiter instrument. The coverage is sampled. The CoinGecko BTC/USD observation was 46,434. A spot-only scenario remained undetermined and an explicit three-second native-mark touch assumption picked YES. The saved revision matched on readback. Settlement payoff remained unavailable for the tested portfolio.
+
+### Live discovery
+
+At 00:06 Singapore time the normal `GET /v1/market-evidence/jupiter-prediction` crypto live query returned nine events and 18 open, quoted JUPUSD markets. Canonical registration independently observed quotes for `POLY-7609059-0` and `POLY-7609059-1`. The legacy Kalshi search returned one event without price-bearing market rows. The ordinary Predexon-backed active discovery route returned 30 market candidates each for Polymarket and Kalshi. Selection and price coverage beyond the four Demo markets and the two Jupiter registrations remain unverified.

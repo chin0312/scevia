@@ -36,7 +36,7 @@ type Choice = z.infer<typeof selection>
 
 export function registerMarketEvidence(app: FastifyInstance, db: Database,
   kalshi?: Pick<KalshiMarketDataService, 'lookup'> & Partial<Pick<KalshiMarketDataService, 'depth'>>, polymarket?: Pick<PolymarketMarketDataService, 'discoverCondition' | 'trackingSnapshot'> & Partial<Pick<PolymarketMarketDataService, 'nativeBooks'>>, jupiter?: Pick<JupiterForecastService, 'list' | 'lookup'> & Partial<Pick<JupiterForecastService, 'search' | 'orderbook'>>, solana?: Pick<HeliusMintVerifier, 'verify'>, coingeckoKey?: string, manifold?: ManifoldMarketData, hyperliquid?: HyperliquidOutcomes, hyperliquidContextKey?: string, router?: MarketRouter,
-  jupiterMarkets?: Pick<JupiterPredictionService, 'market' | 'book'>,
+  jupiterMarkets?: Pick<JupiterPredictionService, 'market' | 'book'> & Partial<Pick<JupiterPredictionService, 'discover' | 'search'>>,
   polymarketGamma?: Pick<PolymarketMarketDataService, 'discoverGammaMarket'>) {
   const pending = new Map<string, { expires: number; value: ReturnType<typeof acquire> }>()
   type CoreChoice = Exclude<Choice, { provider: 'polymarket_gamma' }>
@@ -374,6 +374,25 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
       return reply.code(limited ? 429 : 502).send({ error: { code: limited ? 'market_source_budget' : 'market_evidence_unavailable' } })
     }
   })
+  app.get('/market-evidence/jupiter-prediction', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+    async (request, reply) => {
+      const query = z.object({ provider: z.enum(['polymarket', 'kalshi']).default('polymarket'),
+        q: jupiterSearchTerm.optional(), start: z.coerce.number().int().min(0).max(2000).optional(),
+        category: jupiterEventCategory.optional(), filter: jupiterEventFilter.optional() }).strict().safeParse(request.query)
+      if (!query.success || query.data.q && (query.data.start !== undefined || query.data.category || query.data.filter)) {
+        return reply.code(422).send({ error: { code: 'invalid_market_evidence_request' } })
+      }
+      if (!jupiterMarkets?.discover || !jupiterMarkets.search) return reply.code(503).send({ error: { code: 'provider_disabled' } })
+      const { q, ...scope } = query.data
+      const signal = AbortSignal.timeout(12_000)
+      try {
+        const data = q ? await jupiterMarkets.search(q, signal, scope.provider) : await jupiterMarkets.discover(scope, signal)
+        return { ...data, acquisitionProvider: 'jupiter', upstreamVenue: scope.provider, settlementAsset: 'JUPUSD' }
+      } catch (error) {
+        const limited = error instanceof Error && ['jupiter_rate_limited', 'provider_budget_exceeded'].includes(error.message)
+        return reply.code(limited ? 429 : 502).send({ error: { code: limited ? 'market_source_budget' : 'market_evidence_unavailable' } })
+      }
+    })
   app.get('/market-evidence/jupiter', async (request, reply) => {
     if (!jupiter) return reply.code(503).send({ error: { code: 'provider_disabled' } })
     const query = z.object({ start: z.coerce.number().int().min(0).max(1000).default(0),
