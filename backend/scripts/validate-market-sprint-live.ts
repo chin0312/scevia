@@ -21,20 +21,33 @@ if (!stable && flag !== '--confirm-internal-play-money-evaluation') throw new Er
 const provider = stable ? 'hyperliquid' : 'manifold'
 const asset = stable ? 'USDC' : 'MANA'
 const signal = AbortSignal.timeout(30_000)
+const hyperliquid = new HyperliquidOutcomes()
+async function acquireHyperliquid(underlying: 'BTC' | 'HYPE', side: 'yes' | 'no', explicitId?: string, cutoff = Date.now()) {
+  const listings = await hyperliquid.discover(signal)
+  const candidates = listings.filter((row) => row.underlying === underlying && (!explicitId || row.id === explicitId)).slice(0, 5)
+  for (const candidate of candidates) {
+    const listing = await hyperliquid.lookup(candidate.id, signal)
+    const leg = listing.outcomes.find((item) => item.side === side)!
+    const current = listing.quotes.find((item) => item.id === leg.id)
+    if (!current) continue
+    const through = Math.min(cutoff, current.retrievedAt.getTime())
+    const recent = await hyperliquid.history(leg.id, through - 86_400_000, through, signal)
+    const entry = recent.find((point) => Date.parse(point.at) < through && Number(point.price) > 0
+      && Number(point.price) < 1 && !new Decimal(point.price).eq(current.price)
+      && recent.some((later) => later.at > point.at))
+    if (entry) return { listing, leg, current, recent, entry }
+  }
+  throw new Error('No eligible ' + underlying + ' market with a current reference and distinct historical samples among '
+    + candidates.map((row) => row.id).join(', '))
+}
+
 async function acquire() {
   if (stable) {
-    const service = new HyperliquidOutcomes()
-    const listings = await service.discover(signal)
-    const selected = process.argv[3] ?? listings.find((row) => row.threshold === '70000')?.id
-    assert(selected)
-    const row = await service.lookup(selected, signal)
-    const yes = row.outcomes[0]!.id
-    const current = row.quotes.find((item) => item.id === yes)
-    assert(current)
-    const recent = await service.history(yes, Date.now() - 86_400_000, current.retrievedAt.getTime(), signal)
+    const selected = process.argv.slice(3).find((arg) => /^\d+$/.test(arg))
+    const { listing: row, current, recent } = await acquireHyperliquid('BTC', 'yes', selected)
     return { market: row.id, retrievedAt: current.retrievedAt.toISOString(), observedAt: current.observedAt.toISOString(),
       opened: null, closed: row.deadline.toISOString(), price: current.price, title: row.title,
-      yes, no: row.outcomes[1]!.id, recent }
+      yes: row.outcomes[0]!.id, no: row.outcomes[1]!.id, recent }
   }
   const service = new ManifoldMarketData()
   const listings = await service.discover('bitcoin', signal)
@@ -54,17 +67,9 @@ const entry = history.find((point) => point.at < retrievedAt && Number(point.pri
 assert(entry, 'No distinct eligible historical sample')
 const withHype = stable && process.argv.includes('--with-hype')
 const checkContinuous = process.argv.includes('--check-continuous')
-const secondary = withHype ? await (async () => {
-  const service = new HyperliquidOutcomes()
-  const listing = await service.lookup('53892', signal)
-  const leg = listing.outcomes.find((item) => item.side === 'no')!
-  const current = listing.quotes.find((item) => item.id === leg.id)
-  assert(current && listing.underlying === 'HYPE')
-  const history = await service.history(leg.id, Date.parse(retrievedAt) - 86_400_000, Date.parse(retrievedAt), signal)
-  const older = [...history].sort((a, b) => a.at.localeCompare(b.at)).find((item) => Number(item.price) > 0 && Number(item.price) < 1)
-  assert(older && history.some((item) => item.at > older.at))
-  return { listing, leg, entry: older, quantity: '7' }
-})() : null
+const secondary = withHype ? {
+  ...await acquireHyperliquid('HYPE', 'no', undefined, Date.parse(retrievedAt)), quantity: '7',
+} : null
 const from = new Date(Date.parse(secondary && secondary.entry.at < entry.at ? secondary.entry.at : entry.at) - 1).toISOString()
 const historical = entry.price
 const duration = Date.parse(retrievedAt) - Date.parse(entry.at)

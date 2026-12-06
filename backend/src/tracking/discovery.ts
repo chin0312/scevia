@@ -108,9 +108,12 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
       if (lifecycle === 'open') quotes = outcomes.map((leg) => ({ id: leg.externalId, asset: 'MANA',
         price: manifoldPrice(row.probability, leg.outcomeType), retrievedAt: row.retrievedAt }))
     } else if (input.provider === 'jupiter' && jupiter) {
-      const row = await jupiter.lookup(input.market, signal)
+      const fetched = await jupiter.lookup(input.market, signal)
       if (!solana) return { status: 'verification_disabled' as const }
-      const proofs = await solana.verify(row.outcomes.map((leg) => leg.id), signal)
+      const proofs = await solana.verify(fetched.outcomes.map((leg) => leg.id), signal)
+      const row = fetched.lifecycle !== 'closed' && Date.now() >= fetched.closeTime.getTime()
+        ? { ...fetched, lifecycle: 'closed' as const, outcomes: fetched.outcomes.map((leg) => ({ ...leg, price: null })) }
+        : fetched
       forecastMetadata = row
       metadata = { ...row, chain: 'solana-mainnet', collateralMint: solanaUsdcMint, proofs }
       tradingOpensAt = row.openTime

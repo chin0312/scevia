@@ -3622,6 +3622,39 @@ it('withholds a cached Forecast indicative quote at the trading-close boundary',
   expect(observations).toMatchObject([{ observedAt: null, method: 'indicative_quote_midpoint' }])
 })
 
+it('does not publish Forecast quotes when finalized mint verification crosses the trading deadline', async () => {
+  const { registerMarketEvidence } = await import('../src/tracking/discovery.js')
+  const { default: Fastify } = await import('fastify')
+  const eventId = 'BISON-' + 'C'.repeat(32)
+  const at = new Date()
+  const closeTime = new Date(at.getTime() + 60_000)
+  const lookup = vi.fn(async () => ({
+    eventId, title: 'Fixture closing Forecast', underlying: null, lifecycle: 'open' as const,
+    retrievedAt: at, openTime: new Date(at.getTime() - 60_000), closeTime,
+    outcomes: [
+      { id: 'D'.repeat(32), nativeMarket: eventId + '-UP', side: 'up' as const, price: '0.45' },
+      { id: 'E'.repeat(32), nativeMarket: eventId + '-DOWN', side: 'down' as const, price: '0.55' },
+    ],
+  }))
+  const app = Fastify()
+  openApps.push(app)
+  const clock = vi.spyOn(Date, 'now')
+  registerMarketEvidence(app, database, undefined, undefined, { lookup, list: vi.fn() }, {
+    verify: vi.fn(async () => {
+      clock.mockReturnValue(closeTime.getTime())
+      return []
+    }),
+  })
+  try {
+    const response = await app.inject({ method: 'POST', url: '/market-evidence', payload: { provider: 'jupiter', market: eventId } })
+    expect(response.statusCode, response.body).toBe(200)
+    const result = response.json()
+    expect(result).toMatchObject({ status: 'identified', quoteAvailability: 'unavailable', metadata: { lifecycle: 'closed' } })
+    expect(await database.select().from(sharedMarketObservations)
+      .where(eq(sharedMarketObservations.instrumentId, result.outcomes[0].id))).toEqual([])
+  } finally { clock.mockRestore() }
+})
+
 it('persists partial Hyperliquid books, quarantines conflicting terms and qualifies missing catalog coverage', async () => {
   const { registerMarketEvidence } = await import('../src/tracking/discovery.js')
   const { registerMarketReferences } = await import('../src/tracking/market-references.js')
