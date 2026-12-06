@@ -2,7 +2,7 @@ import { Decimal } from 'decimal.js'
 import { z } from 'zod'
 import { reportingCurrency } from '../fx/reference.js'
 
-export const replayAsset = z.enum(['USD', 'USDC', 'PUSD'])
+export const replayAsset = z.enum(['USD', 'USDC', 'PUSD', 'JUPUSD', 'MANA'])
 const key = z.string().regex(/^[A-Za-z0-9_.:-]{1,80}$/)
 const decimal = z.string().regex(/^\d{1,9}(?:\.\d{1,12})?$/)
 const positive = decimal.refine((value) => new Decimal(value).gt(0))
@@ -36,10 +36,10 @@ export const replayConfig = z.object({
   version: z.literal(1),
   from: time, through: time,
   mode: z.enum(['retrospective', 'knowledge']).default('retrospective'),
-  currency: reportingCurrency.optional(),
+  currency: z.union([reportingCurrency, z.enum(['MANA', 'USDC'])]).optional(),
   reportingBudget: z.object({ amount: positive, rates: z.partialRecord(replayAsset, positive) }).strict().optional(),
-  assumedUsdPerUnit: z.partialRecord(z.enum(['USDC', 'PUSD']), positive).optional(),
-  buckets: z.array(z.object({ id: key, venue: z.enum(['polymarket', 'kalshi']), asset: replayAsset, capital: decimal }).strict()).min(1).max(12),
+  assumedUsdPerUnit: z.partialRecord(z.enum(['USDC', 'PUSD', 'JUPUSD']), positive).optional(),
+  buckets: z.array(z.object({ id: key, venue: z.enum(['polymarket', 'kalshi', 'manifold', 'hyperliquid']), asset: replayAsset, capital: decimal }).strict()).min(1).max(12),
   cashFlows: z.array(z.object({ id: key, bucket: key, at: time, kind: z.enum(['deposit', 'withdrawal']), amount: positive }).strict()).max(32).default([]),
   positions: z.array(z.object({
     id: key, bucket: key, instrumentId: z.uuid(),

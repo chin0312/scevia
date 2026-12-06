@@ -11,6 +11,31 @@ const envelope = z.object({ markets: z.array(z.unknown()).max(100), cursor: z.st
 const quotes = z.object({ result: z.string().optional(), settlement_value_dollars: decimalTextSchema.nullable().optional(),
   settlement_ts: z.iso.datetime({ offset: true }).nullable().optional(),  notional_value_dollars: decimalTextSchema.optional(), expected_expiration_time: z.iso.datetime({ offset: true }).nullable().optional(), last_price_dollars: decimalTextSchema.optional(), open_time: z.iso.datetime({ offset: true }).optional(), close_time: z.iso.datetime({ offset: true }).optional() })
 
+export function normalizeKalshiDepth(value: unknown) {
+  const level = z.tuple([decimalTextSchema, decimalTextSchema])
+  const { orderbook_fp: book } = z.object({ orderbook_fp: z.object({
+    yes_dollars: z.array(level).max(100), no_dollars: z.array(level).max(100),
+  }) }).parse(value)
+  function best(rows: z.infer<typeof level>[]) {
+    return rows.map(([price, quantity]) => ({ price: new Decimal(price), quantity: new Decimal(quantity) }))
+      .filter((row) => row.price.gte(0) && row.price.lte(1) && row.quantity.gt(0))
+      .sort((a, b) => b.price.comparedTo(a.price))[0]
+  }
+  const yes = best(book.yes_dollars)
+  const no = best(book.no_dollars)
+  if (!yes || !no || yes.price.plus(no.price).gt(1)) return []
+  return (['yes', 'no'] as const).map((side) => {
+    const bid = side === 'yes' ? yes : no
+    const opposite = side === 'yes' ? no : yes
+    const ask = new Decimal(1).minus(opposite.price)
+    const midpoint = bid.price.plus(ask).div(2)
+    const spread = ask.minus(bid.price)
+    return { side, price: midpoint.toFixed(), liquidity: { bestBid: bid.price.toFixed(), bestAsk: ask.toFixed(),
+      bidQuantity: bid.quantity.toFixed(), askQuantity: opposite.quantity.toFixed(), absoluteSpread: spread.toFixed(),
+      relativeSpread: midpoint.isZero() ? null : spread.div(midpoint).toFixed(12) } }
+  })
+}
+
 export function parseKalshiLink(input: string) {
   let url: URL
   try { url = new URL(input) } catch { throw new ProviderAdapterError('kalshi_invalid_market_link', false) }
@@ -101,8 +126,14 @@ export class KalshiMarketDataService {
     return includeFeeSchedule && this.loadFees && result.lifecycle === 'open' && result.establishedPayoutUnit === '1'
       ? { ...result, feeSchedule: await this.feeSchedule(result.eventTicker.slice(this.identityPrefix.length), signal) } : result
   }
-  async list(event: string | undefined, cursor: string | undefined, signal: AbortSignal) {
+  async depth(id: string, signal: AbortSignal) {
+    const result = await this.client.read('orderbook', new URLSearchParams({ depth: '5' }), signal, ticker.parse(id))
+    // The native envelope has no source timestamp. Keep retrieval time separate.
+    return { retrievedAt: new Date(), quotes: normalizeKalshiDepth(result) }
+  }
+  async list(event: string | undefined, cursor: string | undefined, signal: AbortSignal, status?: 'open' | 'closed' | 'settled') {
     const query = new URLSearchParams({ limit: '50' })
+    if (status) query.set('status', status)
     if (event) query.set('event_ticker', ticker.parse(event))
     if (cursor) query.set('cursor', cursor)
     const page = envelope.parse(await this.client.read('markets', query, signal))
@@ -123,8 +154,15 @@ export class KalshiMarketDataService {
       throw new ProviderAdapterError('kalshi_history_range_invalid', false)
     }
     const query = new URLSearchParams({ start_ts: String(from), end_ts: String(through), period_interval: String(minutes) })
+    // Kalshi publishes fixed-point `close_dollars`; older archive payloads used a dollar string in `close`.
     const schema = z.object({ ticker, candlesticks: z.array(z.object({ end_period_ts: z.number().int().safe(),
-      price: z.object({ close: decimalTextSchema.nullable() }) })).max(501) })
+      price: z.object({ close: decimalTextSchema.nullish(), close_dollars: decimalTextSchema.nullish() })
+        .transform((price, context) => {
+          if (price.close != null && price.close_dollars != null && !new Decimal(price.close).eq(price.close_dollars)) {
+            context.addIssue({ code: 'custom', message: 'kalshi_candle_close_conflict' })
+          }
+          return { close: price.close_dollars ?? price.close ?? null }
+        }) })).max(501) })
     const candles = async (archive: boolean) => {
       const detail = z.object({ market: z.unknown() }).parse(await this.client.read(
         archive ? 'historicalMarket' : 'market', new URLSearchParams(), signal, marketTicker))

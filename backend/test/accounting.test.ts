@@ -17,6 +17,23 @@ const evidence = (rows: string[], batchId = 'batch') => {
 }
 
 describe('weighted-average replay', () => {
+  it('posts exact verified buy and sell notionals despite rounded execution prices', () => {
+    const rows = evidence([
+      row('opening', 0, 'opening_cash', { amount: '100' }),
+      row('inventory', 0, 'opening_inventory'),
+      row('buy', 1, 'buy', { instrument: 'A', quantity: '6.86', price: '0.68', fee: '0.1' }),
+      row('sell', 2, 'sell', { instrument: 'A', quantity: '6.86', price: '0.71', fee: '0.2' }),
+    ])
+    rows[2]!.observation.verifiedNotional = '4.664798'
+    rows[3]!.observation.verifiedNotional = '4.870123'
+    const afterBuy = replayAccounting(rows, time(1))
+    expect(afterBuy.cash).toMatchObject([{ balance: '95.235202' }])
+    expect(afterBuy.holdings).toMatchObject([{ quantity: '6.86', basis: '4.764798' }])
+    const afterSell = replayAccounting(rows, time(2))
+    expect(afterSell.cash).toMatchObject([{ balance: '99.905325' }])
+    expect(afterSell.ledger.at(-1)).toMatchObject({ realized: '-0.094675' })
+  })
+
   it('matches the independent example and excludes future marks', () => {
     const rows = evidence([
       row('opening', 0, 'opening_cash', { amount: '0' }),

@@ -107,3 +107,35 @@ The FX loader selects relevant assets, the requested reporting currency, and the
 - V2 mappings can be registered through a verified tracked native market observation as well as through explicit discovery. The registration checks the exact condition, event, provider, denomination and native position group. Where provider identity or labels remain unverified, the system does not infer a stream token.
 
 Phase 8 can reuse these APIs and evidence modes. Live acceptance still requires approved market endpoints and subscriptions, ECB/Kraken retention and display permissions, independently sourced PUSD evidence if used, a populated Polymarket wallet and date range with Polygon RPC scope, Kalshi read-only access or exports, independent financial statements, and approved active and resolved real demo examples. Broader PositionManager payout verification, native receipt posting, older archive ranges and broad Kalshi discovery still depend on provider scope or further work. Fixture acceptance, Phase 9 real-data acceptance, Phase 10 integration and Phase 11 release approval are separate.
+
+## Multi-venue freshness, executions and Solana ingestion
+
+`tracking/freshness.ts` is the single live-reference freshness policy. Market references, accounting marks,
+analytics, Risk and Scenario baselines all use it.
+- Hyperliquid outcome books expire after 120 s.
+- Other live book and quote sources expire after 360 s.
+
+An expired live reference is unavailable for current valuation, never zero. Archival closes, captured Demo evidence and execution evidence are not live references.
+
+`historical_execution` observations (`jupiter_chain_fill`, `jupiter_trade_feed`) are trade evidence. They are
+stored, and `GET /v1/market-references/history` returns them. Every current-mark and quote path excludes them, so a
+recent execution never displaces a book midpoint. A test covers this.
+
+Held general Jupiter markets (`jupiter`, JUPUSD, not `BISON-`) receive automatic watches like Kalshi,
+Polymarket and Hyperliquid holdings. The worker refreshes them through the Jupiter book, or Jupiter's own quote when no
+book is available. Resolved markets drop to an hourly lifecycle check.
+
+Paid and rate-limited providers share durable PostgreSQL budgets (`provider_request_budgets`). The defaults are:
+
+| Provider | Default limit |
+|---|---|
+| Prediction.com | 50 per minute, 900 per month |
+| Predexon | 50 per minute, 2,000 per day |
+| Jupiter | 57 per minute (the API allows about 10 per 10 s; requests are paced at 1.05 s with one bounded 429 retry) |
+| Helius | 600 per minute, 60,000 per day |
+| CoinGecko | 250 per minute, 300,000 per month |
+
+`GET /v1/providers` reports live usage under `budgets`.
+
+Finalized Jupiter wallet ingestion and chain verification are described in
+[Phase 9 Solana](PHASE9_SOLANA.md#general-jupiter-prediction-wallets-and-finalized-solana-ingestion).

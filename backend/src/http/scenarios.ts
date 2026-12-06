@@ -71,7 +71,7 @@ const ids = z.object({ scenarioIds: z.array(z.uuid()).min(2).max(8) }).strict()
 export type FrozenDenominationScenario = {
   components: Array<{ source: BaselineSource; baseline: ScenarioBaseline; input: ScenarioInput }>
   reportingBasis?: { currency: string; asOf: string; references: Record<string, ReturnType<typeof selectRate>> }
-  assumedUsdPerUnit?: Partial<Record<'USDC' | 'PUSD', string>> | undefined
+  assumedUsdPerUnit?: Partial<Record<'USDC' | 'PUSD' | 'JUPUSD', string>> | undefined
 }
 
 type Scope = { portfolioId: string; scenarioId?: string }
@@ -324,7 +324,7 @@ export function registerScenarioRoutes(app: FastifyInstance, db: Database,
     components: z.array(z.object({ baselineToken: z.string().length(64), input }).strict()).min(2).max(4),
     reportingCurrency: reportingCurrency.optional(),
     reportingSource: fxReferenceSource.optional(),
-    assumedUsdPerUnit: z.partialRecord(z.enum(['USDC', 'PUSD']), cashAmount.refine((value) => new Decimal(value).gt(0))).optional(),
+    assumedUsdPerUnit: z.partialRecord(z.enum(['USDC', 'PUSD', 'JUPUSD']), cashAmount.refine((value) => new Decimal(value).gt(0))).optional(),
   }).strict()
   async function freezeDenominations(portfolioId: string, value: z.infer<typeof denominationEvaluation>): Promise<FrozenDenominationScenario> {
     const [preference] = await db.select({ currency: users.reportingCurrency, fiatSource: users.fiatReferenceSource, stablecoinSource: users.stablecoinReferenceSource }).from(portfolios)
@@ -354,7 +354,7 @@ export function registerScenarioRoutes(app: FastifyInstance, db: Database,
     const Report = Decimal.clone({ precision: 70 })
     const basis = frozen.reportingBasis
     const refRate = (asset: string) => {
-      const assumed = frozen.assumedUsdPerUnit?.[asset as 'USDC' | 'PUSD']
+      const assumed = frozen.assumedUsdPerUnit?.[asset as 'USDC' | 'PUSD' | 'JUPUSD']
       const usd = basis?.references['USD']?.rate
       return assumed ? usd ? new Report(assumed).mul(usd).toFixed() : null : basis?.references[asset]?.rate ?? null
     }

@@ -163,6 +163,17 @@ export class PolymarketMarketDataService {
       tradingClosesAt: ['closed', 'resolved'].includes(lifecycle) ? timestamp(row.closedTime) : null }
   }
 
+  /** Resolves an aggregator-reported Gamma market ID to its exact condition, then applies the native identity checks. */
+  async discoverGammaMarket(gammaMarketId: string, signal: AbortSignal) {
+    if (!/^\d{1,12}$/.test(gammaMarketId)) throw new PublicMarketError('invalid_market_id', 400)
+    const rows = z.array(recordSchema).max(2).parse(await this.client.getGamma('markets',
+      new URLSearchParams({ id: gammaMarketId, closed: 'any', limit: '2' }), signal))
+    const found = rows.filter((row) => String(row.id) === gammaMarketId)
+    const condition = found.length === 1 ? stringValue(found[0]!.conditionId)?.toLowerCase() : undefined
+    if (!condition || !/^0x[0-9a-f]{64}$/.test(condition)) throw new PublicMarketError('polymarket_market_identity_unavailable', 502)
+    return this.discoverCondition(condition, signal)
+  }
+
   async discoverCondition(conditionId: string, signal: AbortSignal) {
     const row = await this.exactCondition(conditionId, signal)
     const events = Array.isArray(row.events) ? row.events.flatMap((item) => {
@@ -190,6 +201,37 @@ export class PolymarketMarketDataService {
     }
     return { ...candidate, support: 'supported' as const, asset: generation === 'v1' ? 'USDC' : 'PUSD',
       outcomes: positions.map((position, index) => ({ position, clobToken: clob[index]!, name: labels[index]! })) }
+  }
+
+  async nativeBooks(identity: Awaited<ReturnType<PolymarketMarketDataService['discoverCondition']>>, signal: AbortSignal) {
+    if (identity.support !== 'supported' || identity.lifecycle !== 'open') return []
+    const raw = z.array(z.unknown()).max(2).parse(await this.client.postClob('books',
+      identity.outcomes.map((leg) => ({ token_id: leg.clobToken })), signal))
+    const retrievedAt = new Date()
+    const level = z.object({ price: z.string().regex(/^(?:0|1)(?:\.\d{1,18})?$/),
+      size: z.string().regex(/^\d{1,20}(?:\.\d{1,18})?$/) })
+    const schema = z.object({ market: z.string(), asset_id: z.string(), timestamp: z.string().regex(/^\d{13}$/),
+      bids: z.array(level).max(500), asks: z.array(level).max(500) })
+    const books = raw.flatMap((value) => {
+      const parsed = schema.safeParse(value)
+      return parsed.success ? [parsed.data] : []
+    })
+    return identity.outcomes.flatMap((leg) => {
+      const matching = books.filter((book) => book.asset_id === leg.clobToken)
+      const book = matching[0]
+      if (matching.length !== 1 || !book || book.market.toLowerCase() !== identity.conditionId) return []
+      const observedAt = new Date(Number(book.timestamp))
+      if (+observedAt > +retrievedAt || +retrievedAt - +observedAt > 120_000) return []
+      const eligible = (rows: z.infer<typeof level>[]) => rows.filter((row) => new Decimal(row.price).lte(1) && new Decimal(row.size).gt(0))
+      const bid = eligible(book.bids).sort((a, b) => new Decimal(b.price).comparedTo(a.price))[0]
+      const ask = eligible(book.asks).sort((a, b) => new Decimal(a.price).comparedTo(b.price))[0]
+      if (!bid || !ask || new Decimal(bid.price).gt(ask.price)) return []
+      const midpoint = new Decimal(bid.price).plus(ask.price).div(2)
+      const spread = new Decimal(ask.price).minus(bid.price)
+      return [{ id: leg.position, asset: identity.asset, price: midpoint.toFixed(), observedAt, retrievedAt,
+        liquidity: { bestBid: bid.price, bestAsk: ask.price, bidQuantity: bid.size, askQuantity: ask.size,
+          absoluteSpread: spread.toFixed(), relativeSpread: midpoint.isZero() ? null : spread.div(midpoint).toFixed(12) } }]
+    })
   }
 
   async trackingSnapshot(conditionId: string, signal: AbortSignal,

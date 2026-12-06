@@ -13,6 +13,7 @@ export interface FinancialObservation {
   quantity: string | null
   price: string | null
   amount: string | null
+  verifiedNotional?: string
   fee: string | null
   feeAsset: string | null
   terminalMarketReference?: true
@@ -37,7 +38,7 @@ export type Evidence = EvidenceReference & {
     externalId: string; market: string | null; instrument: string | null; side: string | null
     largestObservedRunCount: number | null; identityKind: string; reason: string | null
   }
-  marketReference?: { source: string; method: string; revision: string; retrievedAt: string; observedAt: string | null }
+  marketReference?: { source: string; method: string; revision: string; retrievedAt: string; observedAt: string | null; liquidity?: import('../providers/hyperliquid/outcomes.js').OutcomeBookEvidence }
   acquisition?: 'manual' | 'demo'
   linkedSourceRecordId?: string
   originalObservation?: FinancialObservation

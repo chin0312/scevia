@@ -5,6 +5,7 @@ import { canonicalInstrumentKeys, instrumentKey } from '../analytics/scope.js'
 import type { Evidence } from '../accounting/model.js'
 import type { Database } from '../db/client.js'
 import { instruments, markets, marketTracking, sharedMarketObservations } from '../db/schema.js'
+import { liveReferenceExpired } from './freshness.js'
 
 export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'selectDistinctOn' | 'execute'>, evidence: Evidence[], cutoff: string, from: string | undefined, demo?: { revision: string; catalogRevision?: string; dataset: import('../demo/dataset.js').DemoDataset } | null,
   reported: Array<{ instrument: string; asset: string | null }> = [], retrospective = false) {
@@ -40,14 +41,35 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
   const table = sharedMarketObservations
   const ids = [...new Set([...scoped.keys(), ...reportedIds])]
   const archivalMethods = ['historical_close', 'historical_sample']
-  const eligible = (through: string) => and(inArray(table.instrumentId, ids),
+  // Executions are trade evidence, never a mark: they are excluded from every valuation path.
+  const eligible = (through: string) => and(inArray(table.instrumentId, ids), notInArray(table.method, ['historical_execution']),
     lte(table.effectiveAt, new Date(through)),
     retrospective ? or(lte(table.retrievedAt, new Date(through)), inArray(table.method, archivalMethods))
       : and(lte(table.retrievedAt, new Date(through)), notInArray(table.method, archivalMethods)))
   const latestAt = (through: string) => db.selectDistinctOn([table.instrumentId, table.asset], { row: table }).from(table)
     .where(eligible(through)).orderBy(table.instrumentId, table.asset, desc(table.effectiveAt), desc(table.id)).limit(5001)
   const latest = await latestAt(cutoff)
-  for (const { row } of latest) reportedMarks.set(JSON.stringify([row.instrumentId, row.asset]), row)
+  const forecast = await db.select({ instrument: instruments.id, market: markets.id, provider: markets.providerCode }).from(instruments)
+    .innerJoin(markets, eq(instruments.marketId, markets.id))
+    .where(and(inArray(instruments.id, ids), inArray(markets.providerCode, ['jupiter', 'manifold', 'hyperliquid'])))
+  const forecastJournal = await lifecycleAt(db, [...new Set(forecast.map((item) => item.market))], cutoff)
+  const closes = new Map(forecast.flatMap(({ instrument, market, provider }) => {
+    const close = forecastJournal.get(market)?.findLast((item) => !item.conflict && item.tradingClosesAt)
+    return close?.tradingClosesAt ? [[instrument, {
+      time: close.tradingClosesAt, known: close.retrievedAt, provider, revision: close.revision,
+    }] as const] : []
+  }))
+  for (const { row } of latest) {
+    const close = closes.get(row.instrumentId)
+    if (['jupiter_forecast', 'manifold_cpmm', 'hyperliquid_outcome_book'].includes(row.source) && (!close || close.time <= new Date(cutoff))) continue
+    if (row.source === 'hyperliquid_outcome_book') {
+      const identity = forecast.find((item) => item.instrument === row.instrumentId)
+      const status = identity && forecastJournal.get(identity.market)?.at(-1)
+      if (status?.lifecycle !== 'open') continue
+    }
+    if (liveReferenceExpired(row, cutoff)) continue
+    reportedMarks.set(JSON.stringify([row.instrumentId, row.asset]), row)
+  }
   const availability = retrospective
     ? sql`case when ${table.method} in ('historical_close', 'historical_sample') then ${table.effectiveAt} else greatest(${table.effectiveAt}, ${table.retrievedAt}) end`
     : sql`greatest(${table.effectiveAt}, ${table.retrievedAt})`
@@ -72,7 +94,7 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
       cross join lateral (
         select observation.id from ${table} observation
         where observation.instrument_id = selected.instrument and observation.asset = selected.asset
-          and observation.effective_at <= cutoffs.at
+          and observation.effective_at <= cutoffs.at and observation.method <> 'historical_execution'
           and ((observation.retrieved_at <= cutoffs.at and observation.method not in ('historical_close', 'historical_sample'))
             or (${retrospective} and observation.method in ('historical_close', 'historical_sample')))
         order by observation.effective_at desc, observation.id desc limit 1
@@ -87,6 +109,8 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
   const sourceTimes = new Map<string, number>()
   rows.sort((a, b) => timestamp(a.row).getTime() - timestamp(b.row).getTime() || a.row.effectiveAt.getTime() - b.row.effectiveAt.getTime())
   for (const { row } of rows) {
+    const close = closes.get(row.instrumentId)
+    if (['jupiter_forecast', 'manifold_cpmm', 'hyperliquid_outcome_book'].includes(row.source) && (!close || row.effectiveAt >= close.time || row.retrievedAt >= close.time)) continue
     for (const scope of (scoped.get(row.instrumentId)?.values() ?? [])) {
       if (scope.asset !== row.asset) continue
       const key = JSON.stringify([scope.venue, scope.account, scope.instrument, scope.asset])
@@ -95,9 +119,35 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
       sourceTimes.set(key, effective)
       if (projected.length === 5000) return { evidence: projected, truncated: true, reportedMarks }
       projected.push({ batchId: row.id, row: 0, marketReference: { source: row.source, method: row.method, revision: row.revision,
-        retrievedAt: row.retrievedAt.toISOString(), observedAt: row.observedAt?.toISOString() ?? null }, observation: { ...scope, id: 'shared-mark:' + row.id, type: 'mark',
+        retrievedAt: row.retrievedAt.toISOString(), observedAt: row.observedAt?.toISOString() ?? null,
+        ...(row.liquidity ? { liquidity: row.liquidity } : {}) }, observation: { ...scope, id: 'shared-mark:' + row.id, type: 'mark',
         timestamp: timestamp(row).toISOString(), sequence: null, price: new Decimal(row.price).toFixed(),
         quantity: null, amount: null, fee: null, feeAsset: null } })
+    }
+  }
+  for (const { instrument, market, provider } of forecast) {
+    if (provider !== 'hyperliquid') continue
+    const history = forecastJournal.get(market) ?? []
+    for (const item of history.filter((row, index) => row.lifecycle === 'unknown' && !row.tradingClosesAt
+      && (index === 0 || history[index - 1]!.lifecycle !== 'unknown' || history[index - 1]!.tradingClosesAt))) {
+      for (const scope of scoped.get(instrument)?.values() ?? []) {
+        if (projected.length === 5000) return { evidence: projected, truncated: true, reportedMarks }
+        projected.push({ batchId: item.revision, row: 0, marketReference: { source: 'hyperliquid_outcome_book',
+          method: 'catalog_presence_unverified', revision: item.revision, retrievedAt: item.retrievedAt.toISOString(), observedAt: null },
+        observation: { ...scope, id: 'outcome-absent:' + item.revision + ':' + instrument, type: 'mark',
+          timestamp: item.retrievedAt.toISOString(), sequence: null, price: null, quantity: null, amount: null, fee: null, feeAsset: null } })
+      }
+    }
+  }
+  for (const [instrument, close] of closes) {
+    const closedAt = retrospective || close.known <= close.time ? close.time : close.known
+    if (closedAt > new Date(cutoff)) continue
+    for (const scope of scoped.get(instrument)?.values() ?? []) {
+      if (projected.length === 5000) return { evidence: projected, truncated: true, reportedMarks }
+      projected.push({ batchId: close.revision, row: 0, marketReference: { source: close.provider === 'manifold' ? 'manifold_cpmm' : close.provider === 'hyperliquid' ? 'hyperliquid_outcome_book' : 'jupiter_forecast',
+        method: 'trading_window_closed', revision: close.revision, retrievedAt: close.known.toISOString(), observedAt: null },
+      observation: { ...scope, id: 'jupiter-close:' + instrument, type: 'mark', terminalMarketReference: true,
+        timestamp: closedAt.toISOString(), sequence: null, price: null, quantity: null, amount: null, fee: null, feeAsset: null } })
     }
   }
   if (!demo && scoped.size) {

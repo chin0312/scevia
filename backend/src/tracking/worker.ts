@@ -2,9 +2,10 @@ import { registerInstrumentMappings } from './instrument-mapping.js'
 import type { PolymarketCollateralReader } from '../providers/polymarket/collateral.js'
 import { conflictingResolution } from './lifecycle.js'
 import { lifecycleRank } from './demand.js'
+import { z } from 'zod'
 import { Decimal } from 'decimal.js'
 import { randomUUID } from 'node:crypto'
-import { and, asc, eq, exists, gt, inArray, isNull, lt, lte, or } from 'drizzle-orm'
+import { and, asc, desc, eq, exists, gt, inArray, isNull, lt, lte, or } from 'drizzle-orm'
 import type { Database } from '../db/client.js'
 import { accountTracking, automaticMarketWatches, events, instruments, marketInstrumentMappings, markets, marketLifecycleEvidence, marketResearch, marketTracking, marketWatches, providerAccounts, sharedMarketObservations } from '../db/schema.js'
 import { digest } from '../accounting/decisions.js'
@@ -12,7 +13,18 @@ import type { IngestionService } from '../ingestion/sync.js'
 import type { KalshiMarketDataService } from '../providers/kalshi/market-data.js'
 import type { PolymarketMarketDataService } from '../providers/polymarket/market-data.js'
 
+export type OutcomeTrackingProvider = 'hyperliquid' | 'manifold' | 'kalshi' | 'polymarket' | 'jupiter'
+type OutcomeRefreshResult = { status: string; marketId?: string; metadata?: unknown; quoteAvailability?: string }
+const outcomeTrackingMetadata = z.object({
+  lifecycle: z.enum(['open', 'unknown', 'closed', 'resolved']),
+  retrievedAt: z.date(),
+  acquisitionProvider: z.enum(['predexon', 'prediction', 'jupiter']).optional(),
+  observationSource: z.string().max(80).optional(),
+})
+
 type Inputs = {
+  outcomes?: { providers: OutcomeTrackingProvider[]; refresh: (provider: OutcomeTrackingProvider, market: string,
+    signal: AbortSignal) => Promise<OutcomeRefreshResult> } | undefined
   kalshi?: Pick<KalshiMarketDataService, 'lookup'> | undefined
   polymarket?: (Pick<PolymarketMarketDataService, 'trackingSnapshot'> & Partial<Pick<PolymarketMarketDataService, 'discoverCondition'>>) | undefined
   ctf?: Pick<PolymarketCollateralReader, 'standardCtfResolution'> | undefined
@@ -35,7 +47,7 @@ export class TrackingWorker {
   constructor(private readonly db: Database, private readonly input: Inputs) {}
 
   async market(signal: AbortSignal, now = new Date()) {
-    const providers = [...(this.input.kalshi ? ['kalshi'] : []), ...(this.input.polymarket ? ['polymarket'] : [])]
+    const providers = [...(this.input.kalshi ? ['kalshi'] : []), ...(this.input.polymarket ? ['polymarket'] : []), ...(this.input.outcomes?.providers ?? [])]
     if (signal.aborted || !providers.length) return false
     const token = randomUUID()
     const job = await this.db.transaction(async (tx) => {
@@ -57,6 +69,50 @@ export class TrackingWorker {
     const taskSignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)])
     const key = and(eq(marketTracking.marketId, job.job.marketId), eq(marketTracking.leaseToken, token))
     try {
+      const shared = this.input.outcomes?.providers.find((provider) => provider === job.provider)
+      if (shared && this.input.outcomes) {
+        const coreVenue = shared === 'polymarket' || shared === 'kalshi'
+        const multiMarketEvents = coreVenue || shared === 'jupiter'
+        const assets = shared === 'polymarket' ? ['USDC', 'PUSD'] : shared === 'jupiter' ? ['JUPUSD', 'USDC']
+          : [shared === 'kalshi' ? 'USD' : shared === 'hyperliquid' ? 'USDC' : 'MANA']
+        if ((!multiMarketEvents && job.event !== job.native) || !assets.includes(job.asset ?? '')) {
+          throw new Error('tracking_market_scope')
+        }
+        const result = await this.input.outcomes.refresh(shared, job.native, taskSignal)
+        taskSignal.throwIfAborted()
+        const observed = result.status === 'identified' && result.marketId === job.job.marketId
+        if (!observed && !(shared === 'hyperliquid' && result.status === 'lifecycle_unverified')) throw new Error('tracking_market_unavailable')
+        const snapshot = observed ? outcomeTrackingMetadata.parse(result.metadata)
+          : { lifecycle: 'unknown', retrievedAt: new Date(), acquisitionProvider: undefined, observationSource: undefined }
+        if (coreVenue && !snapshot.acquisitionProvider) throw new Error('tracking_acquisition_source_missing')
+        const source = snapshot.observationSource ?? (snapshot.acquisitionProvider ? snapshot.acquisitionProvider + '_' + shared + '_book'
+          : shared === 'hyperliquid' ? 'hyperliquid_outcome_book' : 'manifold_cpmm')
+        await this.db.transaction(async (tx) => {
+          const [claimed] = await tx.select().from(marketTracking).where(key).for('update')
+          if (!claimed) return
+          const monotonic = (!claimed.metadataAt || snapshot.retrievedAt >= claimed.metadataAt)
+            && (lifecycleRank(claimed.lifecycle) < 2 || lifecycleRank(snapshot.lifecycle) >= lifecycleRank(claimed.lifecycle))
+          const lifecycle = monotonic ? snapshot.lifecycle : claimed.lifecycle
+          const quoteStatus = lifecycle === 'closed' || lifecycle === 'resolved' ? 'inactive'
+            : snapshot.lifecycle === 'open' && result.quoteAvailability === 'observed' ? 'observed'
+              : snapshot.lifecycle === 'open' && result.quoteAvailability === 'partial' ? 'partial' : 'missing'
+          const interval = lifecycle === 'closed' || lifecycle === 'resolved' ? 3_600_000
+            : job.provider === 'hyperliquid' ? Math.min(90_000, this.input.marketIntervalMs) : this.input.marketIntervalMs
+          const hasQuote = monotonic && (quoteStatus === 'observed' || quoteStatus === 'partial')
+          const [latest] = hasQuote ? await tx.select({ at: sharedMarketObservations.effectiveAt })
+            .from(sharedMarketObservations).innerJoin(instruments, eq(instruments.id, sharedMarketObservations.instrumentId))
+            .where(and(eq(instruments.marketId, claimed.marketId), eq(sharedMarketObservations.source, source),
+            lte(sharedMarketObservations.retrievedAt, snapshot.retrievedAt)))
+            .orderBy(desc(sharedMarketObservations.effectiveAt)).limit(1) : []
+          await tx.update(marketTracking).set({ failures: 0, lastSuccessAt: new Date(),
+            ...(monotonic ? { lifecycle, quoteStatus, metadataAt: snapshot.retrievedAt,
+              ...(latest && (!claimed.quoteAt || latest.at > claimed.quoteAt) ? { quoteAt: latest.at } : {}),
+              closedAt: claimed.closedAt ?? (lifecycle === 'closed' ? snapshot.retrievedAt : null),
+              lifecycleAt: claimed.lifecycle !== lifecycle ? snapshot.retrievedAt : claimed.lifecycleAt } : {}),
+            leaseUntil: null, leaseToken: null, nextAttemptAt: nextTime(new Date(), interval, 0) }).where(key)
+        })
+        return true
+      }
       let verifiedMapping: Awaited<ReturnType<PolymarketMarketDataService['discoverCondition']>> | undefined
       let lifecycle: string
       let metadataAt = new Date()

@@ -33,6 +33,7 @@ export function prepareHistoricalProjection(evidence: Evidence[]) {
   const idKey = (item: Evidence['observation']) => JSON.stringify([item.venue, item.account, item.id])
   for (const row of evidence) {
     const item = row.observation
+    if (row.marketReference?.method === 'catalog_presence_unverified') requireCanonical(time(row))
     if (item.type !== 'mark' || item.terminalMarketReference || item.simulatedResolution || item.price === null
       || row.unresolvedReason || !item.id) {
       financial.push(row)

@@ -107,3 +107,13 @@ Large portfolios can hit the current provider evidence and replay work limits. P
 Cash-inclusive analytical allocation also requires authoritative opening inventory across the selected cash buckets. Known cash stays inspectable when the complete selected denominator is unavailable. See [Phase 4 methodology](ANALYTICS.md).
 
 The denominations endpoint groups eligible selected values by native asset and preserves partial bucket results. An explicit USD-per-USDC rate can produce an indicative display valuation. The assumption has no ledger or funding effects.
+
+### Jupiter Prediction evidence
+
+Jupiter wallet history enters as provider fills and settlements in JUPUSD.
+- A fill is `final` only after the chain verification described in [Phase 9 Solana](PHASE9_SOLANA.md#general-jupiter-prediction-wallets-and-finalized-solana-ingestion). The replay accepts fill finality only when it is `confirmed` or `final`, so a `provider_reported` fill is reported as `finality_unverified` and never booked.
+- The fee is the whole on-chain friction, so posted cash equals the transferred JUPUSD amount.
+- A verified payout posts a settlement at rate = payout ÷ contracts, plus a redemption receipt (`<id>:receipt`). A rate that does not terminate is reported as `provider_settlement_rate_not_exact`.
+- Lost positions settle at zero.
+
+Historical fees are never recalculated.

@@ -9,7 +9,7 @@ const scope = ({ venue, account }: { venue: string; account: string }) => JSON.s
 
 export function consolidatePerformance(evidence: Evidence[], rates: Rates, assets: string[], currency: string,
   from: string, through: string, mode: FxMode, unsupportedScope = false, financialKnown = (_time: string) => true, preference: FxOptions = {}, financialPeriodKnown = financialKnown,
-  replay?: { cutoffs: string[]; assumedUsdPerUnit?: Partial<Record<'USDC' | 'PUSD', string>> | undefined;
+  replay?: { cutoffs: string[]; assumedUsdPerUnit?: Partial<Record<'USDC' | 'PUSD' | 'JUPUSD', string>> | undefined;
     projectAt?: NonNullable<Parameters<typeof analyzePerformance>[7]>; mixedFlowTimes?: Set<string> }) {
   const times = [...new Set(evidence.filter(({ observation }) => ['deposit', 'withdrawal'].includes(observation.type)
     && observation.timestamp > from && observation.timestamp <= through).map(({ observation }) => observation.timestamp))].sort()

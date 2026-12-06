@@ -58,7 +58,7 @@ export const performanceResponse = model({
 
 export const exposureResponse = model({
   context, asset: text, metadataBasis: text, settlementEvidenceRevision: text, catalogRevision: text, snapshotRevision: text,
-  allocation: model({ byInstrument: allocation, byMarket: allocation, byEvent: allocation }),
+  allocation: model({ byInstrument: allocation, byMarket: allocation, byEvent: allocation, byCategory: allocation }),
   allocationBases: model({ cashInclusive: model({ scope: text, denominator: nullableText,
     availability: { enum: ['calculated', 'unavailable'] }, reason: nullableText,
     rows: list(model({ id: text, kind: text, value: nullableText, weight: nullableText })) }),

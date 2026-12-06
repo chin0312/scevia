@@ -236,6 +236,10 @@ describe('migrations and canonical persistence', () => {
         { timestamp: 1767139200, price: '0.35', resolution_seconds: 86400 },
         { timestamp: 1767312000, price: '0.4', resolution_seconds: 86400 },
       ] })
+      if (new URL(input).pathname === '/books') return Response.json([
+        { market: condition, asset_id: '333', timestamp: String(Date.now()), bids: [{ price: '0.44', size: '8' }], asks: [{ price: '0.46', size: '9' }] },
+        { market: condition, asset_id: '444', timestamp: String(Date.now()), bids: [{ price: '0.54', size: '8' }], asks: [{ price: '0.56', size: '9' }] },
+      ])
       if (new URL(input).pathname === '/midpoints') return Response.json({ 333: '0.45', 444: '0.55' })
       return Response.json([{ conditionId: condition, version: 'v2', negRisk: false, active: true,
         question: 'Untracked market', acceptingOrdersTimestamp: '2025-12-01T09:00:00Z',
@@ -523,9 +527,12 @@ describe('migrations and canonical persistence', () => {
     await restarted.market(signal)
     expect(await database.select().from(sharedMarketObservations)).toHaveLength(2)
     for (const [index, server] of [app, other].entries()) {
-      const response = await server.inject({ method: 'GET', url: roots[index] + '/accounting?view=detail&asOf=2026-01-03T01:00:00Z', headers })
+      const response = await server.inject({ method: 'GET', url: roots[index] + '/accounting?view=detail&asOf=2026-01-03T00:05:00Z', headers })
       expect(response.statusCode, response.body).toBe(200)
       expect(response.json().cash).toContainEqual(expect.objectContaining({ balance: '96', portfolioValue: '102' }))
+      // The same book quote an hour later is a last-known observation, not a current mark: value is unavailable, not zero.
+      const expired = await server.inject({ method: 'GET', url: roots[index] + '/accounting?view=detail&asOf=2026-01-03T01:00:00Z', headers })
+      expect(expired.json().cash).toContainEqual(expect.objectContaining({ balance: '96', portfolioValue: null }))
     }
     expect(syncProviderAccount).not.toHaveBeenCalled()
     lookup.mockRejectedValueOnce(new Error('fixture_outage'))
@@ -3469,3 +3476,596 @@ function emptyFixtureAdapter(
 function emptyPage(): ProviderPage {
   return { payload: {}, nextCursor: null, checkpoint: 'checkpoint-1', coverage: COMPLETE_COVERAGE }
 }
+
+it('independently registers a verified Forecast pair and rejects changed mints without altering the catalog', async () => {
+  const { registerMarketEvidence } = await import('../src/tracking/discovery.js')
+  const { default: Fastify } = await import('fastify')
+  const id = 'BISON-' + '2'.repeat(32)
+  const mint = '3'.repeat(32)
+  const other = '4'.repeat(32)
+  const at = new Date()
+  let current = mint
+  const verifier = { verify: vi.fn(async (mints: readonly string[]) => mints.map((value) => ({
+    mint: value, program: 'fixture-program', decimals: 6 as const, finalizedSlot: 100,
+  }))) }
+  const lookup = vi.fn(async () => ({
+    eventId: id, title: 'Fixture Forecast', underlying: null, lifecycle: 'closed' as const, retrievedAt: at,
+    openTime: new Date(at.getTime() - 1_000_000), closeTime: new Date(at.getTime() - 100_000), outcomes: [
+      { id: current, nativeMarket: id + '-UP', side: 'up' as const, price: null },
+      { id: other, nativeMarket: id + '-DOWN', side: 'down' as const, price: null },
+    ],
+  }))
+  const register = async () => {
+    const app = Fastify()
+    openApps.push(app)
+    registerMarketEvidence(app, database, undefined, undefined, { lookup, list: vi.fn() }, verifier)
+    const result = await app.inject({ method: 'POST', url: '/market-evidence', payload: { provider: 'jupiter', market: id } })
+    expect(result.statusCode, result.body).toBe(200)
+    return result.json()
+  }
+  const first = await register()
+  expect(first.status).toBe('identified')
+  expect((await register()).outcomes).toEqual(first.outcomes)
+  verifier.verify.mockRejectedValueOnce(new Error('interrupted'))
+  const failedApp = Fastify()
+  openApps.push(failedApp)
+  registerMarketEvidence(failedApp, database, undefined, undefined, { lookup, list: vi.fn() }, verifier)
+  const failed = await failedApp.inject({ method: 'POST', url: '/market-evidence', payload: { provider: 'jupiter', market: id } })
+  expect(failed.statusCode).toBe(502)
+  current = '5'.repeat(32)
+  expect((await register()).status).toBe('identity_conflict')
+  expect(lookup).toHaveBeenCalledTimes(4)
+  const legs = await database.select().from(instruments).where(eq(instruments.marketId, first.marketId))
+  expect(legs.map((leg) => leg.externalId).sort()).toEqual([mint, other])
+
+  const { JupiterInventoryAdapter } = await import('../src/providers/jupiter/adapter.js')
+  let slot = 99
+  let held = true
+  const adapter = new JupiterInventoryAdapter(database, { ...verifier, inventory: vi.fn(async () => ({
+    slot, retrievedAt: new Date(at.getTime() + slot).toISOString(), accounts: held ? [
+      { owner: '6'.repeat(32), mint, tokenAmount: { amount: '2250000', decimals: 6 } },
+      { owner: '6'.repeat(32), mint, tokenAmount: { amount: '500000', decimals: 6 } },
+      { owner: '6'.repeat(32), mint: current, tokenAmount: { amount: '1000000', decimals: 6 } },
+    ] : [],
+  })) })
+  const page = await adapter.fetchPage({ streamName: 'positions', providerAccountId: MULTI_ACCOUNT_ROW_ID,
+    externalAccountId: '6'.repeat(32), cursor: null, checkpoint: null, signal: AbortSignal.timeout(1000) })
+  expect(page.coverage.positions).toMatchObject({ status: 'partial' })
+  expect(adapter.normalizePage(page)).toMatchObject([{ externalInstrumentId: mint,
+    quantity: '2.75', markPrice: null, averageCostPrice: null, origin: 'provider_reported' }])
+  const [account] = await database.insert(providerAccounts).values({
+    portfolioId: OTHER_PORTFOLIO_ID, providerCode: 'jupiter', kind: 'public_wallet',
+    externalAccountId: '6'.repeat(32), label: 'Fixture Jupiter',
+  }).returning({ id: providerAccounts.id })
+  const ingestion = new IngestionService(database, new ProviderRegistry([adapter]))
+  await ingestion.syncProviderAccount(account!.id, 'current')
+  await ingestion.syncProviderAccount(account!.id, 'current')
+  const observed = await database.select().from(positionSnapshots)
+    .where(and(eq(positionSnapshots.providerAccountId, account!.id), eq(positionSnapshots.isCurrent, true)))
+  expect(observed).toHaveLength(1)
+  expect(Number(observed[0]!.quantity)).toBe(2.75)
+  expect(observed[0]).toMatchObject({ markPrice: null, averageCostPrice: null, origin: 'provider_reported' })
+  const cutoff = at.toISOString()
+  const instrument = legs.find((row) => row.externalId === mint)!
+  const beforeClose = new Date(at.getTime() - 150_000)
+  await database.insert(sharedMarketObservations).values({
+    instrumentId: instrument.id, asset: 'USDC', price: '0.50', source: 'jupiter_forecast',
+    method: 'indicative_quote_midpoint', retrievedAt: beforeClose, effectiveAt: beforeClose,
+    revision: 'fixture-jupiter-price',
+  })
+  const afterClose = await sharedTrackingEvidence(database, [], cutoff, undefined, undefined,
+    [{ instrument: instrument.id, asset: 'USDC' }])
+  expect(afterClose.reportedMarks.size).toBe(0)
+  slot = 98
+  held = false
+  await ingestion.syncProviderAccount(account!.id, 'current')
+  const currentPositions = () => database.select().from(positionSnapshots)
+    .where(and(eq(positionSnapshots.providerAccountId, account!.id), eq(positionSnapshots.isCurrent, true)))
+  expect(Number((await currentPositions())[0]!.quantity)).toBe(2.75)
+  slot = 100
+  await ingestion.syncProviderAccount(account!.id, 'current')
+  expect(Number((await currentPositions())[0]!.quantity)).toBe(0)
+  slot = 99
+  held = true
+  await ingestion.syncProviderAccount(account!.id, 'current')
+  expect(Number((await currentPositions())[0]!.quantity)).toBe(0)
+  await database.delete(providerAccounts).where(eq(providerAccounts.id, account!.id))
+})
+
+it('serializes configured Forecast capabilities without implying reference coverage', async () => {
+  const base = { url: 'postgresql://localhost/scevia_test', ssl: false, nodeEnv: 'test' as const,
+    authMode: 'development' as const, devPrincipalId: OWNER_ID, devAuthToken: TOKEN, host: '127.0.0.1', port: 3001, corsOrigins: [] }
+  const disabled = await buildApp({ database, config: base })
+  openApps.push(disabled)
+  expect((await disabled.inject('/v1/providers')).json().forecast).toMatchObject({ discovery: 'disabled', reportedInventory: 'disabled' })
+  const configured = await buildApp({ database, config: { ...base, jupiterForecastKey: 'fixture', heliusForecastKey: 'fixture',
+    coingeckoForecastKey: 'fixture', hyperliquidEvaluationAuthorized: true } })
+  openApps.push(configured)
+  const response = (await configured.inject('/v1/providers')).json()
+  expect(response.marketData).toEqual([
+    expect.objectContaining({ providerCode: 'hyperliquid', enabled: true, denomination: 'USDC', onDemandRefresh: true,
+      authorization: 'internal_evaluation_only', continuousTracking: false, actualAccountTracking: false }),
+    expect.objectContaining({ providerCode: 'manifold', enabled: false, denomination: 'MANA', financialReconciliation: false }),
+  ])
+  expect(response.items.some((item: { providerCode: string }) => ['hyperliquid', 'manifold'].includes(item.providerCode))).toBe(false)
+  expect(response.forecast).toMatchObject({ discovery: 'enabled', reportedInventory: 'partial_registered_mints',
+    underlyingContext: 'enabled', historicalObservations: 'unavailable' })
+  expect(response.items.find((item: { providerCode: string }) => item.providerCode === 'jupiter')).toMatchObject({ liveAccess: 'enabled' })
+})
+
+it('withholds a cached Forecast indicative quote at the trading-close boundary', async () => {
+  const { registerMarketEvidence } = await import('../src/tracking/discovery.js')
+  const { default: Fastify } = await import('fastify')
+  const at = new Date()
+  const close = new Date(at.getTime() + 20_000)
+  const eventId = 'BISON-' + '7'.repeat(32)
+  const lookup = vi.fn(async () => ({
+    eventId, title: 'Fixture open Forecast', underlying: null, lifecycle: 'open' as const,
+    retrievedAt: at, openTime: new Date(at.getTime() - 60_000), closeTime: close,
+    outcomes: [
+      { id: '8'.repeat(32), nativeMarket: eventId + '-UP', side: 'up' as const, price: '0.45' },
+      { id: '9'.repeat(32), nativeMarket: eventId + '-DOWN', side: 'down' as const, price: '0.55' },
+    ],
+  }))
+  const app = Fastify()
+  openApps.push(app)
+  registerMarketEvidence(app, database, undefined, undefined, { lookup, list: vi.fn() }, { verify: vi.fn(async () => []) })
+  const request = { method: 'POST' as const, url: '/market-evidence', payload: { provider: 'jupiter', market: eventId } }
+  const first = (await app.inject(request)).json()
+  expect(first).toMatchObject({ status: 'identified', quoteAvailability: 'observed' })
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(close.getTime())
+  try {
+    const after = (await app.inject(request)).json()
+    expect(after).toMatchObject({ quoteAvailability: 'unavailable',
+      metadata: { lifecycle: 'closed', outcomes: [{ price: null }, { price: null }] } })
+    expect(lookup).toHaveBeenCalledTimes(1)
+  } finally { clock.mockRestore() }
+  const observations = await database.select().from(sharedMarketObservations)
+    .where(eq(sharedMarketObservations.instrumentId, first.outcomes[0].id))
+  expect(observations).toMatchObject([{ observedAt: null, method: 'indicative_quote_midpoint' }])
+})
+
+it('does not publish Forecast quotes when finalized mint verification crosses the trading deadline', async () => {
+  const { registerMarketEvidence } = await import('../src/tracking/discovery.js')
+  const { default: Fastify } = await import('fastify')
+  const eventId = 'BISON-' + 'C'.repeat(32)
+  const at = new Date()
+  const closeTime = new Date(at.getTime() + 60_000)
+  const lookup = vi.fn(async () => ({
+    eventId, title: 'Fixture closing Forecast', underlying: null, lifecycle: 'open' as const,
+    retrievedAt: at, openTime: new Date(at.getTime() - 60_000), closeTime,
+    outcomes: [
+      { id: 'D'.repeat(32), nativeMarket: eventId + '-UP', side: 'up' as const, price: '0.45' },
+      { id: 'E'.repeat(32), nativeMarket: eventId + '-DOWN', side: 'down' as const, price: '0.55' },
+    ],
+  }))
+  const app = Fastify()
+  openApps.push(app)
+  const clock = vi.spyOn(Date, 'now')
+  registerMarketEvidence(app, database, undefined, undefined, { lookup, list: vi.fn() }, {
+    verify: vi.fn(async () => {
+      clock.mockReturnValue(closeTime.getTime())
+      return []
+    }),
+  })
+  try {
+    const response = await app.inject({ method: 'POST', url: '/market-evidence', payload: { provider: 'jupiter', market: eventId } })
+    expect(response.statusCode, response.body).toBe(200)
+    const result = response.json()
+    expect(result).toMatchObject({ status: 'identified', quoteAvailability: 'unavailable', metadata: { lifecycle: 'closed' } })
+    expect(await database.select().from(sharedMarketObservations)
+      .where(eq(sharedMarketObservations.instrumentId, result.outcomes[0].id))).toEqual([])
+  } finally { clock.mockRestore() }
+})
+
+it('persists partial Hyperliquid books, quarantines conflicting terms and qualifies missing catalog coverage', async () => {
+  const { registerMarketEvidence } = await import('../src/tracking/discovery.js')
+  const { registerMarketReferences } = await import('../src/tracking/market-references.js')
+  const { HyperliquidOutcomes } = await import('../src/providers/hyperliquid/outcomes.js')
+  const { default: Fastify } = await import('fastify')
+  const market = '88821'
+  const coin = '#' + market + '0'
+  const expires = new Date(Date.now() + 86_400_000 * 5).toISOString().slice(0, 10).replaceAll('-', '') + '-0000'
+  const clock = new Date()
+  async function instance(target: number | null) {
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+      const request = JSON.parse(String(init?.body))
+      if (request.type === 'outcomeMeta') return Response.json({ outcomes: target === null ? [] : [{
+        outcome: Number(market), name: 'template:priceTouch', venue: 'out', quoteToken: 'USDC',
+        sideSpecs: [{ name: 'template:Yes' }, { name: 'template:No' }],
+        description: 'perp:BTC|priceDescription:BTC-USDC perp mark|seconds:3|target:' + target + '|time:' + expires,
+      }] })
+      if (request.type === 'candleSnapshot') return Response.json([])
+      if (request.coin !== coin) return Response.json({ invalid: true })
+      return Response.json({ coin, time: clock.getTime(), levels: [[{ px: '0.2', sz: '7' }], [{ px: '0.3', sz: '12' }]] })
+    })
+    const service = new HyperliquidOutcomes(fetcher)
+    const app = Fastify()
+    openApps.push(app)
+    registerMarketEvidence(app, database, undefined, undefined, undefined, undefined, undefined, undefined, service)
+    registerMarketReferences(app, database, undefined, undefined, undefined, service)
+    return app
+  }
+  const post = { method: 'POST' as const, url: '/market-evidence', payload: { provider: 'hyperliquid', market } }
+  const app = await instance(70000)
+  const first = (await app.inject(post)).json()
+  expect(first).toMatchObject({ status: 'identified', quoteAvailability: 'partial' })
+  const yes = first.outcomes.find((leg: { nativePosition: string }) => leg.nativePosition === coin).id
+  const url = '/market-references?instruments=' + yes
+  expect((await app.inject(url)).json().references[0]).toMatchObject({
+    availability: 'recent_reference', liquidity: { bestBid: '0.2', bestAsk: '0.3', bidQuantity: '7', askQuantity: '12',
+      absoluteSpread: '0.1', relativeSpread: '0.400000000000' },
+  })
+  const repeated = await instance(70000)
+  expect((await repeated.inject(post)).json().outcomes).toEqual(first.outcomes)
+  const observations = await database.select().from(sharedMarketObservations).where(eq(sharedMarketObservations.instrumentId, yes))
+  expect(observations).toHaveLength(1)
+  const conflict = await instance(71000)
+  expect((await conflict.inject(post)).json().status).toBe('identity_conflict')
+  const through = new Date().toISOString()
+  const from = new Date(Date.parse(through) - 6 * 86_400_000).toISOString()
+  const history = (await app.inject({ method: 'POST', url: '/market-references/history', payload: { instrumentId: yes, from, through } })).json()
+  expect(history).toMatchObject({ requestedRange: { from, through }, partialCoverage: true, nextCursor: expect.any(String) })
+  expect(Date.parse(history.queriedRange.through) - Date.parse(history.queriedRange.from)).toBe(48 * 3_600_000)
+  expect(history.missingHourlyCloses).toHaveLength(48)
+  const absent = await instance(null)
+  expect((await absent.inject(post)).json().status).toBe('lifecycle_unverified')
+  expect((await absent.inject(url)).json().references[0]).toMatchObject({ lifecycle: 'unknown', price: null, availability: 'unavailable' })
+})
+
+it('schedules shared Hyperliquid outcome refresh and ingests bounded registered outcome account evidence', async () => {
+  const { registerMarketEvidence } = await import('../src/tracking/discovery.js')
+  const { reconcileHoldingDemand } = await import('../src/tracking/demand.js')
+  const { HyperliquidOutcomes } = await import('../src/providers/hyperliquid/outcomes.js')
+  const { HyperliquidAccountAdapter } = await import('../src/providers/hyperliquid/account.js')
+  const { default: Fastify } = await import('fastify')
+  const id = '53892'
+  const native = '#' + id + '1'
+  const clock = new Date(Date.now() - 1000)
+  const expires = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10).replaceAll('-', '') + '-0000'
+  const fetcher = vi.fn<typeof fetch>().mockImplementation(async (_url, options) => {
+    const request = JSON.parse(String(options?.body))
+    if (request.type === 'outcomeMeta') return Response.json({ outcomes: [{
+      outcome: Number(id), name: 'template:priceTouch', venue: 'out', quoteToken: 'USDC',
+      sideSpecs: [{ name: 'template:Yes' }, { name: 'template:No' }],
+      description: 'perp:HYPE|priceDescription:HYPE-USDC perp mark|seconds:3|target:80|time:' + expires,
+    }] })
+    return Response.json({ coin: request.coin, time: clock.getTime(),
+      levels: [[{ px: '0.726', sz: '15' }], [{ px: '0.754', sz: '12' }]] })
+  })
+  const service = new HyperliquidOutcomes(fetcher)
+  const app = Fastify()
+  openApps.push(app)
+  const refresh = registerMarketEvidence(app, database, undefined, undefined, undefined, undefined, undefined, undefined, service)
+  const acquired = await refresh('hyperliquid', id)
+  if (acquired.status !== 'identified') throw new Error('market registration failed')
+  const instrumentId = acquired.outcomes.find((leg) => leg.nativePosition === native)!.id
+  for (const portfolioId of [PORTFOLIO_ID, OTHER_PORTFOLIO_ID]) {
+    await reconcileHoldingDemand(database, portfolioId, async () => ({ instrumentIds: [instrumentId], demo: null, complete: true }))
+  }
+  const pending = vi.fn(refresh)
+  const worker = new TrackingWorker(database, { outcomes: { providers: ['hyperliquid'], refresh: pending },
+    accountIds: [], marketIntervalMs: 300_000, accountIntervalMs: 300_000, ingestion: { syncProviderAccount: vi.fn() } })
+  const signal = AbortSignal.timeout(2000)
+  expect(await Promise.all([worker.market(signal), worker.market(signal)])).toEqual(expect.arrayContaining([true, false]))
+  expect(pending).toHaveBeenCalledTimes(1)
+  const [job] = await database.select().from(marketTracking).where(eq(marketTracking.marketId, acquired.marketId))
+  expect(job).toMatchObject({ lifecycle: 'open', quoteStatus: 'observed', quoteAt: clock, leaseToken: null })
+  expect(job!.nextAttemptAt.getTime() - Date.now()).toBeLessThan(110_000)
+  expect(fetcher).toHaveBeenCalledTimes(3)
+
+  const address = '0x' + '1'.repeat(40)
+  const [account] = await database.insert(providerAccounts).values({ portfolioId: OTHER_PORTFOLIO_ID, providerCode: 'hyperliquid',
+    externalAccountId: address, label: 'Fixture Hyperliquid', kind: 'public_wallet' }).returning({ id: providerAccounts.id })
+  const held = [{ coin: '+538921', total: '7' }, { coin: 'USDC', total: '5000' }, { coin: '+1231', total: '25' }]
+  const trade = { coin: native, px: '0.74', sz: '7', side: 'B', tid: 11, hash: '0x' + '2'.repeat(64),
+    time: clock.getTime(), fee: '0.01', feeToken: 'USDC' }
+  const accountBalances = vi.fn(async () => held)
+  const accountFills = vi.fn(async () => [trade, { ...trade, coin: '@107', tid: 12 }])
+  const adapter = new HyperliquidAccountAdapter(database, { accountBalances, accountFills })
+  const ingestion = new IngestionService(database, new ProviderRegistry([adapter]))
+  await ingestion.syncProviderAccount(account!.id, 'current')
+  const currentPositions = () => database.select().from(positionSnapshots)
+    .where(and(eq(positionSnapshots.providerAccountId, account!.id), eq(positionSnapshots.isCurrent, true)))
+  expect(await currentPositions()).toMatchObject([{ instrumentId, averageCostPrice: null, markPrice: null, origin: 'provider_reported' }])
+  expect(Number((await currentPositions())[0]?.quantity)).toBe(7)
+  await ingestion.syncProviderAccount(account!.id, 'history')
+  await ingestion.syncProviderAccount(account!.id, 'history')
+  const records = await database.select().from(fills).where(eq(fills.providerAccountId, account!.id))
+  expect(records).toHaveLength(1)
+  expect(records[0]).toMatchObject({ instrumentId, finality: 'provider_reported', feeStatus: 'reported' })
+  expect(Number(records[0]!.feeAmount)).toBe(0.01)
+  expect(await database.select().from(cashBalanceSnapshots).where(eq(cashBalanceSnapshots.providerAccountId, account!.id))).toHaveLength(0)
+  accountBalances.mockResolvedValueOnce([])
+  await ingestion.syncProviderAccount(account!.id, 'current')
+  expect(Number((await currentPositions())[0]?.quantity)).toBe(0)
+})
+
+it('tracks canonical Polymarket demand with aggregator quotes while keeping source identity and expiry', async () => {
+  const native = '0x' + '7'.repeat(64)
+  const now = new Date()
+  const observedAt = new Date(now.getTime() - 3000)
+  const [event] = await database.insert(events).values({ providerCode: 'polymarket', externalId: 'different-native-event', name: 'Aggregator fixture' }).returning()
+  const [market] = await database.insert(markets).values({ providerCode: 'polymarket', externalId: native, eventId: event!.id,
+    title: 'Aggregator fixture', settlementAssetCode: 'PUSD' }).returning()
+  const [leg] = await database.insert(instruments).values({ marketId: market!.id, externalId: 'case-outcome-token', outcomeName: 'YES',
+    outcomeType: 'yes', settlementAssetCode: 'PUSD' }).returning()
+  await database.insert(marketTracking).values({ marketId: market!.id, nextAttemptAt: new Date(0) })
+  await database.insert(marketResearch).values({ ownerId: OWNER_ID, marketId: market!.id, expiresAt: new Date(now.getTime() + 60_000) })
+  await database.insert(sharedMarketObservations).values([
+    { instrumentId: leg!.id, asset: 'PUSD', method: 'book_midpoint', price: '0.42',
+      observedAt, effectiveAt: observedAt, retrievedAt: now, source: 'prediction_polymarket_book', revision: 'fixture-prediction-current' },
+    { instrumentId: leg!.id, asset: 'PUSD', method: 'book_midpoint', price: '0.45',
+      observedAt: now, effectiveAt: now, retrievedAt: now, source: 'predexon_polymarket_book', revision: 'fixture-predexon-current' },
+  ])
+  const refresh = vi.fn(async () => ({ status: 'identified', metadata: { lifecycle: 'open', retrievedAt: now, acquisitionProvider: 'prediction' },
+    marketId: market!.id, quoteAvailability: 'partial' }))
+  const worker = new TrackingWorker(database, { outcomes: { providers: ['polymarket'], refresh },
+    accountIds: [], marketIntervalMs: 300_000, accountIntervalMs: 300_000, ingestion: { syncProviderAccount: vi.fn() } })
+  expect(await worker.market(AbortSignal.timeout(2000), now)).toBe(true)
+  expect(refresh).toHaveBeenCalledWith('polymarket', native, expect.any(AbortSignal))
+  const [job] = await database.select().from(marketTracking).where(eq(marketTracking.marketId, market!.id))
+  expect(job).toMatchObject({ failures: 0, quoteStatus: 'partial', quoteAt: observedAt })
+  await database.update(marketTracking).set({ nextAttemptAt: new Date(0) }).where(eq(marketTracking.marketId, market!.id))
+  expect(await worker.market(AbortSignal.timeout(2000), new Date(now.getTime() + 61_000))).toBe(false)
+  expect(refresh).toHaveBeenCalledTimes(1)
+})
+
+it('registers DFlow USDC mint wrappers separately from Kalshi USD canonical evidence', async () => {
+  const { default: Fastify } = await import('fastify')
+  const { DFlowMarketData } = await import('../src/providers/dflow/market-data.js')
+  const { registerDFlowRoutes } = await import('../src/providers/dflow/routes.js')
+  const { solanaUsdcMint } = await import('../src/providers/jupiter/solana.js')
+  const { JupiterInventoryAdapter } = await import('../src/providers/jupiter/adapter.js')
+  const { upsertMarket } = await import('../src/ingestion/persistence.js')
+  const ticker = 'KXSCEVIADFLOW-YES'
+  const event = 'KXSCEVIADFLOW'
+  const at = new Date()
+  const now = Math.floor(at.getTime() / 1000)
+  const mints = ['3'.repeat(32), '4'.repeat(32)]
+  await database.transaction((tx) => upsertMarket(tx, 'kalshi', {
+    kind: 'market', externalMarketId: ticker, marketTitle: 'Fixture ticker', marketLifecycle: 'open',
+    externalEventId: event, eventName: 'Fixture event', eventIdentityKind: 'provider_native',
+    eventDescription: null, eventLifecycle: 'open', eventResolvesAt: null, resolutionRules: null,
+    settlementRules: null, settlementAssetCode: 'USD', sourceUpdatedAt: at.toISOString(),
+    eventSourceUpdatedAt: at.toISOString(),
+    outcomes: ['yes', 'no'].map((side) => ({ externalId: ticker + ':' + side, name: side, outcomeType: side,
+      payoutAmount: null, settlementAssetCode: 'USD' })), rawPayload: {},
+  }))
+  const raw = { ticker, eventTicker: event, title: 'Fixture wrapper', status: 'active', openTime: now - 3600, closeTime: now + 3600,
+    yesBid: '0.24', yesAsk: '0.26', noBid: '0.74', noAsk: '0.76',
+    accounts: { [solanaUsdcMint]: { isInitialized: true, marketLedger: '2'.repeat(32), yesMint: mints[0], noMint: mints[1] } } }
+  const gate = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ markets: [raw] }))
+    .mockResolvedValueOnce(Response.json({ markets: [{ ...raw, accounts: { [solanaUsdcMint]: {
+      ...raw.accounts[solanaUsdcMint], yesMint: '5'.repeat(32),
+    } } }] }))
+    .mockResolvedValueOnce(Response.json({ ticker, candlesticks: [{ end_period_ts: now - 30, price: { close: '0.21' } }] }))
+  const service = new DFlowMarketData(gate)
+  const verifier = { verify: vi.fn(async (requested: readonly string[]) => requested.map((mint) => ({
+    mint, decimals: 0, program: 'test', finalizedSlot: 100,
+  }))) }
+  const app = Fastify()
+  openApps.push(app)
+  registerDFlowRoutes(app, { database, service, verifier, access: { storage: true, walletInventory: true } })
+  const wire = { method: 'POST' as const, url: '/market-evidence/dflow', payload: { market: ticker } }
+  const selected = await app.inject(wire)
+  expect(selected.statusCode, selected.body).toBe(200)
+  const registered = selected.json()
+  expect(registered).toMatchObject({ status: 'identified', wrapperPriceAvailability: 'unavailable', upstreamCanonicalMarketId: expect.any(String) })
+  expect(registered.outcomes).toHaveLength(2)
+  expect((await app.inject(wire)).statusCode).toBe(409)
+  const archived = await app.inject({ method: 'POST', url: '/market-evidence/dflow/' + ticker + '/history',
+    payload: { from: now - 60, through: now } })
+  expect(archived.json()).toMatchObject({ canonicalInstrumentId: expect.any(String), denomination: 'USD' })
+  const prices = await database.select({ asset: sharedMarketObservations.asset, source: sharedMarketObservations.source })
+    .from(sharedMarketObservations).where(eq(sharedMarketObservations.instrumentId, archived.json().canonicalInstrumentId))
+  expect(prices).toEqual(expect.arrayContaining([
+    { asset: 'USD', source: 'dflow_kalshi_book' }, { asset: 'USD', source: 'dflow_kalshi_archive' },
+  ]))
+  const adapter = new JupiterInventoryAdapter(database, { ...verifier, inventory: vi.fn(async () => ({
+    slot: 99, retrievedAt: at.toISOString(), accounts: [{ owner: '6'.repeat(32), mint: mints[0]!, tokenAmount: { amount: '7', decimals: 0 } },
+      { owner: '6'.repeat(32), mint: '9'.repeat(32), tokenAmount: { amount: '123', decimals: 6 } }],
+  })) }, 'dflow')
+  const inventory = await adapter.fetchPage({ streamName: 'positions', providerAccountId: MULTI_ACCOUNT_ROW_ID,
+    externalAccountId: '6'.repeat(32), cursor: null, checkpoint: null, signal: AbortSignal.timeout(1000) })
+  expect(adapter.normalizePage(inventory)).toMatchObject([{ externalInstrumentId: mints[0], quantity: '7',
+    settlementAssetCode: 'USDC', averageCostPrice: null, markPrice: null }])
+})
+
+it('stores routed Kalshi prices and history under the venue identity and gates unverified Polymarket', async () => {
+  const { default: Fastify } = await import('fastify')
+  const { registerMarketEvidence } = await import('../src/tracking/discovery.js')
+  const { registerMarketReferences } = await import('../src/tracking/market-references.js')
+  const { MarketRouter } = await import('../src/providers/market-router.js')
+  const ticker = 'KX-FIXTURE-ROUTED'
+  const time = Date.now()
+  const observedAt = new Date(time - 1000)
+  const historyApi = vi.fn(async () => [{ at: new Date(time - 60_000).toISOString(), price: '0.22', methodology: 'historical_close' as const }])
+  const paged = vi.fn(async (_venue: string, _ticker: string, _outcome: unknown, _from: number, _through: number, cursor: string | null) => ({
+    points: await historyApi(), nextCursor: cursor ? null : 'native-opaque-page',
+  }))
+  const books = vi.fn(async () => [{ side: 'yes' as const, bid: '0.2', ask: '0.3', bidQuantity: '40', askQuantity: '60',
+    observedAt, retrievedAt: new Date(time) }])
+  const router = new MarketRouter([{ source: 'prediction', enabled: () => true, books, history: historyApi, historyPage: paged,
+    discover: vi.fn(async () => ({ markets: [{ nativeMarket: ticker }], nextCursor: null })),
+    kalshiMarket: vi.fn(async () => ({ nativeMarket: ticker, nativeEvent: 'KX-FIXTURE', title: 'Fixture routed binary',
+      lifecycle: 'open' as const, opensAt: new Date(time - 120_000).toISOString(),
+      closesAt: new Date(time + 120_000).toISOString(), expectedResolutionAt: null, rules: null, retrievedAt: new Date(time) })),
+  }])
+  const app = Fastify()
+  openApps.push(app)
+  registerMarketEvidence(app, database, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, router)
+  registerMarketReferences(app, database, undefined, undefined, undefined, undefined, router)
+  expect((await app.inject('/market-evidence/sources/kalshi')).json()).toMatchObject({ source: 'prediction', data: { markets: [{ nativeMarket: ticker }] } })
+  const selected = await app.inject({ method: 'POST', url: '/market-evidence', payload: { provider: 'kalshi', market: ticker, source: 'prediction' } })
+  expect(selected.json()).toMatchObject({ status: 'identified', quoteAvailability: 'partial', metadata: { acquisitionProvider: 'prediction' } })
+  const yes = selected.json().outcomes.find((row: { nativePosition: string }) => row.nativePosition === ticker + ':yes').id
+  expect((await app.inject('/market-references?instruments=' + yes)).json().references[0])
+    .toMatchObject({ provider: 'kalshi', asset: 'USD', price: '0.250000000000000000', source: 'prediction_kalshi_book' })
+  const historical = await app.inject({ method: 'POST', url: '/market-references/history', payload: {
+    instrumentId: yes, from: new Date(time - 120_000).toISOString(), through: new Date(time).toISOString(), source: 'prediction',
+  } })
+  expect(historical.json()).toMatchObject({ partialCoverage: true, observations: [{ source: 'prediction_kalshi_history',
+    price: '0.220000000000000000' }] })
+  const cursor = historical.json().nextCursor
+  expect(cursor).toMatch(/^page:/)
+  const continuation = await app.inject({ method: 'POST', url: '/market-references/history', payload: {
+    instrumentId: yes, from: new Date(time - 120_000).toISOString(), through: new Date(time).toISOString(), source: 'prediction', cursor,
+  } })
+  expect(continuation.json().nextCursor).toBeNull()
+  expect(paged.mock.calls.map((args) => args.slice(3, 6))).toEqual([
+    [time - 120_000 - 7 * 86_400_000, time, null],
+    [time - 120_000 - 7 * 86_400_000, time, 'native-opaque-page'],
+  ].map((args) => [Math.max(args[0] as number, time - 7 * 86_400_000), args[1], args[2]]))
+  expect((await app.inject({ method: 'POST', url: '/market-evidence', payload: {
+    provider: 'polymarket', market: '0x' + '1'.repeat(64), source: 'prediction',
+  } })).json()).toMatchObject({ status: 'native_identity_required' })
+  const { captureSharedDemo } = await import('../src/demo/shared-capture.js')
+  const capture = await captureSharedDemo(database, {
+    markets: [{ provider: 'kalshi', nativeMarket: ticker, category: 'fixture' }],
+    capital: [{ provider: 'kalshi', asset: 'USD', amount: '100', openedAt: new Date(time - 120_000).toISOString() }],
+    trades: [{ marketIndex: 0, side: 'YES', id: 'entry', direction: 'buy', quantity: '10',
+      assumedFee: '0', executionAt: new Date(time - 60_000).toISOString() }],
+  })
+  expect(capture.manifest.quotes).toMatchObject([{ instrument: ticker + ':yes', price: '0.22',
+    canonicalEvidence: { source: 'prediction_kalshi_history' } }])
+  expect(books).toHaveBeenCalledTimes(1)
+
+  const denseScope = { instrumentId: yes, from: new Date(time - 120_001).toISOString(),
+    through: new Date(time).toISOString(), source: 'prediction' }
+  const dense = Array.from({ length: 501 }, (_, index) => ({
+    at: new Date(time - 10_000 - index * 100).toISOString(), price: '0.31', methodology: 'historical_close' as const,
+  }))
+  paged.mockResolvedValueOnce({ points: dense, nextCursor: 'provider-after-local' })
+  const read = (cursor?: string, scope = denseScope) => app.inject({ method: 'POST', url: '/market-references/history',
+    payload: { ...scope, ...(cursor ? { cursor } : {}) } })
+  const first = (await read()).json()
+  expect(first.observations).toHaveLength(500)
+  expect(first.nextCursor).toMatch(/^stored:/)
+  const callsBeforeStoredRead = paged.mock.calls.length
+  const second = (await read(first.nextCursor)).json()
+  const all = [...first.observations, ...second.observations]
+  expect(all.length).toBe(502)
+  expect(new Set(all.map((row) => row.revision)).size).toBe(502)
+  expect(second.nextCursor).toMatch(/^page:/)
+  expect(paged).toHaveBeenCalledTimes(callsBeforeStoredRead)
+  expect((await read(first.nextCursor, { ...denseScope, source: 'auto' })).statusCode).toBe(422)
+  await read(second.nextCursor)
+  expect(paged.mock.calls.at(-1)?.[5]).toBe('provider-after-local')
+
+})
+
+it('resumes a paginated Solana backfill inside the same finalized slot after restart and failure', async () => {
+  const { solanaIngestionCheckpoints } = await import('../src/db/schema.js')
+  const { SolanaWalletIngestion } = await import('../src/tracking/solana-ingestion.js')
+  const [account] = await database.insert(providerAccounts).values({ portfolioId: OTHER_PORTFOLIO_ID,
+    providerCode: 'jupiter', externalAccountId: 'A'.repeat(32), label: 'Backfill fixture', kind: 'public_wallet' }).returning()
+  const pages = vi.fn(async (_address: string, scope: { fromSlot?: number | null; paginationToken?: string | null }) => {
+    const page = Number(scope.paginationToken ?? 0)
+    return { rows: [{ signature: 'signature-' + page, slot: 100 }],
+      paginationToken: page < 6 ? String(page + 1) : null }
+  })
+  const source = { transaction: vi.fn(), signaturesForAddress: pages, finalizedSlot: vi.fn(async () => 100) }
+  const due = () => new Date(Date.now() + 500_000)
+  const signal = new AbortController().signal
+  const first = new SolanaWalletIngestion(database, source, [account!.id])
+  vi.spyOn(first, 'process').mockResolvedValue({ jupiter: false, duplicate: false })
+  expect(await first.backfill(signal, due())).toMatchObject({ processed: 5, slot: 100 })
+  const restarted = new SolanaWalletIngestion(database, source, [account!.id])
+  const process = vi.spyOn(restarted, 'process')
+    .mockResolvedValueOnce({ jupiter: false, duplicate: false, failed: 'test_failure' })
+    .mockResolvedValue({ jupiter: false, duplicate: false })
+  expect(await restarted.backfill(signal, due())).toMatchObject({ processed: 0, blocked: true })
+  expect(await restarted.backfill(signal, due())).toMatchObject({ processed: 2, blocked: false })
+  expect(process.mock.calls.map(([signature]) => signature)).toEqual(['signature-5', 'signature-5', 'signature-6'])
+  expect(pages.mock.calls.map(([, scope]) => scope.paginationToken)).toEqual([null, '1', '2', '3', '4', '5', '5', '6'])
+  expect(pages.mock.calls.every(([, scope]) => scope.fromSlot === 100)).toBe(true)
+  const [checkpoint] = await database.select().from(solanaIngestionCheckpoints)
+    .where(eq(solanaIngestionCheckpoints.address, account!.externalAccountId))
+  expect(checkpoint).toMatchObject({ lastSlot: 100, lastSignature: 'signature-6', backfillCursor: null })
+})
+
+it('projects chain-verified Jupiter fills as execution evidence that never becomes a mark', async () => {
+  const { solanaExecutionEvidence } = await import('../src/db/schema.js')
+  const { projectChainExecutions } = await import('../src/tracking/jupiter-executions.js')
+  const [event] = await database.insert(events).values({ providerCode: 'jupiter', externalId: 'POLY-E-EXEC', name: 'Execution fixture' }).returning()
+  const [market] = await database.insert(markets).values({ providerCode: 'jupiter', externalId: 'POLY-EXEC', eventId: event!.id,
+    title: 'Execution fixture market', settlementAssetCode: 'JUPUSD' }).returning()
+  const legs = await database.insert(instruments).values(['yes', 'no'].map((side) => ({ marketId: market!.id, externalId: 'POLY-EXEC:' + side,
+    outcomeName: side, outcomeType: side, settlementAssetCode: 'JUPUSD' }))).returning()
+  const yes = legs.find((row) => row.outcomeType === 'yes')!
+  const blockTime = new Date('2026-12-05T12:00:00Z')
+  const evidence = (index: number, notional: string, contracts: string) => ({ signature: '3'.repeat(64), instructionIndex: index, slot: 400 + index,
+    blockTime, retrievedAt: new Date('2026-12-05T12:01:00Z'), program: '3ZZuTbwC6aJbvteyVxXUS7gtFYdf7AuXeitx6VyvjvUp', kind: 'buy_fill',
+    nativeMarket: 'POLY-EXEC', attribution: index === 3 ? 'jupiter_history_attributed' : 'jupiter_instruction_verified', side: 'yes', contracts, notional, settlementAmount: notional,
+    transferVerified: true, payload: {} })
+  await database.insert(solanaExecutionEvidence).values([evidence(1, '4.5', '8'), evidence(2, '0', '5'), evidence(3, '2', '5')])
+  expect(await projectChainExecutions(database)).toMatchObject({ inserted: 1 })
+  expect(await projectChainExecutions(database)).toMatchObject({ inserted: 0 })
+  const [observation] = await database.select().from(sharedMarketObservations).where(eq(sharedMarketObservations.instrumentId, yes.id))
+  expect(observation).toMatchObject({ method: 'historical_execution', source: 'jupiter_chain_verified_fill', asset: 'JUPUSD' })
+  expect(Number(observation!.price)).toBe(0.5625)
+  const read = () => sharedTrackingEvidence(database, [], '2026-12-05T12:03:00.000Z', undefined, undefined, [{ instrument: yes.id, asset: 'JUPUSD' }])
+  expect((await read()).reportedMarks.size).toBe(0)
+  // A current book midpoint for the same instrument is eligible, so the exclusion above is about the method.
+  await database.insert(sharedMarketObservations).values({ instrumentId: yes.id, asset: 'JUPUSD', price: '0.55', source: 'jupiter_orderbook',
+    method: 'book_midpoint', retrievedAt: new Date('2026-12-05T11:59:00Z'), effectiveAt: new Date('2026-12-05T11:59:00Z'), revision: 'fixture-jupiter-book' })
+  // The book is older than the execution, and the execution still never displaces it.
+  expect([...(await read()).reportedMarks.values()].map((row) => row.method)).toEqual(['book_midpoint'])
+})
+
+it('stresses reviewed underlying-mapped holdings through the settlement solver and freezes the run', async () => {
+  const app = await buildApp({ database, config: { ...testConfig(), coingeckoUnderlyingKey: 'fixture-pro-key' } })
+  openApps.push(app)
+  const headers = { authorization: `Bearer ${TOKEN}` }
+  const prefix = '/v1/portfolios/' + PORTFOLIO_ID
+  const [event] = await database.insert(events).values({ providerCode: 'kalshi', externalId: 'KX-STRESS-E', name: 'Stress fixture event' }).returning()
+  const [market] = await database.insert(markets).values({ providerCode: 'kalshi', externalId: 'KX-STRESS', eventId: event!.id,
+    title: 'BTC above 100k', settlementAssetCode: 'USD', lifecycle: 'open' }).returning()
+  const legs = await database.insert(instruments).values(['yes', 'no'].map((side) => ({ marketId: market!.id, externalId: 'KX-STRESS:' + side,
+    outcomeName: side, outcomeType: side, settlementAssetCode: 'USD' }))).returning()
+  const yes = legs.find((row) => row.outcomeType === 'yes')!
+  await database.insert(reviewedBinaryRules).values({ marketId: market!.id, yesInstrumentId: yes.id,
+    noInstrumentId: legs.find((row) => row.outcomeType === 'no')!.id, assetCode: 'USD', evidence: 'Reviewed stress fixture rule',
+    reviewedAt: new Date('2026-11-01T00:00:00Z') })
+  const csv = ['venue,account,id,timestamp,sequence,type,instrument,asset,quantity,price,amount,fee,fee_asset,canonical_instrument_id',
+    'isolated,stress,opening,2026-11-24T00:00:00Z,,opening_cash,,USD,,,100,,,',
+    'isolated,stress,inventory,2026-11-24T00:00:00Z,,opening_inventory,,USD,,,,,,',
+    `isolated,stress,position,2026-11-24T00:00:00Z,,opening_position,${yes.id},USD,10,,4,,,${yes.id}`].join('\n')
+  const preview = await app.inject({ method: 'POST', url: prefix + '/imports/preview', headers, payload: { csv } })
+  expect(preview.statusCode, preview.body).toBe(200)
+  const review = preview.json()
+  expect((await app.inject({ method: 'POST', url: prefix + '/imports/' + review.batchId + '/confirm?reviewRevision=' + review.reviewRevision, headers })).statusCode).toBe(200)
+  const mapping = { marketId: market!.id, underlying: 'bitcoin', condition: 'close_above', threshold: '100000', referenceId: 'BTC-USD',
+    observationStartsAt: null, observationEndsAt: '2027-12-31T00:00:00Z', settlementSource: 'Fixture index', yesOutcome: 'condition_true',
+    evidence: 'Fixture rule text reviewed for this test.' }
+  expect((await app.inject({ method: 'PUT', url: '/v1/underlying-mappings', headers, payload: { ...mapping, threshold: null } })).statusCode).toBe(422)
+  expect((await app.inject({ method: 'PUT', url: '/v1/underlying-mappings', headers, payload: mapping })).statusCode).toBe(200)
+  const spotAt = Math.floor(Date.now() / 1000) - 30
+  const fetchMock = vi.fn<typeof fetch>(async () => Response.json({ bitcoin: { usd: 90000, last_updated_at: spotAt } }))
+  vi.stubGlobal('fetch', fetchMock)
+  try {
+    const stress = await app.inject({ method: 'POST', url: prefix + '/analytics/underlying-stress', headers, payload: { asset: 'USD', venue: 'isolated',
+      underlying: 'bitcoin', scenarios: [{ label: 'up', terminal: '120000', path: 'monotonic' }, { label: 'down', terminal: '80000', path: 'monotonic' }] } })
+    expect(stress.statusCode, stress.body).toBe(200)
+    const body = stress.json()
+    expect(String(fetchMock.mock.calls[0]![0])).toMatch(/^https:\/\/pro-api\.coingecko\.com\//)
+    expect(body).toMatchObject({ probability: 'not_a_forecast', spot: { rate: '90000', source: 'coingecko' } })
+    const [up, down] = body.scenarios
+    expect(up.determinations).toEqual([{ market: market!.id, outcome: 'yes', reason: 'terminal_vs_threshold' }])
+    expect(down.determinations[0].outcome).toBe('no')
+    expect(up.settlement, JSON.stringify(up.settlement).slice(0, 800)).toMatchObject({ status: 'exact' })
+    expect(Number(up.settlement.worst.payout)).toBe(Number(up.settlement.best.payout))
+    expect(Number(up.comparison.scenarioWorst) - Number(down.comparison.scenarioWorst)).toBe(10)
+    const held = up.positions.worst.find((row: { instrument: string }) => row.instrument === yes.id)
+    expect(Number(held.gross)).toBe(10)
+    expect(Number(held.net)).toBe(6)
+    const frozen = await app.inject({ method: 'GET', url: prefix + '/analytics/underlying-stress/' + body.id, headers })
+    expect(frozen.json()).toMatchObject({ frozen: true, revision: body.revision, scenarios: body.scenarios })
+    fetchMock.mockImplementation(async () => Response.json({ bitcoin: { usd: 90000, last_updated_at: spotAt - 7200 } }))
+    const stale = await app.inject({ method: 'POST', url: prefix + '/analytics/underlying-stress', headers, payload: { asset: 'USD',
+      underlying: 'bitcoin', scenarios: [{ label: 'up', terminal: '120000', path: 'monotonic' }] } })
+    expect(stale.json()).toEqual({ error: { code: 'underlying_spot_unavailable' } })
+  } finally { vi.unstubAllGlobals() }
+})

@@ -1,17 +1,21 @@
-import { and, desc, eq, gte, inArray, lt, lte, notLike } from 'drizzle-orm'
+import type { MarketRouter } from '../providers/market-router.js'
+import type { HyperliquidOutcomes } from '../providers/hyperliquid/outcomes.js'
+import { manifoldPrice, type ManifoldMarketData } from '../providers/manifold/market-data.js'
+import { and, desc, eq, gte, inArray, lt, lte, notLike, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { Database } from '../db/client.js'
-import { instruments, marketHistoryWindows, marketInstrumentMappings, markets, marketTracking, sharedMarketObservations } from '../db/schema.js'
+import { instruments, marketLifecycleEvidence, marketHistoryWindows, marketInstrumentMappings, markets, marketTracking, sharedMarketObservations } from '../db/schema.js'
 import type { PolymarketMarketDataService } from '../providers/polymarket/market-data.js'
 import type { KalshiMarketDataService } from '../providers/kalshi/market-data.js'
 import { digest } from '../accounting/decisions.js'
+import { liveReferenceExpired } from './freshness.js'
 
 const quotes = sharedMarketObservations
 const iso = z.iso.datetime({ offset: true }).transform((value) => new Date(value).toISOString())
 
 export function registerMarketReferences(app: FastifyInstance, db: Database,
-  kalshi?: Pick<KalshiMarketDataService, 'historicalPrices'>, polymarket?: Pick<PolymarketMarketDataService, 'priceHistory'>) {
+  kalshi?: Pick<KalshiMarketDataService, 'historicalPrices'>, polymarket?: Pick<PolymarketMarketDataService, 'priceHistory'>, manifold?: ManifoldMarketData, hyperliquid?: HyperliquidOutcomes, router?: MarketRouter) {
   app.get('/market-references', async (request, reply) => {
     const query = z.object({ instruments: z.string().max(1900) }).strict().safeParse(request.query)
     const ids = query.success ? [...new Set(query.data.instruments.split(','))].sort() : []
@@ -20,23 +24,38 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
     }
     const now = new Date()
     const rows = await db.select({ id: instruments.id, marketId: markets.id, nativeMarket: markets.externalId,
-      nativeInstrument: instruments.externalId, asset: instruments.settlementAssetCode,
+      nativeInstrument: instruments.externalId, provider: markets.providerCode, asset: instruments.settlementAssetCode,
       lifecycle: markets.lifecycle, tracked: marketTracking }).from(instruments).innerJoin(markets, eq(markets.id, instruments.marketId))
       .leftJoin(marketTracking, eq(marketTracking.marketId, markets.id)).where(and(inArray(instruments.id, ids), notLike(markets.externalId, 'simulation:%')))
     const prices = await db.selectDistinctOn([quotes.instrumentId, quotes.asset]).from(quotes)
-      .where(and(inArray(quotes.instrumentId, ids), lte(quotes.effectiveAt, now), lte(quotes.retrievedAt, now)))
+      .where(and(inArray(quotes.instrumentId, ids), lte(quotes.effectiveAt, now), lte(quotes.retrievedAt, now),
+        sql`${quotes.method} not in ('historical_close', 'historical_sample', 'historical_execution')`))
       .orderBy(quotes.instrumentId, quotes.asset, desc(quotes.effectiveAt), desc(quotes.retrievedAt), desc(quotes.revision))
+    const forecastIds = rows.filter((row) => ['jupiter', 'dflow', 'manifold', 'hyperliquid'].includes(row.provider)).map((row) => row.marketId)
+    const forecastWindows = forecastIds.length ? await db.selectDistinctOn([marketLifecycleEvidence.marketId], {
+      marketId: marketLifecycleEvidence.marketId, close: marketLifecycleEvidence.tradingClosesAt, lifecycle: marketLifecycleEvidence.lifecycle,
+    }).from(marketLifecycleEvidence).where(and(inArray(marketLifecycleEvidence.marketId, forecastIds),
+      lte(marketLifecycleEvidence.retrievedAt, now)))
+      .orderBy(marketLifecycleEvidence.marketId, desc(marketLifecycleEvidence.retrievedAt)) : []
     const references = ids.map((id) => {
       const row = rows.find((entry) => entry.id === id)
       if (!row) return { instrumentId: id, availability: 'unavailable' }
       const { tracked, ...meta } = row
-      const lifecycle = tracked?.lifecycle ?? row.lifecycle
-      const mark = prices.find((price) => price.instrumentId === id && price.asset === row.asset)
-      const terminal = Boolean(tracked?.resolution) || lifecycle === 'resolved'
+      const window = forecastWindows.find((item) => item.marketId === row.marketId)
+      const close = window?.close
+      const expired = ['jupiter', 'dflow', 'manifold', 'hyperliquid'].includes(row.provider) && (!close || close <= now)
+      const terminal = Boolean(tracked?.resolution) || row.lifecycle === 'resolved' || window?.lifecycle === 'resolved'
+      const lifecycle = terminal ? 'resolved' : close && close <= now ? 'closed' : window?.lifecycle ?? tracked?.lifecycle ?? row.lifecycle
+      const mark = expired || lifecycle === 'closed' || row.provider === 'hyperliquid' && lifecycle !== 'open'
+        ? undefined : prices.find((price) => price.instrumentId === id && price.asset === row.asset
+          && (row.provider !== 'hyperliquid' || price.source === 'hyperliquid_outcome_book'))
+      const stale = Boolean(mark && liveReferenceExpired(mark, now))
       return { ...meta, lifecycle, availability: terminal ? 'terminal' : !mark ? 'unavailable'
-        : now.getTime() - mark.effectiveAt.getTime() > 360_000 ? 'stale_reference' : 'recent_reference',
+        : stale ? 'stale_reference' : 'recent_reference',
       acquisition: mark?.source === 'polymarket_clob_ws' ? 'stream' : mark?.method.startsWith('historical_') ? 'archive' : mark ? 'poll' : null,
-      price: terminal ? null : mark?.price ?? null, method: terminal ? null : mark?.method ?? null,
+      // An expired live reference is never presented as a current quote. It stays visible as last known.
+      price: terminal || stale ? null : mark?.price ?? null,
+      source: mark?.source ?? null, lastKnownPrice: stale && !terminal ? mark?.price ?? null : null, liquidity: terminal ? null : mark?.liquidity ?? null, method: terminal ? null : mark?.method ?? null,
       observedAt: terminal ? null : mark?.observedAt?.toISOString() ?? null,
       retrievedAt: terminal ? null : mark?.retrievedAt.toISOString() ?? null, marketRevision: mark?.revision ?? null }
     })
@@ -46,10 +65,10 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
     return { asOf: now.toISOString(), revision, references }
   })
 
-  app.post('/market-references/history', async (request, reply) => {
-    const body = z.object({ instrumentId: z.uuid(), from: iso, through: iso, cursor: z.string().max(4096).optional() }).strict().safeParse(request.body)
+  app.post('/market-references/history', { config: { rateLimit: { max: 12, timeWindow: '1 minute' } } }, async (request, reply) => {
+    const body = z.object({ instrumentId: z.uuid(), from: iso, through: iso, cursor: z.string().max(6000).optional(), source: z.enum(['native', 'auto', 'predexon', 'prediction']).optional() }).strict().safeParse(request.body)
     if (!body.success) return reply.code(422).send({ error: { code: 'invalid_market_history_scope' } })
-    const { instrumentId, from, through, cursor } = body.data
+    const { instrumentId, from, through, cursor: requestedCursor, source } = body.data
     if (from >= through || Date.parse(through) > Date.now() || Date.parse(through) - Date.parse(from) > 366 * 86_400_000) {
       return reply.code(422).send({ error: { code: 'invalid_market_history_scope' } })
     }
@@ -61,15 +80,89 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
     if (!selected || !asset || selected.market.settlementAssetCode !== asset || selected.market.externalId.startsWith('simulation:')) {
       return reply.code(422).send({ error: { code: 'market_history_identity_unverified' } })
     }
-    const revision = digest([instrumentId, from, through, cursor ?? null])
+    const venue = selected.market.providerCode
+    const aggregate = (venue === 'polymarket' || venue === 'kalshi') && source !== 'native'
+      && (source !== undefined || !(venue === 'kalshi' ? kalshi : polymarket))
+    if (aggregate && (!router || !router.enabled(venue, source ?? 'auto'))) {
+      return reply.code(503).send({ error: { code: 'market_history_provider_unavailable' } })
+    }
+    const cursorScope = digest([instrumentId, from, through, source ?? 'default'])
+    const storedCursor = z.object({ scope: z.literal(cursorScope), upstream: z.string().max(4096).nullable(),
+      effectiveAt: iso, retrievedAt: iso, revision: z.string().min(1).max(256) }).strict()
+    let stored: z.infer<typeof storedCursor> | undefined
+    if (requestedCursor?.startsWith('stored:')) {
+      try {
+        stored = storedCursor.parse(JSON.parse(Buffer.from(requestedCursor.slice(7), 'base64url').toString('utf8')))
+      } catch { return reply.code(422).send({ error: { code: 'invalid_market_history_cursor' } }) }
+    }
+    const cursor = stored ? stored.upstream ?? undefined : requestedCursor
+    const revision = digest([instrumentId, from, through, cursor ?? null, source ?? 'default', ...(aggregate ? ['paged-v2'] : [])])
     const [cached] = await db.select().from(marketHistoryWindows).where(eq(marketHistoryWindows.revision, revision)).limit(1)
     const openingFloor = new Date(Date.parse(from) - 7 * 86_400_000)
+    const hyperliquidWindow = selected.market.providerCode === 'hyperliquid'
+    const pageCursor = z.object({ scope: z.string(), through: z.number().int(),
+      source: z.enum(['predexon', 'prediction']), page: z.string().min(1).max(2048) }).strict()
+    let continuation: z.infer<typeof pageCursor> | null = null
+    if (aggregate && cursor?.startsWith('page:')) {
+      try {
+        continuation = pageCursor.parse(JSON.parse(Buffer.from(cursor.slice(5), 'base64url').toString('utf8')))
+      } catch { return reply.code(422).send({ error: { code: 'invalid_market_history_cursor' } }) }
+      if (continuation.scope !== cursorScope || source && source !== 'auto' && source !== continuation.source
+        || !router?.enabled(venue, continuation.source)) {
+        return reply.code(422).send({ error: { code: 'invalid_market_history_cursor' } })
+      }
+    }
+    const cursorTime = continuation?.through ?? (cursor && (hyperliquidWindow || aggregate) && /^\d{13}$/.test(cursor) ? Number(cursor) : null)
+    if ((hyperliquidWindow || aggregate) && cursor && (cursorTime === null || cursorTime <= Date.parse(from)
+      || cursorTime > Date.parse(through) || !continuation && cursorTime === Date.parse(through))) {
+      return reply.code(422).send({ error: { code: 'invalid_market_history_cursor' } })
+    }
+    const queryThrough = cursorTime ?? Date.parse(through)
+    const archiveFrom = Math.max(openingFloor.getTime(), queryThrough - (aggregate ? 7 * 24 : 48) * 3_600_000)
+    const queryFrom = Math.max(Date.parse(from), archiveFrom)
+    const hour = 3_600_000
+    const lastHourlyClose = Math.floor((queryThrough + 1) / hour) * hour - 1
+    const expectedCloses = Math.max(0, Math.floor((lastHourlyClose - queryFrom) / hour) + 1)
     let nextCursor = cached?.nextCursor ?? null
-    if (!cached || Date.now() - cached.retrievedAt.getTime() > 3_600_000) {
-      let points: Array<{ at: string; price: string }>
+    if (stored && !cached) return reply.code(422).send({ error: { code: 'invalid_market_history_cursor' } })
+    if (!stored && (!cached || Date.now() - cached.retrievedAt.getTime() > 3_600_000)) {
+      let points: Array<{ at: string; price: string; methodology?: string }>
+      let evidenceSource = selected.market.providerCode + '_historical_reference'
       const signal = AbortSignal.timeout(12_000)
       try {
-        if (selected.market.providerCode === 'kalshi' && kalshi && asset === 'USD' && !cursor
+        if (aggregate && router && (selected.leg.outcomeType === 'yes' || selected.leg.outcomeType === 'no')
+          && (venue === 'kalshi' && asset === 'USD' || venue === 'polymarket' && selected.mapping?.asset === asset)) {
+          const outcome = { side: selected.leg.outcomeType as 'yes' | 'no', nativeInstrument: selected.mapping?.subscriptionToken ?? selected.leg.externalId }
+          const data = await router.read(venue, continuation?.source ?? source ?? 'auto', signal, async (candidate) => {
+            if (candidate.historyPage) return candidate.historyPage(venue, selected.market.externalId, outcome,
+              archiveFrom, queryThrough, continuation?.page ?? null, signal)
+            if (continuation) throw new Error('market_history_cursor_unsupported')
+            return { points: await candidate.history(venue, selected.market.externalId, outcome, archiveFrom, queryThrough, signal), nextCursor: null }
+          }, {
+            rank: (page) => page.nextCursor || page.points.some((point) => {
+              const at = Date.parse(point.at)
+              return at >= archiveFrom && at <= queryThrough
+            }) ? 1 : 0,
+            sufficient: 1,
+          })
+          evidenceSource = data.source + '_' + venue + '_history'
+          points = data.data.points
+          if (data.data.nextCursor && data.data.nextCursor === continuation?.page) throw new Error('market_history_cursor_stalled')
+          nextCursor = data.data.nextCursor
+            ? 'page:' + Buffer.from(JSON.stringify({ scope: cursorScope, through: queryThrough, source: data.source,
+              page: data.data.nextCursor })).toString('base64url')
+            : queryFrom > Date.parse(from) ? String(queryFrom - 1) : null
+        } else if (selected.market.providerCode === 'hyperliquid' && hyperliquid && asset === 'USDC'
+          && selected.leg.externalId === '#' + selected.market.externalId + (selected.leg.outcomeType === 'yes' ? '0' : '1')) {
+          points = await hyperliquid.history(selected.leg.externalId, archiveFrom, queryThrough, signal)
+          nextCursor = queryFrom > Date.parse(from) ? String(queryFrom - 1) : null
+        } else if (selected.market.providerCode === 'manifold' && manifold && asset === 'MANA'
+          && (selected.leg.outcomeType === 'yes' || selected.leg.outcomeType === 'no')) {
+          const side = selected.leg.outcomeType
+          const result = await manifold.history(selected.market.externalId, openingFloor.getTime(), Date.parse(through), cursor ?? null, signal)
+          points = result.points.map((row) => ({ at: row.at, price: manifoldPrice(row.probability, side) }))
+          nextCursor = result.nextCursor
+        } else if (selected.market.providerCode === 'kalshi' && kalshi && asset === 'USD' && !cursor
           && (selected.leg.outcomeType === 'yes' || selected.leg.outcomeType === 'no')) {
           const side = selected.leg.outcomeType
           const result = await kalshi.historicalPrices({ marketTicker: selected.market.externalId, side, minutes: 1440,
@@ -83,33 +176,50 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
           })).max(500), nextCursor: z.string().max(4096).nullable() }).parse(response)
           points = result.items.map((row) => ({ at: row.observedAt, price: row.price }))
           nextCursor = result.nextCursor
+        } else if (selected.market.providerCode === 'jupiter' && asset === 'JUPUSD' && !cursor) {
+          // Jupiter publishes no market price archive. Its history is the stored executions: the exchange trade feed
+          // and chain-verified fills. Upstream Polymarket or Kalshi prices are a different instrument and are not used.
+          points = []
         } else return reply.code(503).send({ error: { code: 'market_history_provider_unavailable' } })
       } catch { return reply.code(502).send({ error: { code: 'market_history_acquisition_failed' } }) }
-      const method = selected.market.providerCode === 'kalshi' ? 'historical_close' : 'historical_sample'
+      const method = ['kalshi', 'hyperliquid'].includes(selected.market.providerCode) ? 'historical_close' : 'historical_sample'
       const retrievedAt = new Date()
       await db.transaction(async (tx) => {
         const rows = points.filter((row) => Date.parse(row.at) >= openingFloor.getTime() && row.at <= through)
           .map((row) => ({ instrumentId, asset, price: row.price, observedAt: new Date(row.at), effectiveAt: new Date(row.at),
-            retrievedAt, method, source: selected.market.providerCode + '_historical_reference',
-            revision: digest([instrumentId, method, row.at, row.price]) }))
+            retrievedAt, method: row.methodology ?? method, source: evidenceSource,
+            revision: digest([instrumentId, evidenceSource, row.methodology ?? method, row.at, row.price]) }))
         if (rows.length) await tx.insert(quotes).values(rows).onConflictDoNothing()
         await tx.insert(marketHistoryWindows).values({ instrumentId, revision, retrievedAt, nextCursor })
           .onConflictDoUpdate({ target: marketHistoryWindows.revision, set: { retrievedAt, nextCursor } })
       })
     }
     const historical = and(eq(quotes.instrumentId, instrumentId), eq(quotes.asset, asset),
-      inArray(quotes.method, ['historical_close', 'historical_sample']))
-    const [observations, opening] = await Promise.all([
-      db.select().from(quotes).where(and(historical, gte(quotes.effectiveAt, new Date(from)), lte(quotes.effectiveAt, new Date(through))))
-        .orderBy(desc(quotes.effectiveAt), desc(quotes.retrievedAt), desc(quotes.revision)).limit(501),
-      db.select().from(quotes).where(and(historical, gte(quotes.effectiveAt, openingFloor), lt(quotes.effectiveAt, new Date(from))))
-        .orderBy(desc(quotes.effectiveAt), desc(quotes.retrievedAt), desc(quotes.revision)).limit(1),
-    ])
+      inArray(quotes.method, ['historical_close', 'historical_sample', 'historical_execution']),
+      sql`${quotes.source} <> 'jupiter_chain_fill'`)
+    const observations = await db.select().from(quotes).where(and(historical, gte(quotes.effectiveAt, new Date((hyperliquidWindow || aggregate) ? queryFrom : from)), lte(quotes.effectiveAt, new Date((hyperliquidWindow || aggregate) ? queryThrough : through)),
+      stored ? sql`(${quotes.effectiveAt}, ${quotes.retrievedAt}, ${quotes.revision}) < (${stored.effectiveAt}::timestamptz, ${stored.retrievedAt}::timestamptz, ${stored.revision})` : undefined))
+        .orderBy(desc(quotes.effectiveAt), desc(quotes.retrievedAt), desc(quotes.revision)).limit(501)
+    const opening = await db.select().from(quotes).where(and(historical, gte(quotes.effectiveAt, openingFloor), lt(quotes.effectiveAt, new Date(from))))
+        .orderBy(desc(quotes.effectiveAt), desc(quotes.retrievedAt), desc(quotes.revision)).limit(1)
     const page = observations.slice(0, 500)
+    if (observations.length > 500) {
+      const last = page.at(-1)!
+      nextCursor = 'stored:' + Buffer.from(JSON.stringify({
+        scope: cursorScope, upstream: cursor ?? null, effectiveAt: last.effectiveAt.toISOString(),
+        retrievedAt: last.retrievedAt.toISOString(), revision: last.revision,
+      })).toString('base64url')
+    }
+    const missingHourlyCloses = hyperliquidWindow ? Array.from({ length: expectedCloses },
+      (_, index) => new Date(lastHourlyClose - index * hour).toISOString())
+      .filter((at) => !page.some((point) => point.effectiveAt.toISOString() === at)) : []
     return { instrumentId, coverage: observations.length || opening.length ? 'observations_only' : 'unavailable',
       openingReference: page.find((row) => row.effectiveAt.toISOString() === from) ?? opening[0] ?? null,
       observationRange: { earliestReturned: page.at(-1)?.effectiveAt ?? null, latestReturned: page[0]?.effectiveAt ?? null,
         continuityEstablished: false },
+      ...(hyperliquidWindow || aggregate ? { requestedRange: { from, through },
+        queriedRange: { from: new Date(archiveFrom), through: new Date(queryThrough) },
+        partialCoverage: aggregate || nextCursor !== null || missingHourlyCloses.length > 0, missingHourlyCloses } : {}),
       cached: Boolean(cached && Date.now() - cached.retrievedAt.getTime() <= 3_600_000), nextCursor, observations: page,
       truncated: observations.length > 500 || nextCursor !== null }
   })
