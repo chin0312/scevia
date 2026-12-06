@@ -1,3 +1,4 @@
+import { isQualifiedLastTrade, lastTradeExpired, lastTradeMethodology } from '../tracking/last-trade.js'
 import { Decimal } from 'decimal.js'
 import type { Evidence, EvidenceReference, FinancialObservation } from './model.js'
 import { isLiveReferenceSource, liveReferenceExpired } from '../tracking/freshness.js'
@@ -383,8 +384,12 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
   }
 
   function project(asOf: string, positionsAtCutoff: typeof positions) {
+    // A qualified historical last trade stands only for its maximum age from execution, then the value is unavailable.
+    const expiredTrade = ({ markAt, marketReference }: typeof positions extends Map<string, infer Holding> ? Holding : never) =>
+      markAt !== null && isQualifiedLastTrade(marketReference) && lastTradeExpired(marketReference!.observedAt ?? markAt, asOf)
     const staleMark = ({ markAt, marketReference }: typeof positions extends Map<string, infer Holding> ? Holding : never) => {
       if (markAt === null) return true
+      if (isQualifiedLastTrade(marketReference)) return lastTradeExpired(marketReference!.observedAt ?? markAt, asOf)
       return marketReference && isLiveReferenceSource(marketReference.source)
         ? liveReferenceExpired({ source: marketReference.source, effectiveAt: markAt, observedAt: marketReference.observedAt }, asOf)
         : Date.parse(asOf) - Date.parse(markAt) > 86_400_000
@@ -455,8 +460,9 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
         averageCost: entry.basis === null || entry.quantity.isZero() ? null : entry.basis.div(entry.quantity).toFixed(),
         markStatus: entry.mark === null ? 'unavailable' : staleMark(entry) ? 'stale' : 'estimated',
         valuationQualification: entry.mark === null ? entry.quantity.isZero() ? entry.settledAt ? 'settled_no_open_quantity' : 'no_open_quantity' : 'unavailable'
-          : staleMark(entry) ? 'last_known_reference' : 'fresh_reference',
-        referenceMarketValue: entry.quantity.isZero() ? '0' : entry.mark?.mul(entry.quantity).toFixed() ?? null,
+          : expiredTrade(entry) ? 'expired_last_trade' : isQualifiedLastTrade(entry.marketReference) ? lastTradeMethodology.qualification
+            : staleMark(entry) ? 'last_known_reference' : 'fresh_reference',
+        referenceMarketValue: entry.quantity.isZero() ? '0' : expiredTrade(entry) ? null : entry.mark?.mul(entry.quantity).toFixed() ?? null,
         marketValue: entry.quantity.isZero() ? '0' : entry.mark === null || staleMark(entry) ? null : entry.quantity.mul(entry.mark).toFixed(),
         unrealized: positionAffected(entry) || (!entry.declaredOpening && !cash.get(JSON.stringify([entry.venue, entry.account, entry.asset]))?.inventoryOpeningAt) || entry.mark === null || staleMark(entry) || entry.basis === null
           ? null : entry.quantity.mul(entry.mark).minus(entry.basis).toFixed(),

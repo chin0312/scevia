@@ -1,3 +1,11 @@
+import { lastTradeMethodology } from '../tracking/last-trade.js'
+
+/**
+ * Knowledge-mode replay also reads the order-book midpoints the tracker recorded at the time. Each is evidence of
+ * what was observable when it was retrieved, so it can never leak later information. Research mode stays on the
+ * venues' published archives.
+ */
+export const recordedBookSources = ['kalshi_book', 'polymarket_clob', 'polymarket_clob_ws', 'hyperliquid_outcome_book', 'jupiter_orderbook']
 import { and, eq, inArray, notLike, sql } from 'drizzle-orm'
 import type { Database } from '../db/client.js'
 import { events, instruments, marketLifecycleEvidence, marketInstrumentMappings, markets, sharedMarketObservations } from '../db/schema.js'
@@ -62,8 +70,10 @@ export async function replayEvidence(db: Read, config: ReplayConfig, evidenceAt:
       from selected s join ${quotes} q on q.instrument_id = s.id and q.asset = s.asset
       where q.retrieved_at <= ${evidenceAt}::timestamptz and q.effective_at <= ${config.through}::timestamptz
         and q.effective_at >= ${config.from}::timestamptz - interval '30 days'
-        and q.observed_at <= q.effective_at and q.observed_at <= q.retrieved_at
-        and (q.method in ('historical_close', 'historical_sample') or (q.method = 'historical_execution' and q.source = 'jupiter_chain_verified_fill'))
+        and (q.observed_at <= q.effective_at and q.observed_at <= q.retrieved_at
+          or q.observed_at is null and q.method = 'book_midpoint' and q.effective_at <= q.retrieved_at)
+        and (q.method in ('historical_close', 'historical_sample') or (q.method = ${lastTradeMethodology.method} and q.source in (${sql.join(lastTradeMethodology.sources.map((source) => sql`${source}`), sql`, `)}))
+          or (${config.mode === 'knowledge'} and q.method = 'book_midpoint' and q.source in (${sql.join(recordedBookSources.map((source) => sql`${source}`), sql`, `)})))
     ), daily as (
       select id, rank() over (partition by instrument_id, (method = 'historical_execution'), (at at time zone 'UTC')::date order by effective_at desc) as pick
       from refs where at > ${config.from}::timestamptz and at <= ${config.through}::timestamptz

@@ -250,4 +250,48 @@ describe('historical hypothetical replay', () => {
     expect(unfunded).toMatchObject({ status: 'unfunded', funding: { buckets: [{ knownAdditionalCapital: '1' }] },
       summary: { totalReturn: null } })
   })
+
+  it('values Jupiter positions only from qualified last trades within their maximum age, never forward-filled', () => {
+    const id = '00000000-0000-4000-8000-000000004101'
+    const hour = (day: number, h: number) => at(day).slice(0, 11) + String(h).padStart(2, '0') + ':00:00.000Z'
+    const fill = (source: string, retrieved: string): ReplayEvidence['quotes'][number] => ({ instrumentId: id, price: '0.6', revision: source,
+      id: source, source, asset: 'JUPUSD', effectiveAt: new Date(at(3)), observedAt: new Date(at(3)), retrievedAt: new Date(retrieved),
+      method: 'historical_execution' })
+    const data = (quotes: ReplayEvidence['quotes']): ReplayEvidence => ({ catalog: [{ ...catalog(id, 'POLY-1'), provider: 'jupiter',
+      asset: 'JUPUSD', marketAsset: 'JUPUSD' }], lifecycle: new Map([['POLY-1', [{ ...journal('POLY-1', 1, 20), retrievedAt: new Date(at(1)) }]]]), quotes })
+    const run = (mode: 'retrospective' | 'knowledge', quotes: ReplayEvidence['quotes']) => freezeReplay(evaluateReplay(config({ ...base,
+      mode, buckets: [{ id: 'j', venue: 'jupiter', asset: 'JUPUSD', capital: '100' }], positions: [{ id: 'a', bucket: 'j', instrumentId: id,
+        entry: { ...operation(2, '0.5'), size: { mode: 'quantity', value: '10' } } }] }), data(quotes), [], at(11)))
+      .history.map((point) => [point.asOf, point.referenceQuality?.valuationQuality])
+    const quality = (rows: ReturnType<typeof run>, time: string) => rows.find(([asOf]) => asOf === time)?.[1]
+    const research = run('retrospective', [fill('jupiter_chain_verified_fill', hour(3, 13))])
+    expect(quality(research, '2025-02-03T23:59:59.999Z')).toBe('qualified_last_trade_estimate')
+    // More than 24 hours after the execution the position is unpriced; the trade is not carried forward.
+    expect(quality(research, '2025-02-04T23:59:59.999Z')).toBe('missing_references')
+    expect(quality(research, at(8))).toBe('missing_references')
+    // A legacy unverified fill never qualifies.
+    expect(quality(run('retrospective', [fill('jupiter_chain_fill', hour(3, 13))]), '2025-02-03T23:59:59.999Z')).toBe('missing_references')
+    // Knowledge mode: a fill first retrieved after its maximum age never values any point.
+    const late = run('knowledge', [fill('jupiter_trade_feed', hour(5, 0))])
+    expect(late.map(([, value]) => value)).not.toContain('qualified_last_trade_estimate')
+    expect(quality(run('knowledge', [fill('jupiter_trade_feed', hour(3, 13))]), '2025-02-03T23:59:59.999Z')).toBe('qualified_last_trade_estimate')
+    expect(() => replayConfig.parse({ ...base, buckets: [{ id: 'j', venue: 'jupiter', asset: 'USDC', capital: '1' }], positions: [] }))
+      .not.toThrow()
+    expect(() => validateReplay(config({ ...base, buckets: [{ id: 'j', venue: 'jupiter', asset: 'USDC', capital: '1' }], positions: [] }), at(11)))
+      .toThrow('invalid_replay_funding_bucket')
+  })
+
+  it('dates recorded book midpoints by their retrieval in knowledge mode', () => {
+    const book = (day: number, price: string): ReplayEvidence['quotes'][number] => ({ ...mark(first, day, price), source: 'kalshi_book',
+      method: 'book_midpoint', observedAt: null, retrievedAt: new Date(at(day)), revision: 'book' + day, id: 'book' + day })
+    const data: ReplayEvidence = { catalog: [catalog(first, 'ALPHA')], lifecycle: new Map([['ALPHA', [{ ...journal('ALPHA', 1, 11),
+      retrievedAt: new Date(at(1)) }]]]), quotes: [book(2, '0.5'), book(4, '0.6')] }
+    const frozen = freezeReplay(evaluateReplay(config({ ...base, mode: 'knowledge', positions: [{ id: 'a', bucket: 'usd', instrumentId: first,
+      entry: { at: at(2), execution: { mode: 'reference', maxAgeSeconds: 60 }, fee: { mode: 'zero' }, size: { mode: 'quantity', value: '10' } } }] }),
+    data, [], at(11)))
+    expect(frozen.summary).toMatchObject({ ending: '101' })
+    expect(frozen.history.every((point) => !point.referenceQuality?.unknownObservationAgeCount)).toBe(true)
+    expect(frozen.summary.performanceQuality.twr).not.toBe('unknown_observation_age')
+  })
 })
+

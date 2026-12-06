@@ -1,3 +1,4 @@
+import { isQualifiedLastTrade } from '../tracking/last-trade.js'
 import { Decimal } from 'decimal.js'
 import { digest } from '../accounting/decisions.js'
 import { prepareHistoricalProjection } from '../accounting/historical-projection.js'
@@ -52,6 +53,7 @@ export function validateReplay(config: ReplayConfig, evidenceAt: string, maxDays
       || (bucket.venue === 'manifold') !== (bucket.asset === 'MANA') || (config.currency === 'MANA') !== (bucket.asset === 'MANA')
       || config.currency === 'USDC' && bucket.asset !== 'USDC'
       || bucket.venue === 'hyperliquid' && bucket.asset !== 'USDC'
+      || (bucket.venue === 'jupiter') !== (bucket.asset === 'JUPUSD')
       || bucket.asset === 'MANA' && (config.reportingBudget || config.assumedUsdPerUnit)) {
       throw new ReplayError('invalid_replay_funding_bucket', { bucket: bucket.id })
     }
@@ -150,7 +152,9 @@ export function evaluateReplay(config: ReplayConfig & { currency: string }, data
       : winner !== undefined && identity.nativeOutcomes.includes(winner)
     const supported = verified && binaryIdentity ? verified : undefined
     const rows = quotes.get(position.instrumentId) ?? []
-    const marks = rows.filter((row) => row.method !== 'historical_execution')
+    // Archived closes value positions; qualified last trades value only instruments that have no archived close.
+    const archived = rows.filter((row) => row.method !== 'historical_execution')
+    const marks = archived.length ? archived : rows.filter((row) => isQualifiedLastTrade(row))
     const group = JSON.stringify([bucket.id, position.instrumentId])
     if (!scheduled.has(group)) {
       scheduled.add(group)
@@ -367,7 +371,9 @@ export function evaluateReplay(config: ReplayConfig & { currency: string }, data
     const projectedKnown = report([...cash.map(({ asset, value }) => ({ asset, value })),
       ...positions.map(({ asset, value }) => ({ asset, value }))], point.asOf)
     const referenceQuality = replayValuationQuality(positions.map((row) => ({
-      quantity: row.quantity, mark: row.mark, observedAt: row.reference?.observedAt,
+      // A recorded book midpoint is observed when it was retrieved, which is its mark time.
+      quantity: row.quantity, mark: row.mark, observedAt: row.reference?.observedAt ?? (row.reference?.method === 'book_midpoint' ? row.markAt : undefined),
+      ...(isQualifiedLastTrade(row.reference) ? { lastTrade: { expired: row.valuationQualification === 'expired_last_trade' } } : {}),
     })), point.asOf)
     return { ...point, referenceQuality, knownComponentsSubtotal: projectedKnown.knownSubtotal, cash, positions }
   })
@@ -440,7 +446,9 @@ export function evaluateReplay(config: ReplayConfig & { currency: string }, data
   const flowQuality = reporting.cashFlowBoundaries.map(({ before }) => {
     const snapshot = projectAt(before.asOf)
     return replayValuationQuality(snapshot.holdings.map((row) => ({
-      quantity: row.quantity, mark: row.mark, observedAt: row.marketReference?.observedAt,
+      quantity: row.quantity, mark: row.mark,
+      observedAt: row.marketReference?.observedAt ?? (row.marketReference?.method === 'book_midpoint' ? row.markAt : undefined),
+      ...(isQualifiedLastTrade(row.marketReference) ? { lastTrade: { expired: row.valuationQualification === 'expired_last_trade' } } : {}),
     })), before.asOf)
   })
   const performanceQuality = { twr: performanceValuationQuality([...chartQuality, ...flowQuality], metricAvailability.twr),

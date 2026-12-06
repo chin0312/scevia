@@ -1,7 +1,8 @@
+import { lastTradeDescription, lastTradeMethodology } from './last-trade.js'
 import type { MarketRouter } from '../providers/market-router.js'
 import type { HyperliquidOutcomes } from '../providers/hyperliquid/outcomes.js'
 import { manifoldPrice, type ManifoldMarketData } from '../providers/manifold/market-data.js'
-import { and, desc, eq, gte, inArray, lt, lte, notLike, sql } from 'drizzle-orm'
+import { and, desc, eq, gte, inArray, lt, lte, notLike, or, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { Database } from '../db/client.js'
@@ -194,9 +195,10 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
           .onConflictDoUpdate({ target: marketHistoryWindows.revision, set: { retrievedAt, nextCursor } })
       })
     }
-    const historical = and(eq(quotes.instrumentId, instrumentId), eq(quotes.asset, asset),
-      inArray(quotes.method, ['historical_close', 'historical_sample', 'historical_execution']),
-      sql`${quotes.source} <> 'jupiter_chain_fill'`)
+    // Executions are returned only from the qualified last-trade sources the Replay loader also reads.
+    const historical = and(eq(quotes.instrumentId, instrumentId), eq(quotes.asset, asset), or(
+      inArray(quotes.method, ['historical_close', 'historical_sample']),
+      and(eq(quotes.method, lastTradeMethodology.method), inArray(quotes.source, [...lastTradeMethodology.sources]))))
     const observations = await db.select().from(quotes).where(and(historical, gte(quotes.effectiveAt, new Date((hyperliquidWindow || aggregate) ? queryFrom : from)), lte(quotes.effectiveAt, new Date((hyperliquidWindow || aggregate) ? queryThrough : through)),
       stored ? sql`(${quotes.effectiveAt}, ${quotes.retrievedAt}, ${quotes.revision}) < (${stored.effectiveAt}::timestamptz, ${stored.retrievedAt}::timestamptz, ${stored.revision})` : undefined))
         .orderBy(desc(quotes.effectiveAt), desc(quotes.retrievedAt), desc(quotes.revision)).limit(501)
@@ -220,6 +222,7 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
       ...(hyperliquidWindow || aggregate ? { requestedRange: { from, through },
         queriedRange: { from: new Date(archiveFrom), through: new Date(queryThrough) },
         partialCoverage: aggregate || nextCursor !== null || missingHourlyCloses.length > 0, missingHourlyCloses } : {}),
+      ...(venue === 'jupiter' ? { valuation: lastTradeDescription } : {}),
       cached: Boolean(cached && Date.now() - cached.retrievedAt.getTime() <= 3_600_000), nextCursor, observations: page,
       truncated: observations.length > 500 || nextCursor !== null }
   })

@@ -39,7 +39,7 @@ export const replayConfig = z.object({
   currency: z.union([reportingCurrency, z.enum(['MANA', 'USDC'])]).optional(),
   reportingBudget: z.object({ amount: positive, rates: z.partialRecord(replayAsset, positive) }).strict().optional(),
   assumedUsdPerUnit: z.partialRecord(z.enum(['USDC', 'PUSD', 'JUPUSD']), positive).optional(),
-  buckets: z.array(z.object({ id: key, venue: z.enum(['polymarket', 'kalshi', 'manifold', 'hyperliquid']), asset: replayAsset, capital: decimal }).strict()).min(1).max(12),
+  buckets: z.array(z.object({ id: key, venue: z.enum(['polymarket', 'kalshi', 'manifold', 'hyperliquid', 'jupiter']), asset: replayAsset, capital: decimal }).strict()).min(1).max(12),
   cashFlows: z.array(z.object({ id: key, bucket: key, at: time, kind: z.enum(['deposit', 'withdrawal']), amount: positive }).strict()).max(32).default([]),
   positions: z.array(z.object({
     id: key, bucket: key, instrumentId: z.uuid(),
