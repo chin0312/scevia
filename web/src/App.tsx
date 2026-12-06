@@ -5,6 +5,7 @@ import { Callout } from './components/ui'
 import { AppLayout } from './components/shell'
 
 const LivePortfolio = lazy(() => import('./pages/LivePortfolio'))
+const LIVE = { Overview: lazy(() => import('./pages/live/Overview')), Analytics: lazy(() => import('./pages/live/Analytics')), Risk: lazy(() => import('./pages/live/Risk')) }
 const Overview = lazy(() => import('./pages/Overview'))
 const Analytics = lazy(() => import('./pages/Analytics'))
 const Risk = lazy(() => import('./pages/Risk'))
@@ -14,10 +15,12 @@ const Replay = lazy(() => import('./pages/Replay'))
 
 /* Remount a page when its route changes (not on ?query changes). */
 function Page({ el: El, liveSection }: { el: React.ComponentType; liveSection?: 'Overview' | 'Analytics' | 'Risk' }) {
-  const { pathname } = useLocation()
+  const { pathname, search } = useLocation()
   const { snapshot } = useActiveWorkspace()
+  // A backend portfolio uses the same pages bound to the backend's results; ?view=evidence shows the plain evidence tables.
+  const Live = liveSection && (new URLSearchParams(search).get('view') === 'evidence' ? null : LIVE[liveSection])
   if (snapshot.live && !liveSection) return <Callout>This workflow currently requires the separate Sample workspace. Live results are available in Overview, Analytics and Risk.</Callout>
-  return <Suspense fallback={<div className="page-loading" aria-busy="true" aria-label="Loading"><div className="skeleton" style={{ height: 240 }} /><div className="skeleton" style={{ height: 480 }} /></div>}>{snapshot.live && liveSection ? <LivePortfolio section={liveSection} /> : <El key={pathname} />}</Suspense>
+  return <Suspense fallback={<div className="page-loading" aria-busy="true" aria-label="Loading"><div className="skeleton" style={{ height: 240 }} /><div className="skeleton" style={{ height: 480 }} /></div>}>{snapshot.live && liveSection ? (Live ? <Live key={pathname} /> : <LivePortfolio section={liveSection} />) : <El key={pathname} />}</Suspense>
 }
 
 export default function App() {

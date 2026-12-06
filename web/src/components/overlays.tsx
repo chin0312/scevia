@@ -46,6 +46,8 @@ function onLayerKey(e: KeyboardEvent) {
   layers[layers.length - 1].close()
 }
 function pushLayer(entry: LayerEntry) {
+  // A tip open beneath the new layer would be inert and unreachable; it closes so Escape reaches the layer.
+  closeOpenTip?.()
   if (!layers.length) {
     savedOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
@@ -131,6 +133,7 @@ export function InfoTip({ text, label }: { text: string; label?: string }) {
   const btn = useRef<HTMLButtonElement>(null), pop = useRef<HTMLSpanElement>(null)
   const timer = useRef<number | undefined>(undefined)
   const host = useRef<HTMLElement | null>(null)
+  const refocused = useRef(false) // focus returned by Escape: don't reopen until the next real focus
   const cancel = () => window.clearTimeout(timer.current)
   const hide = useCallback(() => { window.clearTimeout(timer.current); setOpen(false) }, [])
   const show = () => {
@@ -141,14 +144,15 @@ export function InfoTip({ text, label }: { text: string; label?: string }) {
     setOpen(true)
   }
   const later = () => { cancel(); timer.current = window.setTimeout(hide, 160) }
-  // A contextual name ("About Settlement outcomes") from the heading or label the icon sits in.
-  useEffect(() => {
+  // A contextual name ("About Settlement outcomes") from the heading or label the icon sits in. Read after every render,
+  // so a heading whose text changes (e.g. with a Group by control) renames its tip.
+  useLayoutEffect(() => {
     if (label) { setName(label); return }
     const h = btn.current?.closest('h1, h2, h3, h4, h5, h6, label, .l, .seg-label, dt, th')?.cloneNode(true) as HTMLElement | undefined
     h?.querySelectorAll('.itip-wrap, small, .chip').forEach((n) => n.remove())
     const t = h?.textContent?.replace(/\s+/g, ' ').trim()
     if (t) setName(`About ${t}`)
-  }, [label])
+  })
   useEffect(() => () => { window.clearTimeout(timer.current); if (closeOpenTip === hide) closeOpenTip = null }, [hide])
   useLayoutEffect(() => {
     if (!open) { setPos(null); return }
@@ -158,11 +162,21 @@ export function InfoTip({ text, label }: { text: string; label?: string }) {
       if (!b || !p) return
       const r = b.getBoundingClientRect()
       if (!b.isConnected || (!r.width && !r.height)) { hide(); return } // the trigger was removed or hidden
+      // The trigger scrolled out of a clipping container (a drawer body, a scrolling table): the tip would float free.
+      for (let a = b.parentElement; a && a !== document.body; a = a.parentElement) {
+        if (getComputedStyle(a).overflow === 'visible') continue
+        const c = a.getBoundingClientRect()
+        if (r.bottom <= c.top || r.top >= c.bottom || r.right <= c.left || r.left >= c.right) { hide(); return }
+      }
       setPos(placeTip(r, TIP_W, p.offsetHeight, window.innerWidth, document.documentElement.clientHeight))
     }
     const queue = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(place) }
     place(); queue() // once now, once after the width is applied (the height depends on it)
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); hide(); btn.current?.focus() } }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || btn.current?.closest('[inert]')) return // an inert trigger's tip never takes Escape from the layer above
+      e.preventDefault(); e.stopPropagation(); hide()
+      if (document.activeElement !== btn.current) { refocused.current = true; btn.current?.focus() }
+    }
     const onDown = (e: PointerEvent) => { const t = e.target as Node; if (!btn.current?.contains(t) && !pop.current?.contains(t)) hide() }
     window.addEventListener('scroll', queue, true)
     window.addEventListener('resize', queue)
@@ -177,7 +191,7 @@ export function InfoTip({ text, label }: { text: string; label?: string }) {
   return (
     <span className="itip-wrap" onMouseEnter={show} onMouseLeave={later}>
       <button ref={btn} type="button" className="itip" aria-label={name} aria-describedby={open ? id : undefined} aria-expanded={open}
-        onClick={show} onFocus={show} onBlur={later}>i</button>
+        onClick={show} onFocus={() => { if (refocused.current) refocused.current = false; else show() }} onBlur={() => { refocused.current = false; later() }}>i</button>
       {open && host.current && createPortal(
         <span ref={pop} className={`itip-pop ${pos?.side ?? ''}`} role="tooltip" id={id} onMouseEnter={cancel} onMouseLeave={later}
           style={pos ? { left: pos.left, top: pos.top, width: pos.width } : { left: 0, top: 0, width: `min(${TIP_W}px, calc(100vw - ${TIP_EDGE * 2}px))`, visibility: 'hidden' }}>{text}</span>,

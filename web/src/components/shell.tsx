@@ -1,7 +1,7 @@
 /* AppShell: TopNav (4 analytical areas + one utility per user need), global search, help, settings, account.
    Utilities: Search (find anything) · Portfolio (what you're analyzing and what it's made of) · Help (how Scevia works) ·
    Notifications (what happened) · Settings (how the workspace behaves) · Account (who you are, your data). */
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { PLATFORM_NAME } from '../data/labels'
 import { fmtDate } from '../lib/finance'
@@ -176,8 +176,9 @@ function CommandPalette({ onClose, open }: { onClose: () => void; open: Overlays
 /* The workspace provider sits inside Settings so the automatic-refresh preference applies. */
 function WorkspaceFromSettings({ children }: { children: ReactNode }) {
   const { settings } = useSettings()
-  // Keyed by reporting currency so every figure is shown again in the new currency (presentation only).
-  return <ReportingProvider currency={settings.reportingCurrency} prefs={settings.fx} fx={devFx()} key={settings.reportingCurrency}><WorkspaceProvider autoRefreshMin={settings.autoRefresh} service={devService()}><MarketEvidenceProvider evidence={devEvidence()}><ActiveFinance><MarketCatalogProvider catalog={devCatalog()}>{children}</MarketCatalogProvider></ActiveFinance></MarketEvidenceProvider></WorkspaceProvider></ReportingProvider>
+  // The pages are keyed by reporting currency so every figure is shown again in the new currency (presentation only).
+  // The workspace itself is not: a preference change never reloads or re-initializes it.
+  return <ReportingProvider currency={settings.reportingCurrency} prefs={settings.fx} fx={devFx()}><WorkspaceProvider autoRefreshMin={settings.autoRefresh} service={devService()}><MarketEvidenceProvider evidence={devEvidence()}><ActiveFinance><MarketCatalogProvider catalog={devCatalog()}><Fragment key={settings.reportingCurrency}>{children}</Fragment></MarketCatalogProvider></ActiveFinance></MarketEvidenceProvider></WorkspaceProvider></ReportingProvider>
 }
 /* Binds the read model to the selected workspace. A workspace without data (loading, unavailable, failed) gets an
    empty portfolio, never another workspace's data. Detail panels are reset when the workspace changes. */

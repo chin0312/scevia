@@ -20,6 +20,9 @@ import { Icon, type IconName } from './Icon'
 import { Menu, useToast } from './overlays'
 import { Button, Chip, PlatformBadge, cx } from './ui'
 import { assetsNeedingRates } from '../data/venues'
+import { FAILURE_TEXT, type FailureKind } from '../data/liveWorkspace'
+
+const failureText = (reason: string | null) => (reason && reason in FAILURE_TEXT ? FAILURE_TEXT[reason as FailureKind] : 'Something went wrong while loading.')
 
 export const PORTFOLIO_SECTIONS: { id: string; label: string; icon: IconName; sub: string }[] = [
   { id: 'accounts', label: 'Accounts', icon: 'db', sub: 'wallets and venue logins' },
@@ -143,9 +146,10 @@ export function WorkspaceGate({ children }: { children: ReactNode }) {
         <div className="start-ic"><Icon name={demo ? 'spark' : 'info'} size={18} /></div>
         <h1 id="ws-state-h">{s.status === 'error' ? `${s.summary.name} couldn’t be loaded` : `${s.summary.name} isn’t available`}</h1>
         {demo ? <>
-          <p className="t2">The Demo portfolio tracks virtual capital in real, currently listed markets, using the same calculations as your own portfolios. It needs Scevia’s approved real-market data, which isn’t available right now, so there are no figures to show.</p>
+          {s.status === 'error' ? <p className="t2" role="status">{failureText(s.reason)}</p>
+            : <p className="t2">The Demo portfolio tracks virtual capital in real, currently listed markets, using the same calculations as your own portfolios. It needs Scevia’s approved real-market data, which isn’t available right now, so there are no figures to show.</p>}
           <p className="t3">Nothing is substituted: the Sample portfolio’s fictional markets are never shown as the demo. Your Sample portfolio, scenarios and settings are unchanged.</p>
-        </> : <p className="t2">{s.status === 'error' ? 'Something went wrong while loading. Your other portfolios, scenarios and settings are unchanged.' : 'This portfolio has no data to show yet.'}</p>}
+        </> : <p className="t2">{s.status === 'error' ? `${failureText(s.reason)} Your other portfolios, scenarios and settings are unchanged.` : 'This portfolio has no data to show yet.'}</p>}
         <div className="row" style={{ gap: 'var(--space-2)', flexWrap: 'wrap' }}>
           {list.some((x) => x.id === FIXTURE_ID) && <Button variant="primary" icon="flask" onClick={() => select(FIXTURE_ID)}>Open Sample portfolio</Button>}
           <Button icon="reset" onClick={() => select(s.summary.id)}>Try again</Button>

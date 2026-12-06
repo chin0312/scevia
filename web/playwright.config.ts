@@ -12,10 +12,22 @@ export default defineConfig({
     channel: process.env.CI ? undefined : 'chrome',
     trace: 'retain-on-failure',
   },
-  webServer: {
+  projects: [
+    { name: 'app', testIgnore: /live\.spec\.ts/ },
+    // Backend-connected pages against representative contract fixtures: the development connection is enabled (no
+    // backend token, so the proxy never forwards) and every backend request is answered by route interception.
+    { name: 'live-contracts', testMatch: /live\.spec\.ts$/, use: { baseURL: 'http://localhost:4174' } },
+  ],
+  webServer: [{
     command: 'npx vite --port 4173 --strictPort',
     url: 'http://localhost:4173',
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,
-  },
+  }, {
+    command: 'npx vite --port 4174 --strictPort',
+    url: 'http://localhost:4174',
+    env: { VITE_SCEVIA_NATIVE: '1', SCEVIA_LOCAL_BACKEND_TOKEN: '' },
+    reuseExistingServer: !process.env.CI,
+    timeout: 60_000,
+  }],
 })

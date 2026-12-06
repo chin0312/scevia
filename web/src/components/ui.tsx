@@ -1,7 +1,7 @@
 /* Small presentational primitives. Each maps 1:1 to an entry in design-system/components.md. */
 import type { ReactNode } from 'react'
 import type { Side } from '../data/types'
-import { splitMoney, reportingCode } from '../lib/format'
+import { splitMoney, splitExact, reportingCode } from '../lib/format'
 import { Icon, type IconName } from './Icon'
 import { InfoTip } from './overlays'
 
@@ -74,8 +74,9 @@ export function Delta({ value, children, tone }: { value?: number; children: Rea
   return <span className={cx('delta', t)}>{children}</span>
 }
 
-export function HeroFigure({ value, currency }: { value: number; currency?: string }) {
-  const m = splitMoney(value)
+/** `exact`: the value is already in `currency` (backend-converted or native) and is shown without conversion. */
+export function HeroFigure({ value, currency, exact }: { value: number; currency?: string; exact?: boolean }) {
+  const m = exact && currency ? splitExact(value, currency) : splitMoney(value)
   return <div className="hero-fig">{m.sign}{m.symbol}{m.int}<span className="dec">.{m.dec}</span><span className="cur">{currency ?? reportingCode()}</span></div>
 }
 

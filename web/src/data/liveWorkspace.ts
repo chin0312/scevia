@@ -1,27 +1,97 @@
+/* Development connection to the authoritative backend (through the loopback-only Vite proxy, which keeps the backend
+   token server-side). The backend is the engine: this file requests, validates and qualifies its results, and never
+   calculates a financial figure. Each request has its own outcome, so one failed or ineligible view never empties the
+   others, and a failure is never shown as empty data or replaced by the Sample. */
 import { bundledService, DEMO_ID, FIXTURE_ID, readDemo, readPortfolioList, type WorkspaceService, type WorkspaceSnapshot } from './workspace'
+import { ContractError, readDenominations, readExposure, readPerformance, readScope, readValuation, revisionConflicts, scopeAssets,
+  type Denomination, type Exposure, type Performance, type Valuation } from './live/contracts'
 
-export type ApiRecord = Record<string, unknown>
-export const record = (value: unknown): ApiRecord =>
-  value && typeof value === 'object' && !Array.isArray(value) ? value as ApiRecord : {}
-export const rows = (value: unknown): ApiRecord[] => Array.isArray(value) ? value.map(record) : []
-export const str = (value: unknown): string | null => typeof value === 'string' ? value : null
 export const liveEnabled = import.meta.env.DEV && import.meta.env.VITE_SCEVIA_NATIVE === '1'
 
-export type LivePortfolio = {
-  portfolioId: string
-  valuation: ApiRecord
-  scopes: { asset: string; exposure: ApiRecord; performance: ApiRecord | null }[]
+/** Why a backend result isn't shown. `not_eligible` is not a failure: the evidence doesn't support the view. */
+export type FailureKind = 'authorization' | 'not_found' | 'unavailable_evidence' | 'provider' | 'backend' | 'invalid_response' | 'network' | 'not_eligible'
+export const FAILURE_TEXT: Record<FailureKind, string> = {
+  authorization: 'Not authorized to read this portfolio.',
+  not_found: 'The backend has no such portfolio.',
+  unavailable_evidence: 'The evidence for this view isn’t available.',
+  provider: 'The market data provider didn’t respond.',
+  backend: 'The backend couldn’t calculate this.',
+  invalid_response: 'The backend returned a response Scevia couldn’t read.',
+  network: 'The backend couldn’t be reached.',
+  not_eligible: 'Not enough evidence for this view.',
+}
+export class BackendError extends Error {
+  readonly kind: FailureKind
+  readonly code: string
+  readonly status: number | null
+  constructor(kind: FailureKind, code: string, status: number | null = null) { super(code); this.kind = kind; this.code = code; this.status = status }
+}
+export function classify(status: number, code: string): FailureKind {
+  if (status === 401 || status === 403) return 'authorization'
+  if (status === 404) return 'not_found'
+  if (/^provider_|_provider_|upstream/.test(code) || status === 502 || status === 504) return 'provider'
+  if (status === 422 || status === 409) return 'unavailable_evidence'
+  return 'backend'
+}
+export type Outcome<T> = { ok: true; value: T } | { ok: false; kind: FailureKind; code: string }
+const toFailure = (e: unknown): { ok: false; kind: FailureKind; code: string } =>
+  e instanceof BackendError ? { ok: false, kind: e.kind, code: e.code }
+    : e instanceof ContractError ? { ok: false, kind: 'invalid_response', code: e.message }
+      : { ok: false, kind: 'network', code: e instanceof Error ? e.name : 'network' }
+export const failureKind = (e: unknown) => toFailure(e).kind
+async function settle<T>(p: Promise<T>): Promise<Outcome<T>> { try { return { ok: true, value: await p } } catch (e) { return toFailure(e) } }
+
+export async function backendRequest(path: string, body?: object, transport: typeof fetch = fetch): Promise<unknown> {
+  let response: Response
+  try {
+    response = await transport('/scevia-local/v1/' + path, {
+      method: body === undefined ? 'GET' : 'POST',
+      ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+      signal: AbortSignal.timeout(20_000), cache: 'no-store',
+    })
+  } catch (e) { throw new BackendError('network', e instanceof Error ? e.name : 'network') }
+  let payload: unknown
+  try { payload = await response.json() } catch {
+    throw response.ok ? new BackendError('invalid_response', 'invalid_json', response.status) : new BackendError(classify(response.status, ''), 'http_' + response.status, response.status)
+  }
+  if (!response.ok) {
+    const err = payload && typeof payload === 'object' ? (payload as { error?: { code?: unknown } }).error : null
+    const code = typeof err?.code === 'string' ? err.code : 'http_' + response.status
+    throw new BackendError(classify(response.status, code), code, response.status)
+  }
+  return payload
 }
 
-export async function backendRequest(path: string, body?: object, transport: typeof fetch = fetch) {
-  const response = await transport('/scevia-local/v1/' + path, {
-    method: body === undefined ? 'GET' : 'POST',
-    ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
-    signal: AbortSignal.timeout(20_000), cache: 'no-store',
-  })
-  const payload: unknown = await response.json()
-  if (!response.ok) throw new Error(str(record(record(payload).error).code) ?? 'backend_unavailable')
-  return payload
+/** Analyses are bounded to the backend's 366 daily buckets. */
+export const MAX_RANGE_DAYS = 365
+/** The eligible period of one asset starts once every bucket in that asset has an opening (the latest opening), not at
+ *  the earliest opening in the portfolio, and is bounded to the backend's range limit. */
+export function eligiblePeriod(v: Valuation, asset: string): { from: string; bounded: boolean } | { from: null; reason: string } {
+  const buckets = v.cash.filter((c) => c.asset === asset)
+  if (!buckets.length || buckets.some((c) => !c.openingInventoryAt)) return { from: null, reason: 'opening_inventory_unknown' }
+  const latest = buckets.map((c) => c.openingInventoryAt!).sort().at(-1)!
+  const end = Date.parse(v.asOf), start = Date.parse(latest)
+  if (!(start < end)) return { from: null, reason: 'period_too_short' }
+  const floor = end - MAX_RANGE_DAYS * 86_400_000
+  return start < floor ? { from: new Date(floor).toISOString(), bounded: true } : { from: new Date(start).toISOString(), bounded: false }
+}
+
+export interface LiveScope {
+  asset: string
+  /** Start of the performance period, or null with the reason it isn't eligible. */
+  period: { from: string; bounded: boolean } | { from: null; reason: string }
+  performance: Outcome<Performance>
+  exposure: Outcome<Exposure>
+  /** Revisions or cutoffs that differ between this scope's results; they're shown, never silently combined. */
+  conflicts: string[]
+}
+export interface LivePortfolio {
+  portfolioId: string
+  valuation: Valuation
+  /** Assets come from the backend's scope discovery; `fallback` means scope failed and valuation assets were used. */
+  scope: { status: 'available' | 'partial' | 'fallback'; issue: FailureKind | null }
+  denominations: Outcome<{ asOf: string; groups: Denomination[]; unknownAccounts: number }>
+  scopes: LiveScope[]
 }
 
 export function liveWorkspaceService(transport: typeof fetch = fetch): WorkspaceService {
@@ -30,14 +100,14 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
   const summaries = async () => {
     const fallback = await bundled.list()
     const portfolios = readPortfolioList(await request('portfolios'))
-    if (!portfolios) throw new Error('invalid_portfolio_list')
+    if (!portfolios) throw new BackendError('invalid_response', 'invalid_portfolio_list')
     return [...fallback, ...portfolios.filter((item) => item.mode === 'actual')]
   }
   async function load(id: string, refresh = false): Promise<WorkspaceSnapshot> {
     if (id === FIXTURE_ID) return bundled.load(id)
     const list = await summaries()
     const summary = list.find((item) => item.id === id)
-    if (!summary) throw new Error('workspace_not_found')
+    if (!summary) throw new BackendError('not_found', 'workspace_not_found')
     const checkedAt = new Date().toISOString()
     let portfolioId = id
     let refreshIssue: string | null = null
@@ -51,35 +121,36 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
       }
       portfolioId = demo.portfolioId
       if (refresh) {
-        const result = record(await request('demo/refresh', { portfolioId, revision: demo.revision }))
-        if (rows(result.refresh).some((row) => row.status !== 'observed')) refreshIssue = 'partial_market_refresh'
+        const result = await request('demo/refresh', { portfolioId, revision: demo.revision }) as { refresh?: unknown }
+        if (Array.isArray(result?.refresh) && result.refresh.some((row) => !row || typeof row !== 'object' || (row as { status?: unknown }).status !== 'observed')) refreshIssue = 'partial_market_refresh'
       }
     }
     const prefix = 'portfolios/' + encodeURIComponent(portfolioId)
-    const valuation = record(await request(prefix + '/tracking/valuation'))
-    const asOf = str(valuation.asOf)
-    const financialRevision = str(valuation.financialRevision)
-    const marketRevision = str(valuation.marketRevision)
-    if (!asOf || !financialRevision || !marketRevision) throw new Error('invalid_valuation')
-    const balances = rows(valuation.cash)
-    const assets = [...new Set([...balances, ...rows(valuation.holdings)].flatMap(({ asset }) => str(asset) ?? []))].slice(0, 8)
-    const starts = balances.flatMap((item) => str(item.openingInventoryAt) ?? []).sort()
-    const scopes = await Promise.all(assets.map(async (asset) => {
-      const query = new URLSearchParams({ asset, asOf })
-      const from = starts[0]
+    // The valuation fixes the cutoff; every other result is requested at that same cutoff.
+    const valuation = readValuation(await request(prefix + '/tracking/valuation'))
+    const asOf = valuation.asOf
+    const [scopeRes, denominations] = await Promise.all([
+      settle(request(prefix + '/analytics/scope').then(readScope)),
+      settle(request(prefix + '/analytics/denominations?' + new URLSearchParams({ asOf })).then(readDenominations)),
+    ])
+    const assets = scopeRes.ok ? scopeAssets(scopeRes.value) : [...new Set(valuation.cash.map((c) => c.asset))].sort()
+    const scopes = await Promise.all(assets.map(async (asset): Promise<LiveScope> => {
+      const period = eligiblePeriod(valuation, asset)
       const [exposure, performance] = await Promise.all([
-        request(prefix + '/analytics/exposure?' + query).then(record).catch(() => ({})),
-        from && from < asOf ? request(prefix + '/analytics/performance?' + new URLSearchParams({ asset, asOf, from }))
-          .then(record).catch(() => null) : Promise.resolve(null),
+        settle(request(prefix + '/analytics/exposure?' + new URLSearchParams({ asset, asOf })).then(readExposure)),
+        period.from !== null ? settle(request(prefix + '/analytics/performance?' + new URLSearchParams({ asset, asOf, from: period.from })).then(readPerformance))
+          : Promise.resolve<Outcome<Performance>>({ ok: false, kind: 'not_eligible', code: period.reason }),
       ])
-      return { asset, exposure, performance }
+      return { asset, period, exposure, performance, conflicts: revisionConflicts(performance.ok ? performance.value : null, exposure.ok ? exposure.value : null, asOf) }
     }))
-    const reporting = record(valuation.reporting)
-    return { summary, status: 'ready', reason: refreshIssue, financialRevision, marketRevision, valuationAsOf: asOf,
-      historyStart: starts[0] ?? null, accounts: [], checkedAt, data: null,
-      live: { portfolioId, valuation, scopes }, streams: [
+    const live: LivePortfolio = { portfolioId, valuation, denominations, scopes,
+      scope: scopeRes.ok ? { status: scopeRes.value.status, issue: null } : { status: 'fallback', issue: scopeRes.kind } }
+    const opens = valuation.cash.flatMap((c) => c.openingInventoryAt ?? []).sort()
+    const complete = valuation.reporting.completeValue != null
+    return { summary, status: 'ready', reason: refreshIssue, financialRevision: valuation.financialRevision, marketRevision: valuation.marketRevision,
+      valuationAsOf: asOf, historyStart: opens[0] ?? null, accounts: [], checkedAt, data: null, live, streams: [
         { id: 'market', state: 'partial', asOf, checkedAt, detail: 'Shared market references with backend freshness and coverage.' },
-        { id: 'valuation', state: reporting.completeValue == null ? 'partial' : 'cached_snapshot', asOf, checkedAt, detail: 'Canonical backend valuation.' },
+        { id: 'valuation', state: complete ? 'cached_snapshot' : 'partial', asOf, checkedAt, detail: 'Canonical backend valuation.' },
       ] }
   }
   return {
@@ -90,4 +161,20 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
         || snapshot.live?.valuation.revision !== current.live?.valuation.revision }
     },
   }
+}
+
+/** The backend's valuation in another reporting currency (backend FX; nothing converted here). Cached per portfolio,
+ *  valuation revision and currency, so changing the preference never reloads the workspace. */
+const reportingCache = new Map<string, Promise<Valuation>>()
+export function reportingValuation(live: LivePortfolio, currency: string, transport: typeof fetch = fetch): Promise<Valuation> {
+  if (live.valuation.reporting.currency === currency) return Promise.resolve(live.valuation)
+  const key = [live.portfolioId, live.valuation.revision, currency].join('|')
+  let p = reportingCache.get(key)
+  if (!p) {
+    p = backendRequest('portfolios/' + encodeURIComponent(live.portfolioId) + '/tracking/valuation?' + new URLSearchParams({ currency }), undefined, transport).then(readValuation)
+    p.catch(() => reportingCache.delete(key))
+    if (reportingCache.size > 12) reportingCache.delete(reportingCache.keys().next().value!)
+    reportingCache.set(key, p)
+  }
+  return p
 }

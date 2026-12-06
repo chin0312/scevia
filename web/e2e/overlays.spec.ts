@@ -138,3 +138,48 @@ test('long definitions stay readable on a 375px touch screen, including at the v
   }
   await ctx.close()
 })
+
+test('edge cases: a new layer closes page tips, Escape after hover keeps it closed, names follow their heading', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await fresh(page, '/risk')
+  const trigger = page.locator('#settlement .card-h .itip')
+  // A tip open on the page closes when a modal layer opens over it, so one Escape closes the modal.
+  await trigger.focus()
+  await expect(page.getByRole('tooltip')).toHaveCount(1)
+  await page.keyboard.press('ControlOrMeta+k')
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(page.getByRole('tooltip')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  // Opened by hover, dismissed with Escape: focus returns to the trigger without reopening the tip.
+  await page.mouse.move(5, 5)
+  await trigger.blur()
+  await hoverTip(trigger)
+  await expect(page.getByRole('tooltip')).toHaveCount(1)
+  await page.keyboard.press('Escape')
+  await expect(trigger).toBeFocused()
+  await page.waitForTimeout(250)
+  await expect(page.getByRole('tooltip')).toHaveCount(0)
+  // The name follows the heading when the heading text changes.
+  const conc = page.locator('#conc .card-h .itip')
+  await expect(conc).toHaveAccessibleName('About Event concentration')
+  await page.getByRole('radio', { name: 'By category' }).click()
+  await expect(conc).toHaveAccessibleName('About Category concentration')
+})
+
+test('edge case: a tip closes when its trigger scrolls out of its scrolling container', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 700 })
+  await openExample(page, 'Analyze')
+  await page.getByRole('button', { name: 'Edit assumptions' }).click()
+  const drawer = page.getByRole('dialog')
+  const trigger = drawer.locator('.itip').first()
+  await trigger.scrollIntoViewIfNeeded()
+  await trigger.click()
+  await expect(page.getByRole('tooltip')).toHaveCount(1)
+  await page.setViewportSize({ width: 1280, height: 360 }) // the drawer body now scrolls
+  await trigger.scrollIntoViewIfNeeded()
+  await expect(page.getByRole('tooltip')).toHaveCount(1)
+  const scrolled = await trigger.evaluate((el) => { const s = el.closest('.drawer-b')!; s.scrollTop += el.getBoundingClientRect().bottom - s.getBoundingClientRect().top + 4; return s.getBoundingClientRect().top - el.getBoundingClientRect().bottom })
+  expect(scrolled).toBeGreaterThanOrEqual(0) // the trigger is above the drawer body's visible area
+  await expect(page.getByRole('tooltip')).toHaveCount(0)
+})

@@ -30,6 +30,12 @@ export const fmtReporting = (v: number | null, currency: string, d = 2) => (v ==
 export const reportingCode = () => (REPORT.rate == null ? 'USD' : REPORT.code)
 export const skfmt = (v: number) => `${v > 0 ? '+' : ''}${kfmt(v)}`
 export const pct = (v: number, d = 1) => `${v.toFixed(d)}%`
+/** A backend ratio (a fraction: 0.155 = 15.5%) as a percentage. Missing is unavailable, never 0%. */
+export const fmtRatio = (r: { unit: 'ratio'; value: number } | null | undefined, d = 1) => {
+  if (r == null || !Number.isFinite(r.value)) return 'Unavailable'
+  const p = Number((r.value * 100).toFixed(d))
+  return `${p < 0 ? '−' : ''}${Math.abs(p).toFixed(d)}%`
+}
 export const int = (v: number) => nf(0).format(v)
 
 /** Split a money value into integer and decimal parts for the HeroFigure. */
@@ -37,6 +43,12 @@ export const splitMoney = (v: number) => {
   const x = conv(v)
   const [i, d] = Math.abs(x).toFixed(2).split('.')
   return { sign: x < 0 ? '−' : '', int: nf(0).format(Number(i)), dec: d, symbol: sym() }
+}
+
+/** Split an amount that is already in `currency` (a backend-converted reporting value or a native amount): no conversion. */
+export const splitExact = (v: number, currency: string) => {
+  const [i, d] = Math.abs(v).toFixed(2).split('.')
+  return { sign: v < 0 ? '−' : '', int: nf(0).format(Number(i)), dec: d, symbol: SYMBOL[currency] ?? '' }
 }
 
 /** Deterministic pseudo-random generator so mock charts are stable between renders. */
