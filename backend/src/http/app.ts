@@ -50,6 +50,7 @@ import {
   fxReferences,
   instruments,
   markets,
+  sharedMarketObservations,
   portfolios,
   positionSnapshots,
   providerActivityFacts,
@@ -455,6 +456,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         200: {
           type: 'object',
           properties: {
+            storedMarketEvidence: { type: 'array', items: { type: 'object', properties: {
+              venue: { type: 'string' }, source: { type: 'string' }, method: { type: 'string' },
+              latestStoredAt: { type: 'string' },
+            } } },
             acquisitionSources: { type: 'array', items: { type: 'object', properties: {
               venue: { type: 'string' }, acquisitionProvider: { type: 'string' }, enabled: { type: 'boolean' },
               authorization: { type: 'string' }, authentication: { type: 'string' }, observedCoverage: { type: 'string' },
@@ -515,7 +520,20 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         },
       },
     },
-  }, async () => ({ acquisitionSources: (['polymarket', 'kalshi'] as const).flatMap((venue) =>
+  }, async () => {
+    const observation = sharedMarketObservations
+    const recent = options.config.nodeEnv === 'development' ? await options.database.select({
+      venue: markets.providerCode, source: observation.source, method: observation.method, latestStoredAt: observation.retrievedAt,
+    }).from(observation).innerJoin(instruments, eq(instruments.id, observation.instrumentId))
+      .innerJoin(markets, eq(markets.id, instruments.marketId)).orderBy(desc(observation.retrievedAt)).limit(200).catch(() => []) : []
+    const seen = new Set<string>()
+    const storedMarketEvidence = recent.filter((row) => {
+      const key = JSON.stringify([row.venue, row.source, row.method])
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    }).map((row) => ({ ...row, latestStoredAt: row.latestStoredAt.toISOString() }))
+    return { storedMarketEvidence, acquisitionSources: (['polymarket', 'kalshi'] as const).flatMap((venue) =>
     (['predexon', 'prediction'] as const).map((acquisitionProvider) => {
       const enabled = router.enabled(venue, acquisitionProvider)
       return { venue, acquisitionProvider, enabled, authorization: enabled ? 'internal_evaluation_only' : 'disabled',
@@ -543,7 +561,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   }, items: registry.listCapabilities().map((item) => ({ ...item,
     accountAccess: item.providerCode === 'kalshi' ? kalshiLive?.accountId ? 'credential_verification_required' : 'disabled' : undefined,
     liveAccess: item.providerCode === 'kalshi' ? kalshiLive ? 'authorized' : 'disabled' : item.providerCode === 'jupiter' ? options.config.jupiterForecastKey && helius ? 'enabled' : 'disabled'
-      : item.providerCode === 'polymarket' && liveAllowed ? 'enabled' : 'unavailable' })) }))
+      : item.providerCode === 'polymarket' && liveAllowed ? 'enabled' : 'unavailable' })) }
+  })
 
   app.get<{ Querystring: { q: string; limit: number; page: number } }>('/v1/market-data/search', {
     config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
@@ -714,17 +733,18 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     app.addHook('onListen', async () => { task = collect() })
     app.addHook('onClose', async () => { stop.abort(); await task })
   }
-  app.get<{ Querystring: { marketTicker?: string; eventTicker?: string; cursor?: string } }>('/v1/market-catalog/kalshi', {
+  app.get<{ Querystring: { marketTicker?: string; eventTicker?: string; cursor?: string; status?: 'open' | 'closed' | 'settled' } }>('/v1/market-catalog/kalshi', {
     schema: { tags: ['public market data'], querystring: { type: 'object', additionalProperties: false, properties: {
       marketTicker: { type: 'string', pattern: '^[A-Z0-9][A-Z0-9_.-]{0,127}$' },
       eventTicker: { type: 'string', pattern: '^[A-Z0-9][A-Z0-9_.-]{0,127}$' }, cursor: { type: 'string', maxLength: 4000 },
+      status: { type: 'string', enum: ['open', 'closed', 'settled'] },
     } } },
   }, async (request, reply) => {
     if (!kalshiMarketData) return reply.code(503).send(errorBody(request.id, 'kalshi_live_disabled', 'Kalshi live access is disabled.'))
-    const { marketTicker, eventTicker, cursor } = request.query
+    const { marketTicker, eventTicker, cursor, status } = request.query
     try {
       if (marketTicker) return { provider: 'kalshi', items: [await kalshiMarketData.lookup(marketTicker, request.raw.signal)], nextCursor: null, partial: false }
-      return await kalshiMarketData.list(eventTicker, cursor, request.raw.signal)
+      return await kalshiMarketData.list(eventTicker, cursor, request.raw.signal, status)
     } catch { return reply.code(502).send(errorBody(request.id, 'kalshi_catalog_unavailable', 'Kalshi market evidence is unavailable.')) }
   })
   app.get<{ Querystring: { q: string; lifecycle?: string; cursor?: string; limit?: number } }>('/v1/market-catalog/kalshi/search', {

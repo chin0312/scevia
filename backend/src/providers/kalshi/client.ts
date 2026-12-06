@@ -8,7 +8,7 @@ export const kalshiPaths = {
   credits: '/portfolio/credit_history', historicalPositions: '/historical/positions',
   markets: '/markets', events: '/events',
 } as const
-export type KalshiRead = keyof typeof kalshiPaths | 'market' | 'historicalMarket' | 'historicalCandles' | 'currentCandles' | 'event' | 'series'
+export type KalshiRead = keyof typeof kalshiPaths | 'market' | 'historicalMarket' | 'historicalCandles' | 'currentCandles' | 'orderbook' | 'event' | 'series'
 export type KalshiTransport = (url: URL, init: RequestInit) => Promise<Response>
 
 export function kalshiSigner(pem: string) {
@@ -22,15 +22,16 @@ export function kalshiSigner(pem: string) {
   throw new ProviderAdapterError('kalshi_signing_key_unsupported', false)
 }
 
-const publicReads = new Set<KalshiRead>(['cutoff', 'markets', 'events', 'market', 'historicalMarket', 'historicalCandles', 'currentCandles', 'event', 'series'])
+const publicReads = new Set<KalshiRead>(['cutoff', 'markets', 'events', 'market', 'historicalMarket', 'historicalCandles', 'currentCandles', 'orderbook', 'event', 'series'])
 const paginated = ['limit', 'cursor']
 const queryKeys: Partial<Record<KalshiRead, string[]>> = {
-  markets: [...paginated, 'event_ticker', 'tickers'], events: [...paginated],
+  markets: [...paginated, 'event_ticker', 'tickers', 'status'], events: [...paginated],
   fills: [...paginated, 'subaccount', 'min_ts', 'max_ts'],
   historicalFills: [...paginated, 'subaccount', 'min_ts', 'max_ts'],
   positions: [...paginated, 'subaccount', 'settlement_status'],
   historicalPositions: [...paginated, 'subaccount'], balance: ['subaccount', 'exchange_index'],
   settlements: [...paginated, 'subaccount'], deposits: paginated, withdrawals: paginated, credits: paginated,
+  orderbook: ['depth'],
   historicalCandles: ['start_ts', 'end_ts', 'period_interval'],
   currentCandles: ['start_ts', 'end_ts', 'period_interval'],
 }
@@ -50,9 +51,9 @@ export class KalshiClient {
         throw new ProviderAdapterError('kalshi_invalid_ticker', false)
       }
       path = '/series/' + series + '/markets/' + ticker + '/candlesticks'
-    } else if (operation === 'market' || operation === 'historicalMarket' || operation === 'historicalCandles' || operation === 'event' || operation === 'series') {
+    } else if (operation === 'market' || operation === 'historicalMarket' || operation === 'historicalCandles' || operation === 'orderbook' || operation === 'event' || operation === 'series') {
       if (!ticker || !/^[A-Z0-9][A-Z0-9_.-]{0,127}$/.test(ticker)) throw new ProviderAdapterError('kalshi_invalid_ticker', false)
-      path = '/' + (operation === 'historicalMarket' || operation === 'historicalCandles' ? 'historical/markets' : operation === 'market' ? 'markets' : operation === 'series' ? 'series' : 'events') + '/' + ticker + (operation === 'historicalCandles' ? '/candlesticks' : '')
+      path = '/' + (operation === 'historicalMarket' || operation === 'historicalCandles' ? 'historical/markets' : operation === 'market' || operation === 'orderbook' ? 'markets' : operation === 'series' ? 'series' : 'events') + '/' + ticker + (operation === 'historicalCandles' ? '/candlesticks' : operation === 'orderbook' ? '/orderbook' : '')
     } else {
       if (!Object.hasOwn(kalshiPaths, operation)) throw new ProviderAdapterError('kalshi_read_not_allowlisted', false)
       path = kalshiPaths[operation]

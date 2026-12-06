@@ -43,13 +43,18 @@ export class PredexonMarketSource implements MarketAcquisitionSource {
 
   async history(venue: PredexonVenue, market: string, outcome: { side: 'yes' | 'no'; nativeInstrument: string },
     from: number, through: number, signal: AbortSignal): Promise<MarketPoint[]> {
+    return (await this.historyPage(venue, market, outcome, from, through, null, signal)).points
+  }
+
+  async historyPage(venue: PredexonVenue, market: string, outcome: { side: 'yes' | 'no'; nativeInstrument: string },
+    from: number, through: number, cursor: string | null, signal: AbortSignal) {
     const identity = await this.client.lookup(venue, market, signal)
     if (!identity.outcomes.some((leg) => leg.nativeInstrument === outcome.nativeInstrument && leg.side === outcome.side)) {
       throw new PredexonError('identity_conflict')
     }
-    const scope = { from: new Date(from).toISOString(), through: new Date(through).toISOString() }
+    const scope = { from: new Date(from).toISOString(), through: new Date(through).toISOString(), ...(cursor ? { cursor } : {}) }
     const result = await this.client.history(identity, outcome.nativeInstrument, scope, signal)
     // Kalshi's trade tape is not an OHLC candle, and a truncated page never certifies complete time coverage.
-    return result.points.map((point) => ({ at: point.observedAt, price: point.price, methodology: point.method }))
+    return { points: result.points.map((point) => ({ at: point.observedAt, price: point.price, methodology: point.method })), nextCursor: result.nextCursor }
   }
 }

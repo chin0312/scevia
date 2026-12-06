@@ -69,3 +69,35 @@ describe('Prediction.com acquisition', () => {
     await expect(new MarketRouter([failing, fallback]).discover('kalshi', {}, 'auto', signal)).resolves.toMatchObject({ fallback: true, source: 'prediction' })
   })
 })
+
+it('reads fixed-point Kalshi native depth and derives the complementary ask with its size', async () => {
+  const { normalizeKalshiDepth } = await import('../src/providers/kalshi/market-data.js')
+  expect(normalizeKalshiDepth({ orderbook_fp: {
+    yes_dollars: [['0.1000', '3'], ['0.3550', '12.50']], no_dollars: [['0.6025', '8.25']],
+  } })[0]).toMatchObject({ side: 'yes', price: '0.37625', liquidity: {
+    bestBid: '0.355', bestAsk: '0.3975', bidQuantity: '12.5', askQuantity: '8.25', absoluteSpread: '0.0425',
+  } })
+  expect(normalizeKalshiDepth({ orderbook_fp: { yes_dollars: [['0.8', '1']], no_dollars: [['0.4', '1']] } })).toEqual([])
+})
+
+it('joins native Polymarket books by condition and CLOB token, never by array order', async () => {
+  const { PolymarketMarketDataService } = await import('../src/providers/polymarket/market-data.js')
+  const { PolymarketHttpClient } = await import('../src/providers/polymarket/http.js')
+  const stamp = String(Date.now() - 100)
+  const transport = vi.fn<typeof fetch>().mockResolvedValue(Response.json([
+    { market: '0x' + 'b'.repeat(64), asset_id: '52', timestamp: stamp,
+      bids: [{ price: '0.5', size: '4' }], asks: [{ price: '0.6', size: '6' }] },
+    { market: pm, asset_id: '51', timestamp: stamp,
+      bids: [{ price: '0.27', size: '7' }, { price: '0.31', size: '10' }], asks: [{ price: '0.36', size: '5' }] },
+  ]))
+  const service = new PolymarketMarketDataService(new PolymarketHttpClient(transport))
+  const result = await service.nativeBooks({
+    support: 'supported', conditionId: pm, asset: 'PUSD', lifecycle: 'open', generation: 'v2',
+    title: 'Fixture binary', eventId: '100', eventTitle: 'Fixture event', expectedResolutionAt: null,
+    retrievedAt: new Date().toISOString(), tradingOpensAt: null, tradingClosesAt: null,
+    outcomes: [{ position: '61', clobToken: '51', name: 'Yes' }, { position: '62', clobToken: '52', name: 'No' }],
+  }, signal)
+  expect(result).toMatchObject([{ id: '61', asset: 'PUSD', price: '0.335',
+    observedAt: new Date(Number(stamp)), liquidity: { bestBid: '0.31', bestAsk: '0.36', bidQuantity: '10' } }])
+  expect(result).toHaveLength(1)
+})

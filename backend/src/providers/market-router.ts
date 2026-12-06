@@ -10,6 +10,8 @@ export interface MarketAcquisitionSource {
   books(venue: AggregatedVenue, market: string, signal: AbortSignal): Promise<TimedBook[]>
   history(venue: AggregatedVenue, market: string, outcome: { side: 'yes' | 'no'; nativeInstrument: string },
     from: number, through: number, signal: AbortSignal): Promise<MarketPoint[]>
+  historyPage?(venue: AggregatedVenue, market: string, outcome: { side: 'yes' | 'no'; nativeInstrument: string },
+    from: number, through: number, cursor: string | null, signal: AbortSignal): Promise<{ points: MarketPoint[]; nextCursor: string | null }>
 }
 
 export class MarketRouter {
@@ -22,15 +24,24 @@ export class MarketRouter {
   }
 
   async read<T>(venue: AggregatedVenue, selection: SourceChoice, signal: AbortSignal,
-    request: (source: MarketAcquisitionSource) => Promise<T>) {
+    request: (source: MarketAcquisitionSource) => Promise<T>, quality?: { rank: (result: T) => number; sufficient: number }) {
     const candidates = this.sources.filter((source) => source.enabled(venue) && (selection === 'auto' || source.source === selection))
     if (!candidates.length) throw new Error('market_source_disabled')
     let failure: unknown
+    let best: { data: T; source: MarketSource; fallback: boolean; rank: number } | undefined
     for (const candidate of candidates) {
       signal.throwIfAborted()
-      try { return { data: await request(candidate), source: candidate.source, fallback: candidate !== candidates[0] } }
+      try {
+        const data = await request(candidate)
+        const result = { data, source: candidate.source, fallback: candidate !== candidates[0] }
+        if (!quality) return result
+        const rank = quality.rank(data)
+        if (rank >= quality.sufficient) return result
+        if (!best || rank > best.rank) best = { ...result, rank }
+      }
       catch (error) { failure = error }
     }
+    if (best) return { data: best.data, source: best.source, fallback: best.fallback }
     throw failure
   }
 

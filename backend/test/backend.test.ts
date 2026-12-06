@@ -236,6 +236,10 @@ describe('migrations and canonical persistence', () => {
         { timestamp: 1767139200, price: '0.35', resolution_seconds: 86400 },
         { timestamp: 1767312000, price: '0.4', resolution_seconds: 86400 },
       ] })
+      if (new URL(input).pathname === '/books') return Response.json([
+        { market: condition, asset_id: '333', timestamp: String(Date.now()), bids: [{ price: '0.44', size: '8' }], asks: [{ price: '0.46', size: '9' }] },
+        { market: condition, asset_id: '444', timestamp: String(Date.now()), bids: [{ price: '0.54', size: '8' }], asks: [{ price: '0.56', size: '9' }] },
+      ])
       if (new URL(input).pathname === '/midpoints') return Response.json({ 333: '0.45', 444: '0.55' })
       return Response.json([{ conditionId: condition, version: 'v2', negRisk: false, active: true,
         question: 'Untracked market', acceptingOrdersTimestamp: '2025-12-01T09:00:00Z',
@@ -3842,9 +3846,12 @@ it('stores routed Kalshi prices and history under the venue identity and gates u
   const time = Date.now()
   const observedAt = new Date(time - 1000)
   const historyApi = vi.fn(async () => [{ at: new Date(time - 60_000).toISOString(), price: '0.22', methodology: 'historical_close' as const }])
+  const paged = vi.fn(async (_venue: string, _ticker: string, _outcome: unknown, _from: number, _through: number, cursor: string | null) => ({
+    points: await historyApi(), nextCursor: cursor ? null : 'native-opaque-page',
+  }))
   const books = vi.fn(async () => [{ side: 'yes' as const, bid: '0.2', ask: '0.3', bidQuantity: '40', askQuantity: '60',
     observedAt, retrievedAt: new Date(time) }])
-  const router = new MarketRouter([{ source: 'prediction', enabled: () => true, books, history: historyApi,
+  const router = new MarketRouter([{ source: 'prediction', enabled: () => true, books, history: historyApi, historyPage: paged,
     discover: vi.fn(async () => ({ markets: [{ nativeMarket: ticker }], nextCursor: null })),
     kalshiMarket: vi.fn(async () => ({ nativeMarket: ticker, nativeEvent: 'KX-FIXTURE', title: 'Fixture routed binary',
       lifecycle: 'open' as const, opensAt: new Date(time - 120_000).toISOString(),
@@ -3865,6 +3872,16 @@ it('stores routed Kalshi prices and history under the venue identity and gates u
   } })
   expect(historical.json()).toMatchObject({ partialCoverage: true, observations: [{ source: 'prediction_kalshi_history',
     price: '0.220000000000000000' }] })
+  const cursor = historical.json().nextCursor
+  expect(cursor).toMatch(/^page:/)
+  const continuation = await app.inject({ method: 'POST', url: '/market-references/history', payload: {
+    instrumentId: yes, from: new Date(time - 120_000).toISOString(), through: new Date(time).toISOString(), source: 'prediction', cursor,
+  } })
+  expect(continuation.json().nextCursor).toBeNull()
+  expect(paged.mock.calls.map((args) => args.slice(3, 6))).toEqual([
+    [time - 120_000 - 7 * 86_400_000, time, null],
+    [time - 120_000 - 7 * 86_400_000, time, 'native-opaque-page'],
+  ].map((args) => [Math.max(args[0] as number, time - 7 * 86_400_000), args[1], args[2]]))
   expect((await app.inject({ method: 'POST', url: '/market-evidence', payload: {
     provider: 'polymarket', market: '0x' + '1'.repeat(64), source: 'prediction',
   } })).json()).toMatchObject({ status: 'native_identity_required' })

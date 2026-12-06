@@ -64,5 +64,6 @@ export async function acquireAggregatedMarket(db: Database, router: MarketRouter
     return { status: 'identified' as const, market, tradingOpensAt: opensAt,
       tradingClosesAt: closesAt, quotes, preserveCatalog: Boolean(previous?.market && (!identity || closed)),
       metadata: { denomination: asset, lifecycle, retrievedAt: identity?.retrievedAt ?? new Date(), windows: { opensAt, closesAt }, settlementEvidence: 'unverified' } }
-  })
+  }, { sufficient: 2, rank: (result) => result.status === 'identified'
+    ? result.metadata.lifecycle === 'closed' ? 2 : result.quotes.length : 0 })
 }

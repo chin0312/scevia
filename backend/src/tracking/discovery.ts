@@ -31,9 +31,9 @@ const selection = z.discriminatedUnion('provider', [
 type Choice = z.infer<typeof selection>
 
 export function registerMarketEvidence(app: FastifyInstance, db: Database,
-  kalshi?: Pick<KalshiMarketDataService, 'lookup'>, polymarket?: Pick<PolymarketMarketDataService, 'discoverCondition' | 'trackingSnapshot'>, jupiter?: Pick<JupiterForecastService, 'list' | 'lookup'> & Partial<Pick<JupiterForecastService, 'search' | 'orderbook'>>, solana?: Pick<HeliusMintVerifier, 'verify'>, coingeckoKey?: string, manifold?: ManifoldMarketData, hyperliquid?: HyperliquidOutcomes, hyperliquidContextKey?: string, router?: MarketRouter) {
+  kalshi?: Pick<KalshiMarketDataService, 'lookup'> & Partial<Pick<KalshiMarketDataService, 'depth'>>, polymarket?: Pick<PolymarketMarketDataService, 'discoverCondition' | 'trackingSnapshot'> & Partial<Pick<PolymarketMarketDataService, 'nativeBooks'>>, jupiter?: Pick<JupiterForecastService, 'list' | 'lookup'> & Partial<Pick<JupiterForecastService, 'search' | 'orderbook'>>, solana?: Pick<HeliusMintVerifier, 'verify'>, coingeckoKey?: string, manifold?: ManifoldMarketData, hyperliquid?: HyperliquidOutcomes, hyperliquidContextKey?: string, router?: MarketRouter) {
   const pending = new Map<string, { expires: number; value: ReturnType<typeof acquire> }>()
-  async function acquire(input: Choice) {
+  async function acquire(input: Choice, forceAggregator = false) {
     const signal = AbortSignal.timeout(12_000)
     let market: ReturnType<typeof normalizedRecordSchema.parse>
     let mappings: Array<{ position: string; clobToken: string }> = []
@@ -47,7 +47,7 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
     let tradingClosesAt: Date | null = null
     let resolution: TrackedResolution | null = null
     const aggregate = (input.provider === 'kalshi' || input.provider === 'polymarket') && input.source !== 'native'
-      && (input.source !== undefined || !(input.provider === 'kalshi' ? kalshi : polymarket))
+      && (forceAggregator || input.source === 'predexon' || input.source === 'prediction' || !(input.provider === 'kalshi' ? kalshi : polymarket))
     if (aggregate && router && (input.provider === 'kalshi' || input.provider === 'polymarket')) {
       const choice = input.source === 'native' ? 'auto' : input.source ?? 'auto'
       if (!router.enabled(input.provider, choice)) return { status: 'provider_disabled' as const }
@@ -139,6 +139,16 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
         rawPayload: {} })
       if (row.lifecycle === 'open') quotes = row.outcomes.flatMap((leg) => leg.quote?.provenance.includes('midpoint')
         ? [{ id: leg.id, price: leg.quote.value, retrievedAt: new Date(leg.quote.retrievedAt), asset: 'USD' }] : [])
+      if (row.lifecycle === 'open' && kalshi.depth) {
+        try {
+          const depth = await kalshi.depth(input.market, signal)
+          if (tradingClosesAt && depth.retrievedAt >= tradingClosesAt) quotes = []
+          else if (depth.quotes.length) quotes = depth.quotes.flatMap((leg) => {
+            const outcome = row.outcomes.find((item) => item.side === leg.side)
+            return outcome ? [{ id: outcome.id, price: leg.price, retrievedAt: depth.retrievedAt, asset: 'USD', liquidity: leg.liquidity }] : []
+          })
+        } catch { /* The exact market response remains the qualified native fallback. */ }
+      }
     } else if (input.provider === 'polymarket' && polymarket) {
       const row = await polymarket.discoverCondition(input.market, signal)
       if (row.support !== 'supported') return { status: 'unsupported_contract' as const, metadata: row }
@@ -155,8 +165,13 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
           settlementAssetCode: row.asset })), rawPayload: {} })
       if (row.lifecycle === 'open') {
         try {
-          const snapshot = await polymarket.trackingSnapshot(row.conditionId, signal)
-          if (snapshot.lifecycle === 'open') quotes = snapshot.quotes
+          if (polymarket.nativeBooks) {
+            quotes = await polymarket.nativeBooks(row, signal)
+            providerSource = 'polymarket_clob_depth'
+          } else {
+            const snapshot = await polymarket.trackingSnapshot(row.conditionId, signal)
+            if (snapshot.lifecycle === 'open') quotes = snapshot.quotes
+          }
         } catch { /* Valid identity remains available when the book is unavailable. */ }
       }
     } else return { status: 'provider_disabled' as const }
@@ -240,12 +255,26 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
       })), quoteAvailability: eligibleQuotes === 2 ? 'observed' : eligibleQuotes ? 'partial' : 'unavailable' }
     })
   }
+  async function acquireWithFallback(input: Choice) {
+    if ((input.provider !== 'kalshi' && input.provider !== 'polymarket') || input.source && input.source !== 'auto'
+      || !router?.enabled(input.provider) || !(input.provider === 'kalshi' ? kalshi : polymarket)) return acquire(input)
+    const native = await acquire(input).catch(() => null)
+    if (native?.status === 'identity_conflict' || native?.status === 'identified' &&
+      (native.quoteAvailability === 'observed' || (native.metadata as { lifecycle?: string })?.lifecycle === 'closed')) return native
+    const secondary = await acquire(input, true).catch((error) => {
+      if (!native) throw error
+      return null
+    })
+    if (!native || secondary?.status === 'identified' && secondary.quoteAvailability === 'observed') return secondary!
+    if (secondary?.status === 'identified' && (native.status !== 'identified' || native.quoteAvailability === 'unavailable')) return secondary
+    return native
+  }
   function acquireShared(input: Choice) {
     const key = input.provider + ':' + input.market + ':' + ('source' in input ? input.source ?? 'default' : 'default')
     const previous = pending.get(key)
     if (!previous || previous.expires <= Date.now()) {
       if (pending.size >= 64) pending.delete(pending.keys().next().value!)
-      const value = acquire(input).catch((error) => { pending.delete(key); throw error })
+      const value = acquireWithFallback(input).catch((error) => { pending.delete(key); throw error })
       pending.set(key, { value, expires: Date.now() + 30_000 })
     }
     return pending.get(key)!.value

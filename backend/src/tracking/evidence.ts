@@ -65,7 +65,7 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
       const status = identity && forecastJournal.get(identity.market)?.at(-1)
       if (Date.parse(cutoff) - row.effectiveAt.getTime() > 120_000 || status?.lifecycle !== 'open') continue
     }
-    if (/^(prediction|predexon)_/.test(row.source) && Date.parse(cutoff) - row.effectiveAt.getTime() > 120_000) continue
+    if (/^(?:prediction_|predexon_|polymarket_clob_depth$)/.test(row.source) && Date.parse(cutoff) - row.effectiveAt.getTime() > 120_000) continue
     reportedMarks.set(JSON.stringify([row.instrumentId, row.asset]), row)
   }
   const availability = retrospective
