@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, lte } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, inArray, lte, or } from 'drizzle-orm'
 import { Decimal } from 'decimal.js'
 import { z } from 'zod'
 import type { Database } from '../db/client.js'
@@ -30,7 +30,8 @@ export async function captureSharedDemo(db: Pick<Database, 'select'>, input: unk
       .where(and(eq(markets.providerCode, item.provider), eq(markets.externalId, item.nativeMarket))).limit(1)
     if (!entry || !entry.market.settlementAssetCode) throw new Error('demo_native_identity_required')
     const legs = await db.select().from(instruments).where(eq(instruments.marketId, entry.market.id))
-    const sideFor = (outcome: string) => item.provider === 'jupiter' ? outcome === 'up' ? 'yes' : outcome === 'down' ? 'no' : null : outcome
+    // Forecast rounds use up/down legs; general Jupiter Prediction markets use yes/no.
+    const sideFor = (outcome: string) => item.provider === 'jupiter' && ['up', 'down'].includes(outcome) ? outcome === 'up' ? 'yes' : 'no' : outcome
     if (legs.length !== 2 || new Set(legs.map((leg) => leg.outcomeType)).size !== 2
       || legs.some((leg) => !['yes', 'no'].includes(sideFor(leg.outcomeType) ?? '') || leg.settlementAssetCode !== entry.market.settlementAssetCode)) {
       throw new Error('demo_binary_instrument_required')
@@ -53,17 +54,19 @@ export async function captureSharedDemo(db: Pick<Database, 'select'>, input: unk
       const through = new Date(trade.executionAt)
       const floor = new Date(+through - trade.maxAgeSeconds * 1000)
       const eligible = await db.select().from(table).where(and(eq(table.instrumentId, leg.id), eq(table.asset, market.asset),
-        inArray(table.method, ['historical_close', 'historical_sample']), gte(table.effectiveAt, floor),
-        lte(table.effectiveAt, through), lte(table.retrievedAt, cutoff)))
+        inArray(table.method, ['historical_close', 'historical_sample', 'book_midpoint']), gte(table.effectiveAt, floor),
+        lte(table.effectiveAt, through), lte(table.retrievedAt, cutoff),
+        // A live midpoint is eligible only once it was retrieved; an archival close at its own observation time.
+        or(inArray(table.method, ['historical_close', 'historical_sample']), lte(table.retrievedAt, through))))
         .orderBy(desc(table.effectiveAt), asc(table.revision)).limit(12)
       const row = eligible[0]
-      if (!row || !row.observedAt || eligible.length === 12 && eligible.at(-1)?.effectiveAt.getTime() === row.effectiveAt.getTime()
+      if (!row || !row.observedAt && row.method !== 'book_midpoint' || eligible.length === 12 && eligible.at(-1)?.effectiveAt.getTime() === row.effectiveAt.getTime()
         || eligible.some((candidate) => candidate.effectiveAt.getTime() === row.effectiveAt.getTime()
           && !new Decimal(candidate.price).eq(row.price))) throw new Error('demo_historical_reference_missing_or_conflicting')
       const quoteIndex = quotes.length
       quotes.push({ ...scope, instrument: leg.externalId, price: new Decimal(row.price).toFixed(),
-        method: row.method === 'historical_close' ? 'historical_close' : 'historical_reference', source: 'authorized_capture',
-        observedAt: row.observedAt.toISOString(), retrievedAt: row.retrievedAt.toISOString(),
+        method: row.method === 'historical_close' ? 'historical_close' : row.method === 'book_midpoint' ? 'book_midpoint' : 'historical_reference',
+        source: 'authorized_capture', observedAt: row.observedAt?.toISOString() ?? null, retrievedAt: row.retrievedAt.toISOString(),
         canonicalEvidence: { source: row.source, revision: row.revision } })
       const { id, quantity, direction, assumedFee, executionAt } = trade
       trades.push({ id, quantity, direction, assumedFee, executionAt, quoteIndex })

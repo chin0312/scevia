@@ -22,7 +22,7 @@ import { JupiterForecastService } from '../providers/jupiter/market-data.js'
 import { JupiterPredictionService } from '../providers/jupiter/prediction.js'
 import { ProviderBudget, defaultProviderLimits } from '../providers/budget.js'
 import { registerMarketReferences } from '../tracking/market-references.js'
-import { refreshPusd } from '../fx/coingecko.js'
+import { refreshPusd, refreshStablecoin } from '../fx/coingecko.js'
 import { refreshUsdc } from '../fx/kraken.js'
 import { registerMarketEvidence } from '../tracking/discovery.js'
 import { registerHistoricalReplay } from '../replay/routes.js'
@@ -767,7 +767,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           ...(options.config.ecbReferenceAuthorized && Date.now() >= ecbDueAt ? [refreshEcb(options.database, stop.signal).then((latestDate) => {
             ecbDueAt = nextEcbRefresh(new Date(), latestDate)
           })] : []),
-          ...(pusdKey ? [refreshPusd(options.database, pusdKey, stop.signal)] : []),
+          ...(pusdKey ? [budget.reserve('coingecko').then(() => refreshPusd(options.database, pusdKey, stop.signal))] : []),
+          ...(pusdKey && jupiterMarkets ? [budget.reserve('coingecko').then(() => refreshStablecoin(options.database, 'JUPUSD', pusdKey, stop.signal))] : []),
           ...(options.config.krakenFxAuthorized ? [refreshUsdc(options.database, stop.signal)] : []),
         ])
         if (options.config.fxReferenceRetentionDays) {

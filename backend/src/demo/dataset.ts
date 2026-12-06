@@ -60,7 +60,7 @@ export function parseDemoDataset(value: unknown, allowFixture = false) {
     || new Set(manifest.trades.map((trade) => trade.id)).size !== manifest.trades.length) throw new Error('duplicate_demo_identity')
   for (const row of manifest.markets) {
     if (row.retrievedAt > manifest.capturedAt || !capital.has(accountKey(row)) || (row.provider === 'kalshi' && row.asset !== 'USD')
-      || (['hyperliquid', 'jupiter', 'dflow'].includes(row.provider) && row.asset !== 'USDC') || (row.provider === 'manifold') !== (row.asset === 'MANA') || (row.provider === 'polymarket' && row.asset === 'USD') || row.nativeMarket.startsWith('demo:')
+      || (['hyperliquid', 'dflow'].includes(row.provider) && row.asset !== 'USDC') || (row.provider === 'jupiter' && !['USDC', 'JUPUSD'].includes(row.asset)) || (row.provider === 'manifold') !== (row.asset === 'MANA') || (row.provider === 'polymarket' && row.asset === 'USD') || row.nativeMarket.startsWith('demo:')
       || row.outcomes.some((leg) => row.provider === 'hyperliquid'
         ? leg.instrument !== '#' + row.nativeMarket + (leg.name === 'YES' ? '0' : '1') : leg.instrument.startsWith('#'))
       || new Set(row.outcomes.map((leg) => leg.instrument)).size !== 2 || new Set(row.outcomes.map((leg) => leg.name)).size !== 2
