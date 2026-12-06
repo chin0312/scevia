@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { Decimal } from 'decimal.js'
 import type { Database } from '../db/client.js'
 import { instruments, markets, sharedMarketObservations, solanaExecutionEvidence } from '../db/schema.js'
@@ -39,30 +39,38 @@ export async function collectJupiterTrades(db: Database, service: Pick<JupiterPr
 export async function projectChainExecutions(db: Database, pageSize = 250, maxPages = 20) {
   let candidates = 0
   let inserted = 0
-  // Newest first; the revision's unique index drops repeats, and a page that adds nothing ends the walk.
   for (let page = 0; page < maxPages; page++) {
-    const rows = await db.select({ signature: solanaExecutionEvidence.signature, index: solanaExecutionEvidence.instructionIndex,
-      market: solanaExecutionEvidence.nativeMarket, side: solanaExecutionEvidence.side, notional: solanaExecutionEvidence.notional,
-      contracts: solanaExecutionEvidence.contracts, blockTime: solanaExecutionEvidence.blockTime, retrievedAt: solanaExecutionEvidence.retrievedAt })
-      .from(solanaExecutionEvidence).where(and(eq(solanaExecutionEvidence.attribution, 'jupiter_history_attributed'),
-        inArray(solanaExecutionEvidence.kind, ['buy_fill', 'sell_fill']), eq(solanaExecutionEvidence.transferVerified, true),
-        sql`${solanaExecutionEvidence.blockTime} is not null and ${solanaExecutionEvidence.side} in ('yes', 'no')`))
-      .orderBy(desc(solanaExecutionEvidence.retrievedAt), desc(solanaExecutionEvidence.id)).limit(pageSize).offset(page * pageSize)
-    candidates += rows.length
-    const known = await registered(db, [...new Set(rows.flatMap((row) => row.market && row.side ? [row.market + ':' + row.side] : []))])
-    const values = rows.flatMap((row) => {
-      const instrumentId = row.market && row.side ? known.get(row.market + ':' + row.side) : undefined
-      if (!instrumentId || !row.notional || !row.contracts || new Decimal(row.contracts).isZero()) return []
-      const price = new Decimal(row.notional).div(row.contracts).toDecimalPlaces(18)
-      if (price.lte(0) || price.gte(1)) return []
-      return [{ instrumentId, asset: 'JUPUSD', method: 'historical_execution', price: price.toFixed(), observedAt: row.blockTime!,
-        effectiveAt: row.blockTime!, retrievedAt: row.retrievedAt, source: 'jupiter_chain_fill', liquidity: null,
-        revision: digest(['jupiter_chain_fill', row.signature, String(row.index)]) }]
+    const added = await db.transaction(async (tx) => {
+      const rows = await tx.select({ id: solanaExecutionEvidence.id, signature: solanaExecutionEvidence.signature,
+        index: solanaExecutionEvidence.instructionIndex, instrumentId: instruments.id, notional: solanaExecutionEvidence.notional,
+        contracts: solanaExecutionEvidence.contracts, blockTime: solanaExecutionEvidence.blockTime, retrievedAt: solanaExecutionEvidence.retrievedAt })
+        .from(solanaExecutionEvidence)
+        .innerJoin(markets, and(eq(markets.providerCode, 'jupiter'), eq(markets.externalId, solanaExecutionEvidence.nativeMarket)))
+        .innerJoin(instruments, and(eq(instruments.marketId, markets.id), eq(instruments.settlementAssetCode, 'JUPUSD'),
+          sql`${instruments.externalId} = ${solanaExecutionEvidence.nativeMarket} || ':' || ${solanaExecutionEvidence.side}`))
+        .where(and(eq(solanaExecutionEvidence.attribution, 'jupiter_instruction_verified'), isNull(solanaExecutionEvidence.instrumentId),
+          inArray(solanaExecutionEvidence.kind, ['buy_fill', 'sell_fill']), eq(solanaExecutionEvidence.transferVerified, true),
+          sql`${solanaExecutionEvidence.blockTime} is not null and ${solanaExecutionEvidence.notional} > 0
+            and ${solanaExecutionEvidence.notional} < ${solanaExecutionEvidence.contracts}`))
+        .orderBy(asc(solanaExecutionEvidence.retrievedAt), asc(solanaExecutionEvidence.id)).limit(pageSize)
+        .for('update', { skipLocked: true })
+      if (!rows.length) return { scanned: 0, inserted: 0 }
+      const values = rows.map((row) => ({ instrumentId: row.instrumentId, asset: 'JUPUSD', method: 'historical_execution',
+        price: new Decimal(row.notional!).div(row.contracts!).toDecimalPlaces(18).toFixed(),
+        observedAt: row.blockTime!, effectiveAt: row.blockTime!, retrievedAt: row.retrievedAt,
+        source: 'jupiter_chain_verified_fill', liquidity: null,
+        revision: digest(['jupiter_chain_verified_fill', row.signature, String(row.index)]) }))
+      const result = await tx.insert(sharedMarketObservations).values(values).onConflictDoNothing().returning({ id: sharedMarketObservations.id })
+      await tx.update(solanaExecutionEvidence).set({ instrumentId: sql`(select instrument.id from ${instruments} instrument
+        join ${markets} market on market.id = instrument.market_id where market.provider_code = 'jupiter'
+        and market.external_id = ${solanaExecutionEvidence.nativeMarket} and instrument.settlement_asset_code = 'JUPUSD'
+        and instrument.external_id = ${solanaExecutionEvidence.nativeMarket} || ':' || ${solanaExecutionEvidence.side})` })
+        .where(inArray(solanaExecutionEvidence.id, rows.map((row) => row.id)))
+      return { scanned: rows.length, inserted: result.length }
     })
-    const added = values.length ? (await db.insert(sharedMarketObservations).values(values).onConflictDoNothing()
-      .returning({ id: sharedMarketObservations.id })).length : 0
-    inserted += added
-    if (rows.length < pageSize || values.length > 0 && added === 0) break
+    candidates += added.scanned
+    inserted += added.inserted
+    if (added.scanned < pageSize) break
   }
   return { candidates, inserted }
 }

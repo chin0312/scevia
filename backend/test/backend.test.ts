@@ -3956,6 +3956,36 @@ it('stores routed Kalshi prices and history under the venue identity and gates u
 
 })
 
+it('resumes a paginated Solana backfill inside the same finalized slot after restart and failure', async () => {
+  const { solanaIngestionCheckpoints } = await import('../src/db/schema.js')
+  const { SolanaWalletIngestion } = await import('../src/tracking/solana-ingestion.js')
+  const [account] = await database.insert(providerAccounts).values({ portfolioId: OTHER_PORTFOLIO_ID,
+    providerCode: 'jupiter', externalAccountId: 'A'.repeat(32), label: 'Backfill fixture', kind: 'public_wallet' }).returning()
+  const pages = vi.fn(async (_address: string, scope: { fromSlot?: number | null; paginationToken?: string | null }) => {
+    const page = Number(scope.paginationToken ?? 0)
+    return { rows: [{ signature: 'signature-' + page, slot: 100 }],
+      paginationToken: page < 6 ? String(page + 1) : null }
+  })
+  const source = { transaction: vi.fn(), signaturesForAddress: pages, finalizedSlot: vi.fn(async () => 100) }
+  const due = () => new Date(Date.now() + 500_000)
+  const signal = new AbortController().signal
+  const first = new SolanaWalletIngestion(database, source, [account!.id])
+  vi.spyOn(first, 'process').mockResolvedValue({ jupiter: false, duplicate: false })
+  expect(await first.backfill(signal, due())).toMatchObject({ processed: 5, slot: 100 })
+  const restarted = new SolanaWalletIngestion(database, source, [account!.id])
+  const process = vi.spyOn(restarted, 'process')
+    .mockResolvedValueOnce({ jupiter: false, duplicate: false, failed: 'test_failure' })
+    .mockResolvedValue({ jupiter: false, duplicate: false })
+  expect(await restarted.backfill(signal, due())).toMatchObject({ processed: 0, blocked: true })
+  expect(await restarted.backfill(signal, due())).toMatchObject({ processed: 2, blocked: false })
+  expect(process.mock.calls.map(([signature]) => signature)).toEqual(['signature-5', 'signature-5', 'signature-6'])
+  expect(pages.mock.calls.map(([, scope]) => scope.paginationToken)).toEqual([null, '1', '2', '3', '4', '5', '5', '6'])
+  expect(pages.mock.calls.every(([, scope]) => scope.fromSlot === 100)).toBe(true)
+  const [checkpoint] = await database.select().from(solanaIngestionCheckpoints)
+    .where(eq(solanaIngestionCheckpoints.address, account!.externalAccountId))
+  expect(checkpoint).toMatchObject({ lastSlot: 100, lastSignature: 'signature-6', backfillCursor: null })
+})
+
 it('projects chain-verified Jupiter fills as execution evidence that never becomes a mark', async () => {
   const { solanaExecutionEvidence } = await import('../src/db/schema.js')
   const { projectChainExecutions } = await import('../src/tracking/jupiter-executions.js')
@@ -3968,13 +3998,13 @@ it('projects chain-verified Jupiter fills as execution evidence that never becom
   const blockTime = new Date('2026-12-05T12:00:00Z')
   const evidence = (index: number, notional: string, contracts: string) => ({ signature: '3'.repeat(64), instructionIndex: index, slot: 400 + index,
     blockTime, retrievedAt: new Date('2026-12-05T12:01:00Z'), program: '3ZZuTbwC6aJbvteyVxXUS7gtFYdf7AuXeitx6VyvjvUp', kind: 'buy_fill',
-    nativeMarket: 'POLY-EXEC', attribution: 'jupiter_history_attributed', side: 'yes', contracts, notional, settlementAmount: notional,
+    nativeMarket: 'POLY-EXEC', attribution: index === 3 ? 'jupiter_history_attributed' : 'jupiter_instruction_verified', side: 'yes', contracts, notional, settlementAmount: notional,
     transferVerified: true, payload: {} })
-  await database.insert(solanaExecutionEvidence).values([evidence(1, '4.5', '8'), evidence(2, '0', '5')])
+  await database.insert(solanaExecutionEvidence).values([evidence(1, '4.5', '8'), evidence(2, '0', '5'), evidence(3, '2', '5')])
   expect(await projectChainExecutions(database)).toMatchObject({ inserted: 1 })
   expect(await projectChainExecutions(database)).toMatchObject({ inserted: 0 })
   const [observation] = await database.select().from(sharedMarketObservations).where(eq(sharedMarketObservations.instrumentId, yes.id))
-  expect(observation).toMatchObject({ method: 'historical_execution', source: 'jupiter_chain_fill', asset: 'JUPUSD' })
+  expect(observation).toMatchObject({ method: 'historical_execution', source: 'jupiter_chain_verified_fill', asset: 'JUPUSD' })
   expect(Number(observation!.price)).toBe(0.5625)
   const read = () => sharedTrackingEvidence(database, [], '2026-12-05T12:03:00.000Z', undefined, undefined, [{ instrument: yes.id, asset: 'JUPUSD' }])
   expect((await read()).reportedMarks.size).toBe(0)

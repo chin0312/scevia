@@ -195,7 +195,8 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
       })
     }
     const historical = and(eq(quotes.instrumentId, instrumentId), eq(quotes.asset, asset),
-      inArray(quotes.method, ['historical_close', 'historical_sample', 'historical_execution']))
+      inArray(quotes.method, ['historical_close', 'historical_sample', 'historical_execution']),
+      sql`${quotes.source} <> 'jupiter_chain_fill'`)
     const observations = await db.select().from(quotes).where(and(historical, gte(quotes.effectiveAt, new Date((hyperliquidWindow || aggregate) ? queryFrom : from)), lte(quotes.effectiveAt, new Date((hyperliquidWindow || aggregate) ? queryThrough : through)),
       stored ? sql`(${quotes.effectiveAt}, ${quotes.retrievedAt}, ${quotes.revision}) < (${stored.effectiveAt}::timestamptz, ${stored.retrievedAt}::timestamptz, ${stored.revision})` : undefined))
         .orderBy(desc(quotes.effectiveAt), desc(quotes.retrievedAt), desc(quotes.revision)).limit(501)

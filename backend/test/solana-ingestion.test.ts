@@ -79,16 +79,30 @@ describe('history verification against the finalized transaction', () => {
     expect(verifyJupiterHistoryRow(buyRow, [{ ...buy!, transferVerified: false }])).toEqual({ status: 'mismatch', reason: 'settlement_transfer_unverified' })
   })
 
-  it('uses the chain notional price only when it terminates, and leaves a non-terminating price unverified', () => {
+  it('keeps an exact notional when the derived average price does not terminate', () => {
     const [sell] = decodeJupiterPredictionTransaction(fixture('FillSellOrder'))
     // 4.587 / 10.06 does not terminate; Jupiter reports it rounded to micro-dollars.
     const row = historyRow({ isBuy: false, orderId: sell!.orderId!, ownerPubkey: sell!.owner!, positionPubkey: sell!.positionAccount!,
       filledContractsMicro: '10060000', avgFillPriceUsd: '455964', feeUsd: '349340' })
-    expect(verifyJupiterHistoryRow(row, [sell!])).toEqual({ status: 'mismatch', reason: 'execution_price_not_exact' })
+    expect(verifyJupiterHistoryRow(row, [sell!])).toMatchObject({ status: 'verified', executionNotional: '4.587', executionPrice: '0.455964214711729622' })
     // A rounded reported price whose chain notional does terminate is replaced by the exact chain price.
     const exact = { ...buy!, contracts: '8', notional: '4.5', settlementAmount: '4.6', fee: '0.1' }
     const rounded = { ...buyRow, filledContractsMicro: '8000000', avgFillPriceUsd: '562000', feeUsd: '100000' }
     expect(verifyJupiterHistoryRow(rounded, [exact])).toMatchObject({ status: 'verified', executionPrice: '0.5625', priceSource: 'chain_notional' })
+  })
+
+  it('rejects ambiguous fills and matching-amount transfers from a different authority', () => {
+    expect(verifyJupiterHistoryRow(buyRow, [buy!, { ...buy!, instructionIndex: buy!.instructionIndex + 1 }]))
+      .toEqual({ status: 'mismatch', reason: 'ambiguous_instruction' })
+    const wrongAuthority = fixture('FillBuyOrder2')
+    for (const group of wrongAuthority.meta.innerInstructions) for (const ix of group.instructions) {
+      if (['transfer', 'transferChecked'].includes(ix.parsed?.type)) {
+        ix.parsed.info.authority = '11111111111111111111111111111111'
+      }
+    }
+    const [changed] = decodeJupiterPredictionTransaction(wrongAuthority)
+    expect(changed).toMatchObject({ transferVerified: false })
+    expect(verifyJupiterHistoryRow(buyRow, [changed!])).toEqual({ status: 'mismatch', reason: 'settlement_transfer_unverified' })
   })
 
   it('verifies payouts and lost positions against their program logs', () => {

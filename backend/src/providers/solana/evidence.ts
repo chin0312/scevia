@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray } from 'drizzle-orm'
 import { Decimal } from 'decimal.js'
 import type { Database } from '../../db/client.js'
 import { jupiterPositionMarkets, solanaExecutionEvidence } from '../../db/schema.js'
@@ -9,7 +9,7 @@ const micro = (value: string | null | undefined) => value == null ? null : new D
 const same = (left: Decimal | null, right: string | null) => left !== null && right !== null && left.eq(right)
 
 export type ChainVerification =
-  | { status: 'verified'; slot: number; instructionIndex: number; blockTime: string | null; executionPrice?: string; priceSource?: 'chain_notional' }
+  | { status: 'verified'; slot: number; instructionIndex: number; blockTime: string | null; executionPrice?: string; executionNotional?: string; priceSource?: 'chain_notional' }
   | { status: 'mismatch' | 'not_found' | 'not_finalized'; reason: string }
 
 /**
@@ -23,34 +23,39 @@ export function verifyJupiterHistoryRow(row: JupiterHistoryEvent, decoded: Decod
   const owner = row.ownerPubkey
   if (row.eventType === 'order_filled') {
     const contracts = micro(row.filledContractsMicro)
-    const price = micro(row.avgFillPriceUsd)
     const fee = micro(row.feeUsd)
     const kind = row.isBuy ? 'buy_fill' : 'sell_fill'
-    const match = decoded.find((item) => item.kind === kind && item.orderId === row.orderId)
+    const matches = decoded.filter((item) => item.kind === kind && item.orderId === row.orderId)
+    if (matches.length > 1) return { status: 'mismatch', reason: 'ambiguous_instruction' }
+    const match = matches[0]
     if (!match) return { status: 'not_found', reason: 'settlement_log_not_found' }
-    if (match.owner !== owner || match.positionAccount !== row.positionPubkey) return { status: 'mismatch', reason: 'owner_or_position_mismatch' }
+    if (match.owner !== owner || match.positionAccount !== row.positionPubkey
+      || row.orderPubkey && match.orderAccount !== row.orderPubkey) return { status: 'mismatch', reason: 'owner_or_position_mismatch' }
     if (!same(contracts, match.contracts)) return { status: 'mismatch', reason: 'contracts_mismatch' }
     if (!match.notional) return { status: 'mismatch', reason: 'execution_notional_missing' }
-    // Jupiter's average price is rounded to micro-dollars. The chain notional is authoritative; its per-contract price
-    // is used only when it is an exact decimal, so quantity × price reproduces the settled notional.
-    let executionPrice: string | undefined
-    if (!price || !contracts!.mul(price).eq(match.notional)) {
-      const exact = new Decimal(match.notional).div(contracts!).toDecimalPlaces(18)
-      if (!exact.mul(contracts!).eq(match.notional)) return { status: 'mismatch', reason: 'execution_price_not_exact' }
-      executionPrice = exact.toFixed()
+    if (row.isYes == null || (match.side !== null && match.side !== (row.isYes ? 'yes' : 'no'))) {
+      return { status: 'mismatch', reason: 'outcome_side_mismatch' }
     }
+    const executionNotional = new Decimal(match.notional)
+    if (executionNotional.lte(0) || !contracts?.gt(0) || executionNotional.gte(contracts)) {
+      return { status: 'mismatch', reason: 'execution_notional_out_of_range' }
+    }
+    const executionPrice = executionNotional.div(contracts).toDecimalPlaces(18).toFixed()
     // The reported fee must equal the whole on-chain friction, so ledger cash equals the transferred amount.
     const chainFee = match.settlementAmount === null ? null : row.isBuy
       ? new Decimal(match.settlementAmount).minus(match.notional) : new Decimal(match.notional).minus(match.settlementAmount)
     if (fee === null || chainFee === null || !fee.eq(chainFee)) return { status: 'mismatch', reason: 'fee_mismatch' }
     if (!match.transferVerified) return { status: 'mismatch', reason: 'settlement_transfer_unverified' }
     return { status: 'verified', slot: 0, instructionIndex: match.instructionIndex, blockTime: null,
-      ...(executionPrice ? { executionPrice, priceSource: 'chain_notional' as const } : {}) }
+      executionPrice, executionNotional: executionNotional.toFixed(), priceSource: 'chain_notional' }
   }
   if (row.eventType === 'payout_claimed') {
-    const match = decoded.find((item) => item.kind === 'payout_claimed' && item.positionAccount === row.positionPubkey)
+    const matches = decoded.filter((item) => item.kind === 'payout_claimed' && item.positionAccount === row.positionPubkey)
+    if (matches.length > 1) return { status: 'mismatch', reason: 'ambiguous_instruction' }
+    const match = matches[0]
     if (!match) return { status: 'not_found', reason: 'payout_log_not_found' }
-    if (match.owner !== owner || !same(micro(row.contractsSettledMicro), match.contracts)
+    if (match.owner !== owner || match.side !== null && match.side !== (row.isYes ? 'yes' : 'no')
+      || !same(micro(row.contractsSettledMicro), match.contracts)
       || !same(micro(row.payoutAmountUsd), match.settlementAmount)) return { status: 'mismatch', reason: 'payout_mismatch' }
     if (!match.transferVerified) return { status: 'mismatch', reason: 'payout_transfer_unverified' }
     return { status: 'verified', slot: 0, instructionIndex: match.instructionIndex, blockTime: null }
@@ -74,19 +79,35 @@ export async function verifyAndRecord(db: Database, source: { transaction(sig: s
   if (!tx.data.transaction.signatures.includes(row.signature)) return { status: 'mismatch', reason: 'signature_mismatch' }
   if (String(tx.data.slot) !== row.slot) return { status: 'mismatch', reason: 'slot_mismatch' }
   const decoded = decodeJupiterPredictionTransaction(tx.data)
-  await recordDecoded(db, row.signature, tx.data.slot, tx.data.blockTime, decoded, 'jupiter_history_attributed',
-    { marketId: row.marketId, side: row.isYes == null ? null : row.isYes ? 'yes' : 'no' })
   const result = verifyJupiterHistoryRow(row, decoded)
-  if (row.positionPubkey) {
-    await db.insert(jupiterPositionMarkets).values({ positionAccount: row.positionPubkey, marketId: row.marketId, owner: row.ownerPubkey,
-      side: row.isYes == null ? null : row.isYes ? 'yes' : 'no', source: 'jupiter_history', retrievedAt: new Date() }).onConflictDoNothing()
-  }
+  const side = row.isYes == null ? null : row.isYes ? 'yes' : 'no'
+  const conflict = await db.transaction(async (trx) => {
+    await recordDecoded(trx, row.signature, tx.data.slot, tx.data.blockTime, decoded, 'unattributed')
+    if (result.status !== 'verified' || !row.positionPubkey || !side) return false
+    const [prior] = await trx.select().from(solanaExecutionEvidence).where(and(
+      eq(solanaExecutionEvidence.signature, row.signature),
+      eq(solanaExecutionEvidence.instructionIndex, result.instructionIndex))).for('update').limit(1)
+    if (prior?.attribution === 'jupiter_instruction_verified'
+      && (prior.nativeMarket !== row.marketId || prior.side !== side)) return true
+    await trx.insert(jupiterPositionMarkets).values({ positionAccount: row.positionPubkey, marketId: row.marketId,
+      owner: row.ownerPubkey, side, source: 'jupiter_history', retrievedAt: new Date() }).onConflictDoNothing()
+    const [identity] = await trx.select().from(jupiterPositionMarkets)
+      .where(eq(jupiterPositionMarkets.positionAccount, row.positionPubkey)).limit(1)
+    if (!identity || identity.marketId !== row.marketId || identity.owner !== row.ownerPubkey || identity.side !== side) return true
+    const matched = decoded.filter((item) => item.instructionIndex === result.instructionIndex)
+    await recordDecoded(trx, row.signature, tx.data.slot, tx.data.blockTime, matched, 'jupiter_instruction_verified',
+      { marketId: row.marketId, side })
+    const [recorded] = await trx.select().from(solanaExecutionEvidence).where(and(
+      eq(solanaExecutionEvidence.signature, row.signature), eq(solanaExecutionEvidence.instructionIndex, result.instructionIndex))).limit(1)
+    return recorded?.nativeMarket !== row.marketId || recorded.side !== side
+  })
+  if (conflict) return { status: 'mismatch', reason: 'conflicting_market_attribution' }
   return result.status === 'verified'
     ? { ...result, slot: tx.data.slot, blockTime: tx.data.blockTime ? new Date(tx.data.blockTime * 1000).toISOString() : null } : result
 }
 
 /** Persists decoded settlement instructions. Idempotent on signature and instruction index. */
-export async function recordDecoded(db: Database, signature: string, slot: number, blockTime: number | null,
+export async function recordDecoded(db: Pick<Database, 'insert' | 'update'>, signature: string, slot: number, blockTime: number | null,
   decoded: DecodedJupiterInstruction[], attribution: string, market?: { marketId: string; side: 'yes' | 'no' | null }) {
   const rows = decoded.filter((item) => item.kind !== 'unsupported')
   if (!rows.length) return 0
@@ -100,9 +121,9 @@ export async function recordDecoded(db: Database, signature: string, slot: numbe
   }))).onConflictDoNothing().returning({ id: solanaExecutionEvidence.id })
   if (market) {
     // A later attribution upgrades an earlier unattributed decode of the same instruction.
-    await db.update(solanaExecutionEvidence).set({ nativeMarket: market.marketId, attribution, side: sql`coalesce(${solanaExecutionEvidence.side}, ${market.side})` })
+    await db.update(solanaExecutionEvidence).set({ nativeMarket: market.marketId, attribution, transferVerified: true, side: market.side })
       .where(and(eq(solanaExecutionEvidence.signature, signature), inArray(solanaExecutionEvidence.instructionIndex, rows.map((item) => item.instructionIndex)),
-        eq(solanaExecutionEvidence.attribution, 'unattributed')))
+        inArray(solanaExecutionEvidence.attribution, ['unattributed', 'jupiter_history_attributed'])))
   }
   return inserted.length
 }

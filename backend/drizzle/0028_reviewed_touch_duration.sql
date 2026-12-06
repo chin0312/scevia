@@ -1,0 +1,1 @@
+ALTER TABLE "scevia"."underlying_market_mappings" ADD COLUMN "required_touch_seconds" integer;

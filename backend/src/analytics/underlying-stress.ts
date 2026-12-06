@@ -24,6 +24,11 @@ export const stressScenario = z.object({
    * endpoints. Explicit bounds widen them. Touch conditions are undetermined without one of these.
    */
   path: z.union([z.literal('monotonic'), z.object({ high: decimal, low: decimal }).strict()]),
+  contractAssumptions: z.record(z.uuid(), z.object({
+    openingReference: decimal.optional(),
+    pastTouch: z.enum(['assumed_satisfied', 'assumed_not_satisfied']).optional(),
+    futureContinuousTouchSeconds: z.number().int().min(0).max(31_536_000).optional(),
+  }).strict()).refine((value) => Object.keys(value).length <= 40).optional(),
 }).strict()
 export type StressScenario = z.infer<typeof stressScenario>
 
@@ -34,6 +39,7 @@ export interface UnderlyingMapping {
   threshold: string | null
   observationStartsAt: Date | null
   observationEndsAt: Date | null
+  requiredTouchSeconds?: number | null
   yesOutcome: 'condition_true' | 'condition_false'
 }
 
@@ -44,16 +50,14 @@ export type Determination = { market: string; outcome: 'yes' | 'no' | null; reas
  * scenario does not determine it: an observation window already over (the market resolves on facts), a touch
  * condition without a stated path, or an up/down market without a known opening reference.
  */
-export function determine(mapping: UnderlyingMapping, scenario: StressScenario, spot: string, asOf: Date, openingReference: string | null): Determination {
+export function determine(mapping: UnderlyingMapping, scenario: StressScenario, _spot: string, asOf: Date, _indicativeOpening: string | null): Determination {
   const done = (truth: boolean, reason: string): Determination => ({ market: mapping.market, reason,
     outcome: (truth === (mapping.yesOutcome === 'condition_true')) ? 'yes' : 'no' })
   const unknown = (reason: string): Determination => ({ market: mapping.market, outcome: null, reason })
   if (mapping.observationEndsAt && mapping.observationEndsAt <= asOf) return unknown('observation_window_ended')
   const terminal = new Decimal(scenario.terminal)
   const threshold = mapping.threshold === null ? null : new Decimal(mapping.threshold)
-  const current = new Decimal(spot)
-  const high = Decimal.max(current, terminal, scenario.path === 'monotonic' ? terminal : scenario.path.high)
-  const low = Decimal.min(current, terminal, scenario.path === 'monotonic' ? terminal : scenario.path.low)
+  const assumption = scenario.contractAssumptions?.[mapping.market]
   if (scenario.path !== 'monotonic' && new Decimal(scenario.path.high).lt(scenario.path.low)) return unknown('invalid_path_bounds')
   switch (mapping.condition) {
     case 'close_above': return threshold ? done(terminal.gt(threshold), 'terminal_vs_threshold') : unknown('threshold_missing')
@@ -61,23 +65,29 @@ export function determine(mapping: UnderlyingMapping, scenario: StressScenario, 
     case 'close_below': return threshold ? done(terminal.lt(threshold), 'terminal_vs_threshold') : unknown('threshold_missing')
     case 'close_at_or_below': return threshold ? done(terminal.lte(threshold), 'terminal_vs_threshold') : unknown('threshold_missing')
     case 'touch_at_or_above':
+    case 'touch_at_or_below': {
       if (!threshold) return unknown('threshold_missing')
-      // A window that has not started cannot count the current spot as touched.
-      if (mapping.observationStartsAt && mapping.observationStartsAt > asOf) {
-        return high.gte(threshold) && terminal.gte(threshold) ? done(true, 'terminal_inside_touch_region') : unknown('window_not_started')
+      if (assumption?.pastTouch === 'assumed_satisfied') return done(true, 'assumed_past_touch')
+      const seconds = assumption?.futureContinuousTouchSeconds
+      const required = mapping.requiredTouchSeconds
+      if (seconds === undefined || required == null) return unknown('settlement_reference_touch_duration_unavailable')
+      const start = Math.max(asOf.getTime(), mapping.observationStartsAt?.getTime() ?? asOf.getTime())
+      if (!mapping.observationEndsAt || seconds * 1000 > mapping.observationEndsAt.getTime() - start) {
+        return unknown('touch_duration_outside_window')
       }
-      return done(high.gte(threshold), 'path_extreme_vs_threshold')
-    case 'touch_at_or_below':
-      if (!threshold) return unknown('threshold_missing')
-      if (mapping.observationStartsAt && mapping.observationStartsAt > asOf) {
-        return low.lte(threshold) && terminal.lte(threshold) ? done(true, 'terminal_inside_touch_region') : unknown('window_not_started')
+      if (seconds >= required) return done(true, 'assumed_settlement_reference_touch')
+      if (assumption?.pastTouch !== 'assumed_not_satisfied' && (!mapping.observationStartsAt || mapping.observationStartsAt < asOf)) {
+        return unknown('past_touch_status_unknown')
       }
-      return done(low.lte(threshold), 'path_extreme_vs_threshold')
+      // A sub-trigger duration on either side of the cutoff can combine across it.
+      return seconds === 0 ? done(false, 'assumed_no_settlement_reference_touch') : unknown('touch_across_cutoff_unknown')
+    }
     case 'close_up':
     case 'close_down': {
-      if (openingReference === null) return unknown('opening_reference_unavailable')
+      const openingReference = assumption?.openingReference
+      if (openingReference === undefined) return unknown('opening_reference_unavailable')
       const up = terminal.gte(openingReference)
-      return done(mapping.condition === 'close_up' ? up : !up, 'terminal_vs_opening_reference')
+      return done(mapping.condition === 'close_up' ? up : !up, 'terminal_vs_assumed_opening_reference')
     }
   }
 }

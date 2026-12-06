@@ -1357,7 +1357,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         const runs = body.data.scenarios.map((scenario) => {
           const determinations = mappings.map((row) => determine({ market: row.marketId, underlying: row.underlying as typeof underlyingAssets[number],
             condition: row.condition as Parameters<typeof determine>[0]['condition'], threshold: row.threshold, observationStartsAt: row.observationStartsAt,
-            observationEndsAt: row.observationEndsAt, yesOutcome: row.yesOutcome as 'condition_true' | 'condition_false' },
+            observationEndsAt: row.observationEndsAt, requiredTouchSeconds: row.requiredTouchSeconds, yesOutcome: row.yesOutcome as 'condition_true' | 'condition_false' },
           scenario, current.rate, new Date(asOf), openings.get(row.marketId)?.rate ?? null))
           const overrides = new Map(determinations.flatMap((item) => item.outcome ? [[item.market, item.outcome] as const] : []))
           const analysis = analyzeExposure(inputs.state, body.data.asset, context.accounts, inputs.metadata, inputs.rules, inputs.effective.edges,

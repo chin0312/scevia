@@ -1,0 +1,1 @@
+ALTER TABLE "scevia"."solana_ingestion_checkpoints" ADD COLUMN "backfill_cursor" text;

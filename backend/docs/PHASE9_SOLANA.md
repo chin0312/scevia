@@ -154,7 +154,7 @@ Program invocation alone is never a trade. A fill becomes `final` only when all 
 - The reported fee equals the whole on-chain friction: vault inflow − notional for a buy, notional − proceeds for a sell.
 - The JUPUSD amount moved in an exact SPL transfer.
 
-Jupiter rounds its average price to micro-dollars. When the reported price fails, the chain price (notional ÷ contracts) is used only if it terminates. Otherwise the fill stays `provider_reported`, and the replay reports `finality_unverified` instead of booking it.
+Jupiter rounds its average price to micro-dollars. A finalized, instruction-verified fill retains exact execution notional for accounting and the separately rounded notional-to-contracts ratio for analysis. The original December 6 baseline below predates this fix. See the [delivery audit](PHASE9_DELIVERY_AUDIT.md) for the isolated rerun.
 
 A verified payout posts settlement plus redemption. A verified lost position posts a zero settlement. A transaction that is not finalized yet caps the checkpoint below its row, so the next pass verifies it again. Decoded instructions are stored idempotently in `solana_execution_evidence`.
 

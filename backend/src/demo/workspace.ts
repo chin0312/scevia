@@ -14,7 +14,7 @@ import { digest } from '../accounting/decisions.js'
 import { replayAccounting } from '../accounting/ledger.js'
 import { accountKey, availableAt, demoMarketFingerprint, executionAt, marketKey, readDemoDataset } from './dataset.js'
 
-export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?: { path: string; cacheMs: number; allowFixture: boolean }, live?: { refresh: ReturnType<typeof registerMarketEvidence>; hyperliquid: boolean; manifold: boolean; kalshi?: boolean; polymarket?: boolean }) {
+export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?: { path: string; cacheMs: number; allowFixture: boolean }, live?: { refresh: ReturnType<typeof registerMarketEvidence>; hyperliquid: boolean; manifold: boolean; kalshi?: boolean; polymarket?: boolean; jupiter?: boolean }) {
   let cache: { value: Promise<Awaited<ReturnType<typeof readDemoDataset>>>; expires: number } | undefined
   const dataset = async () => {
     if (!settings) return null
@@ -61,13 +61,14 @@ export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?
     if (selected.demo.revision !== revision) return reply.code(409).send({ error: { code: 'demo_workspace_changed' } })
     const runtimeMarkets = selected.demo.dataset.evidenceKind === 'authorized_capture'
       ? selected.demo.dataset.markets.filter((market) => market.provider === 'hyperliquid' || market.provider === 'manifold'
-        || market.provider === 'kalshi' && live?.kalshi || market.provider === 'polymarket' && live?.polymarket) : []
+        || market.provider === 'kalshi' && live?.kalshi || market.provider === 'polymarket' && live?.polymarket
+        || market.provider === 'jupiter' && live?.jupiter) : []
     const refresh: Array<{ provider: string; market: string; status: string }> = []
     if (runtimeMarkets.length && live) {
       const offset = Math.floor(Date.now() / 30_000) % runtimeMarkets.length
       const ordered = [...runtimeMarkets.slice(offset), ...runtimeMarkets.slice(0, offset)]
       for (const market of ordered.slice(0, 4)) {
-        const provider = market.provider as 'hyperliquid' | 'manifold' | 'kalshi' | 'polymarket'
+        const provider = market.provider as 'hyperliquid' | 'manifold' | 'kalshi' | 'polymarket' | 'jupiter'
         const identity = { provider, market: market.nativeMarket }
         if (!live[provider]) {
           refresh.push({ ...identity, status: 'provider_disabled' })

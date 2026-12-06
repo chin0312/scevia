@@ -581,7 +581,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     discovery: Boolean(jupiterMarkets), canonicalRegistration: Boolean(jupiterMarkets),
     upstreamIdentity: 'instrument_upstream_references (exact condition and CLOB tokens, or exact Kalshi ticker); never merged into the upstream market',
     currentReferences: jupiterMarkets ? 'jupiter_orderbook book midpoint, jupiter_quote fallback' : 'disabled',
-    historicalObservations: jupiterMarkets ? 'executions only: jupiter_trade_feed and chain-verified jupiter_chain_fill; no market price archive' : 'disabled',
+    historicalObservations: jupiterMarkets ? 'executions only: jupiter_trade_feed and chain-verified jupiter_chain_verified_fill; no market price archive' : 'disabled',
     walletTracking: jupiterMarkets ? 'positions, fills, payouts and lost positions from Jupiter history' : 'disabled',
     financialReconciliation: jupiterMarkets && solanaTransactions ? 'fills and payouts final only when matched to the finalized program instruction and exact JUPUSD transfer' : 'disabled',
     scenarioLab: Boolean(jupiterMarkets), historicalReplay: Boolean(jupiterMarkets),
@@ -930,7 +930,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     })
     registerTrackingRoutes(privateApi, options.database, (portfolioId) => reconcileTracking(portfolioId), () => trackingRuntime)
     registerDemoRoutes(privateApi, options.database, options.config.demoDataset, { refresh: refreshMarketEvidence, hyperliquid: Boolean(hyperliquid), manifold: Boolean(manifold),
-      kalshi: router.enabled('kalshi'), polymarket: router.enabled('polymarket') })
+      kalshi: Boolean(kalshiMarketData) || router.enabled('kalshi'), polymarket: Boolean(liveAllowed || options.marketData) || router.enabled('polymarket'),
+      jupiter: Boolean(jupiterMarkets || options.config.jupiterForecastKey && helius) })
     reconcileTracking = registerAccountingRoutes(privateApi, options.database, liveAllowed || options.marketData || kalshiMarketData ? async (url, type, assetId) => {
       try {
         if (type === 'kalshi_outcome') {
@@ -1326,6 +1327,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
             occurredAt: { type: 'string', format: 'date-time' },
             quantity: { type: 'string' },
             price: { type: 'string' },
+            verifiedNotional: { type: ['string', 'null'] },
             feeAmount: { type: ['string', 'null'] },
             feeStatus: { type: 'string' },
             settlementAssetCode: { type: 'string' },
@@ -1352,6 +1354,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         occurredAt: fills.occurredAt,
         quantity: fills.quantity,
         price: fills.price,
+        verifiedNotional: fills.verifiedNotional,
         feeAmount: fills.feeAmount,
         feeStatus: fills.feeStatus,
         settlementAssetCode: fills.settlementAssetCode,

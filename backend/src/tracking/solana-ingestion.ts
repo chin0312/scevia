@@ -20,7 +20,7 @@ export type StreamState = { status: 'disabled' | 'connecting' | 'subscribed' | '
  *
  * - Checkpoints: one row per wallet with the last processed finalized slot. A new wallet starts at the current
  *   finalized slot; its earlier history comes from the Jupiter account history pass, which is chain-verified.
- * - Backfill: `getTransactionsForAddress` after the checkpoint slot, ascending, so downtime and dropped
+ * - Backfill: `getTransactionsForAddress` from the checkpoint slot inclusively with a durable cursor, ascending, so downtime and dropped
  *   WebSocket notifications are recovered.
  * - Stream: finalized `logsSubscribe` per wallet; each notification is processed like a backfill row.
  * - Deduplication: a signature already decoded is not fetched again.
@@ -65,6 +65,7 @@ export class SolanaWalletIngestion {
       const raw = await this.source.transaction(signature, signal)
       if (raw === null) throw new Error('transaction_not_finalized')
       const tx = finalizedTransaction.parse(raw)
+      if (!tx.transaction.signatures.includes(signature)) throw new Error('transaction_signature_mismatch')
       const touches = tx.transaction.message.instructions.some((item) => item.programId === jupiterPredictionProgram)
       if (touches) await recordDecoded(this.db, signature, tx.slot, tx.blockTime, decodeJupiterPredictionTransaction(tx), 'unattributed')
       await this.db.update(solanaIngestionFailures).set({ resolvedAt: new Date() })
@@ -99,29 +100,34 @@ export class SolanaWalletIngestion {
       .orderBy(asc(solanaIngestionCheckpoints.nextAttemptAt)).limit(1)
     if (!checkpoint) return null
     try {
-      let token: string | null = null
+      let token = checkpoint.backfillCursor
+      const fromSlot = token ? checkpoint.backfillFromSlot : checkpoint.lastSlot
       let slot = checkpoint.lastSlot
       let signature = checkpoint.lastSignature
       let processed = 0
       let activity = false
       let blocked = false
       for (let page = 0; page < 5 && !blocked; page++) {
-        const result = await this.source.signaturesForAddress(checkpoint.address, { afterSlot: checkpoint.lastSlot, paginationToken: token, limit: 100 }, signal)
+        const result = await this.source.signaturesForAddress(checkpoint.address, { fromSlot, paginationToken: token, limit: 100 }, signal)
         for (const row of result.rows) {
-          if (row.err) { slot = Math.max(slot ?? 0, row.slot); continue }
-          const outcome = await this.process(row.signature, checkpoint.scope, signal)
-          if ('failed' in outcome) { blocked = true; break }
-          processed++
-          activity ||= outcome.jupiter && !outcome.duplicate
-          slot = Math.max(slot ?? 0, row.slot)
-          signature = row.signature
+          if (!row.err) {
+            const outcome = await this.process(row.signature, checkpoint.scope, signal)
+            if ('failed' in outcome) { blocked = true; break }
+            processed++
+            activity ||= outcome.jupiter && !outcome.duplicate
+          }
+          if (slot === null || row.slot >= slot) { slot = row.slot; signature = row.signature }
         }
+        if (blocked) break
+        if (token && token === result.paginationToken) throw new Error('solana_backfill_cursor_stalled')
         token = result.paginationToken
-        if (!token || !result.rows.length) break
+        if (!token) break
       }
       if (activity) await this.markDue(checkpoint.address)
-      // A failed signature holds the checkpoint at the last slot before it; it is retried from the failures table too.
-      await this.db.update(solanaIngestionCheckpoints).set({ lastSlot: slot, lastSignature: signature, lastSuccessAt: new Date(),
+      // An incomplete page is retried from its start. Reading the frontier slot inclusively covers a
+      // late-indexed signature at the same slot without relying on signature ordering.
+      await this.db.update(solanaIngestionCheckpoints).set({ lastSlot: slot, lastSignature: signature,
+        backfillFromSlot: token ? fromSlot : slot, backfillCursor: token, lastSuccessAt: new Date(),
         failures: 0, nextAttemptAt: new Date(Date.now() + (blocked ? backoff(0) : token ? 1_000 : backfillIntervalMs)), updatedAt: new Date() })
         .where(eq(solanaIngestionCheckpoints.scope, checkpoint.scope))
       return { scope: checkpoint.scope, processed, activity, blocked, slot }

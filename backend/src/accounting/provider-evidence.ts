@@ -75,7 +75,7 @@ export async function loadProviderEvidence(db: Pick<Database, 'select' | 'select
   for (const ref of tradeRows) {
     const row = ref.row
     add(ref, { id: 'fill:' + row.externalId, timestamp: row.occurredAt.toISOString(), type: row.direction,
-      asset: row.settlementAssetCode, instrument: ref.instrument, quantity: fixed(row.quantity), price: fixed(row.price),
+      asset: row.settlementAssetCode, instrument: ref.instrument, quantity: fixed(row.quantity), price: fixed(row.price), ...(row.verifiedNotional !== null ? { verifiedNotional: fixed(row.verifiedNotional) } : {}),
       fee: row.feeStatus === 'reported' ? nullable(row.feeAmount) : null },
     row.identityKind !== 'provider_native' ? 'provider_fill_identity_ambiguous'
       : !['confirmed', 'final'].includes(row.finality) ? 'provider_fill_finality_unverified' : undefined)

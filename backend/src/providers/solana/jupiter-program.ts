@@ -81,9 +81,13 @@ export function decodeJupiterPredictionTransaction(input: unknown): DecodedJupit
   if (tx.meta.err !== null) return []
   const keys = tx.transaction.message.accountKeys.map((entry) => typeof entry === 'string' ? entry : entry.pubkey)
   const mintOf = new Map<string, string>()
+  const ownerOf = new Map<string, string>()
   for (const balance of [...tx.meta.preTokenBalances, ...tx.meta.postTokenBalances]) {
     const address = keys[balance.accountIndex]
-    if (address) mintOf.set(address, balance.mint)
+    if (address) {
+      mintOf.set(address, balance.mint)
+      if (balance.owner) ownerOf.set(address, balance.owner)
+    }
   }
   const programIndexes = tx.transaction.message.instructions.flatMap((instruction, index) =>
     instruction.programId === jupiterPredictionProgram ? [index] : [])
@@ -95,16 +99,23 @@ export function decodeJupiterPredictionTransaction(input: unknown): DecodedJupit
     const accounts = tx.transaction.message.instructions[instructionIndex]!.accounts ?? []
     const transfers = (tx.meta.innerInstructions.find((entry) => entry.index === instructionIndex)?.instructions ?? []).flatMap((entry) => {
       const info = entry.parsed?.info
-      if (!info || !['transfer', 'transferChecked'].includes(entry.parsed!.type)) return []
+      if (entry.programId !== 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' || !info || !['transfer', 'transferChecked'].includes(entry.parsed!.type)) return []
       const amount = typeof info.amount === 'string' ? info.amount
         : typeof (info.tokenAmount as { amount?: unknown } | undefined)?.amount === 'string' ? (info.tokenAmount as { amount: string }).amount : null
       const source = typeof info.source === 'string' ? info.source : null
       const destination = typeof info.destination === 'string' ? info.destination : null
       const mint = typeof info.mint === 'string' ? info.mint : source && mintOf.get(source) || destination && mintOf.get(destination) || null
-      return amount && mint ? [{ amount, mint, source, destination }] : []
+      return amount && mint && source && destination ? [{ amount, mint, source, destination, authority: info.authority }] : []
     })
-    const verified = (amount: string | undefined) => {
-      const match = amount ? transfers.find((transfer) => transfer.amount === amount && transfer.mint === solanaJupUsdMint) : undefined
+    const verified = (amount: string | undefined, owner: string | null, incoming: boolean) => {
+      const sender = incoming ? owner : jupiterVaultAuthority
+      const receiver = incoming ? jupiterVaultAuthority : owner
+      const matches = owner && amount ? transfers.filter((transfer) => transfer.amount === amount
+        && accounts.includes(transfer.source) && accounts.includes(transfer.destination)
+        && transfer.mint === solanaJupUsdMint && transfer.authority === sender
+        && ownerOf.get(transfer.source) === sender && ownerOf.get(transfer.destination) === receiver
+        && mintOf.get(transfer.source) === solanaJupUsdMint && mintOf.get(transfer.destination) === solanaJupUsdMint) : []
+      const match = matches.length === 1 ? matches[0] : undefined
       return { transferVerified: Boolean(match), settlementMint: match?.mint ?? null }
     }
     const base: DecodedJupiterInstruction = { instructionIndex, instruction, kind: 'unsupported', orderId: null, owner: null,
@@ -134,14 +145,14 @@ export function decodeJupiterPredictionTransaction(input: unknown): DecodedJupit
           return { ...base, kind: 'buy_fill', orderId: buy[1]!, owner, positionAccount, orderAccount, contracts: micro(contracts),
             notional: micro(notional), price: new Decimal(notional).div(contracts).toFixed(), settlementAmount: micro(vault),
             fee: venueFee.isNegative() ? null : micro(venueFee.toFixed()), integratorFee: micro(integrator), protocolFee: micro(protocol),
-            ...verified(vault) }
+            ...verified(vault, orderAccount, true) }
         }
         const gross = values.gross
         const net = values.net
         if (!gross || !net) return base
         return { ...base, kind: 'sell_fill', orderId: sell![1]!, owner, positionAccount, orderAccount, contracts: micro(contracts),
           notional: micro(gross), price: new Decimal(gross).div(contracts).toFixed(), settlementAmount: micro(net),
-          fee: values.fee ? micro(values.fee) : null, integratorFee: micro(values.integrator ?? '0'), protocolFee: null, ...verified(net) }
+          fee: values.fee ? micro(values.fee) : null, integratorFee: micro(values.integrator ?? '0'), protocolFee: null, ...verified(net, orderAccount, false) }
       }
       const payout = /^Program log: Payout claimed: (.+)$/.exec(line)
       if (payout) {
@@ -152,7 +163,7 @@ export function decodeJupiterPredictionTransaction(input: unknown): DecodedJupit
         return { ...base, kind: 'payout_claimed', owner: values.owner ?? null, positionAccount: values.position ?? null,
           marketHash: values.market_id ?? null, side: values.side === 'YES' ? 'yes' : values.side === 'NO' ? 'no' : null,
           contracts: micro(contracts), settlementAmount: micro(net), price: contracts === '0' ? null : new Decimal(net).div(contracts).toFixed(),
-          fee: values.fee_usd && /^\d+$/.test(values.fee_usd) ? micro(values.fee_usd) : null, ...verified(net) }
+          fee: values.fee_usd && /^\d+$/.test(values.fee_usd) ? micro(values.fee_usd) : null, ...verified(net, values.owner ?? null, false) }
       }
       const lost = /^Program log: Lost position closed: (.+)$/.exec(line)
       if (lost) {

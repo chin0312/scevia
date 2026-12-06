@@ -60,14 +60,15 @@ export class HeliusTransactions {
    * Ascending finalized signatures touching `owner`, starting strictly after `afterSlot`. Helius'
    * getTransactionsForAddress pagination token resumes a page. Failed transactions are returned with `err`.
    */
-  async signaturesForAddress(owner: string, scope: { afterSlot?: number | null; paginationToken?: string | null; limit?: number }, signal: AbortSignal) {
+  async signaturesForAddress(owner: string, scope: { fromSlot?: number | null; afterSlot?: number | null; paginationToken?: string | null; limit?: number }, signal: AbortSignal) {
     address.parse(owner)
     const result = z.object({ data: z.array(z.object({ signature, slot: z.number().int().positive(),
       err: z.unknown().nullable().optional(), blockTime: z.number().int().nullable().optional() }).passthrough()).max(1000),
     paginationToken: z.string().max(400).nullable().optional() }).parse(await this.call('getTransactionsForAddress', [owner, {
       transactionDetails: 'signatures', sortOrder: 'asc', limit: Math.min(scope.limit ?? 100, 1000), commitment: 'finalized',
       ...(scope.paginationToken ? { paginationToken: scope.paginationToken } : {}),
-      ...(scope.afterSlot ? { filters: { slot: { gt: scope.afterSlot } } } : {}),
+      ...(scope.fromSlot ? { filters: { slot: { gte: scope.fromSlot } } }
+        : scope.afterSlot ? { filters: { slot: { gt: scope.afterSlot } } } : {}),
     }], signal, 10))
     return { rows: result.data, paginationToken: result.paginationToken ?? null }
   }

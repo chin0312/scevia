@@ -150,17 +150,18 @@ export function evaluateReplay(config: ReplayConfig & { currency: string }, data
       : winner !== undefined && identity.nativeOutcomes.includes(winner)
     const supported = verified && binaryIdentity ? verified : undefined
     const rows = quotes.get(position.instrumentId) ?? []
+    const marks = rows.filter((row) => row.method !== 'historical_execution')
     const group = JSON.stringify([bucket.id, position.instrumentId])
     if (!scheduled.has(group)) {
       scheduled.add(group)
       let latestObserved = Number.NEGATIVE_INFINITY
-      for (const at of [...new Set(rows.map((row) => row.at))].sort()) {
+      for (const at of [...new Set(marks.map((row) => row.at))].sort()) {
         if (firstTerminal && at >= firstTerminal.at) break
-        const latest = rows.find((row) => row.at === at)!
+        const latest = marks.find((row) => row.at === at)!
         const effective = latest.effectiveAt.getTime()
         if (effective < latestObserved) continue
         latestObserved = effective
-        for (const row of rows.filter((item) => item.effectiveAt.getTime() === effective && item.at <= at)) {
+        for (const row of marks.filter((item) => item.effectiveAt.getTime() === effective && item.at <= at)) {
           post(bucket, { id: 'mark:' + digest([group, at, row.revision]), type: 'mark', timestamp: at,
             instrument: position.instrumentId, price: new D(row.price).toFixed() }, quoteInfo(row))
         }

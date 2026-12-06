@@ -60,6 +60,7 @@ export function normalizeJupiterHistory(events: JupiterHistoryEvent[], verificat
       const fee = micro(row.feeUsd)
       records.push({ kind: 'fill', identityKind: 'provider_native', externalId: 'fill:' + row.id, externalMarketId: row.marketId,
         externalInstrumentId: instrument, direction: row.isBuy ? 'buy' : 'sell', occurredAt, quantity, price,
+        ...(chain.status === 'verified' && chain.executionNotional ? { verifiedNotional: chain.executionNotional } : {}),
         feeAmount: fee !== null && new Decimal(fee).gte(0) ? fee : null, feeStatus: fee !== null && new Decimal(fee).gte(0) ? 'reported' : 'unavailable',
         settlementAssetCode: 'JUPUSD', finality: chain.status === 'verified' ? 'final' : 'provider_reported',
         rawPayload: { ...evidence, grossProceeds: micro(row.grossProceedsUsd), netProceeds: micro(row.netProceedsUsd),

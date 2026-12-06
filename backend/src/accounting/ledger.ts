@@ -299,10 +299,10 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
         quantityDelta = quantity
         holding.quantity = holding.quantity.plus(quantity)
         const cost = event.type === 'opening_position' ? (event.amount === null && !quantity.isZero() ? null : amount)
-          : event.fee === null || !sameAsset ? null : quantity.mul(price).plus(fee)
+          : event.fee === null || !sameAsset ? null : (event.verifiedNotional === undefined ? quantity.mul(price) : new Money(event.verifiedNotional)).plus(fee)
         basisDelta = cost
         holding.basis = holding.basis === null || cost === null ? null : holding.basis.plus(cost)
-        if (event.type === 'buy') delta = quantity.mul(price).negated().minus(sameAsset ? fee : zero())
+        if (event.type === 'buy') delta = (event.verifiedNotional === undefined ? quantity.mul(price) : new Money(event.verifiedNotional)).negated().minus(sameAsset ? fee : zero())
       } else {
         if (holding.quantity.lt(quantity)) { reject('insufficient_inventory'); continue }
         const released = holding.basis === null ? null : quantity.eq(holding.quantity)
@@ -311,7 +311,7 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
         holding.quantity = holding.quantity.minus(quantity)
         quantityDelta = quantity.negated()
         holding.basis = holding.quantity.isZero() ? zero() : released === null ? null : holding.basis!.minus(released)
-        const gross = quantity.mul(price)
+        const gross = event.type === 'sell' && event.verifiedNotional !== undefined ? new Money(event.verifiedNotional) : quantity.mul(price)
         if (event.type === 'settlement') {
           if (holding.quantity.isZero()) {
             holding.settledAt = event.timestamp

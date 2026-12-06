@@ -56,23 +56,23 @@ export async function replayEvidence(db: Read, config: ReplayConfig, evidenceAt:
     with selected as (
       select i.id, i.settlement_asset_code as asset from ${instruments} i where i.id in (${instrumentList})
     ), refs as (
-      select q.id, q.instrument_id,
+      select q.id, q.instrument_id, q.method,
         case when ${config.mode === 'knowledge'} then greatest(q.effective_at, q.retrieved_at) else q.effective_at end as at,
         q.effective_at, q.retrieved_at, q.revision
       from selected s join ${quotes} q on q.instrument_id = s.id and q.asset = s.asset
       where q.retrieved_at <= ${evidenceAt}::timestamptz and q.effective_at <= ${config.through}::timestamptz
         and q.effective_at >= ${config.from}::timestamptz - interval '30 days'
         and q.observed_at <= q.effective_at and q.observed_at <= q.retrieved_at
-        and q.method in ('historical_close', 'historical_sample')
+        and (q.method in ('historical_close', 'historical_sample') or (q.method = 'historical_execution' and q.source = 'jupiter_chain_verified_fill'))
     ), daily as (
-      select id, rank() over (partition by instrument_id, (at at time zone 'UTC')::date order by effective_at desc) as pick
+      select id, rank() over (partition by instrument_id, (method = 'historical_execution'), (at at time zone 'UTC')::date order by effective_at desc) as pick
       from refs where at > ${config.from}::timestamptz and at <= ${config.through}::timestamptz
     )
     select id from daily where pick = 1
     union
     select anchor.id from selected s cross join unnest(array[${clockList}]::timestamptz[]) c(cutoff)
-      cross join lateral (select id from refs where instrument_id = s.id and at <= c.cutoff
-        order by effective_at desc fetch first 1 row with ties) anchor
+      cross join lateral (select id from (select id, rank() over (partition by (method = 'historical_execution') order by effective_at desc) as pick
+        from refs where instrument_id = s.id and at <= c.cutoff) candidates where pick = 1) anchor
     limit 6001
   `)
   if (observations.rows.length > 6000) throw new ReplayError('replay_market_reference_work_limit')
