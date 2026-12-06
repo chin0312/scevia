@@ -15,7 +15,8 @@ export interface ReviewedRule {
 
 export function analyzeExposure(state: Replay, asset: string, accounts: string[], metadata: MarketIdentity[], rules: ReviewedRule[], edges: Array<{
   left: string; right: string; kind: SettlementConstraint['kind']; evidence: string
-}>, graph: Set<string>, graphLimit: boolean, scopes?: AccountIdentity[], canonicalKeys?: Set<string>) {
+}>, graph: Set<string>, graphLimit: boolean, scopes?: AccountIdentity[], canonicalKeys?: Set<string>,
+  outcomeOverrides?: ReadonlyMap<string, 'yes' | 'no'>) {
   const holdings = state.holdings.filter((holding) => holding.asset === asset && new D(holding.quantity).gt(0))
   const instruments = new Map(metadata.map((item) => [item.instrument, item]))
   const identityFor = (holding: AccountIdentity & { instrument: string }) =>
@@ -92,7 +93,8 @@ export function analyzeExposure(state: Replay, asset: string, accounts: string[]
           mark: holding.markStatus === 'estimated' ? holding.mark : null }))
       if (!legs.length && !graph.has(rule.market)) return []
       if (legs.length) supported.add(rule.market)
-      return [{ id: rule.market, yes: rule.yes, no: rule.no, asset: rule.asset, legs }]
+      const fixed = outcomeOverrides?.get(rule.market)
+      return [{ id: rule.market, yes: rule.yes, no: rule.no, asset: rule.asset, legs, ...(fixed ? { fixed } : {}) }]
     })
   const feasibleIds = new Set(groups.map((group) => group.id))
   const eligibleRules = rules.filter((rule) => feasibleIds.has(rule.market))

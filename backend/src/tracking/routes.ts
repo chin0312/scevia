@@ -110,7 +110,7 @@ export function registerTrackingRoutes(app: FastifyInstance, db: Database, recon
 }
 
 export async function initializeTrackedAccounts(db: Database, ownerId: string, ids: string[], polymarket: boolean, kalshiId?: string,
-  outcomeWallets: readonly ('hyperliquid' | 'jupiter')[] = []) {
+  outcomeWallets: readonly ('hyperliquid' | 'jupiter')[] = [], jupiterHistory = false) {
   if (!ids.length) return []
   const rows = await db.select({ id: providerAccounts.id, provider: providerAccounts.providerCode, kind: providerAccounts.kind })
     .from(providerAccounts).innerJoin(portfolios, eq(portfolios.id, providerAccounts.portfolioId))
@@ -120,6 +120,6 @@ export async function initializeTrackedAccounts(db: Database, ownerId: string, i
     || (row.kind === 'public_wallet' && outcomeWallets.some((provider) => row.provider === provider)))
   if (authorized.length) await db.insert(accountTracking)
     .values(authorized.flatMap(({ id: accountId, provider }) =>
-      (provider === 'jupiter' ? ['current'] : ['current', 'history']).map((scope) => ({ accountId, scope })))).onConflictDoNothing()
+      (provider === 'jupiter' && !jupiterHistory ? ['current'] : ['current', 'history']).map((scope) => ({ accountId, scope })))).onConflictDoNothing()
   return authorized.map((row) => row.id)
 }

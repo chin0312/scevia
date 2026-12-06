@@ -27,6 +27,9 @@ import { analyzeExposure, analyzeReportedExposure } from '../analytics/exposure.
 import { settlementRisk } from '../analytics/settlement.js'
 import { prepareAccounting, replayAccounting } from '../accounting/ledger.js'
 import { isLiveReferenceSource, liveReferenceExpired } from '../tracking/freshness.js'
+import { readUnderlyingAt, readUnderlyingReferences, type CoinGeckoAccess } from '../fx/coingecko.js'
+import { determine, positionPayoffs, stressScenario, underlyingAssets } from '../analytics/underlying-stress.js'
+import { underlyingMarketMappings, underlyingStressRuns } from '../db/schema.js'
 
 const uuid = { type: 'string', format: 'uuid' }
 const portfolioParams = { type: 'object', required: ['portfolioId'], properties: { portfolioId: uuid } }
@@ -69,7 +72,8 @@ function concurrentWrite(error: unknown): boolean {
 }
 
 
-export function registerAccountingRoutes(app: FastifyInstance, database: Database, resolvePublic?: (url: string, type: import('../scenarios/public-market.js').PublicSelection['assetIdType'], assetId?: string) => Promise<unknown>) {
+export function registerAccountingRoutes(app: FastifyInstance, database: Database, resolvePublic?: (url: string, type: import('../scenarios/public-market.js').PublicSelection['assetIdType'], assetId?: string) => Promise<unknown>,
+  stress?: { coingecko: CoinGeckoAccess; budget?: { reserve(provider: string, units?: number): Promise<void> } }) {
   async function owned(portfolioId: string, ownerId: string) {
     const [row] = await database.select({ id: portfolios.id }).from(portfolios)
       .where(and(eq(portfolios.id, portfolioId), eq(portfolios.ownerId, ownerId), eq(portfolios.simulationOnly, false))).limit(1)
@@ -1301,6 +1305,104 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       result: rows.length ? settlementRisk([{ id: 'declared', yes, no, unitPayout, asset, legs: rows.map((row) => ({
         account, venue, instrument: row.instrument, quantity: row.quantity, mark: row.markStatus === 'estimated' ? row.mark : null,
       })) }], []) : { status: 'unavailable', reason: 'no_matching_selected_positions' } }
+  })
+
+  const stressBody = z.object({ asset: z.string().min(1).max(80), accounts: z.string().max(4000).optional(),
+    venue: z.string().min(1).max(160).optional(), underlying: z.enum(underlyingAssets),
+    scenarios: z.array(stressScenario).min(1).max(6) }).strict()
+  app.post<{ Params: { portfolioId: string }; Body: unknown }>(prefix + '/analytics/underlying-stress', {
+    bodyLimit: 8192, config: { rateLimit: { max: 6, timeWindow: '1 minute' } },
+    schema: { ...auth, tags: ['analytics'], summary: 'Contractual payoff of reviewed underlying-mapped markets under hypothetical underlying prices',
+      params: portfolioParams, body: { type: 'object' } },
+  }, async (request, reply) => {
+    const { portfolioId } = request.params
+    if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
+    if (!stress) return reply.code(503).send({ error: { code: 'underlying_context_disabled' } })
+    const body = stressBody.safeParse(request.body)
+    if (!body.success) return reply.code(422).send({ error: { code: 'invalid_stress_scenario' } })
+    const asOf = new Date().toISOString()
+    const mappings = await database.select().from(underlyingMarketMappings).where(and(eq(underlyingMarketMappings.underlying, body.data.underlying),
+      lte(underlyingMarketMappings.reviewedAt, new Date(asOf)))).limit(201)
+    if (mappings.length > 200) return reply.code(422).send({ error: { code: 'underlying_mapping_limit' } })
+    let spot: { rate: string; observedAt: string } | undefined
+    const openings = new Map<string, { rate: string; observedAt: string } | null>()
+    try {
+      await stress.budget?.reserve('coingecko')
+      spot = (await readUnderlyingReferences(stress.coingecko, AbortSignal.timeout(8000))).find((row) => row.asset === body.data.underlying)
+      const starts = [...new Set(mappings.filter((row) => ['close_up', 'close_down'].includes(row.condition) && row.observationStartsAt
+        && row.observationStartsAt.toISOString() <= asOf && (!row.observationEndsAt || row.observationEndsAt.toISOString() > asOf))
+        .map((row) => row.observationStartsAt!.toISOString()))].slice(0, 5)
+      for (const start of starts) {
+        await stress.budget?.reserve('coingecko')
+        const point = await readUnderlyingAt(stress.coingecko, body.data.underlying, new Date(start), AbortSignal.timeout(8000))
+        for (const row of mappings) if (row.observationStartsAt?.toISOString() === start) openings.set(row.marketId, point)
+      }
+    } catch (error) {
+      return reply.code(error instanceof Error && error.message === 'provider_budget_exceeded' ? 429 : 502)
+        .send({ error: { code: error instanceof Error && error.message === 'provider_budget_exceeded' ? 'provider_budget_exceeded' : 'underlying_reference_unavailable' } })
+    }
+    if (!spot || Date.now() - Date.parse(spot.observedAt) > 3_600_000) return reply.code(422).send({ error: { code: 'underlying_spot_unavailable' } })
+    const current = spot
+    try {
+      return await database.transaction(async (tx) => {
+        const inputs = await loadExposureInputs(tx, portfolioId, asOf, body.data.asset, body.data)
+        const { context } = inputs.response
+        const mapped = new Set(mappings.map((row) => row.marketId))
+        const instrumentRows = inputs.response.exposure.instruments
+        const exposed = instrumentRows.filter((row) => row.market !== null && mapped.has(row.market))
+        const basis = new Map(inputs.state.holdings.filter((row) => row.asset === body.data.asset)
+          .map((row) => [JSON.stringify([row.venue, row.account, row.instrument]), row.basis] as const))
+        const baseline = inputs.response.settlement.result
+        const runs = body.data.scenarios.map((scenario) => {
+          const determinations = mappings.map((row) => determine({ market: row.marketId, underlying: row.underlying as typeof underlyingAssets[number],
+            condition: row.condition as Parameters<typeof determine>[0]['condition'], threshold: row.threshold, observationStartsAt: row.observationStartsAt,
+            observationEndsAt: row.observationEndsAt, yesOutcome: row.yesOutcome as 'condition_true' | 'condition_false' },
+          scenario, current.rate, new Date(asOf), openings.get(row.marketId)?.rate ?? null))
+          const overrides = new Map(determinations.flatMap((item) => item.outcome ? [[item.market, item.outcome] as const] : []))
+          const analysis = analyzeExposure(inputs.state, body.data.asset, context.accounts, inputs.metadata, inputs.rules, inputs.effective.edges,
+            inputs.effective.graph, inputs.effective.graphLimit, context.accountIdentities, inputs.canonicalKeys, overrides)
+          const result = analysis.settlement.result
+          const exact = result.status === 'exact' ? result : null
+          return { label: scenario.label, scenario, determinations, settlement: result,
+            positions: exact ? { worst: positionPayoffs(exact.worst.contributions, basis), best: positionPayoffs(exact.best.contributions, basis) } : null,
+            comparison: { baselineWorst: baseline.status === 'exact' ? baseline.worst.payout : null, scenarioWorst: exact?.worst.payout ?? null,
+              baselineBest: baseline.status === 'exact' ? baseline.best.payout : null, scenarioBest: exact?.best.payout ?? null,
+              worstChange: baseline.status === 'exact' && exact ? new Decimal(exact.worst.payout).minus(baseline.worst.payout).toFixed() : null,
+              referenceChange: exact?.worst.changeFromReference ?? null } }
+        })
+        const payload = { asOf, asset: body.data.asset, underlying: body.data.underlying, basis: 'contractual_payoff_under_stated_conditions',
+          probability: 'not_a_forecast', context,
+          spot: { ...current, source: 'coingecko', methodology: 'indicative_market_reference' },
+          openingReferences: [...openings].map(([market, point]) => ({ market, reference: point })),
+          mappings: mappings.map((row) => ({ market: row.marketId, condition: row.condition, threshold: row.threshold,
+            observationStartsAt: row.observationStartsAt?.toISOString() ?? null, observationEndsAt: row.observationEndsAt?.toISOString() ?? null,
+            yesOutcome: row.yesOutcome, settlementSource: row.settlementSource, review: row.review, reviewedAt: row.reviewedAt.toISOString() })),
+          exposureByUnderlying: { underlying: body.data.underlying, positions: exposed.length,
+            knownMarkedValue: exposed.reduce((sum, row) => sum.plus(row.knownMarketValue ?? 0), new Decimal(0)).toFixed(),
+            unmarkedPositions: exposed.filter((row) => row.knownMarketValue === null).length,
+            unmappedPositions: instrumentRows.length - exposed.length },
+          baseline, scenarios: runs,
+          evidence: { settlement: inputs.response.settlementEvidenceRevision, snapshot: inputs.response.snapshotRevision, catalog: inputs.response.catalogRevision } }
+        const revision = digest({ request: body.data, spot: current, openings: [...openings], evidence: payload.evidence, mappings: payload.mappings, asOf })
+        const [stored] = await database.insert(underlyingStressRuns).values({ portfolioId, revision, request: body.data, result: { ...payload, revision } })
+          .onConflictDoNothing().returning({ id: underlyingStressRuns.id })
+        return { id: stored?.id ?? null, revision, ...payload }
+      }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+    } catch (error) {
+      if (error instanceof ScenarioError) return reply.code(422).send({ error: { code: error.message } })
+      throw error
+    }
+  })
+
+  app.get<{ Params: { portfolioId: string; runId: string } }>(prefix + '/analytics/underlying-stress/:runId', {
+    schema: { ...auth, tags: ['analytics'], summary: 'Read back a frozen underlying stress run unchanged' },
+  }, async (request, reply) => {
+    const { portfolioId, runId } = request.params
+    if (!await owned(portfolioId, request.principalId!) || !z.uuid().safeParse(runId).success) return reply.code(404).send(missing)
+    const [run] = await database.select().from(underlyingStressRuns).where(and(eq(underlyingStressRuns.id, runId),
+      eq(underlyingStressRuns.portfolioId, portfolioId))).limit(1)
+    if (!run) return reply.code(404).send(missing)
+    return { id: run.id, frozen: true, createdAt: run.createdAt.toISOString(), request: run.request, ...run.result }
   })
 
   app.get<{ Params: { portfolioId: string }; Querystring: { asOf?: string; view?: 'summary' | 'detail' } }>(prefix + '/accounting', {

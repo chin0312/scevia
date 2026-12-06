@@ -15,6 +15,8 @@ import { JupiterInventoryAdapter } from '../providers/jupiter/adapter.js'
 import { JupiterAccountAdapter } from '../providers/jupiter/account.js'
 import { HeliusTransactions } from '../providers/solana/helius.js'
 import { collectJupiterTrades, projectChainExecutions } from '../tracking/jupiter-executions.js'
+import { SolanaWalletIngestion } from '../tracking/solana-ingestion.js'
+import { registerUnderlyingMappings } from './underlying-mappings.js'
 import { HeliusMintVerifier, solanaAddress } from '../providers/jupiter/solana.js'
 import { JupiterForecastService } from '../providers/jupiter/market-data.js'
 import { JupiterPredictionService } from '../providers/jupiter/prediction.js'
@@ -498,6 +500,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
               scenarioLab: { type: 'boolean' }, historicalReplay: { type: 'boolean' },
             } },
             forecast: { type: 'object', additionalProperties: { type: 'string' } },
+            jupiterPrediction: { type: 'object', additionalProperties: true },
+            solanaIngestion: { type: 'object', additionalProperties: true },
+            budgets: { type: 'array', items: { type: 'object', additionalProperties: true } },
             items: {
               type: 'array',
               items: {
@@ -570,7 +575,21 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     historicalObservations: 'unavailable', financialReconciliation: 'unavailable', settlement: 'unavailable',
     underlyingContext: options.config.coingeckoForecastKey ? 'enabled' : 'disabled',
     externalUse: 'unconfirmed',
-  }, items: registry.listCapabilities().map((item) => ({ ...item,
+  }, jupiterPrediction: {
+    venue: 'jupiter', enabled: Boolean(jupiterMarkets), upstreams: ['polymarket', 'kalshi'], denomination: 'JUPUSD',
+    authorization: jupiterMarkets ? 'internal_evaluation_only' : 'disabled',
+    discovery: Boolean(jupiterMarkets), canonicalRegistration: Boolean(jupiterMarkets),
+    upstreamIdentity: 'instrument_upstream_references (exact condition and CLOB tokens, or exact Kalshi ticker); never merged into the upstream market',
+    currentReferences: jupiterMarkets ? 'jupiter_orderbook book midpoint, jupiter_quote fallback' : 'disabled',
+    historicalObservations: jupiterMarkets ? 'executions only: jupiter_trade_feed and chain-verified jupiter_chain_fill; no market price archive' : 'disabled',
+    walletTracking: jupiterMarkets ? 'positions, fills, payouts and lost positions from Jupiter history' : 'disabled',
+    financialReconciliation: jupiterMarkets && solanaTransactions ? 'fills and payouts final only when matched to the finalized program instruction and exact JUPUSD transfer' : 'disabled',
+    scenarioLab: Boolean(jupiterMarkets), historicalReplay: Boolean(jupiterMarkets),
+  }, solanaIngestion: solanaIngestion ? { enabled: true, program: 'jupiter_prediction', commitment: 'finalized',
+    decodes: ['buy_fill', 'sell_fill', 'payout_claimed', 'lost_position_closed'], ...await solanaIngestion.status().catch(() => ({ status: 'unavailable' })) }
+    : { enabled: false, reason: solanaTransactions ? 'no_tracked_jupiter_wallets_or_tracking_disabled' : 'not_authorized' },
+  budgets: await budget.usage().catch(() => []),
+  items: registry.listCapabilities().map((item) => ({ ...item,
     accountAccess: item.providerCode === 'kalshi' ? kalshiLive?.accountId ? 'credential_verification_required' : 'disabled' : undefined,
     liveAccess: item.providerCode === 'kalshi' ? kalshiLive ? 'authorized' : 'disabled' : item.providerCode === 'jupiter' ? options.config.jupiterForecastKey && helius || jupiterMarkets ? 'enabled' : 'disabled'
       : item.providerCode === 'polymarket' && liveAllowed ? 'enabled' : 'unavailable' })) }
@@ -679,11 +698,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     ...(jupiterMarkets ? ['jupiter'] as const : []),
   ]
   const tracking = options.config.tracking
+  let solanaIngestion: SolanaWalletIngestion | undefined
   if (tracking && options.config.nodeEnv === 'development' && ['127.0.0.1', '::1'].includes(options.config.host)) {
     const accountIds = await initializeTrackedAccounts(options.database, options.config.devPrincipalId,
       tracking.accountIds, liveAllowed, kalshiLive?.accountId,
-      [...(hyperliquidAccounts ? ['hyperliquid'] as const : []), ...(helius || jupiterMarkets ? ['jupiter'] as const : [])])
+      [...(hyperliquidAccounts ? ['hyperliquid'] as const : []), ...(helius || jupiterMarkets ? ['jupiter'] as const : [])], Boolean(jupiterMarkets))
     trackingRuntime.accountIds = accountIds
+    solanaIngestion = solanaTransactions && jupiterMarkets ? new SolanaWalletIngestion(options.database, solanaTransactions, accountIds) : undefined
     const worker = new TrackingWorker(options.database, { ...tracking, accountIds, ingestion,
       outcomes: { providers: outcomeProviders, refresh: (provider, market, signal) => refreshMarketEvidence(provider, market, signal) },
       kalshi: options.config.kalshi?.environment === 'production' ? kalshiMarketData : undefined,
@@ -721,6 +742,12 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         ? [startPolymarketStream(options.database, stopping.signal, trackingRuntime.stream)] : []),
       loop((signal) => worker.account(signal)),
       loop(() => worker.pruneObservations(tracking.retentionDays), 60_000),
+      ...(solanaIngestion ? [
+        loop((signal) => solanaIngestion!.backfill(signal), 10_000),
+        loop((signal) => solanaIngestion!.retryFailures(signal), 60_000),
+        ...(options.config.solanaIngestion?.stream ? [solanaIngestion.runStream(options.config.solanaIngestion.heliusKey, stopping.signal,
+          (code) => app.log.warn({ code }, 'Solana finalized stream event'))] : []),
+      ] : []),
       ...(jupiterMarkets ? [loop(async (signal) => {
         const feed = await collectJupiterTrades(options.database, jupiterMarkets, signal)
         const chain = await projectChainExecutions(options.database)
@@ -916,7 +943,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         if (error instanceof PublicMarketError || error instanceof ProviderAdapterError) throw new ScenarioError(error.code)
         throw error
       }
-    } : undefined)
+    } : undefined, options.config.coingeckoUnderlyingKey ? { coingecko: { proKey: options.config.coingeckoUnderlyingKey }, budget } : undefined)
+    if (options.config.coingeckoUnderlyingKey) registerUnderlyingMappings(privateApi, options.database)
 
     privateApi.get('/portfolios', {
       schema: {

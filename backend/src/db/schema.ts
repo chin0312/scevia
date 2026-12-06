@@ -874,6 +874,16 @@ export const jupiterPositionMarkets = scevia.table('jupiter_position_markets', {
   retrievedAt: timestamp('retrieved_at', { withTimezone: true }).notNull(),
 }, (table) => [index('jupiter_position_markets_market_idx').on(table.marketId)])
 
+/** Frozen conditional stress runs: the exact inputs (spot, mappings, scenarios, evidence revisions) and result, read back unchanged. */
+export const underlyingStressRuns = scevia.table('underlying_stress_runs', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  portfolioId: uuid('portfolio_id').notNull().references(() => portfolios.id, { onDelete: 'cascade' }),
+  revision: text('revision').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  request: jsonb('request').$type<Record<string, unknown>>().notNull(),
+  result: jsonb('result').$type<Record<string, unknown>>().notNull(),
+}, (table) => [uniqueIndex('underlying_stress_runs_revision_unique').on(table.portfolioId, table.revision)])
+
 /**
  * Reviewed link between a canonical market and an underlying asset condition. Used only for conditional
  * stress analysis. Spot prices never become a contract probability or settlement authority.

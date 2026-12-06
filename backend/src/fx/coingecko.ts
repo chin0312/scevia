@@ -128,3 +128,16 @@ export async function readUnderlyingHistory(access: CoinGeckoAccess, asset: z.in
     source: 'coingecko', methodology: 'indicative_market_reference',
   }] : [])
 }
+
+/**
+ * The underlying USD price at `at`: the latest CoinGecko point at or before it within ten minutes, from the
+ * five-minute range series. Unavailable otherwise; a later or distant point is never substituted.
+ */
+export async function readUnderlyingAt(access: CoinGeckoAccess, asset: z.infer<typeof underlying>, at: Date, signal: AbortSignal, transport = fetch) {
+  if (!underlying.safeParse(asset).success || at.getTime() > Date.now()) throw new Error('coingecko_archive_range')
+  const from = Math.floor(at.getTime() / 1000) - 3600
+  const data = z.object({ prices: series }).parse(await readJson('/coins/' + asset + '/market_chart/range?vs_currency=usd&from=' + from
+    + '&to=' + (from + 7200), access, signal, transport, 64_000))
+  const point = data.prices.filter(([time, price]) => price > 0 && time <= at.getTime() && at.getTime() - time <= 600_000).at(-1)
+  return point ? { asset, rate: formatRate(point[1]), observedAt: new Date(point[0]).toISOString(), source: 'coingecko' } : null
+}
