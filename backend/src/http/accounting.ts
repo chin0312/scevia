@@ -10,6 +10,7 @@ import { kalshiCsvMapping, parseMappedKalshiCsv } from '../accounting/kalshi-csv
 import { registerScenarioRoutes } from './scenarios.js'
 import { methodology, scopedReference, ScenarioError, type ScenarioBaseline, type ScenarioHolding, type FundingBucket } from '../scenarios/engine.js'
 import { canonicalInstrumentKeys, instrumentKey } from '../analytics/scope.js'
+import { nativeToSimulation, simulationNatives } from '../analytics/simulation-identity.js'
 import { Decimal } from 'decimal.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { and, count, desc, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
@@ -827,8 +828,14 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       .where(inArray(instruments.id, ids)) : []
     if (selected.some((id) => !relevant.some((row) => row.instrument === id))) throw new ScenarioError('catalog_instrument_not_found')
     const marketIds = [...new Set(relevant.map((item) => item.market))]
+    // Reviewed facts are keyed by native markets; simulation copies (Demo, scenarios) resolve to them exactly.
+    const simulations = await simulationNatives(tx, marketIds)
+    const copiesOf = nativeToSimulation(simulations)
+    const toNative = (market: string) => simulations.get(market)?.native ?? market
+    const heldMarkets = new Set(marketIds)
+    const toCopies = (market: string) => [...(copiesOf.get(market) ?? []), ...(!copiesOf.has(market) || heldMarkets.has(market) ? [market] : [])]
     const loadGraph = async (seedInstruments: Set<string>) => {
-      const seedMarkets = [...new Set(relevant.filter((row) => seedInstruments.has(row.instrument)).map((row) => row.market))]
+      const seedMarkets = [...new Set(relevant.filter((row) => seedInstruments.has(row.instrument)).map((row) => toNative(row.market)))]
       const graph = new Set((seedMarkets.length ? await tx.select({ market: reviewedBinaryRules.marketId })
         .from(reviewedBinaryRules).where(and(inArray(reviewedBinaryRules.marketId, seedMarkets),
           lte(reviewedBinaryRules.reviewedAt, new Date(asOf)), eq(reviewedBinaryRules.assetCode, asset))) : [])
@@ -849,7 +856,8 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         graphLimit = graph.size > 256
         if (nodes.length === graph.size) break
       }
-      return { graph, edges: graphLimit ? [] : edges, graphLimit }
+      return { graph: new Set([...graph].flatMap(toCopies)), graphLimit,
+        edges: graphLimit ? [] : edges.flatMap((edge) => toCopies(edge.left).flatMap((left) => toCopies(edge.right).map((right) => ({ ...edge, left, right })))) }
     }
     const effective = await loadGraph(new Set([...held, ...selected]))
     const reported = await loadGraph(new Set(recentSnapshotIds))
@@ -862,12 +870,21 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       settlementAsset: instruments.settlementAssetCode, marketAsset: markets.settlementAssetCode,
     }).from(instruments).innerJoin(markets, eq(instruments.marketId, markets.id))
       .innerJoin(events, eq(markets.eventId, events.id)).where(inArray(markets.id, includedMarkets)) : []
-    const rules = includedMarkets.length ? await tx.select({
+    const nativeRules = includedMarkets.length ? await tx.select({
       market: reviewedBinaryRules.marketId, event: markets.eventId, yes: reviewedBinaryRules.yesInstrumentId,
       no: reviewedBinaryRules.noInstrumentId, asset: reviewedBinaryRules.assetCode, evidence: reviewedBinaryRules.evidence,
       reviewedAt: reviewedBinaryRules.reviewedAt,
     }).from(reviewedBinaryRules).innerJoin(markets, eq(reviewedBinaryRules.marketId, markets.id))
-      .where(inArray(reviewedBinaryRules.marketId, includedMarkets)) : []
+      .where(inArray(reviewedBinaryRules.marketId, [...new Set(includedMarkets.map(toNative))])) : []
+    const included = new Set(includedMarkets)
+    const rules = nativeRules.flatMap((rule) => [...(included.has(rule.market) ? [rule] : []),
+      ...(copiesOf.get(rule.market) ?? []).flatMap((copy) => {
+        const outcomes = simulations.get(copy)!.outcomes
+        const yes = outcomes.get(rule.yes)
+        const no = outcomes.get(rule.no)
+        const event = metadata.find((row) => row.market === copy)?.event
+        return included.has(copy) && yes && no && event ? [{ ...rule, market: copy, event, yes, no }] : []
+      })])
     return { metadata, rules, effective, reported }
   }
 
@@ -1307,7 +1324,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       })) }], []) : { status: 'unavailable', reason: 'no_matching_selected_positions' } }
   })
 
-  const stressBody = z.object({ asset: z.string().min(1).max(80), accounts: z.string().max(4000).optional(),
+  const stressBody = z.object({ asset: z.string().min(1).max(80).optional(), currency: reportingCurrency.optional(), accounts: z.string().max(4000).optional(),
     venue: z.string().min(1).max(160).optional(), underlying: z.enum(underlyingAssets),
     scenarios: z.array(stressScenario).min(1).max(6) }).strict()
   app.post<{ Params: { portfolioId: string }; Body: unknown }>(prefix + '/analytics/underlying-stress', {
@@ -1346,44 +1363,100 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     let computed
     try {
       computed = await database.transaction(async (tx) => {
-        const inputs = await loadExposureInputs(tx, portfolioId, asOf, body.data.asset, body.data)
-        const { context } = inputs.response
-        const mapped = new Set(mappings.map((row) => row.marketId))
-        const instrumentRows = inputs.response.exposure.instruments
-        const exposed = instrumentRows.filter((row) => row.market !== null && mapped.has(row.market))
-        const basis = new Map(inputs.state.holdings.filter((row) => row.asset === body.data.asset)
-          .map((row) => [JSON.stringify([row.venue, row.account, row.instrument]), row.basis] as const))
-        const baseline = inputs.response.settlement.result
-        const runs = body.data.scenarios.map((scenario) => {
-          const determinations = mappings.map((row) => determine({ market: row.marketId, underlying: row.underlying as typeof underlyingAssets[number],
-            condition: row.condition as Parameters<typeof determine>[0]['condition'], threshold: row.threshold, observationStartsAt: row.observationStartsAt,
-            observationEndsAt: row.observationEndsAt, requiredTouchSeconds: row.requiredTouchSeconds, yesOutcome: row.yesOutcome as 'condition_true' | 'condition_false' },
-          scenario, current.rate, new Date(asOf), openings.get(row.marketId)?.rate ?? null))
-          const overrides = new Map(determinations.flatMap((item) => item.outcome ? [[item.market, item.outcome] as const] : []))
-          const analysis = analyzeExposure(inputs.state, body.data.asset, context.accounts, inputs.metadata, inputs.rules, inputs.effective.edges,
-            inputs.effective.graph, inputs.effective.graphLimit, context.accountIdentities, inputs.canonicalKeys, overrides)
-          const result = analysis.settlement.result
-          const exact = result.status === 'exact' ? result : null
-          return { label: scenario.label, scenario, determinations, settlement: result,
-            positions: exact ? { worst: positionPayoffs(exact.worst.contributions, basis), best: positionPayoffs(exact.best.contributions, basis) } : null,
-            comparison: { baselineWorst: baseline.status === 'exact' ? baseline.worst.payout : null, scenarioWorst: exact?.worst.payout ?? null,
-              baselineBest: baseline.status === 'exact' ? baseline.best.payout : null, scenarioBest: exact?.best.payout ?? null,
-              worstChange: baseline.status === 'exact' && exact ? new Decimal(exact.worst.payout).minus(baseline.worst.payout).toFixed() : null,
-              referenceChange: exact?.worst.changeFromReference ?? null } }
-        })
-        const payload = { asOf, asset: body.data.asset, underlying: body.data.underlying, basis: 'contractual_payoff_under_stated_conditions',
-          probability: 'not_a_forecast', context,
+        const input = await loadEvidence(portfolioId, asOf, undefined, tx, undefined, body.data.accounts?.split(','))
+        if (input.tracking.truncated) throw new ScenarioError('analytics_replay_limit')
+        if (input.truncated) throw new ScenarioError('provider_evidence_limit')
+        const accounts = selectAccounts(input, body.data.accounts, body.data.venue)
+        if (!accounts) throw new ScenarioError('invalid_analytics_accounts')
+        const state = replayAccounting(analyticalContext(input, accounts, asOf, body.data.asset ?? '', body.data.venue).evidence, asOf)
+        // Every native settlement asset with an open position is its own payoff bucket; nothing is netted across assets natively.
+        const assets = body.data.asset ? [body.data.asset] : [...new Set(state.holdings
+          .filter((row) => row.asset !== 'UNKNOWN' && new Decimal(row.quantity).gt(0)).map((row) => row.asset))].sort()
+        if (!assets.length) throw new ScenarioError('no_open_positions')
+        if (assets.length > 6) throw new ScenarioError('settlement_asset_limit')
+        const bucketFor = async (asset: string) => {
+          const inputs = await loadExposureInputs(tx, portfolioId, asOf, asset, body.data, [], { input, state })
+          const instrumentRows = inputs.response.exposure.instruments
+          // Reviewed mappings are recorded on native markets; a Demo or Scenario copy inherits its exact native mapping.
+          const copies = nativeToSimulation(await simulationNatives(tx, [...new Set(instrumentRows.flatMap((row) => row.market ? [row.market] : []))]))
+          const effective = mappings.flatMap((row) => [{ row, market: row.marketId }, ...(copies.get(row.marketId) ?? []).map((market) => ({ row, market }))])
+          const mapped = new Set(effective.map((entry) => entry.market))
+          const exposed = instrumentRows.filter((row) => row.market !== null && mapped.has(row.market))
+          const basis = new Map(inputs.state.holdings.filter((row) => row.asset === asset)
+            .map((row) => [JSON.stringify([row.venue, row.account, row.instrument]), row.basis] as const))
+          const baseline = inputs.response.settlement.result
+          const runs = body.data.scenarios.map((scenario) => {
+            const determinations = effective.map(({ row, market }) => {
+              const assumption = scenario.contractAssumptions?.[market] ?? scenario.contractAssumptions?.[row.marketId]
+              return { ...determine({ market, underlying: row.underlying as typeof underlyingAssets[number],
+                condition: row.condition as Parameters<typeof determine>[0]['condition'], threshold: row.threshold, observationStartsAt: row.observationStartsAt,
+                observationEndsAt: row.observationEndsAt, requiredTouchSeconds: row.requiredTouchSeconds, yesOutcome: row.yesOutcome as 'condition_true' | 'condition_false' },
+              { ...scenario, contractAssumptions: assumption ? { [market]: assumption } : {} }, current.rate, new Date(asOf), openings.get(row.marketId)?.rate ?? null),
+              ...(market === row.marketId ? {} : { nativeMarket: row.marketId }) }
+            })
+            const overrides = new Map(determinations.flatMap((item) => item.outcome ? [[item.market, item.outcome] as const] : []))
+            const analysis = analyzeExposure(inputs.state, asset, inputs.response.context.accounts, inputs.metadata, inputs.rules, inputs.effective.edges,
+              inputs.effective.graph, inputs.effective.graphLimit, inputs.response.context.accountIdentities, inputs.canonicalKeys, overrides)
+            const result = analysis.settlement.result
+            const exact = result.status === 'exact' ? result : null
+            const worst = exact ? positionPayoffs(exact.worst.contributions, basis) : null
+            const best = exact ? positionPayoffs(exact.best.contributions, basis) : null
+            const net = (rows: typeof worst) => rows && rows.every((row) => row.net !== null)
+              ? rows.reduce((sum, row) => sum.plus(row.net!), new Decimal(0)).toFixed() : null
+            return { label: scenario.label, scenario, determinations, settlement: result,
+              positions: worst && best ? { worst, best } : null,
+              netOfBasis: { worst: net(worst), best: net(best), basis: 'payout_minus_open_position_cost_basis' },
+              comparison: { baselineWorst: baseline.status === 'exact' ? baseline.worst.payout : null, scenarioWorst: exact?.worst.payout ?? null,
+                baselineBest: baseline.status === 'exact' ? baseline.best.payout : null, scenarioBest: exact?.best.payout ?? null,
+                worstChange: baseline.status === 'exact' && exact ? new Decimal(exact.worst.payout).minus(baseline.worst.payout).toFixed() : null,
+                referenceChange: exact?.worst.changeFromReference ?? null } }
+          })
+          return { asset, context: inputs.response.context, baseline, scenarios: runs,
+            exposureByUnderlying: { underlying: body.data.underlying, positions: exposed.length,
+              knownMarkedValue: exposed.reduce((sum, row) => sum.plus(row.knownMarketValue ?? 0), new Decimal(0)).toFixed(),
+              unmarkedPositions: exposed.filter((row) => row.knownMarketValue === null).length,
+              unmappedPositions: instrumentRows.length - exposed.length },
+            evidence: { settlement: inputs.response.settlementEvidenceRevision, snapshot: inputs.response.snapshotRevision, catalog: inputs.response.catalogRevision } }
+        }
+        const buckets: Array<Awaited<ReturnType<typeof bucketFor>>> = []
+        for (const asset of assets) buckets.push(await bucketFor(asset))
+        const common = { asOf, underlying: body.data.underlying, basis: 'contractual_payoff_under_stated_conditions',
+          probability: 'not_a_forecast',
           spot: { ...current, source: 'coingecko', methodology: 'indicative_market_reference' },
           openingReferences: [...openings].map(([market, point]) => ({ market, reference: point })),
           mappings: mappings.map((row) => ({ market: row.marketId, condition: row.condition, threshold: row.threshold,
             observationStartsAt: row.observationStartsAt?.toISOString() ?? null, observationEndsAt: row.observationEndsAt?.toISOString() ?? null,
-            yesOutcome: row.yesOutcome, settlementSource: row.settlementSource, review: row.review, reviewedAt: row.reviewedAt.toISOString() })),
-          exposureByUnderlying: { underlying: body.data.underlying, positions: exposed.length,
-            knownMarkedValue: exposed.reduce((sum, row) => sum.plus(row.knownMarketValue ?? 0), new Decimal(0)).toFixed(),
-            unmarkedPositions: exposed.filter((row) => row.knownMarketValue === null).length,
-            unmappedPositions: instrumentRows.length - exposed.length },
-          baseline, scenarios: runs,
-          evidence: { settlement: inputs.response.settlementEvidenceRevision, snapshot: inputs.response.snapshotRevision, catalog: inputs.response.catalogRevision } }
+            requiredTouchSeconds: row.requiredTouchSeconds, yesOutcome: row.yesOutcome, settlementSource: row.settlementSource, review: row.review,
+            reviewedAt: row.reviewedAt.toISOString() })) }
+        let payload
+        if (body.data.asset) {
+          const [only] = buckets
+          payload = { ...common, asset: only!.asset, context: only!.context, exposureByUnderlying: only!.exposureByUnderlying,
+            baseline: only!.baseline, scenarios: only!.scenarios, evidence: only!.evidence }
+        } else {
+          const currency = body.data.currency ?? 'USD'
+          const rates = await loadFx(tx, asOf, asOf, { assets, currency, mode: 'knowledge' })
+          const consolidated = body.data.scenarios.map((scenario, index) => {
+            const at = (pick: (run: typeof buckets[number]['scenarios'][number]) => string | null) =>
+              reportAmounts(rates, buckets.map((bucket) => ({ asset: bucket.asset, value: pick(bucket.scenarios[index]!) })), currency, asOf)
+            const worst = at((run) => run.comparison.scenarioWorst)
+            const best = at((run) => run.comparison.scenarioBest)
+            const worstNet = at((run) => run.netOfBasis.worst)
+            const bestNet = at((run) => run.netOfBasis.best)
+            const unavailable = buckets.filter((bucket) => bucket.scenarios[index]!.comparison.scenarioWorst === null).map((bucket) => bucket.asset)
+            const fxMissing = worst.components.filter((row) => row.value !== null && row.reportingValue === null).map((row) => row.asset)
+            return { label: scenario.label, currency,
+              worst: worst.completeValue, best: best.completeValue, worstNetOfBasis: worstNet.completeValue, bestNetOfBasis: bestNet.completeValue,
+              financialIncomplete: unavailable, fxIncomplete: fxMissing,
+              // Buckets are solved separately: reviewed relationships between undetermined markets in different
+              // settlement assets are not joined, so the sum of bucket extremes bounds the joint extreme.
+              methodology: 'sum_of_settlement_asset_bucket_extremes_at_point_in_time_reference',
+              jointness: 'worst_is_lower_bound_best_is_upper_bound_across_buckets',
+              references: worst.components.map((row) => ({ asset: row.asset, availability: row.reference.availability, rate: row.reference.rate })) }
+          })
+          payload = { ...common, asset: null, assets, buckets, consolidated,
+            evidence: { buckets: buckets.map((bucket) => ({ asset: bucket.asset, ...bucket.evidence })), fx: digest(rates.map((row) => row.revision).sort()) } }
+        }
         const revision = digest({ request: body.data, spot: current, openings: [...openings], evidence: payload.evidence, mappings: payload.mappings, asOf })
         return { revision, payload }
       }, { isolationLevel: 'repeatable read', accessMode: 'read only' })

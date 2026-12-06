@@ -818,6 +818,46 @@ describe('migrations and canonical persistence', () => {
       const post = (suffix: string, payload: object) => app.inject({ method: 'POST', url: root + suffix, headers, payload })
       expect((await other.inject({ method: 'GET', url: root + '/accounting', headers })).statusCode).toBe(404)
       expect((await post('/sources/polymarket', { walletAddress: '0x1111111111111111111111111111111111111111', label: 'Wallet' })).statusCode).toBe(422)
+      {
+        // Reviewed facts live on the native market; the Demo's simulation copy inherits them by exact identity.
+        const stressApp = await buildApp({ database, config: { ...testConfig(), coingeckoUnderlyingKey: 'fixture-pro-key',
+          demoDataset: { path, cacheMs: 10_000, allowFixture: true } } })
+        openApps.push(stressApp)
+        const nativeBinary = async (provider: string, external: string, asset: string, outcomes: [string, string]) => {
+          const [event] = await database.insert(events).values({ providerCode: provider, externalId: 'native-' + external, name: external })
+            .onConflictDoNothing().returning()
+          const [market] = await database.insert(markets).values({ providerCode: provider, externalId: external, eventId: event!.id,
+            title: external, settlementAssetCode: asset, lifecycle: 'open' }).returning()
+          await database.insert(instruments).values(outcomes.map((leg, index) => ({ marketId: market!.id, externalId: leg,
+            outcomeName: leg, outcomeType: index ? 'no' : 'yes', settlementAssetCode: asset })))
+          return market!.id
+        }
+        const nativeOpen = await nativeBinary('kalshi', 'SAMPLE-OPEN', 'USD', ['SAMPLE-OPEN:yes', 'SAMPLE-OPEN:no'])
+        const nativePm = await nativeBinary('polymarket', 'PM-CONDITION', 'PUSD', ['PM-YES', 'PM-NO'])
+        for (const marketId of [nativeOpen, nativePm]) {
+          const rule = await stressApp.inject({ method: 'PUT', url: '/v1/reviewed-binary-rules', headers, payload: { marketId, evidence: 'Reviewed binary fixture text' } })
+          expect(rule.statusCode, rule.body).toBe(200)
+          const mapped = await stressApp.inject({ method: 'PUT', url: '/v1/underlying-mappings', headers, payload: { marketId, underlying: 'solana',
+            condition: 'close_at_or_above', threshold: marketId === nativeOpen ? '200' : '150', referenceId: 'SOL-USD', observationStartsAt: null,
+            observationEndsAt: '2099-12-31T00:00:00Z', settlementSource: 'Fixture index', yesOutcome: 'condition_true', evidence: 'Fixture rule text reviewed.' } })
+          expect(mapped.statusCode, mapped.body).toBe(200)
+        }
+        vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({ solana: { usd: 180, last_updated_at: Math.floor(Date.now() / 1000) - 30 } })))
+        try {
+          const run = await stressApp.inject({ method: 'POST', url: root + '/analytics/underlying-stress', headers, payload: { underlying: 'solana',
+            scenarios: [{ label: 'between', terminal: '170', path: 'monotonic' }] } })
+          expect(run.statusCode, run.body).toBe(200)
+          const body = run.json()
+          expect(body.assets).toEqual(['PUSD', 'USD'])
+          const [pusd, usd] = body.buckets
+          // 170 ≥ 150: PM-CONDITION YES wins, so the held PM-NO pays 0; 170 < 200: SAMPLE-OPEN NO wins, so YES pays 0.
+          expect(pusd.scenarios[0].determinations).toContainEqual({ market: expect.any(String), nativeMarket: nativePm, outcome: 'yes', reason: 'terminal_vs_threshold' })
+          expect(pusd.scenarios[0].settlement).toMatchObject({ status: 'exact', worst: { payout: '0' }, best: { payout: '0' } })
+          expect(usd.scenarios[0].settlement).toMatchObject({ status: 'exact', worst: { payout: '0' } })
+          expect(usd.exposureByUnderlying).toMatchObject({ positions: 1 })
+          expect(body.consolidated[0]).toMatchObject({ currency: 'USD', financialIncomplete: [] })
+        } finally { vi.unstubAllGlobals() }
+      }
       const first = (await get('/accounting?view=detail&asOf=' + capturedAt)).json()
       const cashByAsset = (rows: Array<{ asset: string }>, asset: string) => rows.find((row) => row.asset === asset) as
         { asset: string; account: string; balance: string; portfolioValue: string }
@@ -4067,5 +4107,73 @@ it('stresses reviewed underlying-mapped holdings through the settlement solver a
     const stale = await app.inject({ method: 'POST', url: prefix + '/analytics/underlying-stress', headers, payload: { asset: 'USD',
       underlying: 'bitcoin', scenarios: [{ label: 'up', terminal: '120000', path: 'monotonic' }] } })
     expect(stale.json()).toEqual({ error: { code: 'underlying_spot_unavailable' } })
+  } finally { vi.unstubAllGlobals() }
+})
+
+it('stresses every settlement-asset bucket and consolidates through FX with incompleteness kept separate', async () => {
+  const app = await buildApp({ database, config: { ...testConfig(), coingeckoUnderlyingKey: 'fixture-pro-key' } })
+  openApps.push(app)
+  const headers = { authorization: `Bearer ${TOKEN}` }
+  const prefix = '/v1/portfolios/' + PORTFOLIO_ID
+  const binary = async (provider: string, external: string, asset: string) => {
+    const [event] = await database.insert(events).values({ providerCode: provider, externalId: external + '-E', name: external }).returning()
+    const [market] = await database.insert(markets).values({ providerCode: provider, externalId: external, eventId: event!.id,
+      title: external, settlementAssetCode: asset, lifecycle: 'open' }).returning()
+    const legs = await database.insert(instruments).values(['yes', 'no'].map((side) => ({ marketId: market!.id, externalId: external + ':' + side,
+      outcomeName: side, outcomeType: side, settlementAssetCode: asset }))).returning()
+    return { market: market!.id, yes: legs.find((row) => row.outcomeType === 'yes')!.id, no: legs.find((row) => row.outcomeType === 'no')!.id }
+  }
+  const usd = await binary('kalshi', 'KX-BUCKET', 'USD')
+  const native = await binary('polymarket', 'PM-BUCKET', 'USDC')
+  const copy = await binary('polymarket', 'simulation:' + 'a'.repeat(64) + ':PM-BUCKET', 'USDC')
+  // Reviews are recorded on native markets only; a conflicting or copy review is rejected.
+  expect((await app.inject({ method: 'PUT', url: '/v1/reviewed-binary-rules', headers, payload: { marketId: copy.market,
+    evidence: 'Copy review must be refused' } })).json()).toEqual({ error: { code: 'native_market_required' } })
+  for (const target of [usd, native]) {
+    const rule = await app.inject({ method: 'PUT', url: '/v1/reviewed-binary-rules', headers, payload: { marketId: target.market,
+      evidence: 'Reviewed standard binary settlement text' } })
+    expect(rule.statusCode, rule.body).toBe(200)
+    expect(rule.json()).toMatchObject({ yes: target.yes, no: target.no })
+  }
+  expect((await app.inject({ method: 'GET', url: '/v1/reviewed-binary-rules?market=' + native.market, headers })).json().items).toHaveLength(1)
+  const csv = ['venue,account,id,timestamp,sequence,type,instrument,asset,quantity,price,amount,fee,fee_asset,canonical_instrument_id',
+    'buckets,usd,opening,2026-11-24T00:00:00Z,,opening_cash,,USD,,,100,,,',
+    'buckets,usd,inventory,2026-11-24T00:00:00Z,,opening_inventory,,USD,,,,,,',
+    `buckets,usd,position,2026-11-24T00:00:00Z,,opening_position,${usd.yes},USD,10,,4,,,${usd.yes}`,
+    'buckets,usdc,opening,2026-11-24T00:00:00Z,,opening_cash,,USDC,,,100,,,',
+    'buckets,usdc,inventory,2026-11-24T00:00:00Z,,opening_inventory,,USDC,,,,,,',
+    `buckets,usdc,position,2026-11-24T00:00:00Z,,opening_position,${native.no},USDC,20,,9,,,${native.no}`].join('\n')
+  const preview = await app.inject({ method: 'POST', url: prefix + '/imports/preview', headers, payload: { csv } })
+  expect(preview.statusCode, preview.body).toBe(200)
+  const review = preview.json()
+  expect((await app.inject({ method: 'POST', url: prefix + '/imports/' + review.batchId + '/confirm?reviewRevision=' + review.reviewRevision, headers })).statusCode).toBe(200)
+  const mapping = (marketId: string, threshold: string) => ({ marketId, underlying: 'ethereum', condition: 'close_above', threshold, referenceId: 'ETH-USD',
+    observationStartsAt: null, observationEndsAt: '2027-12-31T00:00:00Z', settlementSource: 'Fixture index', yesOutcome: 'condition_true',
+    evidence: 'Fixture rule text reviewed for this test.' })
+  for (const [id, threshold] of [[usd.market, '3000'], [native.market, '4000']] as const) {
+    expect((await app.inject({ method: 'PUT', url: '/v1/underlying-mappings', headers, payload: mapping(id, threshold) })).statusCode).toBe(200)
+  }
+  const now = new Date().toISOString()
+  await storeReferences(database, [{ base: 'USDC', quote: 'USD', rate: '0.5', source: 'approved_fixture',
+    methodology: 'stablecoin_market_reference', observedAt: now, retrievedAt: now }])
+  const spotAt = Math.floor(Date.now() / 1000) - 30
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({ ethereum: { usd: 3500, last_updated_at: spotAt } })))
+  try {
+    const stress = await app.inject({ method: 'POST', url: prefix + '/analytics/underlying-stress', headers, payload: { venue: 'buckets', currency: 'USD',
+      underlying: 'ethereum', scenarios: [{ label: 'rally', terminal: '4500', path: 'monotonic' }, { label: 'slump', terminal: '2500', path: 'monotonic' }] } })
+    expect(stress.statusCode, stress.body).toBe(200)
+    const body = stress.json()
+    expect(body.assets).toEqual(['USD', 'USDC'])
+    const [usdBucket, usdcBucket] = body.buckets
+    expect(usdcBucket.exposureByUnderlying).toMatchObject({ positions: 1, unmappedPositions: 0 })
+    // Rally: USD YES wins 10; the held NO loses. Slump: USD YES loses; NO wins 20 USDC.
+    expect(usdBucket.scenarios.map((run: { comparison: { scenarioWorst: string } }) => Number(run.comparison.scenarioWorst))).toEqual([10, 0])
+    expect(usdcBucket.scenarios.map((run: { comparison: { scenarioWorst: string } }) => Number(run.comparison.scenarioWorst))).toEqual([0, 20])
+    expect(usdcBucket.scenarios[1].netOfBasis.worst).toBe('11')
+    const [rally, slump] = body.consolidated
+    expect(rally).toMatchObject({ currency: 'USD', worst: '10', best: '10', financialIncomplete: [], fxIncomplete: [] })
+    expect(slump).toMatchObject({ worst: '10', worstNetOfBasis: '1.5' })
+    const frozen = await app.inject({ method: 'GET', url: prefix + '/analytics/underlying-stress/' + body.id, headers })
+    expect(frozen.json()).toMatchObject({ frozen: true, revision: body.revision, consolidated: body.consolidated })
   } finally { vi.unstubAllGlobals() }
 })
