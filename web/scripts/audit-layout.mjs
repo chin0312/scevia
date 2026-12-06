@@ -61,6 +61,9 @@ const measure = (p) => p.evaluate(() => {
     for (const row of tops.values()) {
       if (row.length < 2) continue
       const max = Math.max(...row.map((x) => contentBottom(x.k) - x.k.getBoundingClientRect().top))
+      // Ragged bottoms: side-by-side cards whose bottom edges differ.
+      const bottoms = row.map((x) => x.k.getBoundingClientRect().bottom), spread = Math.max(...bottoms) - Math.min(...bottoms)
+      if (spread > 2 && row.every((x) => x.k.matches('.card, .start-card'))) rows.push({ grid: g.className.toString().slice(0, 30), card: 'ragged ' + row.map((x) => name(x.k)).join(' | '), unused: Math.round(spread), width: 0 })
       for (const x of row) { const own = contentBottom(x.k) - x.k.getBoundingClientRect().top; if (max - own > 120) rows.push({ grid: g.className.toString().slice(0, 30), card: name(x.k), unused: Math.round(max - own), width: Math.round(x.w) }) }
     }
   }

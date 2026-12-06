@@ -75,7 +75,7 @@ export function AnalyzeView({ E, onEdit }: { E: Evaluation; onEdit: (id: string)
     <section className="an-area section-stack anchor" id="a-exposure-area" aria-labelledby="a-exposure-h">
       <h2 className="an-area-h" id="a-exposure-h">Exposure impact</h2>
       <Allocation E={E} focus={focus} onFocus={setFocus} />
-      <div className="joined" id="a-events">
+      <div className="joined stack" id="a-events">
         <Exposure E={E} onFocus={(ev) => setFocus(ev ? { by: 'event', key: ev.id, label: ev.title } : null)} />
         <Timeline E={E} />
       </div>
@@ -83,10 +83,11 @@ export function AnalyzeView({ E, onEdit }: { E: Evaluation; onEdit: (id: string)
 
     <section className="an-area section-stack anchor" id="a-settle" aria-labelledby="a-settle-h">
       <h2 className="an-area-h" id="a-settle-h">Settlement impact</h2>
-      <div className="joined">
+      <div className="joined stack">
         <Card id="a-range">
         <CardHeader title="Settlement range" sub="Worst and best value at settlement, before and after" info={HELP.settlementRange} />
         <div className="card-b">
+          <div className="range-pair">
           <RangeRows label="Settlement range" rows={[
             { key: 'b', label: 'Start', text: rangeText('Start', B.worstValue, B.bestValue), lo: B.worstValue, hi: B.bestValue, ref: B.totalValue, color: 'var(--color-text-tertiary)' },
             { key: 'a', label: 'Scenario', text: rangeText('Scenario', A.worstValue, A.bestValue), lo: A.worstValue, hi: A.bestValue, ref: A.totalValue, color: 'var(--color-accent-solid)' },
@@ -95,6 +96,7 @@ export function AnalyzeView({ E, onEdit }: { E: Evaluation; onEdit: (id: string)
             <thead><tr><th scope="col" /><th scope="col" className="r">Worst feasible</th><th scope="col" className="r">At reference marks</th><th scope="col" className="r">Best feasible</th></tr></thead>
             <tbody>{([['Start', B], ['Scenario', A]] as const).map(([l, m]) => <tr key={l}><th scope="row">{l}</th><td className="r">{m.worstValue == null ? 'Unavailable' : fmt(m.worstValue)}</td><td className="r">{m.totalValue == null ? 'Unavailable' : fmt(m.totalValue)}</td><td className="r">{m.bestValue == null ? 'Unavailable' : fmt(m.bestValue)}</td></tr>)}</tbody>
           </table></div>
+          </div>
           <div className="legend chart-note"><span><i style={{ background: 'var(--color-accent-solid)' }} />worst ○ to ● best</span><span><i className="ln" style={{ background: 'var(--color-text-primary)' }} />value at reference marks</span></div>
           {A.excluded > 0 && <p className="t3 chart-note">{count(A.excluded, 'impossible joint outcome')} excluded by constraints.</p>}
         </div>

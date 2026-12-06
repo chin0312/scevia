@@ -41,45 +41,48 @@ async function buildReplay(page: Page) {
 }
 
 for (const width of [1440, 1280, 1024]) {
-  test(`overview at ${width}: summary and breakdown panels keep their own height`, async ({ page }) => {
+  test(`overview at ${width}: side-by-side cards share their edges and use their height`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     await fresh(page, '/overview')
-    // Summary sits beside the dominant chart but is never stretched to its height.
-    const summary = page.locator('main .grid').first().locator('> .card').nth(1)
-    expect(await slack(summary)).toBeLessThan(40)
-    // Allocation and upcoming resolutions share a row; neither is stretched and the row leaves no large hole.
-    const [alloc, upcoming] = [page.locator('#allocation'), page.locator('#upcoming')]
-    expect(await slack(alloc)).toBeLessThan(40)
-    expect(await slack(upcoming)).toBeLessThan(40)
-    expect(Math.abs((await box(alloc)).height - (await box(upcoming)).height)).toBeLessThan(140)
-    // Data coverage is a compact strip, not a column-height card.
-    expect(await slack(page.locator('#coverage'))).toBeLessThan(40)
-    expect((await box(page.locator('#coverage'))).height).toBeLessThan((await box(page.locator('#allocation'))).height + 40)
+    const edges = async (a: Locator, b: Locator) => { const [x, y] = [await box(a), await box(b)]; return [Math.abs(x.y - y.y), Math.abs(x.y + x.height - y.y - y.height)] }
+    // The chart and Summary row, and the Allocation and Upcoming resolutions row, align top and bottom.
+    const hero = page.locator('.hero-card'), summary = page.locator('.ov-summary')
+    for (const d of await edges(hero, summary)) expect(d).toBeLessThan(2)
+    for (const d of await edges(page.locator('#allocation'), page.locator('#upcoming'))) expect(d).toBeLessThan(2)
+    // The shorter card spends its height on content, not on an empty band at the bottom.
+    for (const id of ['#allocation', '#upcoming', '.ov-summary']) expect(await slack(page.locator(`${id} > .card-b`))).toBeLessThan(160)
+    // Data coverage lives in Portfolio, not on the dashboard.
+    await expect(page.locator('#coverage')).toHaveCount(0)
   })
 }
 
-test('paired panels use the available width, and collapse by page width rather than viewport', async ({ page }) => {
+test('analyze: pairs whose heights differ by data share one container, stacked; similar ones sit side by side', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 })
   await fresh(page, '/scenario-lab')
   await page.locator('.home-ex').getByRole('button').first().click()
   await page.getByRole('tablist', { name: 'Scenario views' }).getByRole('tab', { name: /^Analyze/ }).click()
-  // At 1280 the main column is wide enough for event exposure beside the resolution timeline (it used to stack).
+  // Event exposure and the resolution timeline: one container, full-width sections, so neither leaves a band.
   const pair = page.locator('#a-events')
+  await expect(pair).toHaveClass(/joined stack/)
   const [a, b] = [await box(pair.locator('> .card').nth(0)), await box(pair.locator('> .card').nth(1))]
-  expect(Math.abs(a.y - b.y)).toBeLessThan(2)
-  const total = (await box(pair)).width
-  expect(a.width + b.width).toBeGreaterThan(total - 4)
-  // Settlement range and outcome matrix read as one joined panel.
-  await expect(page.locator('#a-range').locator('xpath=..')).toHaveClass(/joined/)
+  expect(Math.abs(a.width - b.width)).toBeLessThan(2)
+  expect(b.y).toBeGreaterThanOrEqual(a.y + a.height - 1)
+  // The settlement range's bars and table have similar heights: side by side at this width (the page used to stack
+  // everything below a 1360px viewport).
+  const rp = page.locator('#a-range .range-pair')
+  const [bars, tbl] = [await box(rp.locator('> *').nth(0)), await box(rp.locator('> *').nth(1))]
+  expect(bars.x + bars.width).toBeLessThanOrEqual(tbl.x + 1)
   // Summary figures share one container: no card-in-card borders.
   const bordered = await page.locator('#a-summary .an-big, #a-summary .an-mini').evaluateAll((els) => els.filter((e) => getComputedStyle(e).borderTopWidth !== '0px').length)
   expect(bordered).toBe(0)
 })
 
-test('lab home: workflows keep their own height and compare is one report', async ({ page }) => {
+test('lab home: workflow actions align, and compare is one report', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await fresh(page, '/scenario-lab')
-  for (const card of await page.locator('.start-card').all()) expect(await slack(card)).toBeLessThan(40)
+  // The three workflows share one row height and their actions sit on one line.
+  const tops = await page.locator('.start-card > .btn').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().bottom)))
+  expect(new Set(tops).size).toBe(1)
   await page.locator('.home-ex').getByRole('button').first().click()
   await page.getByRole('button', { name: 'Save scenario' }).click()
   await page.getByRole('button', { name: 'Duplicate' }).click()
@@ -103,8 +106,10 @@ test('risk: exposure is one panel; ladder and relationships share a container; c
   await expect(rel.locator('details.rel')).not.toHaveCount(0)
   await expect(rel).toContainText('Confirmed equivalent')
   await expect(rel).toContainText(/If it resolves (YES|NO): /)
+  // Ladder and relationships: one container, full-width sections (their heights differ by data).
   const [l, r] = [await box(page.locator('#ladder')), await box(rel)]
-  expect(Math.abs(l.y - r.y)).toBeLessThan(2)
+  expect(Math.abs(l.width - r.width)).toBeLessThan(2)
+  expect(r.y).toBeGreaterThanOrEqual(l.y + l.height - 1)
 })
 
 test('analytics: a short drawdown list never leaves an empty half', async ({ page }) => {

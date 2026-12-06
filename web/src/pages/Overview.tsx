@@ -13,8 +13,7 @@ import { Button, Callout, Card, CardHeader, Chip, Delta, HeroFigure, Legend, Pag
 import { CAT_COLOR, PLATFORM_NAME } from '../data/labels'
 import type { Category, Platform } from '../data/types'
 import { PERIODS, fmtDate, tradeNet, type Period, type Position } from '../lib/finance'
-import { fmt, fmtNative, fmtPx, int, kfmt, pct, sfmt } from '../lib/format'
-import { accountName } from '../lib/useWorkspace'
+import { fmt, fmtPx, int, kfmt, pct, sfmt } from '../lib/format'
 import { useFinance } from '../lib/financeContext'
 import { DataIssues } from '../components/Workspace'
 import { count, joinList, phrase } from '../lib/text'
@@ -23,7 +22,7 @@ import { orderCategories, venueColor } from '../data/venues'
 
 const RAIL: RailSection[] = [
   { id: 'summary', label: 'Summary', icon: 'home' },
-  { id: 'breakdown', label: 'Allocation & schedule', icon: 'pie', children: [{ id: 'allocation', label: 'Allocation' }, { id: 'upcoming', label: 'Upcoming resolutions' }, { id: 'coverage', label: 'Data coverage' }] },
+  { id: 'breakdown', label: 'Allocation & schedule', icon: 'pie', children: [{ id: 'allocation', label: 'Allocation' }, { id: 'upcoming', label: 'Upcoming resolutions' }] },
   { id: 'holdings', label: 'Holdings', icon: 'list' },
 ]
 type Selection = { by: 'Category' | 'Platform'; key: string } | null
@@ -32,7 +31,7 @@ const segColor = (by: 'Category' | 'Platform', key: string) => (by === 'Category
 type SortKey = 'market' | 'shares' | 'cost' | 'value' | 'upl' | 'days'
 
 export default function Overview() {
-  const { ACCOUNTS, CLOSED_TRADES, LAST_VISIT, TODAY, account, accountsOn, allocation, coverage, sourceOf, exposures, netPnlAt, periodAvailable, periodRange, positionsFor, series } = useFinance()
+  const { ACCOUNTS, CLOSED_TRADES, LAST_VISIT, TODAY, account, accountsOn, allocation, sourceOf, exposures, netPnlAt, periodAvailable, periodRange, positionsFor, series } = useFinance()
   useHashScroll()
   const nav = useNavigate()
   const connect = useConnect()
@@ -134,7 +133,7 @@ export default function Overview() {
         <PageHead caption={f === 'all' ? undefined : `${plat} only`} title="Portfolio overview"
           actions={<VenueFilter venues={vf.venues} f={f} setF={vf.setF} counts={(x) => account(x).openCount} />} />
 
-        <div className="grid g-21 top">
+        <div className="grid g-21 ov-hero">
           <div className="card hero-card">
             <div className="card-h">
               <Tabs label="Chart" options={['Value', 'Net P&L'] as const} value={chartTab} onChange={setChartTab} />
@@ -153,9 +152,9 @@ export default function Overview() {
                 </div>
                 {chartTab === 'Value' && <div style={{ marginTop: 'var(--space-6)' }}><Legend items={[{ label: 'Portfolio value', color: 'var(--color-gain-fg)', kind: 'ln' }, { label: 'Net deposits', kind: 'dash' }]} /></div>}
               </div>
-              <div style={{ marginTop: 'var(--space-4)' }}>
-                <LineChart label={`${chartTab === 'Value' ? 'Portfolio value' : 'Cumulative net P&L'}, ${scope}, ${range.label}: from ${fmt(chartSeries[chartSeries.length - 1].data[0])} to ${fmt(chartSeries[chartSeries.length - 1].data[n - 1])}`}
-                  w={820} h={250} min={yMin} max={yMax} yTicks={yTicks} yFmt={kfmt} series={chartSeries}
+              <div className="hero-chart">
+                <LineChart fill label={`${chartTab === 'Value' ? 'Portfolio value' : 'Cumulative net P&L'}, ${scope}, ${range.label}: from ${fmt(chartSeries[chartSeries.length - 1].data[0])} to ${fmt(chartSeries[chartSeries.length - 1].data[n - 1])}`}
+                  w={820} h={200} min={yMin} max={yMax} yTicks={yTicks} yFmt={kfmt} series={chartSeries}
                   xTicks={tickIdx.map((i) => [i, fmtDate(pts[i].date)] as [number, string])}
                   tooltip={(i) => (<><div className="t3">{fmtDate(pts[i].date, { month: 'short', day: 'numeric', year: 'numeric' })}</div>
                     <b>{fmt(chartTab === 'Value' ? pts[i].value : pts[i].netPnl, 2)}</b>
@@ -164,7 +163,7 @@ export default function Overview() {
             </div>
           </div>
 
-          <div className="card">
+          <div className="card ov-summary">
             <CardHeader title="Summary" sub={`Since your last visit on ${fmtDate(LAST_VISIT)}`} />
             <div className="card-b" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-5)' }}>
               <p className="summary" style={{ fontSize: 'var(--font-size-md)' }}>
@@ -183,19 +182,19 @@ export default function Overview() {
         </div>
 
         <div className="tiles">
-          <Tile label="Realized P&L" info="Closed trades: shares × (exit − entry) − that trade’s fees. All time." value={sfmt(acct.realized, 2)} tone={acct.realized >= 0 ? 'gain' : 'loss'} foot={acct.closedCount ? `${count(acct.closedCount, 'closed trade')}, after ${fmt(acct.closedFees, 2)} fees` : 'No closed trades yet'} />
+          <Tile label="Realized P&L" info="Closed trades: shares × (exit − entry) − that trade’s fees. All time." value={sfmt(acct.realized, 2)} tone={acct.realized >= 0 ? 'gain' : 'loss'} foot={acct.closedCount ? <>{count(acct.closedCount, 'closed trade')}, after {fmt(acct.closedFees, 2)} fees{feeEstimateTrades.length > 0 && <>, <button type="button" className="link warn-fg" onClick={() => setFeeReview(true)}>{fmt(feeEstimateTrades.reduce((a, t) => a + t.fees, 0), 2)} estimated</button></>}</> : 'No closed trades yet'} />
           <Tile label="Unrealized P&L" info="Open positions at mark price minus cost basis. Cost basis includes fees paid on those purchases, so unrealized P&L is after acquisition fees." value={sfmt(acct.unrealized, 2)} tone={acct.unrealized >= 0 ? 'gain' : 'loss'} foot={`${acct.openCount} open positions, after ${fmt(acct.openFees, 2)} purchase fees`} />
           <Tile label="Capital committed" info="Cost basis of open positions, including purchase fees: what you’d lose if every open contract resolved against you." value={fmt(acct.committed)} foot={`${pct((acct.committed / acct.totalValue) * 100, 0)} of portfolio value`} />
           <Tile label="Cash" info="Net deposits + realized P&L − cost and fees of open fills, per platform." value={fmt(acct.cash, 2)} foot={f === 'all' ? phrase(...vf.venues.map((p) => `${PLATFORM_NAME[p]} ${fmt(account(p).cash)}`)) : `${plat} balance`} />
           <Tile label="Win rate" info="Resolved positions that settled in your favour ÷ all resolved positions (early exits excluded). Small samples are noisy." value={acct.resolved ? `${Math.round((acct.wins / acct.resolved) * 100)}%` : 'No data'} foot={acct.resolved ? `${acct.wins} of ${count(acct.resolved, 'resolved trade')}` : 'No resolved trades yet'} />
         </div>
 
-        <div className="grid g-21 top ov-break anchor" id="breakdown">
-          <Card id="allocation">
+        <div className="grid g-21 ov-break anchor" id="breakdown">
+          <Card id="allocation" className="fill">
             <CardHeader title="Allocation" sub="Open positions by market value" right={<Seg label="Group by" options={['Category', 'Platform'] as const} value={allocBy} onChange={setAllocBy} />} />
             <div className="card-b alloc">
               {alloc.length === 0 ? <div className="empty" style={{ gridColumn: '1 / -1' }}><p>No open positions in {scope}.</p></div> : <>
-              <Donut size={184} thickness={18} parts={alloc.map((a) => ({ key: a.key, value: a.value, color: a.color }))} active={hotSlice ?? shownBy?.key ?? null} onHover={setHotSlice} onSelect={select}
+              <Donut size={208} thickness={20} parts={alloc.map((a) => ({ key: a.key, value: a.value, color: a.color }))} active={hotSlice ?? shownBy?.key ?? null} onHover={setHotSlice} onSelect={select}
                 center={(() => { const c = hot ?? alloc.find((x) => x.key === shownBy?.key); return <div><b>{fmt(c ? c.value : allocTotal)}</b><span className="t3" style={{ fontSize: 'var(--font-size-xs)' }}>{c ? `${c.label}, ${pct(c.share * 100, 0)}` : `${count(pos.length, 'position')}`}</span></div> })()} />
               <div role="group" aria-label={`Allocation by ${allocBy.toLowerCase()}. Choose a segment to filter holdings.`}>
                 {alloc.map((a) => {
@@ -227,7 +226,7 @@ export default function Overview() {
             </div>
           </Card>
 
-          <Card id="upcoming">
+          <Card id="upcoming" className="fill">
             <CardHeader title="Upcoming resolutions" right={<Link className="btn btn-sm btn-ghost" to="/risk#calendar" title="Open the resolution calendar in Risk">Full calendar →</Link>} />
             <div className="card-b">
               {exps.length === 0 && <div className="empty"><p>No open positions to resolve.</p></div>}
@@ -242,22 +241,6 @@ export default function Overview() {
           </Card>
         </div>
 
-        <Card id="coverage">
-            <CardHeader title="Data coverage" right={<Link className="btn btn-sm btn-ghost" to="/portfolio/coverage">Full data coverage →</Link>} />
-            <div className="card-b cov-strip">
-              <div>
-              {vf.venues.filter((p) => f === 'all' || p === f).map((p) => {
-                const c = coverage(p), src = sourceOf(p)
-                return <div className="cov" key={p}><PlatformBadge p={p} /><span>{accountsOn(p).length > 0 && `${joinList(accountsOn(p).map((a) => accountName(a.id)))}: `}{accountsOn(p).length > 0 && `${fmtNative(account(p).totalValue, accountsOn(p)[0].denomination)}, `}{count(c.fills, 'fill')}, {count(c.settlements, 'settlement')}</span><span className={src.stale ? 'stale' : 't3'} title={src.stale ? 'Older than 24 hours' : undefined}>{src.stale ? 'Out of date, ' : ''}{fmtDate(src.asOf)}</span></div>
-              })}
-              </div>
-              {(() => { const ps = vf.venues.filter((p) => f === 'all' || p === f).map(coverage); const t = (k: keyof (typeof ps)[number]) => ps.reduce((a, c) => a + c[k], 0)
-                return <div className="cov-mini"><div><b>{t('open')}</b>open positions</div><div><b>{t('fills')}</b>fills</div><div><b>{t('settlements')}</b>settlements</div><div><b>{t('feeEstimates')}</b>fee estimates</div></div> })()}
-              {feeEstimateTrades.length > 0 && <div className="cov-note">
-                <Callout tone="warn">{count(feeEstimateTrades.length, 'settlement')} on {joinList([...new Set(feeEstimateTrades.map((t) => PLATFORM_NAME[t.platform]))])} {feeEstimateTrades.length === 1 ? 'has' : 'have'} no fee detail, so their fees ({fmt(feeEstimateTrades.reduce((a, t) => a + t.fees, 0), 2)} total) are estimates. <button type="button" className="link" onClick={() => setFeeReview(true)}>Review</button></Callout>
-              </div>}
-            </div>
-          </Card>
 
 
         <Card id="holdings" flush>

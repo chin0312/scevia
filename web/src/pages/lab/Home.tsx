@@ -14,7 +14,6 @@ import { parseMoney } from '../../lib/inputs'
 import * as SC from '../../lib/scenarios'
 import type { Scenario } from '../../lib/scenarios'
 import { EXAMPLES, type Evaluation } from './model'
-import { accountName } from '../../lib/useWorkspace'
 import { readStored, scopedKey } from '../../lib/storage'
 import { useFinanceCtx } from '../../lib/financeContext'
 import { sanitizeReplays } from '../../lib/replay'
@@ -27,7 +26,7 @@ export function LabHome({ hasPortfolio, scenarios, evals, onCurrent, onScratch, 
   hasPortfolio: boolean; scenarios: Scenario[]; evals: Record<string, Evaluation>
   onCurrent: () => void; onScratch: (funding: Partial<Record<Platform, number>>) => void; onOpen: (k: string) => void; onExample: (i: number) => void
 }) {
-  const F = useFinance(), { TODAY, ACCOUNTS, POSITIONS, account } = F
+  const F = useFinance(), { POSITIONS, account } = F
   const nav = useNavigate()
   const ws = useActiveWorkspace().snapshot
   const replays = mergeByKey(readStored(LAB_REPLAYS_KEY, [], sanitizeReplays), readStored(scopedKey('scevia-replays-v1', useFinanceCtx().workspaceId), [], sanitizeReplays))
@@ -54,8 +53,6 @@ export function LabHome({ hasPortfolio, scenarios, evals, onCurrent, onScratch, 
             <div><dt>Cash</dt><dd>{fmt(a.cash)}</dd></div>
             <div><dt>Positions</dt><dd>{POSITIONS.length}{' '}<small className="t3">in {count(events, 'event')}</small></dd></div>
           </dl>
-          <div className="start-accts">{ACCOUNTS.map((x) => <span key={x.id} className="row"><PlatformBadge p={x.venue} size={16} />{accountName(x.id)} on {PLATFORM_NAME[x.venue]}</span>)}</div>
-          <small className="t3">Holdings as of {fmtDate(TODAY)}</small>
           </> : <p className="unavailable" role="status">{ws.status === 'loading' ? `${ws.summary.name} is still loading.` : `${ws.summary.name} has no portfolio data right now.`} Build from scratch and Historical Replay don’t need a portfolio.</p>}
           <Button variant="primary" icon="layers" onClick={onCurrent} disabled={!hasPortfolio}>Modify current portfolio</Button>
         </section>

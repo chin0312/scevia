@@ -92,9 +92,8 @@ test('overview: native assets in coverage, no provenance strip, and the market-p
   await expect(page.getByLabel('Valuation basis')).toHaveCount(0)
   await expect(page.locator('.hero-card')).not.toContainText('1 USDC =')
   await expect(page.getByLabel('Data issues')).toHaveText('Kalshi data from Nov 22')
-  // Native amounts keep their own units where several assets meet.
-  await expect(page.locator('#coverage')).toContainText('24,768.00 USDC')
-  await expect(page.locator('#coverage')).toContainText('USD')
+  // Data coverage lives in Portfolio; the dashboard has no coverage card.
+  await expect(page.locator('#coverage')).toHaveCount(0)
   await expect(page.getByRole('columnheader', { name: 'Entry → Price' })).toBeVisible()
   await page.getByRole('button', { name: 'Settings' }).click()
   await page.getByRole('radiogroup', { name: 'Market prices' }).getByRole('radio', { name: '64%' }).click()
@@ -453,7 +452,7 @@ test('analytics depth: performance, attribution, trading patterns and trade anal
   await page.keyboard.press('Escape')
   // Trade results.
   await expect(page.locator('#largest .list-btn').first()).toBeVisible()
-  await page.locator('#largest').getByRole('tab', { name: 'Largest losses' }).click()
+  await page.locator('#largest').getByRole('radio', { name: 'Largest losses' }).click()
   await expect(page.locator('#largest .list-btn').first().locator('.loss')).toBeVisible()
   await page.locator('#results').getByRole('tab', { name: 'Activity' }).click()
   await expect(page.locator('#activity')).toContainText('of entry notional')
@@ -477,7 +476,8 @@ test('risk depth: basis, concentration metrics, same-path settlement and resolut
   await expect(conc.locator('.conc-stats')).toContainText('Effective events')
   const costTop = await conc.locator('.conc-stats dd').first().innerText()
   await conc.getByRole('radiogroup', { name: 'Concentration basis' }).getByRole('radio', { name: 'Market value' }).click()
-  await expect(conc).toContainText('Market value of open positions')
+  // The basis is stated once, by the control (no subtitle repeating it).
+  await expect(conc.getByRole('radiogroup', { name: 'Concentration basis' }).getByRole('radio', { name: 'Market value' })).toHaveAttribute('aria-checked', 'true')
   await expect(conc.getByRole('button', { name: /Edit \d+% limit/ })).toHaveCount(0)
   expect(await conc.locator('.conc-stats dd').first().innerText()).not.toBe(costTop)
   await page.getByRole('radiogroup', { name: 'Group by' }).getByRole('radio', { name: 'By account' }).click()

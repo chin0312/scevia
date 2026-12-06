@@ -77,12 +77,13 @@ Smaller screens reflow instead of shrinking. **Page columns follow the width of 
 - **PageHeader** `.page-head`: caption (scope + period), H1 answering the page's question, actions on the right (max one primary). Don't put KPIs in it.
 - **Layout patterns** (`components.css`). Choose one per section by what the panels are; never `align-items: start` everywhere, and no masonry:
   - comparable metrics side by side: `.grid` (equal height is the point, e.g. KPI tiles);
-  - independent panels: `.grid.top` (each keeps its own height), e.g. Overview chart + Summary, Allocation + Upcoming resolutions;
-  - two analyses of one subject with different heights: `.joined` (cards fused into one container, divided by a rule), e.g. Event exposure + Resolution timeline, Settlement range + Outcome matrix;
+  - side-by-side panels share their top and bottom edges (`.grid`, stretched). The shorter one uses its height on purpose, never an empty band: `.card.fill` centres its body (donut + legend spread evenly) or keeps a list at the top; a dominant chart fills its row (`LineChart fill`, `.hero-chart`); a CTA sits at the bottom (`.start-card > .btn`). `.grid.top` (natural heights) is only for panels that aren't read as a row;
+  - two analyses of one subject whose heights differ by data: `.joined.stack` (one container, full-width sections divided by a rule), e.g. Event exposure + Resolution timeline, Settlement range + Outcome matrix; inside a section, similar-height parts go side by side (`.range-pair`, `.ladder-body`, `.rel-body`, timeline list in two columns on a wide card);
   - related sections that read as one report: `.report` with `.report-sec` / `.report-split` and `.report-h` (Scenario Compare, Risk ladder + relationships);
-  - a compact strip for status (`.cov-strip`, Overview data coverage) instead of a column-height card;
+  - a compact strip for status (`.cov-strip`) instead of a column-height card;
   - otherwise one column (`.section-stack`). All grid tracks use `minmax(0, …)`.
 - **Card** `.card` + `.card-h` + `.card-b`: the only container. Use for any chart, table, or grouped content. Don't nest cards. Use `.divider` inside.
+  A header with a view control (Seg, Tabs) centres the title and control on one line and tightens the space to the body; a view's secondary controls and filters share one toolbar row (`.res-tools`, filter first). Don't repeat in a subtitle what the control already states, and don't stack Tabs under Tabs (use a Seg for the inner choice).
 - **NarrativeSummary** `.summary`: 2–3 sentences explaining the numbers, with inline links. Use at the top of Overview and Analytics, and below any complex chart. Don't use it for marketing copy or advice. Partial data → must mention coverage.
 
 ## Figures
@@ -187,8 +188,10 @@ Smaller screens reflow instead of shrinking. **Page columns follow the width of 
 - **Data coverage:** the sample portfolio's per-account coverage table, the availability vocabulary, and the record-management sample's counts.
 
 ## Adaptive compositions (this pass)
-- **Overview breakdown** `.g-21.top.ov-break`: Allocation (donut beside a list with share bars `.al-bar` on a wide card) next to Upcoming resolutions (next four); the two share the width evenly once the page narrows. Data coverage below as `.cov-strip`. Holdings full width.
-- **Risk exposure** (`#conc`): one panel. Header carries sort and basis; stats; then `.exp-body` (breakdown `.exp-list` beside the cumulative profile `.exp-profile` `#curve`, stacked under 820px).
+- **Overview**: the value chart fills the hero row beside Summary (`.ov-hero`, wider chart column on a very wide page). Breakdown `.g-21.ov-break`: Allocation (`.card.fill`, larger donut beside a list with share bars `.al-bar` on a wide card) next to Upcoming resolutions (next four); edges aligned, the two share the width evenly once the page narrows. Holdings full width. Data coverage lives in Portfolio → Data coverage (with each venue's value), not on the dashboard.
+- **Lab Home**: the three workflow cards share one structure (icon, title, description, one facts block, action at the bottom).
+- **Risk exposure** (`#conc`): one panel. Header carries sort and basis (no subtitle); stats; then `.exp-body` (breakdown `.exp-list` beside the cumulative profile `.exp-profile` `#curve`, stacked under 820px).
+- **Downside ladder + relationships**: stacked full-width sections of one `.report`; the ladder chart sits beside its stats (`.ladder-body`).
 - **Event relationships** (`#rel`): one compact row per relationship (`details.rel`): name, class chip, provenance and the events (or, for a combined event, its combined outcome) stay visible; legs and explanation open on demand.
 - **Analyze summary** `.an-summary`: one container; headline figures (`.an-big`) and supporting figures (`.an-mini`) divided by rules, no card-in-card borders, long amounts wrap.
 - **Scenario Compare** `.cmp-report`: selected scenarios and basis, headline value per scenario (`.cmp-keys`), settlement range beside capital deployment, allocation, detailed comparison.

@@ -1,7 +1,7 @@
 /* Analytics sections built on lib/analytics.ts: returns and drawdown, calendar-month returns, grouped attribution, the
    trade-pattern explorer and trade analysis. Every section keeps the page's period and platform scope, drills down to
    the trades behind a figure, and shows a metric as unavailable (with its reason) rather than estimating it. */
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { InfoTip } from '../../components/overlays'
 import { Card, CardHeader, Chip, Seg, Tabs, cx } from '../../components/ui'
 import { PLATFORM_NAME } from '../../data/labels'
@@ -74,7 +74,7 @@ const metricOf = (c: Cohort, m: PatternMetric): number | null => (m === 'Net P&L
 const fmtMetric = (v: number, m: PatternMetric) => (m === 'Net P&L' ? sfmt(v) : m === 'Return on entry' ? spct(v, 0) : m === 'Win rate' ? pct(v * 100, 0) : m === 'Trades' ? String(v) : fmt(v))
 
 /** Cohorts of the (already filtered) trades. `filterLabel` names the shared Trading research filter, if any. */
-export function PatternExplorer({ trades: filtered, open, scope, filterLabel: fLabel }: { trades: ClosedTrade[]; open: Open; scope: string; filterLabel?: string }) {
+export function PatternExplorer({ trades: filtered, open, scope, filterLabel: fLabel, lead }: { trades: ClosedTrade[]; open: Open; scope: string; filterLabel?: string; lead?: ReactNode }) {
   const [dim, setDim] = useState<CohortDim>('Entry price')
   const [metric, setMetric] = useState<PatternMetric>('Net P&L')
   const cs = useMemo(() => cohorts(filtered, dim), [filtered, dim])
@@ -86,7 +86,7 @@ export function PatternExplorer({ trades: filtered, open, scope, filterLabel: fL
   const signed = metric === 'Net P&L' || metric === 'Return on entry'
   return (
     <div className="research-view">
-      <div className="res-tools"><span className="row pat-controls">{small && <Chip tone="warn">Limited sample size</Chip>}
+      <div className="res-tools">{lead}<span className="row pat-controls">{small && <Chip tone="warn">Limited sample size</Chip>}
           <select className="select" aria-label="Group trades by" value={dim} onChange={(e) => setDim(e.target.value as CohortDim)}>{COHORT_DIMS.map((d) => <option key={d}>{d}</option>)}</select></span></div>
       {cs.length === 0 ? <div className="empty"><p>No trades closed in this period{fLabel ? ` for ${fLabel}` : ''}.</p></div> : (<>
         <div className="card-b pat-chart">
@@ -136,7 +136,7 @@ export function TradeAnalysis({ trades, open, openOne }: { trades: ClosedTrade[]
     <Card id="results" flush>
       <CardHeader pad title="Trade results" right={<Tabs label="Trade results view" options={['Largest results', 'By market', 'Distribution', 'Activity'] as const} value={view} onChange={setView} />} />
       {view === 'Largest results' && <div id="largest" className="res-block">
-        <div className="res-tools">{<Tabs label="Largest results" options={['Largest gains', 'Largest losses'] as const} value={side} onChange={setSide} />}</div>
+        <div className="res-tools"><Seg label="Largest results" options={['Largest gains', 'Largest losses'] as const} value={side} onChange={setSide} /></div>
         <div className="card-b">{list.length === 0 ? <p className="t3">None in this period.</p> : list.map((t) => (
           <button type="button" key={t.id} className="list-row list-btn" onClick={() => openOne(t)}>
             <span className="trade-li"><b>{t.market}</b><small className="t3">{t.side}, {t.outcome === 'Closed early' ? 'sold' : t.outcome.toLowerCase()} {fmtDate(t.closed)}</small></span>

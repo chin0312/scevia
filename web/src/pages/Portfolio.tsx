@@ -15,7 +15,7 @@ import { SAMPLE_MARKET_EVENTS } from '../data/sampleMarkets'
 import { SAMPLE_FILES, type FinRecord, type Outcome, type RecordType, type WorkspaceAccount } from '../data/sampleRecords'
 import type { Platform } from '../data/types'
 import { fmtDate } from '../lib/finance'
-import { fmt, qty, sfmt } from '../lib/format'
+import { fmt, fmtNative, qty, sfmt } from '../lib/format'
 import { parseMoney, parsePrice, parseShares } from '../lib/inputs'
 import * as R from '../lib/records'
 import { pushLocalEvent, useWorkspace, type Workspace } from '../lib/useWorkspace'
@@ -534,7 +534,7 @@ function ManualRecord({ ws, preset, onClose, onAdd }: { ws: Workspace; preset: s
 
 /* ── Data coverage ────────────────────────────────────────── */
 function Coverage({ ws }: { ws: Workspace }) {
-  const { HISTORY_START, TODAY, account, coverage, sourceOf } = useFinance()
+  const { HISTORY_START, TODAY, account, accountsOn, coverage, sourceOf } = useFinance()
   const { settings } = useSettings(), wsName = useActiveWorkspace().snapshot.summary.name
   const a = account('all')
   const est = ws.records.filter((r) => R.statusOf(r, ws.records) === 'included' && R.cashEffect(R.effective(r)) == null).length
@@ -543,16 +543,18 @@ function Coverage({ ws }: { ws: Workspace }) {
     <Card id="coverage" flush>
       <CardHeader pad title={wsName} sub={`History from ${fmtDate(HISTORY_START, { month: 'short', day: 'numeric', year: 'numeric' })}`} />
       <div className="dt-wrap"><table className="dt">
-        <thead><tr><th scope="col">Account</th><th scope="col">Source</th><th scope="col">Observed</th><th scope="col" className="r">Open positions</th><th scope="col" className="r">Fills</th><th scope="col" className="r">Settlements</th><th scope="col" className="r">Estimated fees</th><th scope="col">Opening state</th></tr></thead>
+        <thead><tr><th scope="col">Account</th><th scope="col">Source</th><th scope="col">Observed</th><th scope="col" className="r" title="In the account’s own settlement asset">Value</th><th scope="col" className="r">Open positions</th><th scope="col" className="r">Fills</th><th scope="col" className="r">Settlements</th><th scope="col" className="r">Estimated fees</th><th scope="col">Opening state</th></tr></thead>
         <tbody>{ws.accounts.filter((x) => x.inAnalytics).map((x) => { const c = coverage(x.venue), s = sourceOf(x.venue); return (
           <tr key={x.id}><td><span className="row"><PlatformBadge p={x.venue} size={16} />{x.label}</span></td><td>{x.connection ?? SOURCE_LABEL[x.sources[0]]}{s.provider && <small className="t3 cell-sub">via {s.provider}</small>}</td>
-            <td className={cx(s.stale ? 'stale' : 't2')}>{fmtDate(s.asOf)}{s.stale ? ' (out of date)' : ''}</td><td className="r">{c.open}</td><td className="r">{c.fills}</td><td className="r">{c.settlements}</td>
+            <td className={cx(s.stale ? 'stale' : 't2')}>{fmtDate(s.asOf)}{s.stale ? ' (out of date)' : ''}</td>
+            {/* Native units; a venue figure is shown only when this is the venue's one analysed account. */}
+            <td className="r">{(() => { const on = accountsOn(x.venue); return on.length === 1 ? fmtNative(account(x.venue).totalValue, on[0].denomination) : <span className="t3">—</span> })()}</td><td className="r">{c.open}</td><td className="r">{c.fills}</td><td className="r">{c.settlements}</td>
             <td className={cx('r', c.feeEstimates > 0 && 'warn-fg')}>{c.feeEstimates}</td><td>{x.openingDeclared ? 'Declared' : 'Unknown'}</td></tr>) })}</tbody>
       </table></div>
       <div className="foot"><span>Portfolio value {fmt(a.totalValue)} at prices as of {fmtDate(TODAY)}</span><span /></div>
     </Card>
     <Card><CardHeader title="Exchange rates" /><div className="card-b"><RatesInUse currency={settings.reportingCurrency} open /></div></Card>
-    <div className="grid g-2 top">
+    <div className="grid g-2">
       <Card><CardHeader title="How values are labelled" />
         <div className="card-b"><dl className="kv">
           <dt>Known</dt><dd>From complete source records.</dd>
@@ -563,7 +565,7 @@ function Coverage({ ws }: { ws: Workspace }) {
           <dt>Stale</dt><dd>The source’s latest observation is older than 24 hours.</dd>
           <dt>Unavailable</dt><dd>Can’t be calculated reliably. Never shown as $0.</dd>
         </dl></div></Card>
-      <Card><CardHeader title="Record-management sample" />
+      <Card className="fill"><CardHeader title="Record-management sample" />
         <div className="card-b"><div className="cov-mini"><div><b>{ws.records.length}</b>records</div><div><b>{ws.batches.filter((b) => b.status === 'active').length}</b>active imports</div><div><b className={cx(est > 0 && 'warn-fg')}>{est}</b>included with unknown amounts</div><div><b className={cx(review > 0 && 'warn-fg')}>{review}</b>need review</div></div>
           <p className="t3 chart-note">These records don’t feed the figures above. <Link to="/portfolio/imports">Imports & reconciliation →</Link></p></div></Card>
     </div>

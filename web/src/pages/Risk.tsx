@@ -161,7 +161,7 @@ export default function Risk() {
         {/* One exposure panel: shared controls and stats, then the breakdown beside its cumulative profile. */}
         <div className="anchor" id="exposure">
           <Card id="conc">
-            <CardHeader title={`${groupBy.replace('By ', '').replace(/^./, (c) => c.toUpperCase())} concentration`} sub={basis === 'Cost basis' ? 'Capital committed' : 'Market value of open positions'} info={HELP.exposureBasis}
+            <CardHeader title={`${groupBy.replace('By ', '').replace(/^./, (c) => c.toUpperCase())} concentration`} info={HELP.exposureBasis}
               right={<div className="row exp-tools"><Seg label="Sort exposures" options={['Largest first', 'A to Z'] as const} value={concSort} onChange={setConcSort} /><Seg label="Concentration basis" options={['Cost basis', 'Market value'] as const} value={basis} onChange={setBasis} /></div>} />
             <div className="card-b">
               {conc && <dl className="conc-stats">
@@ -224,12 +224,12 @@ export default function Risk() {
           })()}
         </Card>
 
-        {/* Downside ladder and relationships: one container, two sections, so unequal heights never leave a gap. */}
+        {/* Downside ladder and relationships: one container, two full-width sections (their heights differ by data,
+            so side by side would leave a band under the shorter one). */}
         <div className="report">
-          <div className="report-split">
           <section id="ladder" className="report-sec anchor" aria-labelledby="ladder-h">
             <div className="report-h"><h3 id="ladder-h">Downside ladder <InfoTip text={HELP.downsideLadder} /></h3></div>
-            <div>
+            <div className="ladder-body">
               <div ref={ladderRef}><svg viewBox={`0 0 ${LW} 220`} width="100%" style={{ overflow: 'visible' }} className="chart" role="group" aria-label={`Downside ladder: largest event ${sfmt(-(byLoss[0]?.maxLoss ?? 0))}, top three ${sfmt(-top3Loss)}, all events ${sfmt(-(ladder.at(-1) ?? 0))}`} onPointerLeave={() => setHotStep(null)}>
                 <g className="axis">{ladderTicks.map((t) => <g key={t}><line className="grid-l" x1={48} x2={LW - 10} y1={10 + (t / ladderMax) * 182} y2={10 + (t / ladderMax) * 182} strokeDasharray="2 4" /><text x={40} y={14 + (t / ladderMax) * 182} textAnchor="end">{t ? `−${kfmt(t)}` : '$0'}</text></g>)}
                   {byLoss.map((_, i) => <text key={i} x={48 + (i + 0.5) * ((LW - 58) / byLoss.length)} y={212} textAnchor="middle">{i + 1}</text>)}</g>
@@ -252,7 +252,7 @@ export default function Risk() {
                   <div><div className="l">Top 3 events</div><div className="v loss">{sfmt(-top3Loss)}</div></div>
                   <div><div className="l">All events</div><div className="v loss">{sfmt(-(ladder.at(-1) ?? 0))}</div></div>
                 </> : <>
-                  <div style={{ gridColumn: 'span 2' }}><div className="l">If your top {hotStep + 1} event{hotStep ? 's' : ''} go against you</div><div className="v loss">{sfmt(-ladder[hotStep])}</div></div>
+                  <div className="ms-wide"><div className="l">If your top {hotStep + 1} event{hotStep ? 's' : ''} go against you</div><div className="v loss">{sfmt(-ladder[hotStep])}</div></div>
                   <div><div className="l">Adds</div><button type="button" className="link v t2" style={{ fontSize: 'var(--font-size-sm)', whiteSpace: 'normal', textAlign: 'left' }} onClick={() => openEvent(byLoss[hotStep].event.id)}>{byLoss[hotStep].event.name}</button></div>
                 </>}
               </div>
@@ -260,7 +260,7 @@ export default function Risk() {
           </section>
           <section id="rel" className="report-sec anchor" aria-labelledby="rel-h">
             <div className="report-h"><h3 id="rel-h">Event relationships <InfoTip text={HELP.relationships} /></h3></div>
-            <div>
+            <div className="rel-body">
               {(() => { const held = exps.map((e) => e.event.id), pairs = (held.length * (held.length - 1)) / 2
                 const classified = rels.filter((r) => held.includes(r.a) && held.includes(r.b) && r.cls !== 'unknown')
                 const by = (c: RelClass) => classified.filter((r) => r.cls === c).length
@@ -280,7 +280,6 @@ export default function Risk() {
               ))}
             </div>
           </section>
-          </div>
         </div>
         <Card id="payoffs" flush>
           <CardHeader pad title="Outcome payoffs" info={HELP.payoffs} right={<Tabs label="Filter events" options={['All events', 'Next 30 days', 'Above limit'] as const} value={filter} onChange={setFilter} />} />

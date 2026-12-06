@@ -93,6 +93,13 @@ main { padding: var(--space-6) var(--space-8) var(--space-16) var(--space-4); mi
 .card-h h3 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
 .card-h p { font-size: var(--font-size-xs); color: var(--color-text-tertiary); margin-top: 2px; }
 .card-b { padding: var(--space-5) var(--space-6) var(--space-6); }
+/* A header that carries controls is already tall: the body follows it closely. */
+/* A header with a view control: title and control share one centred line, and the body starts right below it. */
+.card-h:has(> .seg, > .tabs, > .pills, > .row .seg) { align-items: center; padding-top: var(--space-4); }
+.card-h:has(> .seg, > .tabs, > .pills, > .row .seg) + .card-b { padding-top: var(--space-4); }
+.card-h.pad { padding-bottom: var(--space-4); }
+.card-h.pad:has(> .seg, > .tabs, > .pills) { padding-bottom: var(--space-3); }
+.card-h.pad + .card-b, .card-h.pad:has(> .seg, > .tabs, > .pills) + .card-b { padding-top: var(--space-2); } /* the padded header already spaces it */
 .divider { height: 1px; background: var(--color-border-subtle); }
 .grid { display: grid; gap: var(--space-4); }
 /* A vertical stack of independent cards inside a page section: the same gap as <main>, so nested sections never
@@ -132,6 +139,9 @@ main { padding: var(--space-6) var(--space-8) var(--space-16) var(--space-4); mi
 .joined { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); background: var(--color-bg-surface); border: 1px solid var(--color-border-subtle); border-radius: var(--radius-xl); align-items: start; min-width: 0; }
 .joined > .card { background: transparent; border: 0; border-radius: 0; align-self: stretch; }
 .joined > .card + .card { border-left: 1px solid var(--color-border-subtle); }
+/* Stacked: the same single container, sections one above the other, for pairs whose heights differ by data. */
+.joined.stack { grid-template-columns: minmax(0, 1fr); }
+.joined.stack > .card + .card { border-left: 0; border-top: 1px solid var(--color-border-subtle); }
 @container page (max-width: 860px) {
   .joined { grid-template-columns: minmax(0, 1fr); }
   .joined > .card + .card { border-left: 0; border-top: 1px solid var(--color-border-subtle); }

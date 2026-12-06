@@ -8,7 +8,7 @@
      for win rate, trades otherwise); a cell with no trades, a metric with no eligible trades and a real zero are shown
      differently, and cells whose sample is under the minimum aren't colored.
    Entry prices are per-share prices in each contract's own asset, so they carry no currency symbol. */
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { venueName } from '../../data/venues'
 import { useWidth } from '../../components/charts'
 import { Card, CardHeader, Chip, Seg, Tabs, cx } from '../../components/ui'
@@ -44,22 +44,25 @@ export function TradingResearch({ trades, open, openOne, scope }: { trades: Clos
   }, [trades, active])
   const fLabel = options.find(([k]) => k === active)?.[1]
   const openF: Open = (title, ts) => open(fLabel ? `${title}, ${fLabel}` : title, ts)
-  return (
-    <Card id="patterns" flush>
-      <CardHeader pad title="Trading research" info={HELP.patterns} right={<Tabs label="Trading research view" options={VIEWS} value={view} onChange={setView} />} />
+  // The trade filter shares the view's own toolbar row, so the card has one line of controls, not two.
+  const lead = (
       <div className="res-filter">
         <select className="select" aria-label="Only include" value={active} onChange={(e) => setFilter(e.target.value)}><option value="all">All trades</option>{options.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
         {fLabel && <span className="t3">{count(filtered.length, 'trade')} of {trades.length}, in every view</span>}
       </div>
-      {view === 'Cohorts' && <PatternExplorer trades={filtered} open={open} scope={scope} filterLabel={fLabel} />}
-      {view === 'Trade scatter' && <TradeScatter trades={filtered} openOne={openOne} open={openF} />}
-      {view === 'Cohort matrix' && <CohortMatrix trades={filtered} open={openF} />}
+  )
+  return (
+    <Card id="patterns" flush>
+      <CardHeader pad title="Trading research" info={HELP.patterns} right={<Tabs label="Trading research view" options={VIEWS} value={view} onChange={setView} />} />
+      {view === 'Cohorts' && <PatternExplorer trades={filtered} open={open} scope={scope} filterLabel={fLabel} lead={lead} />}
+      {view === 'Trade scatter' && <TradeScatter trades={filtered} openOne={openOne} open={openF} lead={lead} />}
+      {view === 'Cohort matrix' && <CohortMatrix trades={filtered} open={openF} lead={lead} />}
     </Card>
   )
 }
 
 const X_AXES = ['Entry price', 'Holding period'] as const
-function TradeScatter({ trades, openOne, open }: { trades: ClosedTrade[]; openOne: (t: ClosedTrade) => void; open: Open }) {
+function TradeScatter({ trades, openOne, open, lead }: { trades: ClosedTrade[]; openOne: (t: ClosedTrade) => void; open: Open; lead?: ReactNode }) {
   const [xAxis, setX] = useState<(typeof X_AXES)[number]>('Entry price')
   const [wrap, w] = useWidth<HTMLDivElement>(720)
   const h = 300, P = { l: 56, r: 12, t: 12, b: 34 }
@@ -69,7 +72,7 @@ function TradeScatter({ trades, openOne, open }: { trades: ClosedTrade[]; openOn
     return x == null || !(n > 0) ? [] : [{ t, x, y: tradeNet(t) / n }]
   })
   const excluded = trades.length - pts.length
-  if (!pts.length) return <div className="research-view"><div className="empty"><p>No closed trades with {xAxis === 'Entry price' ? 'an entry price' : 'known dates'} in this period.</p></div></div>
+  if (!pts.length) return <div className="research-view">{lead && <div className="res-tools">{lead}</div>}<div className="empty"><p>No closed trades with {xAxis === 'Entry price' ? 'an entry price' : 'known dates'} in this period.</p></div></div>
   const xs = xAxis === 'Entry price' ? { ticks: [0, 0.25, 0.5, 0.75, 1], lo: 0, hi: 1 } : niceTicks(0, Math.max(1, ...pts.map((p) => p.x)), 5)
   const ys = niceTicks(Math.min(0, ...pts.map((p) => p.y)), Math.max(0, ...pts.map((p) => p.y)), 5)
   const sx = (v: number) => P.l + ((v - xs.lo) / (xs.hi - xs.lo)) * (w - P.l - P.r)
@@ -83,7 +86,7 @@ function TradeScatter({ trades, openOne, open }: { trades: ClosedTrade[]; openOn
   }
   return (
     <div className="research-view">
-      <div className="res-tools"><span className="t3">Return on entry by</span><Seg label="Horizontal axis" options={X_AXES} value={xAxis} onChange={setX} /></div>
+      <div className="res-tools">{lead}<span className="t3">Return on entry by</span><Seg label="Horizontal axis" options={X_AXES} value={xAxis} onChange={setX} /></div>
       <div className="card-b">
         <div className="chart scatter" ref={wrap}>
           <svg role="img" aria-label={`Return on entry against ${xAxis.toLowerCase()} for ${count(pts.length, 'closed trade')}`} viewBox={`0 0 ${w} ${h}`} width="100%">
@@ -124,7 +127,7 @@ const sampleOf = (c: Cohort, m: MatrixMetric) => (m === 'Resolved win rate' ? c.
 const sampleNoun = (m: MatrixMetric) => (m === 'Resolved win rate' ? 'resolved trade' : 'trade')
 const fmtM = (v: number, m: MatrixMetric) => (m === 'Net P&L' ? sfmt(v) : m === 'Return on entry' ? spct(v) : m === 'Resolved win rate' ? pct(v * 100, 0) : String(v))
 
-function CohortMatrix({ trades, open }: { trades: ClosedTrade[]; open: Open }) {
+function CohortMatrix({ trades, open, lead }: { trades: ClosedTrade[]; open: Open; lead?: ReactNode }) {
   const [rowDim, setRow] = useState<CohortDim>('Entry price')
   const [colDim, setCol] = useState<CohortDim>('Holding period')
   const [metric, setMetric] = useState<MatrixMetric>('Net P&L')
@@ -133,10 +136,11 @@ function CohortMatrix({ trades, open }: { trades: ClosedTrade[]; open: Open }) {
   const vals = rows.flatMap(({ cells }) => [...cells.values()].filter((c) => sampleOf(c, metric) >= MIN_CELL).map((c) => metricOf(c, metric)).filter((v): v is number => v != null))
   const maxAbs = Math.max(1e-9, ...vals.map(Math.abs))
   const signed = metric === 'Net P&L' || metric === 'Return on entry'
-  if (!trades.length) return <div className="research-view"><div className="empty"><p>No trades closed in this period.</p></div></div>
+  if (!trades.length) return <div className="research-view">{lead && <div className="res-tools">{lead}</div>}<div className="empty"><p>No trades closed in this period.</p></div></div>
   return (
     <div className="research-view">
       <div className="res-tools">
+        {lead}
         <select className="select" aria-label="Rows" value={rowDim} onChange={(e) => setRow(e.target.value as CohortDim)}>{MATRIX_DIMS.filter((d) => d !== colDim).map((d) => <option key={d}>{d}</option>)}</select>
         <span className="t3">by</span>
         <select className="select" aria-label="Columns" value={colDim} onChange={(e) => setCol(e.target.value as CohortDim)}>{MATRIX_DIMS.filter((d) => d !== rowDim).map((d) => <option key={d}>{d}</option>)}</select>

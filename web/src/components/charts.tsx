@@ -20,13 +20,26 @@ export function useWidth<T extends HTMLElement>(fallback: number) {
 
 export interface Series { data: number[]; color: string; area?: number; dash?: string; step?: boolean; width?: number }
 
-export function LineChart({ label = 'Line chart', series, w: wFallback = 820, h: hMin = 250, min, max, yTicks, yFmt, xTicks, events, tooltip, hoverSeries = series.length - 1, pad }: {
+export function LineChart({ label = 'Line chart', series, w: wFallback = 820, h: hMin = 250, min, max, yTicks, yFmt, xTicks, events, tooltip, hoverSeries = series.length - 1, pad, fill }: {
   label?: string; series: Series[]; w?: number; h?: number; min: number; max: number; yTicks: number[]; yFmt: (v: number) => string
   xTicks: [number, string][]; events?: number[]; tooltip?: (i: number) => ReactNode; hoverSeries?: number; pad?: Partial<{ l: number; r: number; t: number; b: number }>
+  /** Fill the height the layout gives it (at least `h`), e.g. a dominant chart sized to its row. The parent must be a
+   *  flex column; the chart's own height never drives the row. */
+  fill?: boolean
 }) {
   const [wrap, w] = useWidth<HTMLDivElement>(wFallback)
+  const [boxH, setBoxH] = useState(0)
+  useLayoutEffect(() => {
+    const el = wrap.current
+    if (!fill || !el) return
+    const measure = () => setBoxH(Math.round(el.getBoundingClientRect().height))
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [fill, wrap])
   // Grows a little with width on wide screens so the line keeps a readable aspect ratio (up to 1.5× the minimum).
-  const h = Math.round(Math.min(hMin * 1.5, Math.max(hMin, w * 0.28)))
+  const h = fill ? Math.max(hMin, boxH) : Math.round(Math.min(hMin * 1.5, Math.max(hMin, w * 0.28)))
   const P = { l: 48, r: 12, t: 12, b: 26, ...pad }
   const n = series[0].data.length
   const x = (i: number) => P.l + (i / (n - 1)) * (w - P.l - P.r)
@@ -49,8 +62,8 @@ export function LineChart({ label = 'Line chart', series, w: wFallback = 820, h:
   const tipLeft = hover != null ? (x(hover) / w) * 100 : 0
 
   return (
-    <div className="chart" ref={wrap}>
-      <svg ref={ref} role="img" aria-label={label} viewBox={`0 0 ${w} ${h}`} width="100%" style={{ overflow: 'visible' }} onPointerMove={onMove} onPointerLeave={() => setHover(null)}>
+    <div className={cx('chart', fill && 'chart-fill')} ref={wrap} style={fill ? { minHeight: hMin } : undefined}>
+      <svg ref={ref} role="img" aria-label={label} viewBox={`0 0 ${w} ${h}`} width="100%" height={fill ? h : undefined} style={{ overflow: 'visible' }} onPointerMove={onMove} onPointerLeave={() => setHover(null)}>
         <g className="axis">
           {yTicks.map((t) => (
             <g key={t}>

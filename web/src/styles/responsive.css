@@ -31,7 +31,7 @@
 .al-bar b { display: block; height: 100%; border-radius: inherit; opacity: 0.8; }
 /* A wide allocation card shows each share as a bar between the label and the value. */
 @container (min-width: 600px) {
-  .alloc { grid-template-columns: 184px minmax(0, 1fr); gap: var(--space-8); }
+  .alloc { grid-template-columns: 208px minmax(0, 1fr); gap: var(--space-8); }
   .al-row { grid-template-columns: 10px minmax(96px, 0.8fr) minmax(0, 1.2fr) auto 40px; }
   .al-bar { display: block; }
 }
@@ -159,3 +159,6 @@
    resolution list doesn't wrap into a much taller column. */
 @container page (max-width: 1000px) { .g-21.ov-break { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @container page (max-width: 760px) { .g-21.ov-break { grid-template-columns: minmax(0, 1fr); } }
+/* On a very wide page the summary column would be wide and short; the chart takes the extra width instead, so the
+   two cards keep similar content heights. */
+@container page (min-width: 1400px) { .g-21.ov-hero { grid-template-columns: minmax(0, 2.4fr) minmax(0, 1fr); } }

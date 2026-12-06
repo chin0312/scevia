@@ -13,7 +13,7 @@ export function Card({ id, className, children, flush }: { id?: string; classNam
 }
 export function CardHeader({ title, sub, info, right, pad }: { title: ReactNode; sub?: ReactNode; info?: string; right?: ReactNode; pad?: boolean }) {
   return (
-    <div className="card-h" style={pad ? { paddingBottom: 'var(--space-4)' } : undefined}>
+    <div className={cx('card-h', pad && 'pad')}>
       <div><h3>{title}{info && <> <InfoTip text={info} /></>}</h3>{sub && <p>{sub}</p>}</div>
       {right}
     </div>
