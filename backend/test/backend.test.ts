@@ -4177,3 +4177,121 @@ it('stresses every settlement-asset bucket and consolidates through FX with inco
     expect(frozen.json()).toMatchObject({ frozen: true, revision: body.revision, consolidated: body.consolidated })
   } finally { vi.unstubAllGlobals() }
 })
+
+it('attributes a side-less lost-position instruction only through the same verified position identity', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { jupiterPositionMarkets, solanaExecutionEvidence } = await import('../src/db/schema.js')
+  const { verifyAndRecord } = await import('../src/providers/solana/evidence.js')
+  const { decodeJupiterPredictionTransaction } = await import('../src/providers/solana/jupiter-program.js')
+  const raw = JSON.parse(readFileSync(new URL('./fixtures/solana/CloseLostPosition.json', import.meta.url), 'utf8'))
+  const target = decodeJupiterPredictionTransaction(raw)[1]!
+  const row = (marketId: string) => ({ id: 41, eventType: 'position_lost', signature: raw.transaction.signatures[0], slot: String(raw.slot),
+    timestamp: raw.blockTime, ownerPubkey: target.owner!, positionPubkey: target.positionAccount!, marketId, eventId: 'POLY-E-LOST',
+    isYes: null, isBuy: null, marketMetadata: { status: 'closed', title: 'Lost' }, eventMetadata: { title: 'Lost' } }) as never
+  const source = { transaction: async () => raw }
+  const evidence = () => database.select().from(solanaExecutionEvidence)
+    .where(and(eq(solanaExecutionEvidence.signature, raw.transaction.signatures[0]), eq(solanaExecutionEvidence.instructionIndex, target.instructionIndex)))
+  // An earlier generation attributed every instruction in the keeper transaction; another owner's goes back to unattributed.
+  const other = decodeJupiterPredictionTransaction(raw).find((item) => item.kind === 'lost_position_closed' && item.owner !== target.owner)
+  if (other) {
+    await database.insert(solanaExecutionEvidence).values({ signature: raw.transaction.signatures[0], instructionIndex: other.instructionIndex,
+      slot: raw.slot, blockTime: new Date(raw.blockTime * 1000), retrievedAt: new Date(), program: '3ZZuTbwC6aJbvteyVxXUS7gtFYdf7AuXeitx6VyvjvUp',
+      kind: 'lost_position_closed', owner: other.owner, positionAccount: other.positionAccount, nativeMarket: 'POLY-LOST',
+      attribution: 'jupiter_history_attributed', side: 'no', transferVerified: true, payload: {} })
+  }
+  // Without a stored identity for the position the verified instruction stays unattributed.
+  expect(await verifyAndRecord(database, source, row('POLY-LOST'), new AbortController().signal)).toMatchObject({ status: 'verified' })
+  if (other) {
+    const [demoted] = await database.select().from(solanaExecutionEvidence).where(and(eq(solanaExecutionEvidence.signature, raw.transaction.signatures[0]),
+      eq(solanaExecutionEvidence.instructionIndex, other.instructionIndex)))
+    expect(demoted).toMatchObject({ attribution: 'unattributed', nativeMarket: null })
+  }
+  expect((await evidence())[0]).toMatchObject({ attribution: 'unattributed' })
+  await database.insert(jupiterPositionMarkets).values({ positionAccount: target.positionAccount!, marketId: 'POLY-LOST', owner: target.owner!,
+    side: 'no', source: 'jupiter_history', retrievedAt: new Date() })
+  // An identity for a different market never attributes it.
+  await verifyAndRecord(database, source, row('POLY-OTHER'), new AbortController().signal)
+  expect((await evidence())[0]).toMatchObject({ attribution: 'unattributed' })
+  await verifyAndRecord(database, source, row('POLY-LOST'), new AbortController().signal)
+  expect((await evidence())[0]).toMatchObject({ attribution: 'jupiter_instruction_verified', nativeMarket: 'POLY-LOST', side: 'no' })
+})
+
+it('recovers the Solana stream and failed signatures under injected faults, and stops for a disabled wallet', async () => {
+  const { solanaExecutionEvidence, solanaIngestionFailures } = await import('../src/db/schema.js')
+  const { SolanaWalletIngestion } = await import('../src/tracking/solana-ingestion.js')
+  const { readFileSync } = await import('node:fs')
+  const raw = JSON.parse(readFileSync(new URL('./fixtures/solana/FillBuyOrder2.json', import.meta.url), 'utf8'))
+  const signature = raw.transaction.signatures[0] as string
+  const address = 'F'.repeat(32)
+  const [account] = await database.insert(providerAccounts).values({ portfolioId: OTHER_PORTFOLIO_ID,
+    providerCode: 'jupiter', externalAccountId: address, label: 'Fault fixture', kind: 'public_wallet' }).returning()
+  // Fault 1: the RPC fails, then returns the finalized transaction.
+  let failing = true
+  const transaction = vi.fn(async () => { if (failing) throw new Error('helius_unavailable'); return raw })
+  const source = { transaction, signaturesForAddress: vi.fn(async () => ({ rows: [], paginationToken: null })), finalizedSlot: vi.fn(async () => 1) }
+  const ingestion = new SolanaWalletIngestion(database, source, [account!.id])
+  const signal = new AbortController().signal
+  expect(await ingestion.process(signature, 'jupiter_wallet:' + address, signal)).toMatchObject({ failed: 'helius_unavailable', attempts: 1 })
+  const [failure] = await database.select().from(solanaIngestionFailures).where(eq(solanaIngestionFailures.signature, signature))
+  expect(failure!.nextAttemptAt.getTime() - Date.now()).toBeGreaterThan(20_000)
+  // Not due yet: nothing is retried. Due: retried once and resolved.
+  expect(await ingestion.retryFailures(signal, new Date())).toEqual({ due: 0, resolved: 0 })
+  failing = false
+  expect(await ingestion.retryFailures(signal, new Date(Date.now() + 3_600_000))).toEqual({ due: 1, resolved: 1 })
+  const stored = await database.select().from(solanaExecutionEvidence).where(eq(solanaExecutionEvidence.signature, signature))
+  expect(stored.length).toBeGreaterThan(0)
+  // Duplicate fast path: a known signature is never fetched again.
+  const calls = transaction.mock.calls.length
+  expect(await ingestion.process(signature, 'jupiter_wallet:' + address, signal)).toEqual({ jupiter: true, duplicate: true })
+  expect(transaction.mock.calls.length).toBe(calls)
+
+  // Fault 2: the first WebSocket closes before subscribing; the stream reconnects with backoff, subscribes, and
+  // processes a repeated notification exactly once.
+  const sockets: FakeSocket[] = []
+  class FakeSocket extends EventTarget {
+    static OPEN = 1
+    readyState = 0
+    sent: string[] = []
+    constructor(readonly url: string) {
+      super()
+      sockets.push(this)
+      queueMicrotask(() => {
+        if (sockets.length === 1) { this.dispatchEvent(new Event('close')); return }
+        this.readyState = 1
+        this.dispatchEvent(new Event('open'))
+      })
+    }
+    send(data: string) {
+      this.sent.push(data)
+      const message = JSON.parse(data) as { id: number; method: string }
+      if (message.method !== 'logsSubscribe') return
+      queueMicrotask(() => {
+        this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ jsonrpc: '2.0', id: message.id, result: 77 }) }))
+        const note = JSON.stringify({ jsonrpc: '2.0', method: 'logsNotification', params: { subscription: 77, result: { value: { signature, err: null } } } })
+        this.dispatchEvent(new MessageEvent('message', { data: note }))
+        this.dispatchEvent(new MessageEvent('message', { data: note }))
+      })
+    }
+    close() { this.readyState = 3; this.dispatchEvent(new Event('close')) }
+  }
+  vi.stubGlobal('WebSocket', FakeSocket)
+  const controller = new AbortController()
+  const logs: string[] = []
+  try {
+    const running = ingestion.runStream('fixture-key', controller.signal, (code) => logs.push(code))
+    await vi.waitFor(() => expect(ingestion.stream.status).toBe('subscribed'), { timeout: 8_000, interval: 50 })
+    expect(sockets).toHaveLength(2)
+    expect(logs).toContain('solana_stream_closed')
+    expect(ingestion.stream.subscriptions).toBe(1)
+    expect(sockets.every((socket) => !logs.some((line) => line.includes(socket.url)))).toBe(true)
+    controller.abort()
+    await running
+    expect(ingestion.stream.status).toBe('disabled')
+  } finally { vi.unstubAllGlobals() }
+  expect(transaction.mock.calls.length).toBe(calls)
+
+  // Disabled wallets are not initialized, streamed or backfilled.
+  await database.update(providerAccounts).set({ disabledAt: new Date() }).where(eq(providerAccounts.id, account!.id))
+  expect(await ingestion.initialize(signal)).toEqual([])
+  expect(await ingestion.backfill(signal, new Date(Date.now() + 86_400_000))).toBeNull()
+}, 20_000)

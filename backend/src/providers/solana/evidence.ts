@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray, isNull, ne, or } from 'drizzle-orm'
 import { Decimal } from 'decimal.js'
 import type { Database } from '../../db/client.js'
 import { jupiterPositionMarkets, solanaExecutionEvidence } from '../../db/schema.js'
@@ -80,10 +80,21 @@ export async function verifyAndRecord(db: Database, source: { transaction(sig: s
   if (String(tx.data.slot) !== row.slot) return { status: 'mismatch', reason: 'slot_mismatch' }
   const decoded = decodeJupiterPredictionTransaction(tx.data)
   const result = verifyJupiterHistoryRow(row, decoded)
-  const side = row.isYes == null ? null : row.isYes ? 'yes' : 'no'
+  const reported = row.isYes == null ? null : row.isYes ? 'yes' : 'no'
   const conflict = await db.transaction(async (trx) => {
     await recordDecoded(trx, row.signature, tx.data.slot, tx.data.blockTime, decoded, 'unattributed')
-    if (result.status !== 'verified' || !row.positionPubkey || !side) return false
+    // A keeper transaction can batch other owners' instructions; an earlier generation attributed them to this
+    // wallet. Instructions in a finalized transaction this wallet does not own return to unattributed.
+    await trx.update(solanaExecutionEvidence).set({ attribution: 'unattributed', nativeMarket: null })
+      .where(and(eq(solanaExecutionEvidence.signature, row.signature), eq(solanaExecutionEvidence.attribution, 'jupiter_history_attributed'),
+        or(isNull(solanaExecutionEvidence.owner), ne(solanaExecutionEvidence.owner, row.ownerPubkey))))
+    if (result.status !== 'verified' || !row.positionPubkey) return false
+    // Lost-position rows can omit the side; it is then the side of the same position account, owner and market
+    // recorded from an earlier verified fill. Without that identity the instruction stays unattributed.
+    const known = reported ? null : (await trx.select().from(jupiterPositionMarkets)
+      .where(eq(jupiterPositionMarkets.positionAccount, row.positionPubkey)).limit(1))[0]
+    const side = reported ?? (row.eventType === 'position_lost' && known?.marketId === row.marketId && known.owner === row.ownerPubkey && (known.side === 'yes' || known.side === 'no') ? known.side : null)
+    if (!side) return false
     const [prior] = await trx.select().from(solanaExecutionEvidence).where(and(
       eq(solanaExecutionEvidence.signature, row.signature),
       eq(solanaExecutionEvidence.instructionIndex, result.instructionIndex))).for('update').limit(1)

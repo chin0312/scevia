@@ -190,11 +190,11 @@ describe('Jupiter account history stream', () => {
     const first = await adapter.fetchPage(request(null, null))
     expect(first).toMatchObject({ nextCursor: 's2:t10:c-', checkpoint: null, coverage: { fills: { status: 'partial' } } })
     const second = await adapter.fetchPage(request(first.nextCursor, null))
-    expect(second).toMatchObject({ nextCursor: null, checkpoint: 'v2:10', coverage: { fills: { status: 'complete' } } })
+    expect(second).toMatchObject({ nextCursor: null, checkpoint: 'v3:10', coverage: { fills: { status: 'complete' } } })
     // The incremental pass stops at the checkpoint and reads one page.
     const incremental = service({ 0: { ids: [11, 10, 9], nextStart: 3 } })
-    const next = await new JupiterAccountAdapter({} as never, undefined, incremental as never).fetchPage(request(null, 'v2:10'))
-    expect(next).toMatchObject({ nextCursor: null, checkpoint: 'v2:11' })
+    const next = await new JupiterAccountAdapter({} as never, undefined, incremental as never).fetchPage(request(null, 'v3:10'))
+    expect(next).toMatchObject({ nextCursor: null, checkpoint: 'v3:11' })
     expect((next.payload as Array<{ kind: string; externalId?: string }>).filter((row) => row.kind === 'fill').map((row) => row.externalId)).toEqual(['fill:11'])
     expect(incremental.history).toHaveBeenCalledTimes(1)
     await expect(adapter.fetchPage(request('s1:x', null))).rejects.toThrow('jupiter_account_cursor_invalid')
@@ -204,16 +204,21 @@ describe('Jupiter account history stream', () => {
   it('re-verifies the whole history once when the checkpoint comes from the earlier verification generation', async () => {
     const legacy = service({ 0: { ids: [11, 10, 9], nextStart: null } })
     const page = await new JupiterAccountAdapter({} as never, undefined, legacy as never).fetchPage(request(null, '10'))
-    expect(page.checkpoint).toBe('v2:11')
+    expect(page.checkpoint).toBe('v3:11')
     expect((page.payload as Array<{ kind: string; externalId?: string }>).filter((row) => row.kind === 'fill').map((row) => row.externalId))
       .toEqual(['fill:11', 'fill:10', 'fill:9'])
+    // A v2 checkpoint predates lost-position attribution by position identity and is re-verified the same way.
+    const v2 = await new JupiterAccountAdapter({} as never, undefined, service({ 0: { ids: [11, 10, 9], nextStart: null } }) as never)
+      .fetchPage(request(null, 'v2:10'))
+    expect(v2.checkpoint).toBe('v3:11')
+    expect((v2.payload as Array<{ kind: string }>).filter((row) => row.kind === 'fill')).toHaveLength(3)
   })
 
   it('holds the checkpoint below a fill whose transaction is not finalized yet', async () => {
     const source = service({ 0: { ids: [10, 9, 8], nextStart: null } })
     const chain = { transaction: vi.fn(async (sig: string) => { if (sig === fill(9).signature) return null; throw new Error('helius_unavailable') }) }
     const page = await new JupiterAccountAdapter({} as never, undefined, source as never, chain).fetchPage(request(null, null))
-    expect(page.checkpoint).toBe('v2:7')
+    expect(page.checkpoint).toBe('v3:7')
     const fills = (page.payload as Array<{ kind: string; finality?: string; rawPayload?: { chainVerification: { status: string; reason: string } } }>)
       .filter((row) => row.kind === 'fill')
     expect(fills.every((row) => row.finality === 'provider_reported')).toBe(true)

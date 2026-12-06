@@ -204,6 +204,13 @@
       "when": 1796572643522,
       "tag": "0028_reviewed_touch_duration",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1796600000000,
+      "tag": "0029_foreign_legacy_attribution",
+      "breakpoints": true
     }
   ]
 }
