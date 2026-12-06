@@ -101,3 +101,23 @@ it('joins native Polymarket books by condition and CLOB token, never by array or
     observedAt: new Date(Number(stamp)), liquidity: { bestBid: '0.31', bestAsk: '0.36', bidQuantity: '10' } }])
   expect(result).toHaveLength(1)
 })
+
+it('resolves an aggregator Gamma market id to its exact condition before native identity checks', async () => {
+  const { PolymarketMarketDataService } = await import('../src/providers/polymarket/market-data.js')
+  const { PolymarketHttpClient } = await import('../src/providers/polymarket/http.js')
+  const condition = '0x' + 'C'.repeat(64)
+  const transport = vi.fn<typeof fetch>().mockResolvedValue(Response.json([{ id: '1339768', conditionId: condition }]))
+  const service = new PolymarketMarketDataService(new PolymarketHttpClient(transport))
+  const exact = vi.spyOn(service, 'discoverCondition').mockResolvedValue({ support: 'supported' } as never)
+  await service.discoverGammaMarket('1339768', signal)
+  expect(exact).toHaveBeenCalledWith(condition.toLowerCase(), signal)
+  expect(String(transport.mock.calls[0]![0])).toMatch(/\/markets\?id=1339768&closed=any&limit=2/)
+  // A different id, an ambiguous answer or a malformed condition is never registered.
+  for (const body of [[{ id: '1', conditionId: condition }], [{ id: '1339768', conditionId: condition }, { id: '1339768', conditionId: condition }],
+    [{ id: '1339768', conditionId: '0x12' }]]) {
+    transport.mockResolvedValueOnce(Response.json(body))
+    await expect(service.discoverGammaMarket('1339768', signal)).rejects.toThrow('polymarket_market_identity_unavailable')
+  }
+  await expect(service.discoverGammaMarket('POLY-1', signal)).rejects.toThrow('invalid_market_id')
+  expect(exact).toHaveBeenCalledTimes(1)
+})

@@ -119,4 +119,9 @@ it('captures a single exact Hyperliquid completed close into an immutable trade'
   const result = await captureDemo(plan, { hyperliquid: { history, lookup } }, () => retrievedAt)
   expect(result.manifest.quotes[result.manifest.trades[0]!.quoteIndex]).toMatchObject({ observedAt,
     price: '0.0646', instrument: '#539020', method: 'historical_close' })
+  // JUPUSD is a Jupiter settlement asset only; another venue's Demo account can never hold it.
+  const relabel = (asset: string) => ({ ...result.manifest, capital: result.manifest.capital.map((row) => ({ ...row, asset })),
+    markets: result.manifest.markets.map((row) => ({ ...row, asset })) })
+  expect(() => parseDemoDataset(relabel('USDC'))).not.toThrow()
+  expect(() => parseDemoDataset(relabel('JUPUSD'))).toThrow()
 })

@@ -182,11 +182,6 @@ export class JupiterAccountAdapter implements ProviderAdapter {
   /**
    * One Jupiter history page per call. History is newest-first, so resuming an offset after new events arrive
    * re-reads rows (deduplicated by history id) and never skips one. The durable checkpoint is the newest
-   * history id of the last completed pass; a later pass stops at the first row at or below it.
-   */
-  /**
-   * One Jupiter history page per call. History is newest-first, so resuming an offset after new events arrive
-   * re-reads rows (deduplicated by history id) and never skips one. The durable checkpoint is the newest
    * history id of the last completed pass, capped below any row whose transaction was not yet finalized, so
    * that row is verified again on the next pass. A later pass stops at the first row at or below it.
    */

@@ -3955,3 +3955,32 @@ it('stores routed Kalshi prices and history under the venue identity and gates u
   expect(paged.mock.calls.at(-1)?.[5]).toBe('provider-after-local')
 
 })
+
+it('projects chain-verified Jupiter fills as execution evidence that never becomes a mark', async () => {
+  const { solanaExecutionEvidence } = await import('../src/db/schema.js')
+  const { projectChainExecutions } = await import('../src/tracking/jupiter-executions.js')
+  const [event] = await database.insert(events).values({ providerCode: 'jupiter', externalId: 'POLY-E-EXEC', name: 'Execution fixture' }).returning()
+  const [market] = await database.insert(markets).values({ providerCode: 'jupiter', externalId: 'POLY-EXEC', eventId: event!.id,
+    title: 'Execution fixture market', settlementAssetCode: 'JUPUSD' }).returning()
+  const legs = await database.insert(instruments).values(['yes', 'no'].map((side) => ({ marketId: market!.id, externalId: 'POLY-EXEC:' + side,
+    outcomeName: side, outcomeType: side, settlementAssetCode: 'JUPUSD' }))).returning()
+  const yes = legs.find((row) => row.outcomeType === 'yes')!
+  const blockTime = new Date('2026-12-05T12:00:00Z')
+  const evidence = (index: number, notional: string, contracts: string) => ({ signature: '3'.repeat(64), instructionIndex: index, slot: 400 + index,
+    blockTime, retrievedAt: new Date('2026-12-05T12:01:00Z'), program: '3ZZuTbwC6aJbvteyVxXUS7gtFYdf7AuXeitx6VyvjvUp', kind: 'buy_fill',
+    nativeMarket: 'POLY-EXEC', attribution: 'jupiter_history_attributed', side: 'yes', contracts, notional, settlementAmount: notional,
+    transferVerified: true, payload: {} })
+  await database.insert(solanaExecutionEvidence).values([evidence(1, '4.5', '8'), evidence(2, '0', '5')])
+  expect(await projectChainExecutions(database)).toMatchObject({ inserted: 1 })
+  expect(await projectChainExecutions(database)).toMatchObject({ inserted: 0 })
+  const [observation] = await database.select().from(sharedMarketObservations).where(eq(sharedMarketObservations.instrumentId, yes.id))
+  expect(observation).toMatchObject({ method: 'historical_execution', source: 'jupiter_chain_fill', asset: 'JUPUSD' })
+  expect(Number(observation!.price)).toBe(0.5625)
+  const read = () => sharedTrackingEvidence(database, [], '2026-12-05T12:03:00.000Z', undefined, undefined, [{ instrument: yes.id, asset: 'JUPUSD' }])
+  expect((await read()).reportedMarks.size).toBe(0)
+  // A current book midpoint for the same instrument is eligible, so the exclusion above is about the method.
+  await database.insert(sharedMarketObservations).values({ instrumentId: yes.id, asset: 'JUPUSD', price: '0.55', source: 'jupiter_orderbook',
+    method: 'book_midpoint', retrievedAt: new Date('2026-12-05T11:59:00Z'), effectiveAt: new Date('2026-12-05T11:59:00Z'), revision: 'fixture-jupiter-book' })
+  // The book is older than the execution, and the execution still never displaces it.
+  expect([...(await read()).reportedMarks.values()].map((row) => row.method)).toEqual(['book_midpoint'])
+})
