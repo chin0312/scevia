@@ -27,10 +27,11 @@ import { analyzePerformance } from '../analytics/performance.js'
 import { analyzeExposure, analyzeReportedExposure } from '../analytics/exposure.js'
 import { settlementRisk } from '../analytics/settlement.js'
 import { prepareAccounting, replayAccounting } from '../accounting/ledger.js'
-import { isLiveReferenceSource, liveReferenceExpired } from '../tracking/freshness.js'
+import { isLiveReferenceSource, liveReferenceExpired, liveReferenceWindowMs } from '../tracking/freshness.js'
 import { readUnderlyingAt, readUnderlyingReferences, type CoinGeckoAccess } from '../fx/coingecko.js'
 import { determine, positionPayoffs, stressScenario, underlyingAssets } from '../analytics/underlying-stress.js'
 import { underlyingMarketMappings, underlyingStressRuns } from '../db/schema.js'
+const lifecycleConfirmationWindowMs = liveReferenceWindowMs('lifecycle_confirmation')
 
 const uuid = { type: 'string', format: 'uuid' }
 const portfolioParams = { type: 'object', required: ['portfolioId'], properties: { portfolioId: uuid } }
@@ -364,7 +365,10 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           const market = canonical.find((entry) => entry.instrument === holding.instrument)?.market
           return coverage.find((entry) => namespace + entry.nativeMarket === market)?.lifecycleThrough ?? demoCapture.dataset.capturedAt
         })
-        const observed = held.length ? held.sort()[0] : coverage.map((entry) => entry.lifecycleThrough).sort().at(-1)
+        const confirmed = held.length ? held.sort()[0] : coverage.map((entry) => entry.lifecycleThrough).sort().at(-1)
+        // A lifecycle confirmation stays current for the same window as a live market reference (tracking/freshness.ts),
+        // never past the requested cutoff, so "now" is covered while the tracker keeps confirming every market.
+        const observed = confirmed && new Date(Math.min(Date.parse(confirmed) + lifecycleConfirmationWindowMs, Date.parse(cutoff))).toISOString()
         if (observed && row.coveredThrough && observed > row.coveredThrough) item.observation = { ...row, coveredThrough: observed }
       }
     }
