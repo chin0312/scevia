@@ -18,6 +18,7 @@ export type JupiterUpstreamProvider = z.infer<typeof jupiterUpstreamProvider>
 /** Exact Jupiter market identifier for intermediated markets. Forecast rounds keep their `BISON-` event identity. */
 export const jupiterMarketId = z.string().regex(/^(?!BISON-)[A-Z0-9][A-Za-z0-9_.-]{0,127}$/)
 const solanaKey = z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/)
+const optionalKey = z.preprocess((value) => value === '' ? null : value, z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/).nullish())
 const unix = z.number().int().positive().max(4_102_444_800)
 const microUsd = z.union([z.number().int().min(0).max(1_000_000), z.string().regex(/^\d{1,7}$/).transform(Number)])
   .refine((value) => value <= 1_000_000)
@@ -130,36 +131,66 @@ const tradeRow = z.object({ id: z.string().regex(/^order-\d{1,20}$/), ownerPubke
   timestamp: unix, action: z.enum(['buy', 'sell']), side: z.enum(['yes', 'no']), amountUsd: microAmount, priceUsd: microAmount,
   eventId: z.string().min(1).max(128) })
 
+const historyMarketMetadata = z.object({ marketId: z.string().max(128).optional(), provider: z.string().max(32).nullish(), title: z.string().max(500).nullish(),
+  status: z.string().max(32).nullish(), result: z.string().max(32).nullish(), closeTime: unix.nullish() })
+const historyEventMetadata = z.object({ eventId: z.string().max(128).optional(), title: z.string().max(500).nullish(), category: z.string().max(64).nullish(),
+  closeTime: unix.nullish() })
+
 const positionRow = z.object({ pubkey: solanaKey, ownerPubkey: solanaKey.optional(), owner: solanaKey.optional(), marketId: z.string().min(1).max(128),
   isYes: z.boolean(), contractsMicro: microAmount.nullish(), contractsDecimal: decimalText.nullish(), totalCostUsd: microAmount.nullish(),
   avgPriceUsd: microAmount.nullish(), markPriceUsd: microAmount.nullish(), valueUsd: microAmount.nullish(), feesPaidUsd: microAmount.nullish(),
   realizedPnlUsd: microAmount.nullish(), pnlUsd: microAmount.nullish(), claimed: z.boolean().nullish(), claimedUsd: microAmount.nullish(),
   claimable: z.boolean().nullish(), openedAt: unix.nullish(), updatedAt: unix.nullish(), eventId: z.string().max(128).nullish(),
-  settlementDate: unix.nullish() })
+  settlementDate: unix.nullish(), marketMetadata: historyMarketMetadata.nullish(), eventMetadata: historyEventMetadata.nullish() })
 
 export const jupiterHistoryEvent = z.object({ id: z.number().int().safe().positive(), eventType: z.enum(['order_created', 'order_filled',
   'order_failed', 'order_closed', 'payout_claimed', 'position_updated', 'position_lost']),
 signature: z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{64,88}$/), slot: z.union([z.string().regex(/^\d{1,20}$/), z.number().int().safe().transform(String)]),
 timestamp: unix, ownerPubkey: solanaKey, marketId: z.string().min(1).max(128), eventId: z.string().max(128).nullish(),
-orderPubkey: solanaKey.nullish(), positionPubkey: solanaKey.nullish(), orderId: z.string().max(130).nullish(),
+orderPubkey: optionalKey, positionPubkey: optionalKey, orderId: z.string().max(130).nullish(),
 isBuy: z.boolean().nullish(), isYes: z.boolean().nullish(), filledContractsMicro: microAmount.nullish(),
 contractsSettledMicro: microAmount.nullish(), avgFillPriceUsd: microAmount.nullish(), totalCostUsd: microAmount.nullish(),
 feeUsd: microAmount.nullish(), grossProceedsUsd: microAmount.nullish(), netProceedsUsd: microAmount.nullish(),
-transferAmountToken: microAmount.nullish(), realizedPnl: microAmount.nullish(), payoutAmountUsd: microAmount.nullish() })
+transferAmountToken: microAmount.nullish(), realizedPnl: microAmount.nullish(), payoutAmountUsd: microAmount.nullish(),
+marketMetadata: historyMarketMetadata.nullish(), eventMetadata: historyEventMetadata.nullish() })
+export type JupiterHistoryEvent = z.infer<typeof jupiterHistoryEvent>
 
 export const micro = (value: string | null | undefined) => value == null ? null : new Decimal(value).div(1_000_000).toFixed()
 
 export class JupiterPredictionService {
   constructor(private readonly key: string, private readonly transport: typeof fetch = fetch,
-    private readonly budget?: { reserve(provider: string, units?: number): Promise<void> }) {}
+    private readonly budget?: { reserve(provider: string, units?: number): Promise<void> }, private readonly minIntervalMs = 1050) {}
+
+  private nextRequestAt = 0
+
+  /** Serializes requests at the paced interval, so paginated account reads stay under the key's rate limit. */
+  private async pace(signal: AbortSignal) {
+    const wait = this.nextRequestAt - Date.now()
+    this.nextRequestAt = Math.max(Date.now(), this.nextRequestAt) + this.minIntervalMs
+    if (wait > 0) await new Promise((resolve, reject) => {
+      const timer = setTimeout(resolve, wait)
+      signal.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('jupiter_response_unavailable')) }, { once: true })
+    })
+  }
 
   private async get(path: string, signal: AbortSignal, limit = 512_000): Promise<unknown> {
-    await this.budget?.reserve('jupiter')
-    let response: Response
-    try {
-      response = await this.transport('https://api.jup.ag/prediction/v1' + path, {
-        headers: { 'x-api-key': this.key }, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) })
-    } catch { throw new Error('jupiter_response_unavailable') }
+    let response: Response | undefined
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await this.budget?.reserve('jupiter')
+      await this.pace(signal)
+      try {
+        response = await this.transport('https://api.jup.ag/prediction/v1' + path, {
+          headers: { 'x-api-key': this.key }, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) })
+      } catch { throw new Error('jupiter_response_unavailable') }
+      if (response.status !== 429 || attempt === 1) break
+      const retryAfter = Number(response.headers.get('retry-after'))
+      void response.body?.cancel().catch(() => undefined)
+      // One bounded retry; a longer provider back-off is reported rather than waited out.
+      const delay = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 1500
+      if (delay > 5000) break
+      this.nextRequestAt = Math.max(this.nextRequestAt, Date.now() + delay)
+    }
+    if (!response) throw new Error('jupiter_response_unavailable')
     if (response.status === 429) throw new Error('jupiter_rate_limited')
     if (response.status === 404) throw new Error('jupiter_not_found')
     if (!response.ok || !response.body) throw new Error('jupiter_response_unavailable')
@@ -268,7 +299,8 @@ export class JupiterPredictionService {
         costBasis: micro(row.totalCostUsd), averagePrice: micro(row.avgPriceUsd), markPrice: micro(row.markPriceUsd),
         value: micro(row.valueUsd), feesPaid: micro(row.feesPaidUsd), realizedPnl: micro(row.realizedPnlUsd),
         unrealizedPnl: micro(row.pnlUsd), claimed: row.claimed ?? null, claimedAmount: micro(row.claimedUsd), claimable: row.claimable ?? null,
-        openedAt: row.openedAt ? new Date(row.openedAt * 1000) : null, updatedAt: row.updatedAt ? new Date(row.updatedAt * 1000) : null }]
+        openedAt: row.openedAt ? new Date(row.openedAt * 1000) : null, updatedAt: row.updatedAt ? new Date(row.updatedAt * 1000) : null,
+        eventId: row.eventId ?? null, marketMetadata: row.marketMetadata ?? null, eventMetadata: row.eventMetadata ?? null }]
     })
     return { owner, positions: rows, retrievedAt, nextStart: page.pagination.hasNext ? start + page.data.length : null, received: page.data.length }
   }

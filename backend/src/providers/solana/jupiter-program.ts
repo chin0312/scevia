@@ -16,6 +16,9 @@ export const finalizedTransaction = z.object({
     accountKeys: z.array(z.union([key, z.object({ pubkey: key })])).max(512),
     instructions: z.array(parsedInstruction).max(200) }) }),
 })
+/** Jupiter Prediction vault authority; owner of the JUPUSD vault token account every fill settles through. */
+export const jupiterVaultAuthority = '2y9Ad2GD7gwiMkkMu4bBK5216Pv9YJsBkSHAGwN3rBuJ'
+
 export type FinalizedTransaction = z.infer<typeof finalizedTransaction>
 
 export type DecodedJupiterInstruction = {
@@ -108,16 +111,19 @@ export function decodeJupiterPredictionTransaction(input: unknown): DecodedJupit
       positionAccount: null, orderAccount: null, marketHash: null, side: null, contracts: null, price: null, notional: null, fee: null,
       integratorFee: null, protocolFee: null, settlementAmount: null, settlementMint: null, transferVerified: false }
     for (const line of logs) {
-      const buy = /^Program log: Buy order settled v\d+: (0x[0-9a-fA-F]{1,128}|\S+) - (.+)$/.exec(line)
-      const sell = /^Program log: Sell order settled v\d+: (0x[0-9a-fA-F]{1,128}|\S+) - (.+)$/.exec(line)
+      const buy = /^Program log: Buy order settled(?: v\d+)?: (0x[0-9a-fA-F]{1,128}|\S+) - (.+)$/.exec(line)
+      const sell = /^Program log: Sell order settled(?: v\d+)?: (0x[0-9a-fA-F]{1,128}|\S+) - (.+)$/.exec(line)
       if (buy || sell) {
         const values = fields((buy ?? sell)![2]!)
         const contracts = values.contracts
         if (!contracts || contracts === '0') return base
-        // Fill instruction accounts: keeper, owner, vault authority, position, order, ...
-        const owner = accounts[1] ?? null
-        const positionAccount = accounts[3] ?? null
-        const orderAccount = accounts[4] ?? null
+        // Fill accounts are [..., owner, vault authority, position, order, ...] in both instruction versions;
+        // v1 has one extra leading account, so the fixed vault authority is the anchor.
+        const anchor = accounts.indexOf(jupiterVaultAuthority)
+        if (anchor < 1 || anchor + 2 >= accounts.length) return base
+        const owner = accounts[anchor - 1]!
+        const positionAccount = accounts[anchor + 1]!
+        const orderAccount = accounts[anchor + 2]!
         if (buy) {
           const vault = values.vault
           const notional = values.base

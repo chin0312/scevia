@@ -12,6 +12,9 @@ import { HyperliquidOutcomes } from '../providers/hyperliquid/outcomes.js'
 import { ManifoldMarketData } from '../providers/manifold/market-data.js'
 import { z } from 'zod'
 import { JupiterInventoryAdapter } from '../providers/jupiter/adapter.js'
+import { JupiterAccountAdapter } from '../providers/jupiter/account.js'
+import { HeliusTransactions } from '../providers/solana/helius.js'
+import { collectJupiterTrades, projectChainExecutions } from '../tracking/jupiter-executions.js'
 import { HeliusMintVerifier, solanaAddress } from '../providers/jupiter/solana.js'
 import { JupiterForecastService } from '../providers/jupiter/market-data.js'
 import { JupiterPredictionService } from '../providers/jupiter/prediction.js'
@@ -361,6 +364,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       walletPermitted: sourceConfig.predexon.walletAuthorized, budget }) : undefined
   const jupiterMarkets = options.jupiterMarkets ?? (options.config.jupiterPredictionKey
     ? new JupiterPredictionService(options.config.jupiterPredictionKey, fetch, budget) : undefined)
+  const solanaTransactions = options.config.solanaIngestion ? new HeliusTransactions(options.config.solanaIngestion.heliusKey, budget) : undefined
   const router = new MarketRouter([...(predexon ? [new PredexonMarketSource(predexon)] : []), ...(prediction ? [prediction] : [])])
   const helius = options.config.heliusForecastKey ? new HeliusMintVerifier(options.config.heliusForecastKey) : undefined
   const dflowHelius = options.config.dflowMetadata?.heliusKey ? new HeliusMintVerifier(options.config.dflowMetadata.heliusKey) : undefined
@@ -368,7 +372,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     ? new HyperliquidAccountAdapter(options.database, hyperliquid) : undefined
   const registry = options.registry ?? createProviderRegistry(kalshiLive?.adapter,
     polygonRpc ? new PolymarketAdapter(undefined, new PolymarketCollateralReader(polygonRpc)) : undefined,
-    helius ? new JupiterInventoryAdapter(options.database, helius) : undefined,
+    helius || jupiterMarkets ? new JupiterAccountAdapter(options.database, helius ? new JupiterInventoryAdapter(options.database, helius) : undefined,
+      jupiterMarkets, solanaTransactions) : undefined,
     options.config.dflowMetadata?.storage && options.config.dflowMetadata.walletInventory && dflowHelius
       ? new JupiterInventoryAdapter(options.database, dflowHelius, 'dflow') : undefined,
     hyperliquidAccounts)
@@ -567,7 +572,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     externalUse: 'unconfirmed',
   }, items: registry.listCapabilities().map((item) => ({ ...item,
     accountAccess: item.providerCode === 'kalshi' ? kalshiLive?.accountId ? 'credential_verification_required' : 'disabled' : undefined,
-    liveAccess: item.providerCode === 'kalshi' ? kalshiLive ? 'authorized' : 'disabled' : item.providerCode === 'jupiter' ? options.config.jupiterForecastKey && helius ? 'enabled' : 'disabled'
+    liveAccess: item.providerCode === 'kalshi' ? kalshiLive ? 'authorized' : 'disabled' : item.providerCode === 'jupiter' ? options.config.jupiterForecastKey && helius || jupiterMarkets ? 'enabled' : 'disabled'
       : item.providerCode === 'polymarket' && liveAllowed ? 'enabled' : 'unavailable' })) }
   })
 
@@ -677,7 +682,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   if (tracking && options.config.nodeEnv === 'development' && ['127.0.0.1', '::1'].includes(options.config.host)) {
     const accountIds = await initializeTrackedAccounts(options.database, options.config.devPrincipalId,
       tracking.accountIds, liveAllowed, kalshiLive?.accountId,
-      [...(hyperliquidAccounts ? ['hyperliquid'] as const : []), ...(helius ? ['jupiter'] as const : [])])
+      [...(hyperliquidAccounts ? ['hyperliquid'] as const : []), ...(helius || jupiterMarkets ? ['jupiter'] as const : [])])
     trackingRuntime.accountIds = accountIds
     const worker = new TrackingWorker(options.database, { ...tracking, accountIds, ingestion,
       outcomes: { providers: outcomeProviders, refresh: (provider, market, signal) => refreshMarketEvidence(provider, market, signal) },
@@ -716,6 +721,11 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         ? [startPolymarketStream(options.database, stopping.signal, trackingRuntime.stream)] : []),
       loop((signal) => worker.account(signal)),
       loop(() => worker.pruneObservations(tracking.retentionDays), 60_000),
+      ...(jupiterMarkets ? [loop(async (signal) => {
+        const feed = await collectJupiterTrades(options.database, jupiterMarkets, signal)
+        const chain = await projectChainExecutions(options.database)
+        if (feed.inserted || chain.inserted) app.log.info({ feed, chain }, 'Jupiter executions recorded')
+      }, 60_000)] : []),
     ]) })
     app.addHook('onClose', async () => { trackingRuntime.running = false; stopping.abort(); await running })
   }
@@ -1081,7 +1091,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
     privateApi.post<{ Params: PortfolioParams }>('/portfolios/:portfolioId/sources/jupiter', async (request, reply) => {
       const params = z.object({ portfolioId: z.uuid() }).safeParse(request.params)
-      const body = z.object({ walletAddress: solanaAddress, label: z.string().trim().min(1).max(100).default('Jupiter Forecast') })
+      const body = z.object({ walletAddress: solanaAddress, label: z.string().trim().min(1).max(100).default('Jupiter') })
         .strict().safeParse(request.body)
       if (!params.success || !body.success || /^1+$/.test(body.data.walletAddress)) {
         return reply.code(422).send(errorBody(request.id, 'invalid_wallet_address', 'Enter a Solana wallet address.'))
@@ -1090,7 +1100,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         .from(portfolios).where(and(eq(portfolios.id, params.data.portfolioId),
           eq(portfolios.ownerId, request.principalId!), eq(portfolios.simulationOnly, false))).limit(1)
       if (!portfolio) return reply.code(404).send(errorBody(request.id, 'not_found', 'The requested resource was not found.'))
-      if (!helius || portfolio.isDemo) {
+      if (!helius && !jupiterMarkets || portfolio.isDemo) {
         return reply.code(422).send(errorBody(request.id, 'jupiter_wallet_tracking_unavailable', 'Jupiter wallet tracking requires an authorized actual workspace.'))
       }
       const { walletAddress, label } = body.data

@@ -50,7 +50,7 @@ export function registerTrackingRoutes(app: FastifyInstance, db: Database, recon
     }).from(sharedMarketObservations)
       .innerJoin(instruments, eq(instruments.id, sharedMarketObservations.instrumentId))
       .where(and(inArray(instruments.marketId, marketIds), lte(sharedMarketObservations.effectiveAt, at),
-        lte(sharedMarketObservations.retrievedAt, at), notInArray(sharedMarketObservations.method, ['historical_close', 'historical_sample'])))
+        lte(sharedMarketObservations.retrievedAt, at), notInArray(sharedMarketObservations.method, ['historical_close', 'historical_sample', 'historical_execution'])))
       .orderBy(instruments.id, sharedMarketObservations.asset, desc(sharedMarketObservations.effectiveAt)).limit(501)
     const states = [...marketsStatus, ...holdingsMarkets]
     const terminal = new Set(states.filter((row) => {

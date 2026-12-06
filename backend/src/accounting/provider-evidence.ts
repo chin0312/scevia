@@ -24,7 +24,7 @@ export async function loadProviderEvidence(db: Pick<Database, 'select' | 'select
       .innerJoin(providerAccounts, eq(cashMovements.providerAccountId, providerAccounts.id))
       .innerJoin(sourceRecords, eq(cashMovements.sourceRecordId, sourceRecords.id))
       .where(and(owned, lte(cashMovements.occurredAt, asOf))).orderBy(cashMovements.occurredAt, cashMovements.id).limit(limit)
-  const settlementRows = await db.select({ ...account, ...source, row: settlements }).from(settlements)
+  const settlementRows = await db.select({ ...account, ...source, row: settlements, payload: sourceRecords.payload }).from(settlements)
       .innerJoin(providerAccounts, eq(settlements.providerAccountId, providerAccounts.id))
       .innerJoin(sourceRecords, eq(settlements.sourceRecordId, sourceRecords.id))
       .where(and(owned, lte(settlements.settledAt, asOf))).orderBy(settlements.settledAt, settlements.id).limit(limit)
@@ -93,6 +93,24 @@ export async function loadProviderEvidence(db: Pick<Database, 'select' | 'select
   }
   for (const ref of settlementRows) {
     const row = ref.row
+    const chain = ref.payload.chainVerification as { status?: unknown } | undefined
+    if (ref.venue === 'jupiter' && chain?.status === 'verified' && new Decimal(row.quantity).gt(0)) {
+      // A finalized Jupiter payout or lost-position close, matched to its program log and exact JUPUSD transfer.
+      const id = 'jupiter:' + row.externalId
+      const quantity = fixed(row.quantity)
+      const amount = fixed(row.payoutAmount)
+      const rate = new Decimal(amount).div(quantity)
+      if (!rate.mul(quantity).eq(amount)) {
+        add(ref, { id: 'settlement:' + row.externalId, timestamp: row.settledAt.toISOString(), type: 'settlement', asset: row.assetCode,
+          instrument: row.instrumentId, quantity, amount }, 'provider_settlement_rate_not_exact')
+        continue
+      }
+      add(ref, { id, sequence: 1, timestamp: row.settledAt.toISOString(), type: 'settlement', asset: row.assetCode,
+        instrument: row.instrumentId, quantity, amount, price: rate.toFixed() })
+      if (rate.gt(0)) add(ref, { id: id + ':receipt', sequence: 2, entitlementId: id, timestamp: row.settledAt.toISOString(), type: 'redemption',
+        asset: row.assetCode, instrument: row.instrumentId, quantity, amount, price: rate.toFixed() })
+      continue
+    }
     add(ref, { id: 'settlement:' + row.externalId, timestamp: row.settledAt.toISOString(), type: 'settlement',
       asset: row.assetCode, instrument: row.instrumentId, quantity: fixed(row.quantity), amount: fixed(row.payoutAmount) },
     'provider_settlement_entitlement_or_payment_unverified')

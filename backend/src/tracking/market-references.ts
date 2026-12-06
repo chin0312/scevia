@@ -29,7 +29,7 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
       .leftJoin(marketTracking, eq(marketTracking.marketId, markets.id)).where(and(inArray(instruments.id, ids), notLike(markets.externalId, 'simulation:%')))
     const prices = await db.selectDistinctOn([quotes.instrumentId, quotes.asset]).from(quotes)
       .where(and(inArray(quotes.instrumentId, ids), lte(quotes.effectiveAt, now), lte(quotes.retrievedAt, now),
-        sql`${quotes.method} not in ('historical_close', 'historical_sample')`))
+        sql`${quotes.method} not in ('historical_close', 'historical_sample', 'historical_execution')`))
       .orderBy(quotes.instrumentId, quotes.asset, desc(quotes.effectiveAt), desc(quotes.retrievedAt), desc(quotes.revision))
     const forecastIds = rows.filter((row) => ['jupiter', 'dflow', 'manifold', 'hyperliquid'].includes(row.provider)).map((row) => row.marketId)
     const forecastWindows = forecastIds.length ? await db.selectDistinctOn([marketLifecycleEvidence.marketId], {
@@ -176,6 +176,10 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
           })).max(500), nextCursor: z.string().max(4096).nullable() }).parse(response)
           points = result.items.map((row) => ({ at: row.observedAt, price: row.price }))
           nextCursor = result.nextCursor
+        } else if (selected.market.providerCode === 'jupiter' && asset === 'JUPUSD' && !cursor) {
+          // Jupiter publishes no market price archive. Its history is the stored executions: the exchange trade feed
+          // and chain-verified fills. Upstream Polymarket or Kalshi prices are a different instrument and are not used.
+          points = []
         } else return reply.code(503).send({ error: { code: 'market_history_provider_unavailable' } })
       } catch { return reply.code(502).send({ error: { code: 'market_history_acquisition_failed' } }) }
       const method = ['kalshi', 'hyperliquid'].includes(selected.market.providerCode) ? 'historical_close' : 'historical_sample'
@@ -191,7 +195,7 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
       })
     }
     const historical = and(eq(quotes.instrumentId, instrumentId), eq(quotes.asset, asset),
-      inArray(quotes.method, ['historical_close', 'historical_sample']))
+      inArray(quotes.method, ['historical_close', 'historical_sample', 'historical_execution']))
     const observations = await db.select().from(quotes).where(and(historical, gte(quotes.effectiveAt, new Date((hyperliquidWindow || aggregate) ? queryFrom : from)), lte(quotes.effectiveAt, new Date((hyperliquidWindow || aggregate) ? queryThrough : through)),
       stored ? sql`(${quotes.effectiveAt}, ${quotes.retrievedAt}, ${quotes.revision}) < (${stored.effectiveAt}::timestamptz, ${stored.retrievedAt}::timestamptz, ${stored.revision})` : undefined))
         .orderBy(desc(quotes.effectiveAt), desc(quotes.retrievedAt), desc(quotes.revision)).limit(501)

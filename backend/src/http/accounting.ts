@@ -1027,7 +1027,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       retrievedAt: sharedMarketObservations.retrievedAt, source: sharedMarketObservations.source,
     }).from(sharedMarketObservations).where(and(inArray(sharedMarketObservations.instrumentId, catalog),
       eq(sharedMarketObservations.asset, asset), lte(sharedMarketObservations.retrievedAt, new Date(asOf)),
-      lte(sharedMarketObservations.effectiveAt, new Date(asOf)), sql`${sharedMarketObservations.source} <> 'hyperliquid_historical_reference'`))
+      lte(sharedMarketObservations.effectiveAt, new Date(asOf)), sql`${sharedMarketObservations.source} <> 'hyperliquid_historical_reference' and ${sharedMarketObservations.method} <> 'historical_execution'`))
       .orderBy(sharedMarketObservations.instrumentId, desc(sharedMarketObservations.effectiveAt), desc(sharedMarketObservations.retrievedAt)) : []
     const baselineInstruments = new Map(normalizedPublic.map((row) => [row.id, row]))
     for (const id of catalog) {

@@ -41,7 +41,8 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
   const table = sharedMarketObservations
   const ids = [...new Set([...scoped.keys(), ...reportedIds])]
   const archivalMethods = ['historical_close', 'historical_sample']
-  const eligible = (through: string) => and(inArray(table.instrumentId, ids),
+  // Executions are trade evidence, never a mark: they are excluded from every valuation path.
+  const eligible = (through: string) => and(inArray(table.instrumentId, ids), notInArray(table.method, ['historical_execution']),
     lte(table.effectiveAt, new Date(through)),
     retrospective ? or(lte(table.retrievedAt, new Date(through)), inArray(table.method, archivalMethods))
       : and(lte(table.retrievedAt, new Date(through)), notInArray(table.method, archivalMethods)))
@@ -93,7 +94,7 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
       cross join lateral (
         select observation.id from ${table} observation
         where observation.instrument_id = selected.instrument and observation.asset = selected.asset
-          and observation.effective_at <= cutoffs.at
+          and observation.effective_at <= cutoffs.at and observation.method <> 'historical_execution'
           and ((observation.retrieved_at <= cutoffs.at and observation.method not in ('historical_close', 'historical_sample'))
             or (${retrospective} and observation.method in ('historical_close', 'historical_sample')))
         order by observation.effective_at desc, observation.id desc limit 1

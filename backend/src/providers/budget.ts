@@ -73,7 +73,7 @@ export class ProviderBudget {
 export const defaultProviderLimits: Record<string, BudgetLimits> = {
   prediction: { minute: 50, month: 900 },
   predexon: { minute: 50, day: 2000 },
-  jupiter: { minute: 240 },
-  helius: { minute: 300, day: 60_000 },
+  jupiter: { minute: 57 },
+  helius: { minute: 600, day: 60_000 },
   coingecko: { minute: 250, month: 300_000 },
 }
