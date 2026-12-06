@@ -88,7 +88,10 @@ Phase 5 uses the shared component settlement solver and concentration function f
 ### Conditional underlying stress
 
 `POST /v1/portfolios/:id/analytics/underlying-stress` evaluates contractual payoffs under hypothetical underlying prices.
-- **Body:** `{ asset, accounts?, venue?, underlying: bitcoin|ethereum|solana|hyperliquid, scenarios: [{ label, terminal, path }] }`, with 1–6 scenarios.
+- **Body:** `{ asset?, currency?, accounts?, venue?, underlying: bitcoin|ethereum|solana|hyperliquid, scenarios: [{ label, terminal, path }] }`, with 1–6 scenarios.
+- **Buckets:** without `asset`, every held settlement asset is evaluated as its own bucket over the same evidence. Each bucket reports `netOfBasis {worst, best}`. `consolidated[]` converts each bucket's extremes at the point-in-time FX reference (`reportAmounts`) and sums them: `sum_of_settlement_asset_bucket_extremes_at_point_in_time_reference`. Buckets are not jointly enumerated, so consolidated worst is a lower bound and best an upper bound (`worst_is_lower_bound_best_is_upper_bound_across_buckets`). `financialIncomplete` and `fxIncomplete` are separate. A single-asset request keeps the original response shape.
+- **Simulation copies:** Demo and Scenario holdings are simulation copies of native markets. Reviewed rules, constraints, mappings and per-market contract assumptions on the native market apply to the exact copy. A determination on a copy carries `nativeMarket`.
+- **Reviewed binary rules:** `PUT /v1/reviewed-binary-rules` with `{ marketId, evidence }` records that a native market settles as a standard binary. A simulation market returns `native_market_required`, and a conflicting re-review returns `binary_rule_conflict`.
 - **Rate limit:** 6 per minute.
 - **Readback:** `GET …/underlying-stress/:runId` returns the frozen run unchanged.
 
@@ -110,5 +113,7 @@ For each scenario:
 The output reports determinations, worst and best settlement, and per-position gross payoff, basis and net. Net is unavailable when basis is unknown. It also reports exposure by underlying and the CoinGecko spot with its time.
 
 Spot prices are an analytical condition only. They are never a contract price or a probability, and the result is not a forecast. Hypothetical outcomes never reach Risk.
+
+Live check (7 December, Demo, three buckets): BTC spot 46,589. "Crash to 38k" worst/best 199.94/349.94 USD (net of basis −313.66/−163.66); "Rally to 60k" 699.67/849.67 (net 186.07/336.07); "Range 45–50k" 299.79/449.79. JUPUSD 0.999299 and USDC 0.9997 references. The frozen readback matched.
 
 Live check (6 December): mapping POLY-1339768 as "BTC touches 40,000 or below", with spot 44,949. Scenario "BTC to 38k" determined YES, with gross 100 and net 46. Scenario "85–95k" determined NO, with net −54. The frozen readback matched.

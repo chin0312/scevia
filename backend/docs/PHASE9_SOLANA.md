@@ -183,3 +183,12 @@ instruction. It is a test fixture.
 - **Credits:** Helius used about 1,700 credits that day, against the configured 60,000-per-day budget.
 
 The wallet address is kept only in local configuration. Repository fixtures from that wallet are pseudonymized.
+
+## Upgrade compatibility (v3 checkpoints, migration 0029)
+
+- **Checkpoints:** wallet history checkpoints are written as `v3:<id>`. A stored `v2:<id>` or bare id is legacy, and the next history sync re-verifies the whole history once before writing a v3 checkpoint.
+- **Lost positions:** when a history row for `position_lost` omits `isYes`, the side is resolved from the recorded `jupiter_position_markets` row for the same market and owner. Without that row the instruction stays unresolved.
+- **Foreign owners:** `verifyAndRecord` demotes `jupiter_history_attributed` instructions in the same signature that belong to another owner to `unattributed`. Migration `0029_foreign_legacy_attribution` applies the same rule to existing rows.
+- **Fault recovery:** `test/backend.test.ts` covers RPC failure with backoff and due retry, the duplicate fast path, a socket that closes and reconnects, a repeated notification processed once, and a disabled wallet. The acceptance runner's step 20 restarts the built server and checks that the stream resubscribes and tracking resumes.
+
+Upgrading the populated pre-0026 dump into a scratch database applied all 30 migrations, with no duplicate fills or evidence. It left 280 fills, 115 attributed instructions and 263 demoted to `unattributed`; its legacy checkpoints force one full re-verification on the next sync. On the development database: 348 verified instructions, 30 foreign rows demoted to `unattributed`, 0 legacy rows, and 277 final fills, all with verified notional.

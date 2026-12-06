@@ -1,0 +1,652 @@
+{
+ "currency": "USD",
+ "reportingFrom": "2026-12-05T00:00:00Z",
+ "discovery": {
+  "polymarket": "bitcoin",
+  "kalshi": "AGI",
+  "jupiter": "bitcoin"
+ },
+ "markets": [
+  {
+   "provider": "polymarket",
+   "market": "0x1e5564c1a2a6839cc2780a889437c63786a2c2ec5e95569b710ee659a3e8baa2",
+   "source": "native"
+  },
+  {
+   "provider": "polymarket",
+   "market": "0x02deb9538f5c123373adaa4ee6217b01745f1662bc902e46ac92f3fe6f8741e8",
+   "source": "native"
+  },
+  {
+   "provider": "kalshi",
+   "market": "OAIAGI-27",
+   "source": "native"
+  },
+  {
+   "provider": "kalshi",
+   "market": "KXBTCVSGOLD-26",
+   "source": "native"
+  },
+  {
+   "provider": "hyperliquid",
+   "market": "58379",
+   "follow": true
+  },
+  {
+   "provider": "hyperliquid",
+   "market": "59652",
+   "follow": true
+  },
+  {
+   "provider": "jupiter",
+   "market": "POLY-1339768",
+   "follow": true
+  },
+  {
+   "provider": "jupiter",
+   "market": "POLY-7559110",
+   "follow": true
+  }
+ ],
+ "history": {
+  "from": "2026-12-04T00:00:00Z",
+  "through": "2026-12-06T16:00:00Z"
+ },
+ "fallback": [
+  {
+   "instrumentId": "1aa4b5b8-62f1-40a9-93d2-986224560be4",
+   "source": "predexon"
+  },
+  {
+   "instrumentId": "1aa4b5b8-62f1-40a9-93d2-986224560be4",
+   "source": "prediction"
+  },
+  {
+   "instrumentId": "ed67b02b-82cf-4eb0-b060-c684b50d4cba",
+   "source": "predexon"
+  }
+ ],
+ "stress": {
+  "underlying": "bitcoin",
+  "currency": "USD",
+  "scenarios": [
+   {
+    "label": "Crash to 38k, held below 40k for 60s",
+    "terminal": "38000",
+    "path": "monotonic",
+    "contractAssumptions": {
+     "2d62bff5-205e-47c9-84ed-086c5267266a": {
+      "futureContinuousTouchSeconds": 60
+     },
+     "e1e7d1e4-36a7-4e92-9db4-6120915afe3b": {
+      "futureContinuousTouchSeconds": 60
+     },
+     "d2c2882b-0649-49aa-bb88-b877425f48e7": {
+      "futureContinuousTouchSeconds": 0,
+      "pastTouch": "assumed_not_satisfied"
+     }
+    }
+   },
+   {
+    "label": "Rally to 60k, above 55k for 10 min",
+    "terminal": "60000",
+    "path": "monotonic",
+    "contractAssumptions": {
+     "2d62bff5-205e-47c9-84ed-086c5267266a": {
+      "futureContinuousTouchSeconds": 0,
+      "pastTouch": "assumed_not_satisfied"
+     },
+     "e1e7d1e4-36a7-4e92-9db4-6120915afe3b": {
+      "futureContinuousTouchSeconds": 0,
+      "pastTouch": "assumed_not_satisfied"
+     },
+     "d2c2882b-0649-49aa-bb88-b877425f48e7": {
+      "futureContinuousTouchSeconds": 600
+     }
+    }
+   },
+   {
+    "label": "Range 45k-50k, no touches",
+    "terminal": "47000",
+    "path": {
+     "high": "50000",
+     "low": "45000"
+    },
+    "contractAssumptions": {
+     "2d62bff5-205e-47c9-84ed-086c5267266a": {
+      "futureContinuousTouchSeconds": 0,
+      "pastTouch": "assumed_not_satisfied"
+     },
+     "e1e7d1e4-36a7-4e92-9db4-6120915afe3b": {
+      "futureContinuousTouchSeconds": 0,
+      "pastTouch": "assumed_not_satisfied"
+     },
+     "d2c2882b-0649-49aa-bb88-b877425f48e7": {
+      "futureContinuousTouchSeconds": 0,
+      "pastTouch": "assumed_not_satisfied"
+     }
+    }
+   }
+  ]
+ },
+ "portfolioScenario": {
+  "asset": "USDC",
+  "venues": [
+   "hyperliquid",
+   "polymarket"
+  ],
+  "operations": [
+   {
+    "venue": "hyperliquid",
+    "kind": "sell",
+    "amount": "150",
+    "price": "0.43",
+    "fee": {
+     "mode": "rate",
+     "value": "0.01"
+    }
+   },
+   {
+    "venue": "polymarket",
+    "kind": "buy_notional",
+    "amount": "60",
+    "price": "0.455",
+    "fee": {
+     "mode": "rate",
+     "value": "0.01"
+    }
+   }
+  ]
+ },
+ "independentScenario": {
+  "baseline": {
+   "asset": "USD",
+   "catalog": [],
+   "publicOutcomes": [
+    {
+     "url": "https://kalshi.com/markets/OAIAGI-27",
+     "assetId": "OAIAGI-27:no",
+     "assetIdType": "kalshi_outcome"
+    },
+    {
+     "url": "https://kalshi.com/markets/OAIAGI-27",
+     "assetId": "OAIAGI-27:yes",
+     "assetIdType": "kalshi_outcome"
+    }
+   ],
+   "local": [],
+   "mode": "scratch",
+   "buckets": [
+    {
+     "id": "k",
+     "venue": "kalshi",
+     "account": "independent",
+     "cash": "500"
+    }
+   ]
+  },
+  "operations": [
+   {
+    "bucket": "k",
+    "instrument": "23406d91-99ce-44c3-8039-1e7d2cf1463b",
+    "kind": "buy_notional",
+    "amount": "200",
+    "price": "0.60",
+    "fee": {
+     "mode": "provider",
+     "role": "taker"
+    }
+   },
+   {
+    "bucket": "k",
+    "instrument": "204e5998-487c-4d05-9c95-b99452f3b28e",
+    "kind": "buy_notional",
+    "amount": "100",
+    "price": "0.41",
+    "fee": {
+     "mode": "provider",
+     "role": "taker"
+    }
+   }
+  ],
+  "marks": [
+   {
+    "instrument": "23406d91-99ce-44c3-8039-1e7d2cf1463b",
+    "price": "0.6005"
+   },
+   {
+    "instrument": "204e5998-487c-4d05-9c95-b99452f3b28e",
+    "price": "0.3995"
+   }
+  ]
+ },
+ "replay": {
+  "research": {
+   "version": 1,
+   "from": "2026-12-04T11:00:00Z",
+   "through": "2026-12-06T16:00:00Z",
+   "mode": "retrospective",
+   "currency": "USD",
+   "buckets": [
+    {
+     "id": "kalshi",
+     "venue": "kalshi",
+     "asset": "USD",
+     "capital": "200"
+    },
+    {
+     "id": "polymarket",
+     "venue": "polymarket",
+     "asset": "USDC",
+     "capital": "200"
+    },
+    {
+     "id": "hyperliquid",
+     "venue": "hyperliquid",
+     "asset": "USDC",
+     "capital": "200"
+    },
+    {
+     "id": "jupiter",
+     "venue": "jupiter",
+     "asset": "JUPUSD",
+     "capital": "200"
+    }
+   ],
+   "cashFlows": [
+    {
+     "id": "topup",
+     "bucket": "kalshi",
+     "at": "2026-12-05T12:30:00Z",
+     "kind": "deposit",
+     "amount": "50"
+    }
+   ],
+   "positions": [
+    {
+     "id": "k-agi-no",
+     "bucket": "kalshi",
+     "instrumentId": "23406d91-99ce-44c3-8039-1e7d2cf1463b",
+     "entry": {
+      "at": "2026-12-04T12:00:00Z",
+      "execution": {
+       "mode": "reference",
+       "maxAgeSeconds": 86400
+      },
+      "fee": {
+       "mode": "rate",
+       "rate": "0.01"
+      },
+      "size": {
+       "mode": "amount",
+       "value": "100"
+      }
+     },
+     "exits": [
+      {
+       "at": "2026-12-06T06:00:00Z",
+       "execution": {
+        "mode": "reference",
+        "maxAgeSeconds": 86400
+       },
+       "fee": {
+        "mode": "rate",
+        "rate": "0.01"
+       },
+       "quantity": "20"
+      }
+     ],
+     "allowUnverifiedWindow": true
+    },
+    {
+     "id": "p-btc40k-yes",
+     "bucket": "polymarket",
+     "instrumentId": "ed67b02b-82cf-4eb0-b060-c684b50d4cba",
+     "entry": {
+      "at": "2026-12-04T12:00:00Z",
+      "execution": {
+       "mode": "reference",
+       "maxAgeSeconds": 86400
+      },
+      "fee": {
+       "mode": "zero"
+      },
+      "size": {
+       "mode": "amount",
+       "value": "100"
+      }
+     },
+     "allowUnverifiedWindow": true
+    },
+    {
+     "id": "h-btc55k-yes",
+     "bucket": "hyperliquid",
+     "instrumentId": "d0ab2284-37c1-4cf7-917f-781fe09dbf95",
+     "entry": {
+      "at": "2026-12-04T13:00:00Z",
+      "execution": {
+       "mode": "reference",
+       "maxAgeSeconds": 3600
+      },
+      "fee": {
+       "mode": "zero"
+      },
+      "size": {
+       "mode": "amount",
+       "value": "100"
+      }
+     },
+     "allowUnverifiedWindow": true
+    },
+    {
+     "id": "j-btc40k-yes",
+     "bucket": "jupiter",
+     "instrumentId": "c95cbde4-66a2-4bc5-a370-9b8c7233b264",
+     "entry": {
+      "at": "2026-12-06T13:37:15Z",
+      "execution": {
+       "mode": "reference",
+       "maxAgeSeconds": 0
+      },
+      "fee": {
+       "mode": "rate",
+       "rate": "0.028"
+      },
+      "size": {
+       "mode": "amount",
+       "value": "50"
+      }
+     },
+     "allowUnverifiedWindow": true
+    }
+   ]
+  },
+  "knowledge": {
+   "version": 1,
+   "from": "2026-12-06T15:25:00Z",
+   "through": "2026-12-06T16:20:00Z",
+   "mode": "knowledge",
+   "currency": "USD",
+   "buckets": [
+    {
+     "id": "kalshi",
+     "venue": "kalshi",
+     "asset": "USD",
+     "capital": "200"
+    },
+    {
+     "id": "polymarket",
+     "venue": "polymarket",
+     "asset": "USDC",
+     "capital": "200"
+    },
+    {
+     "id": "hyperliquid",
+     "venue": "hyperliquid",
+     "asset": "USDC",
+     "capital": "200"
+    },
+    {
+     "id": "jupiter",
+     "venue": "jupiter",
+     "asset": "JUPUSD",
+     "capital": "200"
+    }
+   ],
+   "cashFlows": [
+    {
+     "id": "topup",
+     "bucket": "kalshi",
+     "at": "2026-12-06T15:50:00Z",
+     "kind": "deposit",
+     "amount": "50"
+    }
+   ],
+   "positions": [
+    {
+     "id": "k-agi-no",
+     "bucket": "kalshi",
+     "instrumentId": "23406d91-99ce-44c3-8039-1e7d2cf1463b",
+     "entry": {
+      "at": "2026-12-06T15:30:00Z",
+      "execution": {
+       "mode": "reference",
+       "maxAgeSeconds": 600
+      },
+      "fee": {
+       "mode": "rate",
+       "rate": "0.01"
+      },
+      "size": {
+       "mode": "amount",
+       "value": "100"
+      }
+     },
+     "exits": [
+      {
+       "at": "2026-12-06T16:10:00Z",
+       "execution": {
+        "mode": "reference",
+        "maxAgeSeconds": 600
+       },
+       "fee": {
+        "mode": "rate",
+        "rate": "0.01"
+       },
+       "quantity": "20"
+      }
+     ],
+     "allowUnverifiedWindow": true
+    },
+    {
+     "id": "p-btc40k-yes",
+     "bucket": "polymarket",
+     "instrumentId": "ed67b02b-82cf-4eb0-b060-c684b50d4cba",
+     "entry": {
+      "at": "2026-12-06T15:31:00Z",
+      "execution": {
+       "mode": "reference",
+       "maxAgeSeconds": 600
+      },
+      "fee": {
+       "mode": "zero"
+      },
+      "size": {
+       "mode": "amount",
+       "value": "100"
+      }
+     },
+     "allowUnverifiedWindow": true
+    },
+    {
+     "id": "h-btc55k-yes",
+     "bucket": "hyperliquid",
+     "instrumentId": "d0ab2284-37c1-4cf7-917f-781fe09dbf95",
+     "entry": {
+      "at": "2026-12-06T15:32:00Z",
+      "execution": {
+       "mode": "reference",
+       "maxAgeSeconds": 600
+      },
+      "fee": {
+       "mode": "zero"
+      },
+      "size": {
+       "mode": "amount",
+       "value": "100"
+      }
+     },
+     "allowUnverifiedWindow": true
+    },
+    {
+     "id": "j-btc40k-yes",
+     "bucket": "jupiter",
+     "instrumentId": "c95cbde4-66a2-4bc5-a370-9b8c7233b264",
+     "entry": {
+      "at": "2026-12-06T15:35:00Z",
+      "execution": {
+       "mode": "reference",
+       "maxAgeSeconds": 600
+      },
+      "fee": {
+       "mode": "rate",
+       "rate": "0.028"
+      },
+      "size": {
+       "mode": "amount",
+       "value": "50"
+      }
+     },
+     "allowUnverifiedWindow": true
+    }
+   ]
+  },
+  "variant": {
+   "version": 1,
+   "from": "2026-12-04T11:00:00Z",
+   "through": "2026-12-06T16:00:00Z",
+   "mode": "retrospective",
+   "currency": "USD",
+   "buckets": [
+    {
+     "id": "kalshi",
+     "venue": "kalshi",
+     "asset": "USD",
+     "capital": "200"
+    },
+    {
+     "id": "polymarket",
+     "venue": "polymarket",
+     "asset": "USDC",
+     "capital": "200"
+    },
+    {
+     "id": "hyperliquid",
+     "venue": "hyperliquid",
+     "asset": "USDC",
+     "capital": "200"
+    },
+    {
+     "id": "jupiter",
+     "venue": "jupiter",
+     "asset": "JUPUSD",
+     "capital": "200"
+    }
+   ],
+   "cashFlows": [
+    {
+     "id": "topup",
+     "bucket": "kalshi",
+     "at": "2026-12-05T12:30:00Z",
+     "kind": "deposit",
+     "amount": "50"
+    }
+   ],
+   "positions": [
+    {
+     "id": "k-agi-no",
+     "bucket": "kalshi",
+     "instrumentId": "23406d91-99ce-44c3-8039-1e7d2cf1463b",
+     "entry": {
+      "at": "2026-12-04T12:00:00Z",
+      "execution": {
+       "mode": "reference",
+       "maxAgeSeconds": 86400
+      },
+      "fee": {
+       "mode": "rate",
+       "rate": "0.02"
+      },
+      "size": {
+       "mode": "amount",
+       "value": "100"
+      }
+     },
+     "exits": [
+      {
+       "at": "2026-12-06T06:00:00Z",
+       "execution": {
+        "mode": "reference",
+        "maxAgeSeconds": 86400
+       },
+       "fee": {
+        "mode": "rate",
+        "rate": "0.02"
+       },
+       "quantity": "20"
+      }
+     ],
+     "allowUnverifiedWindow": true
+    },
+    {
+     "id": "p-btc40k-yes",
+     "bucket": "polymarket",
+     "instrumentId": "ed67b02b-82cf-4eb0-b060-c684b50d4cba",
+     "entry": {
+      "at": "2026-12-04T12:00:00Z",
+      "execution": {
+       "mode": "reference",
+       "maxAgeSeconds": 86400
+      },
+      "fee": {
+       "mode": "zero"
+      },
+      "size": {
+       "mode": "amount",
+       "value": "100"
+      }
+     },
+     "allowUnverifiedWindow": true
+    },
+    {
+     "id": "h-btc55k-yes",
+     "bucket": "hyperliquid",
+     "instrumentId": "d0ab2284-37c1-4cf7-917f-781fe09dbf95",
+     "entry": {
+      "at": "2026-12-04T13:00:00Z",
+      "execution": {
+       "mode": "reference",
+       "maxAgeSeconds": 3600
+      },
+      "fee": {
+       "mode": "zero"
+      },
+      "size": {
+       "mode": "amount",
+       "value": "100"
+      }
+     },
+     "allowUnverifiedWindow": true
+    },
+    {
+     "id": "j-btc40k-yes",
+     "bucket": "jupiter",
+     "instrumentId": "c95cbde4-66a2-4bc5-a370-9b8c7233b264",
+     "entry": {
+      "at": "2026-12-06T13:37:15Z",
+      "execution": {
+       "mode": "reference",
+       "maxAgeSeconds": 0
+      },
+      "fee": {
+       "mode": "rate",
+       "rate": "0.0876"
+      },
+      "size": {
+       "mode": "amount",
+       "value": "50"
+      }
+     },
+     "allowUnverifiedWindow": true
+    }
+   ]
+  },
+  "expectedReportingFlows": "50"
+ },
+ "jupiterAccount": "<provider account id of the approved public Jupiter wallet>",
+ "upgrade": {
+  "dump": ".local-demo/upgrade/pre-0026.dump",
+  "scratchDatabaseUrl": "postgresql://USER@127.0.0.1:5432/scevia_acceptance_upgrade"
+ },
+ "jupiterPortfolio": "<portfolio id that owns that provider account>"
+}

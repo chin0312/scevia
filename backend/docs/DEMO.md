@@ -81,3 +81,7 @@ Each venue was funded with 500. After reset:
 - Indicative rates: USDC/USD 0.9997 (Kraken), JUPUSD/USD 0.999125 and PUSD/USD 0.999255 (CoinGecko).
 
 The capture file lives in the ignored `backend/.local-demo/` directory.
+
+### Coverage window
+
+Each Demo account declares complete history through the latest tracker lifecycle confirmation for its held markets, plus the live-reference window (`lifecycle_confirmation`, 360 s), capped at the requested cutoff. Analytics between the capture and "now" stay available while the tracker keeps confirming every held market. If the tracker stops, coverage ends at the last confirmation plus that window, and later valuations become unavailable.

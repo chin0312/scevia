@@ -117,3 +117,7 @@ Jupiter wallet history enters as provider fills and settlements in JUPUSD.
 - Lost positions settle at zero.
 
 Historical fees are never recalculated.
+
+### Qualified last-trade valuation
+
+When an instrument has no fresh book reference, the ledger may value it at a qualified last trade: an instruction-verified Jupiter chain fill (`jupiter_chain_verified_fill`) or a Jupiter trade-feed execution. That value is reported as `qualified_last_trade` and is valid for 24 hours from the execution. After that the holding is `expired_last_trade` and its reference market value is unavailable, never zero. A last trade is never a current mark. Historical fees are never recalculated. Legacy `jupiter_chain_fill` observations stay stored but are excluded from valuation.

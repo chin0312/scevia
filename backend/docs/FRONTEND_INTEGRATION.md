@@ -110,7 +110,38 @@ These are additive and read-only. No trade execution is exposed.
   - `solanaIngestion`: program, commitment, decoded kinds, stream status and heartbeat, per-wallet `lastSlot`, and failures.
   - `budgets`: per provider and window, with `limit`, `used` and `resetsAt`.
 - **Jupiter markets:** `POST /v1/market-evidence` accepts `{ provider: "jupiter", market: "POLY-…" | "<Kalshi ticker>" }` for general Jupiter markets. They are canonical `jupiter` markets with JUPUSD `:yes` / `:no` instruments. `{ provider: "polymarket_gamma", market: "<Gamma id>" }` resolves an aggregator Gamma id to its exact condition before registration.
-- **Execution history:** `GET /v1/market-references/history` includes `historical_execution` points with sources `jupiter_chain_fill` and `jupiter_trade_feed`. Label them as executions. They are never a current price.
+- **Execution history:** `POST /v1/market-references/history` includes `historical_execution` points with sources `jupiter_chain_verified_fill` (instruction-verified chain fills; legacy `jupiter_chain_fill` rows are excluded) and `jupiter_trade_feed`. Label them as executions. They are never a current price. Jupiter responses carry `valuation`, which describes the qualified last-trade methodology below.
 - **Underlying stress:** `POST /v1/portfolios/:id/analytics/underlying-stress` and `GET …/underlying-stress/:runId` (see [Analytics](ANALYTICS.md#conditional-underlying-stress)). Show determinations and reasons, and present the CoinGecko spot as an analytical reference, never as a forecast.
 - **Reviewed mappings:** `GET /v1/underlying-mappings` lists them, and `PUT` is a maintainer review action.
 - **Jupiter accounts:** Jupiter public-wallet accounts sync `positions` and `history`. Show fill finality: `final` (chain-verified) or `provider_reported`. Unverified fills surface as reconciliation discrepancies, never as booked trades.
+
+### Acceptance-gate contracts (PR #11)
+
+The frontend renders these results. It never recalculates them and never calls a provider directly. [`ACCEPTANCE.md`](ACCEPTANCE.md) exercises every route below in one run against the listening server.
+
+| Area | Route | Contract |
+|---|---|---|
+| Providers and capabilities | `GET /v1/providers` | `items[]` lists account adapters. `marketData[]` and `acquisitionSources[]` list market capability by `{venue, acquisitionProvider}`. `jupiterPrediction`, `dflow`, `forecast`, `solanaIngestion` (stream, wallets, failures) and durable `budgets` complete the response. |
+| Market discovery and registration | `/v1/market-data/search`, `/v1/market-catalog/kalshi/search`, `/v1/market-evidence/jupiter-prediction`, `/v1/market-evidence/hyperliquid`, `POST /v1/market-evidence` | Registration returns `status`, canonical `marketId`, outcome UUIDs with `denomination`, and `quoteAvailability`. `follow: true` adds the market to continuous tracking. |
+| Current and historical references | `GET /v1/market-references`, `POST /v1/market-references/history` | `price` is a current reference only while fresh. `lastKnownPrice` is shown when it is stale. History carries `coverage`, `observationRange`, `partialCoverage`, `nextCursor`, the `source` fallback (`predexon` / `prediction`) and Jupiter `valuation`. |
+| Demo | `GET/POST /v1/demo`, `POST /v1/demo/refresh` | Refresh returns per-market `refresh[]` and `refreshCoverage`. It never changes hypothetical trades or frozen results. |
+| Accounting and management | `/portfolios/:id/accounting`, `/accounting/records`, `/fills`, `/provider-accounts/:id/sync` | Native balances, holdings and discrepancies. Fill rows carry nullable `verifiedNotional`. |
+| FX and consolidated reporting | `/fx/reference`, `/preferences/reporting`, `/analytics/reporting-performance` | `ending.components[]` carries each native value with its point-in-time `reference.rate`. Financial incompleteness and FX incompleteness have separate reasons. |
+| Analytics | `/analytics/performance?asset=&accounts=` | One settlement asset over the accounts that hold it. Omitting `accounts` selects every account, and the valuation is unavailable unless each one holds the asset. |
+| Risk | `/analytics/exposure?asset=` | Settlement result `exact` with worst and best payouts, from reviewed rules only. |
+| Underlying stress | `POST /analytics/underlying-stress`, `GET …/:runId` | Without `asset`, every held settlement asset is its own bucket: `assets`, `buckets[]` (each with `netOfBasis`) and `consolidated[]` (`worst`, `best`, `worstNetOfBasis`, `bestNetOfBasis`). Methodology: `sum_of_settlement_asset_bucket_extremes_at_point_in_time_reference`. Joint interpretation: `worst_is_lower_bound_best_is_upper_bound_across_buckets`. `evidence.fx` lists the rates used. |
+| Reviewed settlement rules | `PUT/GET /reviewed-binary-rules`, `PUT/GET /underlying-mappings` | Maintainer review on native markets only. Demo and Scenario simulation copies inherit them through their exact native identity. |
+| Scenario Lab | `/portfolios/:id/scenarios/…` (portfolio-based), `/simulations/:id/scenarios/…` (independent) | Baseline token, then create, evaluate, duplicate, patch, compare. A saved scenario re-evaluates identically after live marks move. |
+| Historical Replay | `/simulations/:id/replays/evaluate`, save, `GET /:replayId`, `/compare` | Venues are `polymarket`, `kalshi`, `hyperliquid` and `jupiter` (JUPUSD only). `research` mode reads completed archives. `knowledge` mode also reads recorded book midpoints, dated by retrieval. `endingReferenceQuality.lastTradeReferenceCount` and `qualified_last_trade_estimate` mark valuations from qualified last trades. |
+
+Keep these concepts in separate fields and never merge them:
+- **Who and what:** execution venue (`venue`), acquisition source (`source`, `acquisitionProvider`), native asset (`asset`, `denomination`) and reporting currency (`currency`).
+- **Revisions:** financial revision (ledger and evidence revision) and market revision (`marketRevision`).
+- **Clocks:** observation time (`observedAt`) and retrieval time (`retrievedAt`).
+- **Qualifiers:** `availability`, `coverage` and assumptions (`feeAssumption`, `contractAssumptions`, `assumedUsdPerUnit`).
+
+**Qualified last trade.** A Jupiter instrument without an archived book can be valued at its latest verified execution (`jupiter_chain_verified_fill` or `jupiter_trade_feed`). That value is usable for 24 hours from the execution, and in knowledge mode only from its retrieval time. After that it is unavailable. It is never a current mark and is never copied from an upstream Polymarket price.
+
+**Demo coverage.** The Demo's declared history covers each held market through its latest tracker lifecycle confirmation plus the live-reference window (360 s), capped at the requested cutoff.
+
+**Solana checkpoints.** Wallet history checkpoints are versioned (`v3:<id>`). A legacy `v2:` or bare checkpoint triggers one full re-verification. Migration `0029` demotes legacy-attributed instructions owned by another wallet to `unattributed`.
