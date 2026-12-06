@@ -65,6 +65,7 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
       const status = identity && forecastJournal.get(identity.market)?.at(-1)
       if (Date.parse(cutoff) - row.effectiveAt.getTime() > 120_000 || status?.lifecycle !== 'open') continue
     }
+    if (/^(prediction|predexon)_/.test(row.source) && Date.parse(cutoff) - row.effectiveAt.getTime() > 120_000) continue
     reportedMarks.set(JSON.stringify([row.instrumentId, row.asset]), row)
   }
   const availability = retrospective
@@ -116,7 +117,8 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
       sourceTimes.set(key, effective)
       if (projected.length === 5000) return { evidence: projected, truncated: true, reportedMarks }
       projected.push({ batchId: row.id, row: 0, marketReference: { source: row.source, method: row.method, revision: row.revision,
-        retrievedAt: row.retrievedAt.toISOString(), observedAt: row.observedAt?.toISOString() ?? null }, observation: { ...scope, id: 'shared-mark:' + row.id, type: 'mark',
+        retrievedAt: row.retrievedAt.toISOString(), observedAt: row.observedAt?.toISOString() ?? null,
+        ...(row.liquidity ? { liquidity: row.liquidity } : {}) }, observation: { ...scope, id: 'shared-mark:' + row.id, type: 'mark',
         timestamp: timestamp(row).toISOString(), sequence: null, price: new Decimal(row.price).toFixed(),
         quantity: null, amount: null, fee: null, feeAsset: null } })
     }

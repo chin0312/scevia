@@ -8,6 +8,8 @@ type Demo = NonNullable<typeof portfolios.$inferSelect.demo>
 
 export function trackableMarket(row: { providerCode: string; externalId: string; settlementAssetCode: string | null }) {
   return (row.providerCode === 'kalshi' && /^[A-Z0-9][A-Z0-9_.-]{0,127}$/.test(row.externalId) && row.settlementAssetCode === 'USD')
+    || (row.providerCode === 'hyperliquid' && /^[1-9][0-9]{0,8}$/.test(row.externalId) && row.settlementAssetCode === 'USDC')
+    || (row.providerCode === 'manifold' && /^[A-Za-z0-9]{8,64}$/.test(row.externalId) && row.settlementAssetCode === 'MANA')
     || (row.providerCode === 'polymarket' && /^0x[0-9a-f]{64}$/i.test(row.externalId) && ['USDC', 'PUSD'].includes(row.settlementAssetCode ?? ''))
 }
 
@@ -21,7 +23,7 @@ export async function nativeDemoMarkets(db: Pick<Database, 'select'>, demo: Demo
   return demo.dataset.markets.flatMap((source) => {
     const matching = rows.filter((row) => row.providerCode === source.provider && row.externalId === source.nativeMarket
       && row.event === source.nativeEvent && row.settlementAssetCode === source.asset && trackableMarket(row))
-    return source.outcomes.every((outcome) => matching.some((row) => row.leg === outcome.instrument))
+    return matching.length > 0 && source.outcomes.every((outcome) => matching.some((row) => row.leg === outcome.instrument))
       ? [{ id: matching[0]!.id, source }] : []
   })
 }

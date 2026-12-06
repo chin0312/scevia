@@ -7,7 +7,7 @@ export const solanaUsdcMint = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
 export const solanaAddress = z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/)
 const mintAccount = z.object({ context: z.object({ slot: z.number().int().positive() }),
   value: z.object({ owner: solanaAddress, executable: z.literal(false), data: z.object({
-    parsed: z.object({ type: z.literal('mint'), info: z.object({ decimals: z.literal(6), isInitialized: z.literal(true) }) }),
+    parsed: z.object({ type: z.literal('mint'), info: z.object({ decimals: z.number().int().min(0).max(255), isInitialized: z.literal(true) }) }),
   }) }).nullable() })
 
 export class HeliusMintVerifier {
@@ -56,7 +56,7 @@ export class HeliusMintVerifier {
       accounts: response.value.map((item) => item.account.data.parsed.info) }
   }
 
-  async verify(outcomeMints: readonly string[], signal: AbortSignal) {
+  async verify(outcomeMints: readonly string[], signal: AbortSignal, scope: 'forecast' | 'tokenized_kalshi' = 'forecast') {
     if (outcomeMints.length > 2 || new Set(outcomeMints).size !== outcomeMints.length
       || outcomeMints.some((mint) => mint === solanaUsdcMint || !solanaAddress.safeParse(mint).success)) throw new Error('solana_mint_scope')
     if (await this.call('getGenesisHash', [], signal) !== mainnetGenesis) throw new Error('solana_mainnet_unverified')
@@ -65,7 +65,8 @@ export class HeliusMintVerifier {
       const raw = await this.call('getAccountInfo', [mint, { commitment: 'finalized', encoding: 'jsonParsed' }], signal)
       const { context, value } = mintAccount.parse(raw)
       const expected = mint === solanaUsdcMint ? splToken : token2022Program
-      if (value?.owner !== expected) throw new Error('solana_mint_unverified')
+      if (value?.owner !== expected || (scope === 'forecast' || mint === solanaUsdcMint)
+        && value.data.parsed.info.decimals !== 6) throw new Error('solana_mint_unverified')
       verified.push({ mint, program: value.owner, decimals: value.data.parsed.info.decimals, finalizedSlot: context.slot })
     }
     return verified

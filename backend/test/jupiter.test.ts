@@ -95,3 +95,53 @@ it('keeps historical BTC samples bounded by the cutoff and withholds sparse vola
   expect(selected.map((row) => row.rate)).toEqual(['100', '105'])
   expect(btcDailyVolatility(selected)).toBeNull()
 })
+
+it('sends the documented tags parameter and qualifies search without market legs', async () => {
+  const gateway = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ data: [example], pagination: { hasNext: false } }))
+    .mockResolvedValueOnce(Response.json({ data: [{ ...example, markets: [] }, { eventId: 'POLY-12' }], pagination: { hasNext: false } }))
+  const source = new JupiterForecastService('test-key', gateway)
+  expect((await source.list(0, signal, { category: 'all', tag: '15m', filter: 'trending' })).markets).toHaveLength(1)
+  const list = new URL(String(gateway.mock.calls[0]?.[0]))
+  expect(list.searchParams.get('tags')).toBe('15m')
+  expect(list.searchParams.has('tag')).toBe(false)
+  expect(await source.search('  bitcoin  ', signal)).toMatchObject({
+    candidates: [{ eventId, marketEvidence: 'requires_exact_lookup' }], diagnostics: { received: 2, excluded: 1 },
+  })
+  const search = new URL(String(gateway.mock.calls[1]?.[0]))
+  expect(search.searchParams.get('provider')).toBe('bisonfi')
+  expect(search.searchParams.get('query')).toBe('bitcoin')
+})
+
+it('uses decimal dollar depth and withholds closed books without requesting them', async () => {
+  const open = Math.floor(Date.now() / 1000) - 60
+  const live = { ...example, markets: example.markets.map((leg) => ({ ...leg, openTime: open, closeTime: open + 120 })) }
+  const gateway = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(live))
+    .mockResolvedValueOnce(Response.json({ yes_dollars: [['0.0025', 3]], no_dollars: [['0.9800', 2]], yes: [[0, 3]], no: [[98, 2]] }))
+    .mockResolvedValueOnce(Response.json(example))
+  const source = new JupiterForecastService('test-key', gateway)
+  expect(await source.orderbook(eventId, 'up', signal)).toMatchObject({
+    observedAt: null, marketId: eventId + '-UP', lifecycle: 'open',
+    book: { yes_dollars: [['0.0025', 3]], no_dollars: [['0.9800', 2]] },
+  })
+  expect(await source.orderbook(eventId, 'down', signal)).toMatchObject({ lifecycle: 'closed', book: null })
+  expect(gateway).toHaveBeenCalledTimes(3)
+  expect(normalizeForecast({ ...live, markets: live.markets.map((leg) => ({ ...leg, lifecycleStatus: 'resolving' })) }, new Date()))
+    .toMatchObject({ lifecycle: 'closed', outcomes: [{ price: null }, { price: null }] })
+})
+
+it('filters owner activity to exact native Forecast legs and preserves provider amounts', async () => {
+  const owner = '6'.repeat(32)
+  const native = { id: 21, ownerPubkey: owner, eventId, marketId: eventId + '-UP', eventType: 'order_filled',
+    signature: '7'.repeat(64), slot: '200000', timestamp, filledContractsMicro: '1250000',
+    avgFillPriceUsd: '254000', feeUsd: null, isBuy: true }
+  const gateway = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ data: [
+    native, { ...native, marketId: 'POLY-123' }, { ...native, ownerPubkey: '8'.repeat(32) },
+  ], pagination: { hasNext: true } }))
+  const source = new JupiterForecastService('test-key', gateway)
+  expect(await source.ownerHistory(owner, 20, signal)).toMatchObject({ received: 3, hasNext: true, events: [
+    { id: 21, marketId: eventId + '-UP', filledContractsMicro: '1250000', feeUsd: null, avgFillPriceUsd: '254000', observedAt: at },
+  ] })
+  expect(gateway).toHaveBeenCalledWith(expect.stringContaining('/history?ownerPubkey=' + owner + '&start=20&end=39'), expect.anything())
+})

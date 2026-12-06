@@ -14,7 +14,7 @@ import { digest } from '../accounting/decisions.js'
 import { replayAccounting } from '../accounting/ledger.js'
 import { accountKey, availableAt, demoMarketFingerprint, executionAt, marketKey, readDemoDataset } from './dataset.js'
 
-export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?: { path: string; cacheMs: number; allowFixture: boolean }, live?: { refresh: ReturnType<typeof registerMarketEvidence>; hyperliquid: boolean; manifold: boolean }) {
+export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?: { path: string; cacheMs: number; allowFixture: boolean }, live?: { refresh: ReturnType<typeof registerMarketEvidence>; hyperliquid: boolean; manifold: boolean; kalshi?: boolean; polymarket?: boolean }) {
   let cache: { value: Promise<Awaited<ReturnType<typeof readDemoDataset>>>; expires: number } | undefined
   const dataset = async () => {
     if (!settings) return null
@@ -60,13 +60,14 @@ export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?
     if (!selected?.demo) return reply.code(404).send({ error: { code: 'not_found' } })
     if (selected.demo.revision !== revision) return reply.code(409).send({ error: { code: 'demo_workspace_changed' } })
     const runtimeMarkets = selected.demo.dataset.evidenceKind === 'authorized_capture'
-      ? selected.demo.dataset.markets.filter((market) => market.provider === 'hyperliquid' || market.provider === 'manifold') : []
+      ? selected.demo.dataset.markets.filter((market) => market.provider === 'hyperliquid' || market.provider === 'manifold'
+        || market.provider === 'kalshi' && live?.kalshi || market.provider === 'polymarket' && live?.polymarket) : []
     const refresh: Array<{ provider: string; market: string; status: string }> = []
     if (runtimeMarkets.length && live) {
       const offset = Math.floor(Date.now() / 30_000) % runtimeMarkets.length
       const ordered = [...runtimeMarkets.slice(offset), ...runtimeMarkets.slice(0, offset)]
       for (const market of ordered.slice(0, 4)) {
-        const provider = market.provider as 'hyperliquid' | 'manifold'
+        const provider = market.provider as 'hyperliquid' | 'manifold' | 'kalshi' | 'polymarket'
         const identity = { provider, market: market.nativeMarket }
         if (!live[provider]) {
           refresh.push({ ...identity, status: 'provider_disabled' })
@@ -83,7 +84,8 @@ export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?
           refresh.push({ ...identity, status: error instanceof IdentityConflict ? 'identity_conflict' : 'acquisition_unavailable' })
         }
       }
-      if (runtimeMarkets.length === selected.demo.dataset.markets.length) return { ...await payload({ id: selected.id, demo: selected.demo }), refresh,
+      if (runtimeMarkets.length === selected.demo.dataset.markets.length
+        && runtimeMarkets.every((market) => market.provider === 'hyperliquid' || market.provider === 'manifold')) return { ...await payload({ id: selected.id, demo: selected.demo }), refresh,
         refreshCoverage: { attempted: refresh.length, total: runtimeMarkets.length } }
     }
     const capture = await dataset()

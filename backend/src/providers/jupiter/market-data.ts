@@ -6,15 +6,22 @@ export const jupiterForecastId = new RegExp('^BISON-' + address + '$')
 export const token2022Program = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'
 const timestamp = z.number().int().positive().max(4_102_444_800)
 const price = z.number().int().min(0).max(1_000_000)
+export const jupiterEventCategory = z.enum(['all', 'crypto', 'sports', 'politics', 'esports', 'culture', 'economics',
+  'tech', 'finance', 'climate & science', 'weather', 'mentions'])
+export const jupiterEventFilter = z.enum(['live', 'new', 'trending', 'upcoming'])
+export const jupiterSearchTerm = z.string().trim().min(1).max(100)
+const marketTitle = z.object({ title: z.string().min(1).max(300), series: z.string().optional() })
+const eventIdentity = z.object({ eventId: z.string().regex(jupiterForecastId),
+  category: z.string().max(80).optional(), subcategory: z.string().max(80).optional(),
+  tags: z.array(z.string().max(80)).max(25).optional(), metadata: marketTitle })
 const leg = z.object({
   marketId: z.string(), marketPda: z.string(), provider: z.literal('bisonfi'), outcomeSide: z.enum(['up', 'down']),
   outcomeMint: z.string().regex(new RegExp('^' + address + '$')), outcomeTokenProgram: z.literal(token2022Program),
   openTime: timestamp, closeTime: timestamp, status: z.string(), tradable: z.boolean(),
+  lifecycleStatus: z.enum(['open', 'resolving', 'settled']).nullish(),
   pricing: z.object({ buyYesPriceUsd: price.nullish(), sellYesPriceUsd: price.nullish() }).nullish(),
 })
-const forecast = z.object({ eventId: z.string().regex(jupiterForecastId),
-  subcategory: z.string().optional(), tags: z.array(z.string()).optional(),
-  metadata: z.object({ title: z.string().min(1).max(300), series: z.string().optional() }), markets: z.array(leg).length(2) })
+const forecast = eventIdentity.extend({ markets: z.array(leg).length(2) })
 
 export function normalizeForecast(input: unknown, retrievedAt: Date) {
   const event = forecast.parse(input)
@@ -25,14 +32,16 @@ export function normalizeForecast(input: unknown, retrievedAt: Date) {
     || first.openTime >= first.closeTime) throw new Error('jupiter_forecast_identity')
   const openTime = new Date(first.openTime * 1000)
   const closeTime = new Date(first.closeTime * 1000)
-  const isOpen = openTime <= retrievedAt && retrievedAt < closeTime
+  const closed = closeTime <= retrievedAt || event.markets.some((market) => market.status === 'closed'
+    || market.lifecycleStatus === 'resolving' || market.lifecycleStatus === 'settled')
+  const isOpen = !closed && openTime <= retrievedAt
     && event.markets.every((market) => market.status === 'open' && market.tradable)
   return {
     eventId: event.eventId, title: event.metadata.title,
     underlying: event.subcategory === 'btc' && event.metadata.series === 'btc'
       && (event.tags?.includes('5m') || event.tags?.includes('15m')) && [300, 900].includes(first.closeTime - first.openTime)
       ? 'BTC' as const : null, retrievedAt, openTime, closeTime,
-    lifecycle: isOpen ? 'open' as const : closeTime <= retrievedAt ? 'closed' as const : 'unknown' as const,
+    lifecycle: isOpen ? 'open' as const : closed ? 'closed' as const : 'unknown' as const,
     outcomes: event.markets.map((market) => ({
       id: market.outcomeMint, nativeMarket: market.marketId, side: market.outcomeSide,
       price: isOpen && market.pricing?.buyYesPriceUsd != null && market.pricing.sellYesPriceUsd != null
@@ -96,12 +105,65 @@ export class JupiterForecastService {
     return { forecastSamples: result.forecast_history.length, eligibleHistoricalPriceObservations: 0 }
   }
 
-  async list(start: number, signal: AbortSignal, filters: { category?: 'crypto' | 'finance' | undefined;
-    tag?: '5m' | '15m' | 'spcx' | undefined; filter?: 'live' | 'new' | 'upcoming' | undefined } = {}) {
+  async search(term: string, signal: AbortSignal) {
+    const query = new URLSearchParams({ provider: 'bisonfi', query: jupiterSearchTerm.parse(term), limit: '5' })
+    const page = z.object({ data: z.array(z.unknown()).max(5),
+      pagination: z.object({ hasNext: z.boolean() }) }).parse(await this.get('/events/search?' + query, signal))
+    const candidates = page.data.flatMap((entry) => {
+      const event = eventIdentity.safeParse(entry).data
+      return event ? [{ eventId: event.eventId, title: event.metadata.title, category: event.category ?? null,
+        tags: event.tags ?? [], marketEvidence: 'requires_exact_lookup' as const }] : []
+    })
+    return { candidates, diagnostics: { received: page.data.length, excluded: page.data.length - candidates.length },
+      hasNext: page.pagination.hasNext }
+  }
+
+  async ownerHistory(owner: string, start: number, signal: AbortSignal) {
+    if (!new RegExp('^' + address + '$').test(owner) || /^1+$/.test(owner)) throw new Error('jupiter_wallet_invalid')
+    if (!Number.isSafeInteger(start) || start < 0 || start > 10_000) throw new Error('jupiter_page_invalid')
+    const query = new URLSearchParams({ ownerPubkey: owner, start: String(start), end: String(start + 19) })
+    const page = z.object({ data: z.array(z.unknown()).max(20), pagination: z.object({ hasNext: z.boolean() }) })
+      .parse(await this.get('/history?' + query, signal))
+    const microAmount = z.string().regex(/^\d{1,20}$/)
+    const row = z.object({ id: z.number().int().safe().positive(), ownerPubkey: z.literal(owner),
+      marketId: z.string().max(85), eventId: z.string().regex(jupiterForecastId),
+      eventType: z.enum(['order_created', 'order_filled', 'order_failed', 'order_closed', 'payout_claimed', 'position_updated', 'position_lost']),
+      signature: z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{64,88}$/), slot: microAmount, timestamp,
+      filledContractsMicro: microAmount.nullish(), avgFillPriceUsd: microAmount.nullish(), feeUsd: microAmount.nullish(),
+      isBuy: z.boolean().optional(),
+    })
+    const retrievedAt = new Date()
+    const events = page.data.flatMap((value) => {
+      const entry = row.safeParse(value).data
+      if (!entry || entry.timestamp * 1000 > retrievedAt.getTime()
+        || !['UP', 'DOWN'].some((side) => entry.marketId === entry.eventId + '-' + side)) return []
+      const { ownerPubkey: _owner, timestamp: at, ...data } = entry
+      return [{ ...data, observedAt: new Date(at * 1000) }]
+    })
+    return { events, retrievedAt, hasNext: page.pagination.hasNext, received: page.data.length }
+  }
+
+  async orderbook(id: string, side: 'up' | 'down', signal: AbortSignal) {
+    const event = await this.lookup(id, signal)
+    const market = event.outcomes.find((row) => row.side === side)!
+    const unavailable = { eventId: id, marketId: market.nativeMarket, mint: market.id,
+      retrievedAt: event.retrievedAt, observedAt: null, closeTime: event.closeTime, book: null, lifecycle: event.lifecycle }
+    if (event.lifecycle !== 'open') return unavailable
+    const pair = z.tuple([z.string().regex(/^(?:0|1)(?:\.\d{1,12})?$/).refine((v) => Number(v) <= 1),
+      z.number().finite().positive()])
+    const depth = z.object({ yes_dollars: z.array(pair).max(100), no_dollars: z.array(pair).max(100) }).nullable()
+    const book = depth.parse(await this.get('/orderbook/' + market.nativeMarket, signal))
+    const retrievedAt = new Date()
+    return retrievedAt >= event.closeTime ? { ...unavailable, lifecycle: 'closed' as const, retrievedAt }
+      : { ...unavailable, retrievedAt, book }
+  }
+
+  async list(start: number, signal: AbortSignal, filters: { category?: z.infer<typeof jupiterEventCategory> | undefined;
+    tag?: string | undefined; filter?: z.infer<typeof jupiterEventFilter> | undefined } = {}) {
     if (!Number.isInteger(start) || start < 0 || start > 1000) throw new Error('jupiter_page_invalid')
     const query = new URLSearchParams({ provider: 'bisonfi', category: filters.category ?? 'crypto', includeMarkets: 'true',
       start: String(start), end: String(start + 4) })
-    if (filters.tag) query.set('tag', filters.tag)
+    if (filters.tag) query.set('tags', filters.tag)
     if (filters.filter) query.set('filter', filters.filter)
     query.set('sortBy', 'beginAt')
     query.set('sortDirection', 'desc')

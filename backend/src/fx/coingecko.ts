@@ -62,12 +62,12 @@ export async function archivePusd(db: Pick<Database, 'insert'>, key: CoinGeckoAc
   await storeReferences(db, rows)
 }
 
-const underlying = z.enum(['solana', 'bitcoin', 'ethereum'])
+const underlying = z.enum(['solana', 'bitcoin', 'ethereum', 'hyperliquid'])
 const underlyingQuote = z.object({ usd: z.number().positive(), last_updated_at: z.number().int().positive().max(4_102_444_800) })
 
 export async function readUnderlyingReferences(access: CoinGeckoAccess, signal: AbortSignal, transport = fetch) {
   const data = z.record(z.string(), z.unknown()).parse(await readJson(
-    '/simple/price?ids=solana,bitcoin,ethereum&vs_currencies=usd&include_last_updated_at=true', access, signal, transport, 8192))
+    '/simple/price?ids=solana,bitcoin,ethereum,hyperliquid&vs_currencies=usd&include_last_updated_at=true', access, signal, transport, 8192))
   const retrievedAt = new Date()
   return underlying.options.flatMap((asset) => {
     const quote = underlyingQuote.safeParse(data[asset]).data

@@ -1,4 +1,5 @@
 import 'dotenv/config'
+import type { AggregatedVenue, MarketSource } from './providers/prediction/client.js'
 import { providerCredential } from './providers/credentials.js'
 import type { CoinGeckoAccess } from './fx/coingecko.js'
 import { z } from 'zod'
@@ -48,8 +49,11 @@ export interface ServerConfig extends DatabaseConfig {
   heliusForecastKey?: string
   manifoldEvaluationAuthorized?: boolean
   hyperliquidEvaluationAuthorized?: boolean
+  hyperliquidAccountEvaluationAuthorized?: boolean
+  marketAcquisition?: Partial<Record<MarketSource, { key: string; venues: AggregatedVenue[]; walletAuthorized: boolean }>>
   coingeckoForecastKey?: string
   coingeckoHyperliquidKey?: string
+  dflowMetadata?: { storage: boolean; walletInventory: boolean; heliusKey?: string }
   coingeckoPusdKey?: CoinGeckoAccess
   fxReferenceRetentionDays?: number
   polymarketResolutionRpcAuthorized?: boolean
@@ -122,8 +126,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   if (jupiterForecast && (!jupiterKey || !heliusKey)) throw new Error('Configure JUPITER_API_KEY and HELIUS_API_KEY for approved Forecast access')
   const cgProKey = providerCredential('coingecko', env)
   const hyperliquid = localDevelopment && env.HYPERLIQUID_OUTCOMES_EVALUATION_AUTHORIZED === 'YES'
+  const marketAcquisition: NonNullable<ServerConfig['marketAcquisition']> = {}
+  if (localDevelopment) {
+    for (const source of ['predexon', 'prediction'] as const) {
+      const prefix = source.toUpperCase()
+      const venues = (['polymarket', 'kalshi'] as const).filter((venue) => env[prefix + '_' + venue.toUpperCase() + '_MARKET_EVALUATION_AUTHORIZED'] === 'YES')
+      const walletAuthorized = env[prefix + '_POLYMARKET_WALLET_EVALUATION_AUTHORIZED'] === 'YES'
+      if (!venues.length && !walletAuthorized) continue
+      const key = providerCredential(source, env)
+      if (!key) throw new Error('Configure the approved ' + source + ' API credential')
+      marketAcquisition[source] = { key, venues, walletAuthorized }
+    }
+  }
   return {
     ...database,
+    marketAcquisition,
+    hyperliquidAccountEvaluationAuthorized: hyperliquid && env.HYPERLIQUID_ACCOUNT_EVALUATION_AUTHORIZED === 'YES',
     ...(polymarketPolygonRpc ? { polymarketPolygonRpc,
       polymarketResolutionRpcAuthorized: env.POLYMARKET_CTF_RESOLUTION_AUTHORIZED === 'YES' } : {}),
     kalshi,
@@ -138,6 +156,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     ...(cgProKey && jupiterForecast && env.COINGECKO_FORECAST_CONTEXT_AUTHORIZED === 'YES' ? { coingeckoForecastKey: cgProKey } : {}),
     ...(cgProKey && hyperliquid && env.COINGECKO_HYPERLIQUID_CONTEXT_AUTHORIZED === 'YES' ? { coingeckoHyperliquidKey: cgProKey } : {}),
     ...(jupiterForecast && jupiterKey && heliusKey ? { jupiterForecastKey: jupiterKey, heliusForecastKey: heliusKey } : {}),
+    ...(localDevelopment && env.DFLOW_KALSHI_METADATA_EVALUATION_AUTHORIZED === 'YES' ? { dflowMetadata: {
+      storage: env.DFLOW_KALSHI_METADATA_STORAGE_AUTHORIZED === 'YES',
+      walletInventory: env.DFLOW_SOLANA_WALLET_INVENTORY_AUTHORIZED === 'YES',
+      ...(heliusKey ? { heliusKey } : {}),
+    } } : {}),
     hyperliquidEvaluationAuthorized: hyperliquid,
     manifoldEvaluationAuthorized: localDevelopment && env.MANIFOLD_INTERNAL_EVALUATION_AUTHORIZED === 'YES',
     krakenFxAuthorized: localDevelopment && env.KRAKEN_USDC_REFERENCE_AUTHORIZED === 'YES',

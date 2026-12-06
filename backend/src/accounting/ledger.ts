@@ -384,7 +384,7 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
   function project(asOf: string, positionsAtCutoff: typeof positions) {
     const staleMark = ({ markAt, marketReference }: typeof positions extends Map<string, infer Holding> ? Holding : never) => {
       if (markAt === null) return true
-      return marketReference?.source === 'hyperliquid_outcome_book'
+      return marketReference && /^(hyperliquid_outcome_book$|predexon_.*_book$|prediction_.*_book$)/.test(marketReference.source)
         ? Date.parse(asOf) - Date.parse(marketReference.observedAt ?? markAt) > 120_000
         : Date.parse(asOf) - Date.parse(markAt) > 86_400_000
     }

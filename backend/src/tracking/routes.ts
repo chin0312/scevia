@@ -1,9 +1,9 @@
 import { trackableMarket } from './demand.js'
-import { and, asc, desc, eq, inArray, isNull, or } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNull, lte, notInArray } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { Database } from '../db/client.js'
-import { accountTracking, automaticMarketWatches, instruments, markets, marketTracking, marketWatches, portfolios, providerAccounts, sharedMarketObservations } from '../db/schema.js'
+import { accountTracking, automaticMarketWatches, instruments, markets, marketLifecycleEvidence, marketTracking, marketWatches, portfolios, providerAccounts, sharedMarketObservations } from '../db/schema.js'
 
 const portfolioParam = z.object({ portfolioId: z.uuid() })
 const watchBody = z.object({ markets: z.array(z.uuid()).max(20) }).strict()
@@ -35,24 +35,37 @@ export function registerTrackingRoutes(app: FastifyInstance, db: Database, recon
       nextAttemptAt: accountTracking.nextAttemptAt, failures: accountTracking.failures })
       .from(providerAccounts).leftJoin(accountTracking, eq(accountTracking.accountId, providerAccounts.id))
       .where(eq(providerAccounts.portfolioId, portfolioId)).orderBy(asc(providerAccounts.id), asc(accountTracking.scope)).limit(200)
+    const marketIds = [...new Set([...marketsStatus, ...holdingsMarkets].map((row) => row.marketId))]
+    const at = new Date()
+    const journal = marketIds.length ? await db.selectDistinctOn([marketLifecycleEvidence.marketId]).from(marketLifecycleEvidence)
+      .where(and(inArray(marketLifecycleEvidence.marketId, marketIds), lte(marketLifecycleEvidence.retrievedAt, at)))
+      .orderBy(marketLifecycleEvidence.marketId, desc(marketLifecycleEvidence.retrievedAt), desc(marketLifecycleEvidence.revision)) : []
+    const metadata = new Map(journal.map((row) => [row.marketId, row]))
     const observations = await db.selectDistinctOn([instruments.id, sharedMarketObservations.asset], {
       marketId: instruments.marketId, instrumentId: instruments.id, nativeOutcome: instruments.externalId,
       asset: sharedMarketObservations.asset, price: sharedMarketObservations.price, source: sharedMarketObservations.source,
-      method: sharedMarketObservations.method, observedAt: sharedMarketObservations.observedAt,
+      method: sharedMarketObservations.method, liquidity: sharedMarketObservations.liquidity, observedAt: sharedMarketObservations.observedAt,
       retrievedAt: sharedMarketObservations.retrievedAt, revision: sharedMarketObservations.revision,
     }).from(sharedMarketObservations)
       .innerJoin(instruments, eq(instruments.id, sharedMarketObservations.instrumentId))
-        .where(or(inArray(instruments.marketId, marketsStatus.map((row) => row.marketId)),
-        inArray(instruments.marketId, holdingsMarkets.map((row) => row.marketId))))
+      .where(and(inArray(instruments.marketId, marketIds), lte(sharedMarketObservations.effectiveAt, at),
+        lte(sharedMarketObservations.retrievedAt, at), notInArray(sharedMarketObservations.method, ['historical_close', 'historical_sample'])))
       .orderBy(instruments.id, sharedMarketObservations.asset, desc(sharedMarketObservations.effectiveAt)).limit(501)
-    const now = Date.now()
-    const terminal = new Set([...marketsStatus, ...holdingsMarkets].filter((row) => row.resolution).map((row) => row.marketId))
-    const qualified = observations.slice(0, 500).filter((row) => !terminal.has(row.marketId)).map((row) => ({
-      ...row, freshness: now - (row.observedAt ?? row.retrievedAt).getTime() <= 360_000 ? 'recent' : 'stale',
+    const states = [...marketsStatus, ...holdingsMarkets]
+    const terminal = new Set(states.filter((row) => {
+      const evidence = metadata.get(row.marketId)
+      return row.resolution || evidence?.conflict || ['closed', 'resolved'].includes(row.lifecycle ?? '')
+        || ['closed', 'resolved'].includes(evidence?.lifecycle ?? '') || evidence?.tradingClosesAt && evidence.tradingClosesAt <= at
+    }).map((row) => row.marketId))
+    const unverified = new Set(states.filter((row) => row.provider === 'hyperliquid'
+      && metadata.get(row.marketId)?.lifecycle !== 'open').map((row) => row.marketId))
+    const qualified = observations.slice(0, 500).filter((row) => !terminal.has(row.marketId) && !unverified.has(row.marketId)).map((row) => ({
+      ...row, freshness: at.getTime() - (row.observedAt ?? row.retrievedAt).getTime() <= (row.source === 'hyperliquid_outcome_book' ? 120_000 : 360_000)
+        ? 'recent' : 'stale',
       acquisition: row.source === 'polymarket_clob_ws' ? 'stream' : 'poll',
     }))
     const withCoverage = <T extends { marketId: string; resolution: unknown }>(row: T) => ({
-      ...row, referenceCoverage: row.resolution ? 'terminal' : qualified.filter((quote) => quote.marketId === row.marketId
+      ...row, referenceCoverage: terminal.has(row.marketId) ? 'terminal' : qualified.filter((quote) => quote.marketId === row.marketId
         && quote.freshness === 'recent').length >= 2 ? 'recent_standard_pair'
         : qualified.some((quote) => quote.marketId === row.marketId) ? 'partial_or_stale' : 'unavailable',
     })
@@ -95,14 +108,17 @@ export function registerTrackingRoutes(app: FastifyInstance, db: Database, recon
   })
 }
 
-export async function initializeTrackedAccounts(db: Database, ownerId: string, ids: string[], polymarket: boolean, kalshiId?: string) {
+export async function initializeTrackedAccounts(db: Database, ownerId: string, ids: string[], polymarket: boolean, kalshiId?: string,
+  outcomeWallets: readonly ('hyperliquid' | 'jupiter')[] = []) {
   if (!ids.length) return []
   const rows = await db.select({ id: providerAccounts.id, provider: providerAccounts.providerCode, kind: providerAccounts.kind })
     .from(providerAccounts).innerJoin(portfolios, eq(portfolios.id, providerAccounts.portfolioId))
     .where(and(eq(portfolios.ownerId, ownerId), isNull(portfolios.demo), isNull(providerAccounts.disabledAt), inArray(providerAccounts.id, ids)))
   const authorized = rows.filter((row) => (row.provider === 'polymarket' && polymarket && row.kind === 'public_wallet')
-    || (row.provider === 'kalshi' && row.id === kalshiId && row.kind === 'authenticated_account')).map((row) => row.id)
+    || (row.provider === 'kalshi' && row.id === kalshiId && row.kind === 'authenticated_account')
+    || (row.kind === 'public_wallet' && outcomeWallets.some((provider) => row.provider === provider)))
   if (authorized.length) await db.insert(accountTracking)
-    .values(authorized.flatMap((accountId) => ['current', 'history'].map((scope) => ({ accountId, scope })))).onConflictDoNothing()
-  return authorized
+    .values(authorized.flatMap(({ id: accountId, provider }) =>
+      (provider === 'jupiter' ? ['current'] : ['current', 'history']).map((scope) => ({ accountId, scope })))).onConflictDoNothing()
+  return authorized.map((row) => row.id)
 }

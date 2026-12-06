@@ -1,3 +1,5 @@
+import { captureSharedDemo, sharedDemoPlan } from '../src/demo/shared-capture.js'
+import { createDatabase } from '../src/db/client.js'
 import { HyperliquidOutcomes } from '../src/providers/hyperliquid/outcomes.js'
 import { readFile } from 'node:fs/promises'
 import { captureDemo, demoCapturePlanSchema } from '../src/demo/capture.js'
@@ -10,15 +12,15 @@ import { KalshiMarketDataService } from '../src/providers/kalshi/market-data.js'
 import { PolymarketMarketDataService } from '../src/providers/polymarket/market-data.js'
 
 const [, , action, path, output, offsetArg = '0', limitArg = '12'] = process.argv
-if (action === 'schema' || action === 'capture-schema') {
-  process.stdout.write(JSON.stringify(z.toJSONSchema(action === 'schema' ? demoDatasetSchema : demoCapturePlanSchema, { io: 'input' }), null, 2) + '\n')
-} else if (path && (action === 'validate' || action === 'refresh' || action === 'capture')) {
+if (action === 'schema' || action === 'capture-schema' || action === 'capture-shared-schema') {
+  process.stdout.write(JSON.stringify(z.toJSONSchema(action === 'schema' ? demoDatasetSchema : action === 'capture-shared-schema' ? sharedDemoPlan : demoCapturePlanSchema, { io: 'input' }), null, 2) + '\n')
+} else if (path && (action === 'validate' || action === 'refresh' || action === 'capture' || action === 'capture-shared')) {
   await processDataset(action, path, output)
 } else {
-  throw new Error('Usage: demo:dataset schema | capture-schema | validate INPUT | capture PLAN OUTPUT | refresh INPUT OUTPUT [offset] [limit]')
+  throw new Error('Usage: demo:dataset schema | capture-schema | validate INPUT | capture PLAN OUTPUT | capture-shared-schema | capture-shared PLAN OUTPUT | refresh INPUT OUTPUT [offset] [limit]')
 }
 
-async function processDataset(action: 'validate' | 'refresh' | 'capture', path: string, output?: string) {
+async function processDataset(action: 'validate' | 'refresh' | 'capture' | 'capture-shared', path: string, output?: string) {
   if (action === 'validate') {
     const captured = await readDemoDataset(path)
     process.stdout.write(JSON.stringify({ revision: captured.revision, capturedAt: captured.manifest.capturedAt,
@@ -28,6 +30,17 @@ async function processDataset(action: 'validate' | 'refresh' | 'capture', path: 
   if (!output || output === path) throw new Error('Provide a separate output path')
   const config = loadConfig()
   if (!config.demoDataset) throw new Error('Authorize demo capture on the loopback development server before refreshing')
+  if (action === 'capture-shared') {
+    const plan = await readFile(path, 'utf8')
+    if (Buffer.byteLength(plan) > 100_000) throw new Error('demo_capture_plan_too_large')
+    const { database, pool } = createDatabase(config, 1)
+    try {
+      const captured = await captureSharedDemo(database, JSON.parse(plan))
+      await writeFile(output, JSON.stringify(captured.manifest, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
+      process.stdout.write(JSON.stringify({ revision: captured.revision, markets: captured.manifest.markets.length }) + '\n')
+    } finally { await pool.end() }
+    return
+  }
   const kalshi = config.kalshi?.environment === 'production' && config.kalshi.publicAuthorized
     ? new KalshiMarketDataService(new KalshiClient(fetch, 'production'), '', true) : null
   const polymarket = config.polymarketLiveEnabled ? new PolymarketMarketDataService() : null

@@ -1,3 +1,13 @@
+import { registerJupiterActivity } from '../providers/jupiter/history-routes.js'
+import { dflowCapabilities, registerDFlowRoutes } from '../providers/dflow/routes.js'
+import { HyperliquidAccountAdapter } from '../providers/hyperliquid/account.js'
+import { hyperliquidAccountAddress } from '../providers/hyperliquid/outcomes.js'
+import { PredexonInventoryAdapter } from '../providers/predexon/inventory-adapter.js'
+import type { OutcomeTrackingProvider } from '../tracking/worker.js'
+import { PredictionClient } from '../providers/prediction/client.js'
+import { PredexonClient } from '../providers/predexon/client.js'
+import { PredexonMarketSource } from '../providers/predexon/market-source.js'
+import { MarketRouter } from '../providers/market-router.js'
 import { HyperliquidOutcomes } from '../providers/hyperliquid/outcomes.js'
 import { ManifoldMarketData } from '../providers/manifold/market-data.js'
 import { z } from 'zod'
@@ -337,11 +347,26 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     && options.config.polymarketLiveEnabled ? options.config.polymarketPolygonRpc : undefined
   const hyperliquid = options.config.hyperliquidEvaluationAuthorized ? new HyperliquidOutcomes() : undefined
   const manifold = options.config.manifoldEvaluationAuthorized ? new ManifoldMarketData() : undefined
+  const sourceConfig = options.config.marketAcquisition
+  const prediction = sourceConfig?.prediction
+    ? new PredictionClient(sourceConfig.prediction.key, new Set(sourceConfig.prediction.venues), fetch, Date.now, sourceConfig.prediction.walletAuthorized) : undefined
+  const predexon = sourceConfig?.predexon
+    ? new PredexonClient({ apiKey: sourceConfig.predexon.key, permitted: new Set(sourceConfig.predexon.venues),
+      walletPermitted: sourceConfig.predexon.walletAuthorized }) : undefined
+  const router = new MarketRouter([...(predexon ? [new PredexonMarketSource(predexon)] : []), ...(prediction ? [prediction] : [])])
   const helius = options.config.heliusForecastKey ? new HeliusMintVerifier(options.config.heliusForecastKey) : undefined
+  const dflowHelius = options.config.dflowMetadata?.heliusKey ? new HeliusMintVerifier(options.config.dflowMetadata.heliusKey) : undefined
+  const hyperliquidAccounts = hyperliquid && options.config.hyperliquidAccountEvaluationAuthorized
+    ? new HyperliquidAccountAdapter(options.database, hyperliquid) : undefined
   const registry = options.registry ?? createProviderRegistry(kalshiLive?.adapter,
     polygonRpc ? new PolymarketAdapter(undefined, new PolymarketCollateralReader(polygonRpc)) : undefined,
-    helius ? new JupiterInventoryAdapter(options.database, helius) : undefined)
+    helius ? new JupiterInventoryAdapter(options.database, helius) : undefined,
+    options.config.dflowMetadata?.storage && options.config.dflowMetadata.walletInventory && dflowHelius
+      ? new JupiterInventoryAdapter(options.database, dflowHelius, 'dflow') : undefined,
+    hyperliquidAccounts)
   const ingestion = new IngestionService(options.database, registry)
+  const predexonIngestion = predexon && sourceConfig?.predexon?.walletAuthorized
+    ? new IngestionService(options.database, new ProviderRegistry([new PredexonInventoryAdapter(options.database, predexon)])) : undefined
   const liveAllowed = options.config.polymarketLiveEnabled === true
   const marketData = options.marketData ?? new PolymarketMarketDataService()
   const app = Fastify({
@@ -430,13 +455,31 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         200: {
           type: 'object',
           properties: {
+            acquisitionSources: { type: 'array', items: { type: 'object', properties: {
+              venue: { type: 'string' }, acquisitionProvider: { type: 'string' }, enabled: { type: 'boolean' },
+              authorization: { type: 'string' }, authentication: { type: 'string' }, observedCoverage: { type: 'string' },
+              discovery: { type: 'boolean' }, currentReferences: { type: 'boolean' }, historicalObservations: { type: 'boolean' },
+              onDemandRefresh: { type: 'boolean' }, walletEvidenceEnabled: { type: 'boolean' }, financialReconciliation: { type: 'boolean' },
+              demo: { type: 'string' }, scenarioLab: { type: 'boolean' }, historicalReplay: { type: 'boolean' },
+            } } },
             marketData: { type: 'array', items: { type: 'object', properties: {
               providerCode: { type: 'string' }, denomination: { type: 'string' }, enabled: { type: 'boolean' },
               families: { type: 'array', items: { type: 'string' } }, authorization: { type: 'string' },
+              executionVenue: { type: 'string' }, acquisitionProvider: { type: 'string' }, quoteScope: { type: 'string' },
+              canonicalRegistrationEnabled: { type: 'boolean' }, verifiedSettlement: { type: 'boolean' }, observedCoverage: { type: 'string' },
               discovery: { type: 'boolean' }, currentReferences: { type: 'boolean' }, historicalObservations: { type: 'boolean' },
               onDemandRefresh: { type: 'boolean' }, continuousTracking: { type: 'boolean' }, scenarioLab: { type: 'boolean' },
               historicalReplay: { type: 'boolean' }, actualAccountTracking: { type: 'boolean' }, financialReconciliation: { type: 'boolean' },
             } } },
+            dflow: { type: 'object', properties: {
+              providerCode: { type: 'string' }, denomination: { type: 'string' }, enabled: { type: 'boolean' },
+              executionVenue: { type: 'string' }, acquisitionProvider: { type: 'string' }, quoteScope: { type: 'string' },
+              authorization: { type: 'string' }, families: { type: 'array', items: { type: 'string' } }, discovery: { type: 'boolean' },
+              currentReferences: { type: 'boolean' }, historicalObservations: { type: 'boolean' }, onDemandRefresh: { type: 'boolean' },
+              canonicalRegistrationEnabled: { type: 'boolean' }, actualAccountTracking: { type: 'boolean' }, continuousTracking: { type: 'boolean' },
+              financialReconciliation: { type: 'boolean' }, verifiedSettlement: { type: 'boolean' }, observedCoverage: { type: 'string' },
+              scenarioLab: { type: 'boolean' }, historicalReplay: { type: 'boolean' },
+            } },
             forecast: { type: 'object', additionalProperties: { type: 'string' } },
             items: {
               type: 'array',
@@ -472,13 +515,22 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         },
       },
     },
-  }, async () => ({ marketData: [
-    { providerCode: 'hyperliquid', denomination: 'USDC', enabled: Boolean(hyperliquid), families: ['btc_usdc_perpetual_mark_touch'] },
+  }, async () => ({ acquisitionSources: (['polymarket', 'kalshi'] as const).flatMap((venue) =>
+    (['predexon', 'prediction'] as const).map((acquisitionProvider) => {
+      const enabled = router.enabled(venue, acquisitionProvider)
+      return { venue, acquisitionProvider, enabled, authorization: enabled ? 'internal_evaluation_only' : 'disabled',
+        authentication: 'not_checked_by_capability_endpoint', observedCoverage: 'unverified',
+        discovery: true, currentReferences: true, historicalObservations: true, onDemandRefresh: true,
+        walletEvidenceEnabled: venue === 'polymarket' && sourceConfig?.[acquisitionProvider]?.walletAuthorized === true, financialReconciliation: false,
+        demo: 'eligible_canonical_capture', scenarioLab: true, historicalReplay: true }
+    })), marketData: [
+    { providerCode: 'hyperliquid', denomination: 'USDC', enabled: Boolean(hyperliquid), families: ['btc_usdc_perpetual_mark_touch', 'hype_usdc_perpetual_mark_touch'] },
     { providerCode: 'manifold', denomination: 'MANA', enabled: Boolean(manifold), families: ['virtual_binary_cpmm'] },
   ].map((source) => ({ ...source, authorization: source.enabled ? 'internal_evaluation_only' : 'disabled',
     discovery: true, currentReferences: true, historicalObservations: true, onDemandRefresh: true,
-    continuousTracking: false, scenarioLab: true, historicalReplay: true, actualAccountTracking: false, financialReconciliation: false,
-  })), forecast: {
+    continuousTracking: source.enabled && Boolean(options.config.tracking), scenarioLab: true, historicalReplay: true,
+    actualAccountTracking: source.providerCode === 'hyperliquid' && Boolean(hyperliquidAccounts), financialReconciliation: false,
+  })), dflow: dflowCapabilities(options.config.dflowMetadata, Boolean(dflowHelius)), forecast: {
     venue: 'jupiter',
     discovery: options.config.jupiterForecastKey ? 'enabled' : 'disabled',
     identityVerification: helius ? 'enabled' : 'disabled',
@@ -588,12 +640,20 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const trackingRuntime = { running: false, accountIds: [] as string[],
     stream: { status: 'disabled', heartbeatAt: null as string | null } }
   let reconcileTracking: ReturnType<typeof registerAccountingRoutes>
+  let refreshMarketEvidence: ReturnType<typeof registerMarketEvidence>
+  const outcomeProviders: OutcomeTrackingProvider[] = [
+    ...(hyperliquid ? ['hyperliquid'] as const : []), ...(manifold ? ['manifold'] as const : []),
+    ...(!liveAllowed && router.enabled('polymarket') ? ['polymarket'] as const : []),
+    ...(!kalshiMarketData && router.enabled('kalshi') ? ['kalshi'] as const : []),
+  ]
   const tracking = options.config.tracking
   if (tracking && options.config.nodeEnv === 'development' && ['127.0.0.1', '::1'].includes(options.config.host)) {
     const accountIds = await initializeTrackedAccounts(options.database, options.config.devPrincipalId,
-      tracking.accountIds, liveAllowed, kalshiLive?.accountId)
+      tracking.accountIds, liveAllowed, kalshiLive?.accountId,
+      [...(hyperliquidAccounts ? ['hyperliquid'] as const : []), ...(helius ? ['jupiter'] as const : [])])
     trackingRuntime.accountIds = accountIds
     const worker = new TrackingWorker(options.database, { ...tracking, accountIds, ingestion,
+      outcomes: { providers: outcomeProviders, refresh: (provider, market, signal) => refreshMarketEvidence(provider, market, signal) },
       kalshi: options.config.kalshi?.environment === 'production' ? kalshiMarketData : undefined,
       polymarket: liveAllowed ? marketData : undefined,
       ctf: polygonRpc && options.config.polymarketResolutionRpcAuthorized ? new PolymarketCollateralReader(polygonRpc) : undefined })
@@ -725,17 +785,81 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     })
 
     registerOwnerPreferences(privateApi, options.database)
+    registerDFlowRoutes(privateApi, { database: options.database, access: options.config.dflowMetadata, verifier: dflowHelius })
+    registerJupiterActivity(privateApi, options.database, options.config.jupiterForecastKey && helius
+      ? new JupiterForecastService(options.config.jupiterForecastKey) : undefined)
     registerHistoricalReplay(privateApi, options.database, options.config.historicalReplayMaxDays)
     registerMarketReferences(privateApi, options.database,
       options.config.kalshi?.environment === 'production' || options.config.nodeEnv === 'test' ? kalshiMarketData : undefined,
-      liveAllowed || options.marketData ? marketData : undefined, manifold, hyperliquid)
-    const refreshMarketEvidence = registerMarketEvidence(privateApi, options.database,
+      liveAllowed || options.marketData ? marketData : undefined, manifold, hyperliquid, router)
+    refreshMarketEvidence = registerMarketEvidence(privateApi, options.database,
       options.config.kalshi?.environment === 'production' || options.config.nodeEnv === 'test' ? kalshiMarketData : undefined,
       liveAllowed || options.marketData ? marketData : undefined,
       options.config.jupiterForecastKey ? new JupiterForecastService(options.config.jupiterForecastKey) : undefined,
-      helius, options.config.coingeckoForecastKey, manifold, hyperliquid, options.config.coingeckoHyperliquidKey)
+      helius, options.config.coingeckoForecastKey, manifold, hyperliquid, options.config.coingeckoHyperliquidKey, router)
+    privateApi.get('/market-evidence/sources/prediction/matches', async (request, reply) => {
+      const query = z.object({ q: z.string().trim().min(2).max(100) }).strict().safeParse(request.query)
+      if (!query.success) return reply.code(422).send({ error: { code: 'invalid_market_match_scope' } })
+      if (!prediction?.enabled('kalshi') || !prediction.enabled('polymarket')) return reply.code(503).send({ error: { code: 'market_source_disabled' } })
+      try { return await prediction.matches(query.data.q, AbortSignal.timeout(12_000)) }
+      catch { return reply.code(502).send({ error: { code: 'market_match_unavailable' } }) }
+    })
+    privateApi.get('/market-evidence/sources/prediction/trades', { config: { rateLimit: { max: 8, timeWindow: '1 minute' } } }, async (request, reply) => {
+      const query = z.object({ venue: z.enum(['polymarket', 'kalshi']), market: z.string().min(1).max(128),
+        from: z.iso.datetime({ offset: true }), through: z.iso.datetime({ offset: true }), cursor: z.string().max(2048).optional() })
+        .strict().safeParse(request.query)
+      if (!query.success) return reply.code(422).send({ error: { code: 'invalid_trade_scope' } })
+      const { venue, market, from, through, cursor } = query.data
+      if (!prediction?.enabled(venue)) return reply.code(503).send({ error: { code: 'market_source_disabled' } })
+      try { return await prediction.trades(venue, market, from, through, cursor, AbortSignal.timeout(12_000)) }
+      catch (error) {
+        const invalid = error instanceof RangeError || error instanceof z.ZodError
+        return reply.code(invalid ? 422 : 502).send({ error: { code: invalid ? 'invalid_trade_scope' : 'market_trades_unavailable' } })
+      }
+    })
+    privateApi.get('/provider-accounts/:accountId/prediction-evidence', async (request, reply) => {
+      const scope = z.object({ accountId: z.uuid() }).safeParse(request.params)
+      const query = z.object({ kind: z.enum(['positions', 'activity']), offset: z.coerce.number().int().min(0).max(10_000).default(0) })
+        .strict().safeParse(request.query)
+      if (!scope.success || !query.success) return reply.code(422).send({ error: { code: 'invalid_wallet_evidence_scope' } })
+      const [account] = await options.database.select({ address: providerAccounts.externalAccountId }).from(providerAccounts)
+        .innerJoin(portfolios, eq(portfolios.id, providerAccounts.portfolioId))
+        .where(and(eq(portfolios.ownerId, request.principalId!), eq(portfolios.simulationOnly, false),
+          eq(providerAccounts.id, scope.data.accountId), eq(providerAccounts.providerCode, 'polymarket'),
+          eq(providerAccounts.kind, 'public_wallet'))).limit(1)
+      if (!account) return reply.code(404).send({ error: { code: 'not_found' } })
+      if (!prediction || !sourceConfig?.prediction?.walletAuthorized) return reply.code(503).send({ error: { code: 'market_source_disabled' } })
+      try { return await prediction.walletEvidence(account.address, query.data.kind, query.data.offset, AbortSignal.timeout(12_000)) }
+      catch { return reply.code(502).send({ error: { code: 'wallet_evidence_unavailable' } }) }
+    })
+    privateApi.get('/provider-accounts/:accountId/predexon-evidence', { config: { rateLimit: { max: 6, timeWindow: '1 minute' } } }, async (request, reply) => {
+      const params = z.object({ accountId: z.uuid() }).safeParse(request.params)
+      const query = z.object({ kind: z.enum(['trades', 'activity']), from: z.iso.datetime({ offset: true }),
+        through: z.iso.datetime({ offset: true }), cursor: z.string().max(1024).optional() }).strict().safeParse(request.query)
+      if (!params.success || !query.success || Date.parse(query.data.through) > Date.now()
+        || Date.parse(query.data.from) >= Date.parse(query.data.through)
+        || Date.parse(query.data.through) - Date.parse(query.data.from) > 7 * 86_400_000) {
+        return reply.code(422).send({ error: { code: 'invalid_wallet_evidence_scope' } })
+      }
+      const [account] = await options.database.select({ address: providerAccounts.externalAccountId }).from(providerAccounts)
+        .innerJoin(portfolios, eq(portfolios.id, providerAccounts.portfolioId))
+        .where(and(eq(portfolios.ownerId, request.principalId!), eq(portfolios.simulationOnly, false),
+          eq(providerAccounts.id, params.data.accountId), eq(providerAccounts.providerCode, 'polymarket'),
+          eq(providerAccounts.kind, 'public_wallet'))).limit(1)
+      if (!account) return reply.code(404).send({ error: { code: 'not_found' } })
+      if (!predexon || !sourceConfig?.predexon?.walletAuthorized) return reply.code(503).send({ error: { code: 'market_source_disabled' } })
+      const { kind, from, through, cursor } = query.data
+      const range = { from, through, ...(cursor ? { cursor } : {}) }
+      try {
+        const signal = AbortSignal.timeout(12_000)
+        const evidence = kind === 'trades' ? await predexon.walletTrades(account.address, range, signal)
+          : await predexon.walletActivity(account.address, range, signal)
+        return { source: 'predexon', scope: 'provider_reported_candidates', ...evidence }
+      } catch { return reply.code(502).send({ error: { code: 'wallet_evidence_unavailable' } }) }
+    })
     registerTrackingRoutes(privateApi, options.database, (portfolioId) => reconcileTracking(portfolioId), () => trackingRuntime)
-    registerDemoRoutes(privateApi, options.database, options.config.demoDataset, { refresh: refreshMarketEvidence, hyperliquid: Boolean(hyperliquid), manifold: Boolean(manifold) })
+    registerDemoRoutes(privateApi, options.database, options.config.demoDataset, { refresh: refreshMarketEvidence, hyperliquid: Boolean(hyperliquid), manifold: Boolean(manifold),
+      kalshi: router.enabled('kalshi'), polymarket: router.enabled('polymarket') })
     reconcileTracking = registerAccountingRoutes(privateApi, options.database, liveAllowed || options.marketData || kalshiMarketData ? async (url, type, assetId) => {
       try {
         if (type === 'kalshi_outcome') {
@@ -901,6 +1025,26 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         return reply.code(200).send({ ...existing, alreadyRegistered: true })
       },
     )
+
+    privateApi.post<{ Params: PortfolioParams }>('/portfolios/:portfolioId/sources/hyperliquid', async (request, reply) => {
+      const params = z.object({ portfolioId: z.uuid() }).safeParse(request.params)
+      const body = z.object({ walletAddress: hyperliquidAccountAddress, label: z.string().trim().min(1).max(100).default('Hyperliquid outcomes') })
+        .strict().safeParse(request.body)
+      if (!params.success || !body.success || /^0x0{40}$/.test(body.data.walletAddress)) {
+        return reply.code(422).send(errorBody(request.id, 'invalid_wallet_address', 'Enter a Hyperliquid wallet address.'))
+      }
+      const portfolio = await getOwnedPortfolio(options.database, params.data.portfolioId, request.principalId!)
+      if (!portfolio) return reply.code(404).send(errorBody(request.id, 'not_found', 'The requested resource was not found.'))
+      if (!hyperliquidAccounts || portfolio.isDemo) return reply.code(422).send(errorBody(request.id, 'hyperliquid_wallet_tracking_unavailable', 'Hyperliquid requires an authorized actual workspace.'))
+      const { walletAddress, label } = body.data
+      const fields = { id: providerAccounts.id, providerCode: providerAccounts.providerCode, label: providerAccounts.label, kind: providerAccounts.kind }
+      const [created] = await options.database.insert(providerAccounts).values({ portfolioId: params.data.portfolioId, providerCode: 'hyperliquid',
+        externalAccountId: walletAddress, label, kind: 'public_wallet' }).onConflictDoNothing().returning(fields)
+      if (created) return reply.code(201).send({ ...created, alreadyRegistered: false })
+      const [existing] = await options.database.select(fields).from(providerAccounts).where(and(eq(providerAccounts.portfolioId, params.data.portfolioId),
+        eq(providerAccounts.providerCode, 'hyperliquid'), eq(providerAccounts.externalAccountId, walletAddress))).limit(1)
+      return { ...existing, alreadyRegistered: true }
+    })
 
     privateApi.post<{ Params: PortfolioParams }>('/portfolios/:portfolioId/sources/jupiter', async (request, reply) => {
       const params = z.object({ portfolioId: z.uuid() }).safeParse(request.params)
@@ -1579,14 +1723,14 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       return { items, pagination: pagination(limit, offset, items.length) }
     })
 
-    privateApi.post<{ Params: AccountParams; Querystring: { scope?: 'all' | 'current' | 'history' } }>('/provider-accounts/:accountId/sync', {
+    privateApi.post<{ Params: AccountParams; Querystring: { scope?: 'all' | 'current' | 'history'; source?: 'native' | 'predexon' } }>('/provider-accounts/:accountId/sync', {
       config: { rateLimit: { max: 5, timeWindow: '1 minute' } },
       schema: {
         ...authSchema,
         tags: ['synchronization'],
         summary: 'Run a bounded read-only synchronization for an owned provider account',
         params: accountParamsSchema,
-        querystring: { type: 'object', properties: { scope: { type: 'string', enum: ['all', 'current', 'history'] } } },
+        querystring: { type: 'object', properties: { scope: { type: 'string', enum: ['all', 'current', 'history'] }, source: { type: 'string', enum: ['native', 'predexon'] } } },
         response: {
           200: {
             type: 'object',
@@ -1630,12 +1774,15 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       const account = await getOwnedProviderAccount(options.database, request.params.accountId, request.principalId!)
       if (!account) return reply.code(404).send(errorBody(request.id, 'not_found', 'The requested resource was not found.'))
       try {
-        if ((account.providerCode === 'polymarket' && !liveAllowed && !options.registry)
+        const viaPredexon = request.query.source === 'predexon'
+        if (viaPredexon && (account.providerCode !== 'polymarket' || account.kind !== 'public_wallet' || !predexonIngestion
+          || request.query.scope === 'history')) return reply.code(422).send(errorBody(request.id, 'provider_live_disabled', 'Predexon inventory synchronization is disabled for this scope.'))
+        if ((account.providerCode === 'polymarket' && !viaPredexon && !liveAllowed && !options.registry)
           || (account.providerCode === 'kalshi' && account.id !== kalshiLive?.accountId
             && !(options.registry && options.config.nodeEnv === 'test'))) {
           return reply.code(422).send(errorBody(request.id, 'provider_live_disabled', 'Live account synchronization is disabled.'))
         }
-        const result = await ingestion.syncProviderAccount(account.id, request.query.scope)
+        const result = await (viaPredexon ? predexonIngestion! : ingestion).syncProviderAccount(account.id, request.query.scope)
         if (result.status === 'failed') {
           const errors = new Set(result.streams.map((stream) => stream.errorCode))
           const kalshiSetupError = account.providerCode === 'kalshi' && ['kalshi_read_scope_unverified', 'kalshi_account_scope_unverified',
@@ -1674,7 +1821,7 @@ async function getOwnedPortfolio(database: Database, portfolioId: string, ownerI
 }
 
 async function getOwnedProviderAccount(database: Database, accountId: string, ownerId: string) {
-  const [account] = await database.select({ id: providerAccounts.id, providerCode: providerAccounts.providerCode })
+  const [account] = await database.select({ id: providerAccounts.id, providerCode: providerAccounts.providerCode, kind: providerAccounts.kind })
     .from(providerAccounts)
     .innerJoin(portfolios, eq(providerAccounts.portfolioId, portfolios.id))
     .where(and(

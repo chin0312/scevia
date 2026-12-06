@@ -956,7 +956,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       ? { ...row, mark: null, markAt: null, marketReference: null } : row)
     const metadata = catalog.metadata.map((row) => {
       const view = input.demoCapture ? demoMarketAt(input.demoCapture, row.provider, row.providerMarket, asOf) : null
-      return view ? { ...row, lifecycle: view.lifecycle, title: view.asOf?.title ?? row.title,
+      return view ? { ...row, lifecycle: view.lifecycle, title: view.asOf?.title ?? row.title, category: view.asOf?.category ?? null,
         resolvesAt: view.asOf?.resolvesAt ? new Date(view.asOf.resolvesAt) : null }
         : { ...row, lifecycle: activeLifecycle.get(row.market) ?? row.lifecycle }
     })
@@ -998,7 +998,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       return { ...row, id: exact?.id ?? row.id }
     })
     const catalog = [...new Set([...source.catalog, ...Object.values(aliases)])]
-    const venueFor = (provider: string) => ['polymarket', 'kalshi', 'jupiter', 'manifold', 'hyperliquid'].includes(provider) ? provider : undefined
+    const venueFor = (provider: string) => ['polymarket', 'kalshi', 'jupiter', 'dflow', 'manifold', 'hyperliquid'].includes(provider) ? provider : undefined
     const metadataFor = (entry: Awaited<ReturnType<typeof loadExposureCatalog>>['metadata'][number]) => {
       const venue = venueFor(entry.provider)
       const view = capture ? demoMarketAt(capture, entry.provider, entry.providerMarket, asOf) : null
@@ -1034,11 +1034,11 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       if (!entry) throw new ScenarioError('catalog_instrument_unavailable')
       if ((entry.settlementAsset ?? entry.marketAsset) && (entry.settlementAsset ?? entry.marketAsset) !== asset) throw new ScenarioError('catalog_instrument_asset_mismatch')
       const evidence = lifecycle.get(entry.market)?.filter((row) => !row.conflict).at(-1)
-      const observedLifecycle = ['jupiter', 'manifold', 'hyperliquid'].includes(entry.provider) && evidence?.tradingClosesAt
+      const observedLifecycle = ['jupiter', 'dflow', 'manifold', 'hyperliquid'].includes(entry.provider) && evidence?.tradingClosesAt
         && evidence.tradingClosesAt.getTime() <= Date.parse(asOf) ? 'closed' : evidence?.lifecycle
       const meta = { ...metadataFor(entry), ...(observedLifecycle ? { lifecycle: observedLifecycle } : {}) }
       const quote = quotes.find((item) => item.instrument === id)
-      const usable = quote && meta.lifecycle === 'open' && Date.parse(asOf) - quote.effectiveAt.getTime() <= (entry.provider === 'hyperliquid' ? 120_000 : 86_400_000)
+      const usable = quote && meta.lifecycle === 'open' && Date.parse(asOf) - quote.effectiveAt.getTime() <= (entry.provider === 'hyperliquid' || /^(prediction|predexon)_/.test(quote.source) ? 120_000 : 86_400_000)
       baselineInstruments.set(id, { id, mark: usable ? new Decimal(quote.price).toFixed() : null,
         ...(usable ? { markAt: quote.retrievedAt.toISOString(), markSource: 'public_retrieval_at_cutoff' as const } : {}),
         ...baselineInstruments.get(id), ...meta })

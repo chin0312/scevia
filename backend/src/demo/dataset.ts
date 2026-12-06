@@ -10,7 +10,7 @@ const instant = z.iso.datetime({ offset: true }).transform((value) => new Date(v
 const nonnegative = decimalTextSchema.refine((value) => new Decimal(value).gte(0))
 const positive = nonnegative.refine((value) => new Decimal(value).gt(0))
 const asset = z.enum(['USD', 'USDC', 'PUSD', 'MANA'])
-const provider = z.enum(['kalshi', 'polymarket', 'manifold', 'hyperliquid'])
+const provider = z.enum(['kalshi', 'polymarket', 'manifold', 'hyperliquid', 'jupiter', 'dflow'])
 const scope = z.object({ provider, asset })
 const market = scope.extend({
   nativeMarket: id, nativeEvent: id, publicLink: z.url().max(2048).optional(), title: z.string().min(1).max(500), eventTitle: z.string().min(1).max(500), category: z.string().max(100).nullable(),
@@ -23,21 +23,22 @@ const market = scope.extend({
 }).strict()
 const quote = z.object({
   provider, nativeMarket: id, instrument: instrumentId, price: nonnegative.refine((value) => new Decimal(value).lte(1)),
-  method: z.enum(['historical_close', 'book_midpoint', 'last_trade', 'post_trade_reference', 'indicative_cpmm_reference']),
+  method: z.enum(['historical_close', 'historical_reference', 'book_midpoint', 'last_trade', 'post_trade_reference', 'indicative_cpmm_reference']),
   source: z.enum(['kalshi_candlesticks', 'kalshi_book', 'polymarket_clob', 'polymarket_price_history', 'authorized_capture']),
   observedAt: instant.nullable(), retrievedAt: instant,
+  canonicalEvidence: z.object({ source: z.string().min(1).max(128), revision: z.string().min(1).max(128) }).strict().optional(),
 }).strict()
 export const demoDatasetSchema = z.object({
   evidenceKind: z.enum(['authorized_capture', 'fixture']), capturedAt: instant,
   markets: z.array(market).min(1).max(50), quotes: z.array(quote).min(1).max(2000),
-  capital: z.array(scope.extend({ openedAt: instant, amount: positive }).strict()).min(1).max(3),
+  capital: z.array(scope.extend({ openedAt: instant, amount: positive }).strict()).min(1).max(8),
   trades: z.array(z.object({ id, quoteIndex: z.number().int().min(0).max(1999), quantity: positive,
     direction: z.enum(['buy', 'sell']), executionAt: instant.optional(), assumedFee: nonnegative.nullable() }).strict()).min(1).max(100),
 }).strict()
 export type DemoDataset = z.infer<typeof demoDatasetSchema>
 export const accountKey = ({ provider: venue, asset: denomination }: { provider: string; asset: string }) => venue + ':' + denomination
 export const marketKey = ({ provider: venue, nativeMarket }: { provider: string; nativeMarket: string }) => venue + ':' + nativeMarket
-export const availableAt = (quote: DemoDataset['quotes'][number]) => ['historical_close', 'post_trade_reference'].includes(quote.method) && quote.observedAt
+export const availableAt = (quote: DemoDataset['quotes'][number]) => ['historical_close', 'historical_reference', 'post_trade_reference'].includes(quote.method) && quote.observedAt
   ? quote.observedAt : quote.retrievedAt
 
 export const executionAt = (trade: DemoDataset['trades'][number], quote: DemoDataset['quotes'][number]) =>
@@ -59,7 +60,7 @@ export function parseDemoDataset(value: unknown, allowFixture = false) {
     || new Set(manifest.trades.map((trade) => trade.id)).size !== manifest.trades.length) throw new Error('duplicate_demo_identity')
   for (const row of manifest.markets) {
     if (row.retrievedAt > manifest.capturedAt || !capital.has(accountKey(row)) || (row.provider === 'kalshi' && row.asset !== 'USD')
-      || (row.provider === 'hyperliquid' && row.asset !== 'USDC') || (row.provider === 'manifold') !== (row.asset === 'MANA') || (row.provider === 'polymarket' && row.asset === 'USD') || row.nativeMarket.startsWith('demo:')
+      || (['hyperliquid', 'jupiter', 'dflow'].includes(row.provider) && row.asset !== 'USDC') || (row.provider === 'manifold') !== (row.asset === 'MANA') || (row.provider === 'polymarket' && row.asset === 'USD') || row.nativeMarket.startsWith('demo:')
       || row.outcomes.some((leg) => row.provider === 'hyperliquid'
         ? leg.instrument !== '#' + row.nativeMarket + (leg.name === 'YES' ? '0' : '1') : leg.instrument.startsWith('#'))
       || new Set(row.outcomes.map((leg) => leg.instrument)).size !== 2 || new Set(row.outcomes.map((leg) => leg.name)).size !== 2
@@ -74,7 +75,7 @@ export function parseDemoDataset(value: unknown, allowFixture = false) {
   for (const row of manifest.quotes) {
     const source = markets.get(marketKey(row))
     if (!source || !source.outcomes.some((leg) => leg.instrument === row.instrument) || row.retrievedAt > manifest.capturedAt
-      || (row.observedAt && row.observedAt > row.retrievedAt) || (['historical_close', 'post_trade_reference'].includes(row.method) && !row.observedAt)
+      || (row.observedAt && row.observedAt > row.retrievedAt) || (['historical_close', 'historical_reference', 'post_trade_reference'].includes(row.method) && !row.observedAt)
       || (['post_trade_reference', 'indicative_cpmm_reference'].includes(row.method) && row.provider !== 'manifold')) {
       throw new Error('invalid_demo_quote_scope')
     }

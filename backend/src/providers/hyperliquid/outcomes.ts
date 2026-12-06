@@ -1,6 +1,7 @@
 import { Decimal } from 'decimal.js'
 import { z } from 'zod'
 
+export const hyperliquidAccountAddress = z.string().regex(/^0x[0-9a-f]{40}$/i).transform((value) => value.toLowerCase())
 export const hyperliquidOutcomeId = z.string().regex(/^[1-9][0-9]{0,8}$/)
 const price = z.string().regex(/^(?:0|1)(?:\.\d{1,12})?$/).refine((value) => Number(value) <= 1)
 export interface OutcomeBookEvidence {
@@ -15,17 +16,18 @@ const timestamp = z.number().int().positive().max(4_102_444_800_000)
 const candidate = z.object({ outcome: z.number().int().positive(), name: z.literal('template:priceTouch'),
   quoteToken: z.literal('USDC'), venue: z.literal('out'), description: z.string().max(1000),
   sideSpecs: z.tuple([z.object({ name: z.literal('template:Yes') }), z.object({ name: z.literal('template:No') })]) })
-const underlying = /^perp:BTC\|priceDescription:BTC-USDC perp mark\|seconds:3\|target:(\d+)\|time:(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})$/
+const touchRule = /^perp:(BTC|HYPE)\|priceDescription:\1-USDC perp mark\|seconds:3\|target:([1-9][0-9]{0,8})\|time:(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})$/
 
 export class OutcomeNotListed extends Error {}
 export class OutcomeDefinitionConflict extends Error {}
 
 export class HyperliquidOutcomes {
+  private catalogRefresh?: ReturnType<HyperliquidOutcomes['loadCatalog']> | undefined
   private catalog?: { until: number; rows: Awaited<ReturnType<HyperliquidOutcomes['loadCatalog']>> }
 
   constructor(private readonly fetcher = fetch) {}
 
-  private async info(payload: object, signal: AbortSignal): Promise<unknown> {
+  private async info(payload: object, signal: AbortSignal, limit = 512_000): Promise<unknown> {
     const response = await this.fetcher('https://api.hyperliquid.xyz/info', {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
       signal: AbortSignal.any([signal, AbortSignal.timeout(6500)]), redirect: 'error',
@@ -39,7 +41,7 @@ export class HyperliquidOutcomes {
         const { value, done } = await reader.read()
         if (done) break
         size += value.byteLength
-        if (size > 512_000) throw new Error('hyperliquid_response_size')
+        if (size > limit) throw new Error('hyperliquid_response_size')
         chunks.push(value)
       }
     } finally { void reader.cancel().catch(() => undefined) }
@@ -51,13 +53,15 @@ export class HyperliquidOutcomes {
     const supported = rows.outcomes.flatMap((item) => {
       const row = candidate.safeParse(item).data
       if (!row || !hyperliquidOutcomeId.safeParse(String(row.outcome)).success) return []
-      const match = underlying.exec(row.description)
+      const match = touchRule.exec(row.description)
       if (!match) return []
-      const deadline = new Date(`${match[2]}-${match[3]}-${match[4]}T${match[5]}:${match[6]}:00Z`)
-      if (!Number.isFinite(deadline.getTime())) return []
+      const deadlineText = `${match[3]}-${match[4]}-${match[5]}T${match[6]}:${match[7]}:00.000Z`
+      const deadline = new Date(deadlineText)
+      if (!Number.isFinite(deadline.getTime()) || deadline.toISOString() !== deadlineText) return []
+      const underlying = match[1] as 'BTC' | 'HYPE'
       const id = String(row.outcome)
-      return [{ id, deadline, threshold: match[1]!,
-        title: 'BTC-USDC perpetual mark touches ' + match[1] + ' for 3 seconds by ' + deadline.toISOString(),
+      return [{ id, deadline, underlying, threshold: match[2]!,
+        title: underlying + '-USDC perpetual mark touches ' + match[2] + ' for 3 seconds by ' + deadline.toISOString(),
         outcomes: [{ id: '#' + id + '0', side: 'yes' as const }, { id: '#' + id + '1', side: 'no' as const }] }]
     })
     const excludedByFamily: Record<string, number> = Object.create(null)
@@ -77,8 +81,12 @@ export class HyperliquidOutcomes {
 
   async coverage(signal: AbortSignal) {
     if (!this.catalog || this.catalog.until <= Date.now()) {
-      this.catalog = { rows: await this.loadCatalog(signal), until: Date.now() + 30_000 }
+      this.catalogRefresh ??= this.loadCatalog(AbortSignal.timeout(6500)).finally(() => { this.catalogRefresh = undefined })
+      const rows = await this.catalogRefresh
+      signal.throwIfAborted()
+      this.catalog = { rows, until: Date.now() + 30_000 }
     }
+    signal.throwIfAborted()
     const { supported, rawCount, excludedByFamily } = this.catalog.rows
     return { rawCount, excludedByFamily, markets: supported.filter((row) => row.deadline.getTime() > Date.now()), supportedCount: supported.length }
   }
@@ -122,7 +130,20 @@ export class HyperliquidOutcomes {
         askQuantity: ask.sz, absoluteSpread: spread.toFixed(), relativeSpread: midpoint.isZero() ? null : spread.div(midpoint).toFixed(12) }
       quotes.push({ id: leg.id, asset: 'USDC', price: midpoint.toFixed(), observedAt, retrievedAt, liquidity })
     }
+    signal.throwIfAborted()
     return { ...row, quotes, diagnostics, retrievedAt: new Date() }
+  }
+
+  async accountBalances(address: string, signal: AbortSignal) {
+    const user = hyperliquidAccountAddress.parse(address)
+    const reply = await this.info({ type: 'spotClearinghouseState', user }, signal)
+    return z.object({ balances: z.array(z.unknown()).max(2000) }).parse(reply).balances
+  }
+
+  async accountFills(address: string, signal: AbortSignal) {
+    const user = hyperliquidAccountAddress.parse(address)
+    const reply = await this.info({ type: 'userFills', user, aggregateByTime: false }, signal, 1_500_000)
+    return z.array(z.unknown()).max(2000).parse(reply)
   }
 
   async history(coin: string, from: number, through: number, signal: AbortSignal) {

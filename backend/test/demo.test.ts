@@ -109,7 +109,7 @@ it('captures a single exact Hyperliquid completed close into an immutable trade'
     return [{ at: observedAt, price: '0.0646' }]
   })
   const lookup = vi.fn(async () => ({
-    id: '53902', title: 'Reviewed BTC touch', threshold: '70000', deadline: new Date('2027-01-01T00:00:00Z'),
+    id: '53902', underlying: 'BTC' as const, title: 'Reviewed BTC touch', threshold: '70000', deadline: new Date('2027-01-01T00:00:00Z'),
     retrievedAt: new Date(retrievedAt), diagnostics: {},
     outcomes: [{ id: '#539020', side: 'yes' as const }, { id: '#539021', side: 'no' as const }],
     quotes: [{ id: '#539020', asset: 'USDC', price: '0.046905', observedAt: new Date(retrievedAt), retrievedAt: new Date(retrievedAt),
