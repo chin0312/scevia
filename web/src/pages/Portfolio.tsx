@@ -159,7 +159,7 @@ function Sources({ ws, onImport, onManual }: { ws: Workspace; onImport: () => vo
   const connections = knownVenues().flatMap((v) => v.accountMethods.filter((m) => m.kind === 'public-wallet' || m.kind === 'read-only-account').map((m) => ({ v, m })))
   return (<>
     <Card id="sources" flush>
-      <CardHeader pad title="Sources in this portfolio" />
+      <CardHeader title="Sources in this portfolio" />
       <div className="src-list">
         {connected.map((a) => (
           <div className="src-row" key={a.id}><PlatformBadge p={a.venue} />
@@ -175,7 +175,7 @@ function Sources({ ws, onImport, onManual }: { ws: Workspace; onImport: () => vo
       </div>
     </Card>
     <Card id="add-source" flush>
-      <CardHeader pad title="Add a source" sub="Read-only. Scevia never places trades, moves funds or asks for private keys or seed phrases." />
+      <CardHeader title="Add a source" sub="Read-only. Scevia never places trades, moves funds or asks for private keys or seed phrases." />
       <div className="src-list">
         {/* Connection methods come from the venue registry; only an available one is operational. */}
         {connections.map(({ v, m }) => (
@@ -216,7 +216,7 @@ function Transactions({ ws, commit }: { ws: Workspace; commit: (label: string, w
   const active = JSON.stringify(f) !== JSON.stringify(R.NO_FILTER)
   return (<>
     <Card id="transactions" flush>
-      <CardHeader pad title="Records" />
+      <CardHeader title="Records" />
       <div className="rec-filters" role="search" aria-label="Filter records">
         <input className="text-input" type="search" placeholder="Search market, outcome, type, reference…" aria-label="Search records" value={f.q} onChange={(e) => setFilter({ q: e.target.value })} />
         <select className="select" aria-label="Account" value={f.account} onChange={(e) => setFilter({ account: e.target.value })}><option value="all">All accounts</option>{ws.accounts.map((a) => <option key={a.id} value={a.id}>{a.label} on {PLATFORM_NAME[a.venue]}</option>)}</select>
@@ -379,7 +379,7 @@ function Imports({ ws, reviewCount, onImport }: { ws: Workspace; reviewCount: nu
         <div className="card-b"><div className="big-n">{dups}</div><Button size="sm" disabled={!dups} onClick={() => nav('/portfolio/transactions?duplicates=1')}>Review duplicates</Button></div></Card>
     </div>
     <Card id="imports" flush>
-      <CardHeader pad title="Import history" sub="Importing a file again into the same account replaces it and keeps your decisions" right={<Button size="sm" icon="download" onClick={() => onImport()}>Import CSV…</Button>} />
+      <CardHeader title="Import history" sub="Importing a file again into the same account replaces it and keeps your decisions" right={<Button size="sm" icon="download" onClick={() => onImport()}>Import CSV…</Button>} />
       <div className="dt-wrap"><table className="dt">
         <thead><tr><th scope="col">File</th><th scope="col">Account</th><th scope="col">Relationship</th><th scope="col">Imported</th><th scope="col" className="r">Rows</th><th scope="col" className="r">Included</th><th scope="col" className="r">Review</th><th scope="col">Status</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
         <tbody>
@@ -541,7 +541,7 @@ function Coverage({ ws }: { ws: Workspace }) {
   const review = ws.records.filter((r) => R.statusOf(r, ws.records) === 'review').length
   return (<>
     <Card id="coverage" flush>
-      <CardHeader pad title={wsName} sub={`History from ${fmtDate(HISTORY_START, { month: 'short', day: 'numeric', year: 'numeric' })}`} />
+      <CardHeader title={wsName} sub={`History from ${fmtDate(HISTORY_START, { month: 'short', day: 'numeric', year: 'numeric' })}`} />
       <div className="dt-wrap"><table className="dt">
         <thead><tr><th scope="col">Account</th><th scope="col">Source</th><th scope="col">Observed</th><th scope="col" className="r" title="In the account’s own settlement asset">Value</th><th scope="col" className="r">Open positions</th><th scope="col" className="r">Fills</th><th scope="col" className="r">Settlements</th><th scope="col" className="r">Estimated fees</th><th scope="col">Opening state</th></tr></thead>
         <tbody>{ws.accounts.filter((x) => x.inAnalytics).map((x) => { const c = coverage(x.venue), s = sourceOf(x.venue); return (

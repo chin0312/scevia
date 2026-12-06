@@ -11,9 +11,9 @@ export const cx = (...c: (string | false | null | undefined)[]) => c.filter(Bool
 export function Card({ id, className, children, flush }: { id?: string; className?: string; children: ReactNode; flush?: boolean }) {
   return <section id={id} className={cx('card anchor', className)} style={flush ? { overflow: 'hidden' } : undefined}>{children}</section>
 }
-export function CardHeader({ title, sub, info, right, pad }: { title: ReactNode; sub?: ReactNode; info?: string; right?: ReactNode; pad?: boolean }) {
+export function CardHeader({ title, sub, info, right }: { title: ReactNode; sub?: ReactNode; info?: string; right?: ReactNode }) {
   return (
-    <div className={cx('card-h', pad && 'pad')}>
+    <div className="card-h">
       <div><h3>{title}{info && <> <InfoTip text={info} /></>}</h3>{sub && <p>{sub}</p>}</div>
       {right}
     </div>

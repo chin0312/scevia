@@ -216,7 +216,7 @@ function BuildReplay({ r, issues, result, onChange, onAdd, onAnalyze, valid }: {
   const setPos = (id: string, patch: Partial<ReplayPosition>) => onChange((x) => ({ ...x, positions: x.positions.map((p) => (p.id === id ? { ...p, ...patch } : p)) }))
   const another = (p: ReplayPosition) => onChange((x) => (x.positions.length >= MAX_REPLAY_POSITIONS ? x : { ...x, positions: [...x.positions, { ...p, id: `rp${Date.now().toString(36)}`, entryPrice: null, size: { ...p.size, value: null }, exit: { kind: 'settle' } }] }))
   return (<>
-    <p className="t3 rp-note">Hindsight analysis. Entry and exit prices are your assumptions, not recorded fills. <InfoTip text={HELP.replayExecution} /></p>
+    <p className="t3 rp-note">Hindsight analysis. Entry and exit prices are your assumptions, not recorded fills. <InfoTip label="About replay prices" text={HELP.replayExecution} /></p>
     <FundingCard r={r} issues={issues} result={result} onChange={onChange} />
     <Card id="rp-positions">
       <CardHeader title="Positions" sub={`${r.positions.length} of up to ${MAX_REPLAY_POSITIONS}`} right={<Button icon="plus" onClick={onAdd} disabled={r.positions.length >= MAX_REPLAY_POSITIONS}>Add markets…</Button>} />
@@ -452,7 +452,7 @@ function AnalyzeReplay({ res, onChange, currency, latest }: { res: ReplayResult;
     <section className="an-area section-stack anchor" id="rp-activity" aria-labelledby="rp-activity-h">
     <h2 className="an-area-h" id="rp-activity-h">Positions and cash flows</h2>
     <Card id="rp-lines" flush>
-      <CardHeader pad title="Positions" />
+      <CardHeader title="Positions" />
       <div className="dt-wrap"><table className="dt">
         <thead><tr><th scope="col">Market</th><th scope="col">Outcome</th><th scope="col">Funding</th><th scope="col">Entry</th><th scope="col" className="r">Shares</th><th scope="col" className="r">Cost</th><th scope="col" className="r">Fee</th><th scope="col">End</th><th scope="col" className="r">Proceeds / value</th><th scope="col" className="r">Net P&amp;L</th></tr></thead>
         <tbody>{res.lines.map((l) => {
@@ -476,7 +476,7 @@ function AnalyzeReplay({ res, onChange, currency, latest }: { res: ReplayResult;
     </Card>
 
     <Card id="rp-cash" flush>
-      <CardHeader pad title="Cash flows" sub="In date order" />
+      <CardHeader title="Cash flows" sub="In date order" />
       <div className="dt-wrap"><table className="dt">
         <thead><tr><th scope="col">Date</th><th scope="col">Funding</th><th scope="col">Event</th><th scope="col" className="r">Amount</th><th scope="col" className="r">Fee</th></tr></thead>
         <tbody>{res.cash.map((c, i) => { const b = r.buckets.find((x) => x.id === c.bucketId); return (

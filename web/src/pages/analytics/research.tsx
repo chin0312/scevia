@@ -46,14 +46,14 @@ export function TradingResearch({ trades, open, openOne, scope }: { trades: Clos
   const openF: Open = (title, ts) => open(fLabel ? `${title}, ${fLabel}` : title, ts)
   // The trade filter shares the view's own toolbar row, so the card has one line of controls, not two.
   const lead = (
-      <div className="res-filter">
-        <select className="select" aria-label="Only include" value={active} onChange={(e) => setFilter(e.target.value)}><option value="all">All trades</option>{options.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
-        {fLabel && <span className="t3">{count(filtered.length, 'trade')} of {trades.length}, in every view</span>}
-      </div>
+    <span className="tool">
+      <label className="tool">Include<select className="select" value={active} onChange={(e) => setFilter(e.target.value)}><option value="all">All trades</option>{options.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
+      {fLabel && <span className="t3 tool-n">{filtered.length} of {count(trades.length, 'trade')}</span>}
+    </span>
   )
   return (
     <Card id="patterns" flush>
-      <CardHeader pad title="Trading research" info={HELP.patterns} right={<Tabs label="Trading research view" options={VIEWS} value={view} onChange={setView} />} />
+      <CardHeader title="Trading research" info={HELP.patterns} right={<Tabs label="Trading research view" options={VIEWS} value={view} onChange={setView} />} />
       {view === 'Cohorts' && <PatternExplorer trades={filtered} open={open} scope={scope} filterLabel={fLabel} lead={lead} />}
       {view === 'Trade scatter' && <TradeScatter trades={filtered} openOne={openOne} open={openF} lead={lead} />}
       {view === 'Cohort matrix' && <CohortMatrix trades={filtered} open={openF} lead={lead} />}
@@ -86,7 +86,7 @@ function TradeScatter({ trades, openOne, open, lead }: { trades: ClosedTrade[]; 
   }
   return (
     <div className="research-view">
-      <div className="res-tools">{lead}<span className="t3">Return on entry by</span><Seg label="Horizontal axis" options={X_AXES} value={xAxis} onChange={setX} /></div>
+      <div className="res-tools">{lead}<span className="tool">Return on entry by<Seg label="Horizontal axis" options={X_AXES} value={xAxis} onChange={setX} /></span></div>
       <div className="card-b">
         <div className="chart scatter" ref={wrap}>
           <svg role="img" aria-label={`Return on entry against ${xAxis.toLowerCase()} for ${count(pts.length, 'closed trade')}`} viewBox={`0 0 ${w} ${h}`} width="100%">
@@ -141,9 +141,8 @@ function CohortMatrix({ trades, open, lead }: { trades: ClosedTrade[]; open: Ope
     <div className="research-view">
       <div className="res-tools">
         {lead}
-        <select className="select" aria-label="Rows" value={rowDim} onChange={(e) => setRow(e.target.value as CohortDim)}>{MATRIX_DIMS.filter((d) => d !== colDim).map((d) => <option key={d}>{d}</option>)}</select>
-        <span className="t3">by</span>
-        <select className="select" aria-label="Columns" value={colDim} onChange={(e) => setCol(e.target.value as CohortDim)}>{MATRIX_DIMS.filter((d) => d !== rowDim).map((d) => <option key={d}>{d}</option>)}</select>
+        <label className="tool">Rows<select className="select" value={rowDim} onChange={(e) => setRow(e.target.value as CohortDim)}>{MATRIX_DIMS.filter((d) => d !== colDim).map((d) => <option key={d}>{d}</option>)}</select></label>
+        <label className="tool">Columns<select className="select" value={colDim} onChange={(e) => setCol(e.target.value as CohortDim)}>{MATRIX_DIMS.filter((d) => d !== rowDim).map((d) => <option key={d}>{d}</option>)}</select></label>
         <Seg label="Matrix metric" options={MATRIX_METRICS} value={metric} onChange={setMetric} />
       </div>
       <div className="dt-wrap"><table className="dt matrix-t">

@@ -244,7 +244,7 @@ export default function Overview() {
 
 
         <Card id="holdings" flush>
-          <div className="card-h" style={{ paddingBottom: 'var(--space-4)', alignItems: 'center' }}>
+          <div className="card-h">
             <Tabs label="Holdings view" options={['Open positions', 'Resolved', 'Activity'] as const} value={holdTab} onChange={setHoldTab}
               render={(o) => (o === 'Open positions' ? `Open positions (${pos.length})` : o === 'Resolved' ? 'Recently closed' : o)} />
             {holdTab === 'Open positions' && <Pills label="Category" options={['All categories', ...orderCategories(pos.map((p) => p.category))]} value={active?.by === 'Category' ? (active.key as Category) : 'All categories'}

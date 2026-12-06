@@ -107,6 +107,10 @@ describe('concentration and settlement paths', () => {
     // A holding without a mark leaves the change from current value unavailable, never zero.
     expect(pathSummary([{ eventId: 'e', side: 'YES', shares: 10, cost: 4, mark: null }], { e: 'YES' })).toMatchObject({ payout: 10, pnl: 6, change: null })
     expect(pathSummary([{ eventId: 'x', side: 'YES', shares: 10, cost: 4, mark: 0.5 }], {}).unsupported).toBe(1)
+    // Like-for-like scope (the Risk worst-case tile): an unsupported holding is left out of both the payout and the
+    // marked value it is compared with, and the result is flagged partial.
+    const mixed = pathSummary([{ eventId: 'e', side: 'YES', shares: 10, cost: 4, mark: 0.5 }, { eventId: 'x', side: 'YES', shares: 100, cost: 40, mark: 0.9 }], { e: 'NO' })
+    expect(mixed).toMatchObject({ payout: 0, pnl: -4, change: -5, unsupported: 1, complete: false })
   })
   it('buckets capital by scheduled resolution, with overdue and undated kept apart', () => {
     const F = createFinance(SAMPLE_PORTFOLIO)

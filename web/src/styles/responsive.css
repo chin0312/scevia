@@ -32,7 +32,7 @@
 /* A wide allocation card shows each share as a bar between the label and the value. */
 @container (min-width: 600px) {
   .alloc { grid-template-columns: 208px minmax(0, 1fr); gap: var(--space-8); }
-  .al-row { grid-template-columns: 10px minmax(96px, 0.8fr) minmax(0, 1.2fr) auto 40px; }
+  .al-row { grid-template-columns: 10px minmax(96px, 0.8fr) minmax(0, 1.2fr) 76px 40px; }
   .al-bar { display: block; }
 }
 .al-row > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -13,6 +13,8 @@ button.avatar:hover { box-shadow: 0 0 0 2px var(--color-accent-solid); }
 .link:hover { text-decoration: underline; }
 a.text-link { color: var(--color-text-primary); border-bottom: 1px dashed var(--color-border-strong); cursor: pointer; }
 .btn:focus-visible, .seg button:focus-visible, .pill:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
+/* Segments and tabs can sit in a horizontally scrolling group: an inset ring isn't clipped by it. */
+.seg button:focus-visible { outline-offset: -2px; }
 .pill { background: transparent; }
 .pill:hover:not(.on) { color: var(--color-text-primary); border-color: var(--color-border-strong); }
 .tabs a { cursor: pointer; }
@@ -43,10 +45,14 @@ a.text-link { color: var(--color-text-primary); border-bottom: 1px dashed var(--
 
 /* InfoTip */
 .itip-wrap { position: relative; display: inline-flex; vertical-align: middle; margin-left: var(--space-1); }
-button.itip { background: transparent; padding: 0; }
+button.itip { position: relative; background: transparent; padding: 0; }
+/* A larger hit area than the 14px icon, without moving the heading. */
+button.itip::after { content: ''; position: absolute; inset: calc(var(--space-2) * -1); border-radius: var(--radius-pill); }
+button.itip:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
 button.itip:hover { color: var(--color-text-primary); border-color: var(--color-text-secondary); }
-.itip-pop { position: absolute; left: 50%; bottom: calc(100% + var(--space-2)); transform: translateX(-50%); width: 260px; z-index: var(--z-dropdown); background: var(--color-bg-raised); border: 1px solid var(--color-border-default); border-radius: var(--radius-md); box-shadow: var(--shadow-overlay); padding: var(--space-3); font-size: var(--font-size-xs); font-weight: var(--font-weight-regular); color: var(--color-text-secondary); line-height: var(--line-height-normal); text-transform: none; letter-spacing: var(--tracking-normal); font-family: var(--font-family-sans); white-space: normal; }
-.itip-pop b { display: block; color: var(--color-text-primary); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-1); }
+.itip-pop { position: fixed; z-index: var(--z-dropdown); max-height: calc(100vh - var(--space-4)); overflow: auto; background: var(--color-bg-raised); border: 1px solid var(--color-border-default); border-radius: var(--radius-md); box-shadow: var(--shadow-overlay); padding: var(--space-3); font-size: var(--font-size-xs); font-weight: var(--font-weight-regular); color: var(--color-text-secondary); line-height: var(--line-height-normal); text-transform: none; letter-spacing: var(--tracking-normal); font-family: var(--font-family-sans); white-space: normal; }
+/* A popup in the page sits under every overlay layer; one inside a layer is portalled into that layer, so it sits above
+   the layer's own content and under any layer opened later. */
 
 /* Layers */
 .layer { position: fixed; inset: 0; z-index: var(--z-overlay); background: var(--color-bg-overlay); display: flex; animation: fade var(--motion-duration-base) var(--motion-easing-out); }
@@ -180,10 +186,11 @@ button.choice > svg:last-child { margin-left: auto; color: var(--color-text-tert
 /* Layers: inner wrapper carries the dialog role + focus trap */
 .layer-inner:focus { outline: none; }
 .layer-drawer .layer-inner { height: 100%; display: flex; }
-.tabs button { border: 0; background: transparent; padding: var(--space-2) 0; font: inherit; font-size: var(--font-size-sm); color: var(--color-text-tertiary); font-weight: var(--font-weight-medium); border-bottom: 2px solid transparent; margin-bottom: -1px; cursor: pointer; }
-.tabs button:hover { color: var(--color-text-secondary); }
+.tabs button { border: 0; background: transparent; white-space: nowrap; padding: var(--space-2) 0; font: inherit; font-size: var(--font-size-sm); color: var(--color-text-tertiary); font-weight: var(--font-weight-medium); border-bottom: 2px solid transparent; margin-bottom: -1px; cursor: pointer; }
+.tabs button:hover:not(:disabled) { color: var(--color-text-secondary); }
+.tabs button:disabled { opacity: 0.4; cursor: not-allowed; }
 .tabs button.on { color: var(--color-text-primary); border-color: var(--color-text-primary); }
-.tabs button:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; border-radius: var(--radius-sm); }
+.tabs button:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; border-radius: var(--radius-sm); }
 .dt th button.sort { border: 0; background: transparent; font: inherit; color: inherit; cursor: pointer; padding: 0; display: inline-flex; gap: var(--space-1); }
 .dt th button.sort:hover { color: var(--color-text-primary); }
 .unavailable { color: var(--color-text-tertiary); font-size: var(--font-size-xs); }

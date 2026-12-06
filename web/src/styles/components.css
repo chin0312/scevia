@@ -72,9 +72,10 @@ main { padding: var(--space-6) var(--space-8) var(--space-16) var(--space-4); mi
 .btn-sm { height: var(--layout-control-height-sm); padding: 0 var(--space-3); font-size: var(--font-size-xs); }
 .btn:disabled { opacity: .4; cursor: not-allowed; }
 
-.seg { display: inline-flex; gap: 2px; padding: 3px; background: var(--color-bg-sunken); border: 1px solid var(--color-border-subtle); border-radius: var(--radius-pill); }
-.seg button { border: 0; background: transparent; color: var(--color-text-tertiary); font: inherit; font-size: var(--font-size-xs); font-weight: var(--font-weight-medium); padding: var(--space-1) var(--space-3); border-radius: var(--radius-pill); cursor: pointer; }
-.seg button:hover { color: var(--color-text-primary); }
+.seg { display: inline-flex; align-items: stretch; gap: 2px; height: var(--layout-control-height-sm); padding: 2px; background: var(--color-bg-sunken); border: 1px solid var(--color-border-subtle); border-radius: var(--radius-pill); }
+.seg button { border: 0; background: transparent; color: var(--color-text-tertiary); font: inherit; font-size: var(--font-size-xs); font-weight: var(--font-weight-medium); padding: 0 var(--space-3); white-space: nowrap; border-radius: var(--radius-pill); cursor: pointer; }
+.seg button:hover:not(:disabled) { color: var(--color-text-primary); }
+.seg button:disabled { opacity: 0.4; cursor: not-allowed; }
 .seg button.on { background: var(--color-bg-raised); color: var(--color-text-primary); box-shadow: inset 0 0 0 1px var(--color-border-default); }
 
 .pills { display: flex; gap: var(--space-2); flex-wrap: wrap; }
@@ -89,17 +90,15 @@ main { padding: var(--space-6) var(--space-8) var(--space-16) var(--space-4); mi
 
 /* ── Card ─────────────────────────────────── */
 .card { background: var(--color-bg-surface); border: 1px solid var(--color-border-subtle); border-radius: var(--radius-xl); min-width: 0; }
-.card-h { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-4); padding: var(--space-5) var(--space-6) 0; }
+/* Card header. One layer owns each vertical gap: the header owns the space below itself, so the body (or a toolbar,
+   or a flush table) that follows starts at its own content. Title ↔ subtitle 4px; title ↔ control on one centred
+   line, wrapping below with an 8px gap; header ↔ content 16px, 12px under a control row. */
+.card-h { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2) var(--space-4); padding: var(--space-5) var(--space-6) var(--space-4); }
 .card-h h3 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
-.card-h p { font-size: var(--font-size-xs); color: var(--color-text-tertiary); margin-top: 2px; }
+.card-h p { font-size: var(--font-size-xs); color: var(--color-text-tertiary); margin-top: var(--space-1); }
 .card-b { padding: var(--space-5) var(--space-6) var(--space-6); }
-/* A header that carries controls is already tall: the body follows it closely. */
-/* A header with a view control: title and control share one centred line, and the body starts right below it. */
-.card-h:has(> .seg, > .tabs, > .pills, > .row .seg) { align-items: center; padding-top: var(--space-4); }
-.card-h:has(> .seg, > .tabs, > .pills, > .row .seg) + .card-b { padding-top: var(--space-4); }
-.card-h.pad { padding-bottom: var(--space-4); }
-.card-h.pad:has(> .seg, > .tabs, > .pills) { padding-bottom: var(--space-3); }
-.card-h.pad + .card-b, .card-h.pad:has(> .seg, > .tabs, > .pills) + .card-b { padding-top: var(--space-2); } /* the padded header already spaces it */
+.card-h + .card-b { padding-top: 0; }
+.card-h:has(> .seg, > .tabs, > .pills, > .row .seg) { align-items: center; padding-top: var(--space-4); padding-bottom: var(--space-3); }
 .divider { height: 1px; background: var(--color-border-subtle); }
 .grid { display: grid; gap: var(--space-4); }
 /* A vertical stack of independent cards inside a page section: the same gap as <main>, so nested sections never
@@ -127,9 +126,10 @@ main { padding: var(--space-6) var(--space-8) var(--space-16) var(--space-4); mi
 .report-split > .report-sec + .report-sec { border-left: 1px solid var(--color-border-subtle); }
 .report > .report-split { border-top: 1px solid var(--color-border-subtle); }
 .report > .report-split:first-child { border-top: 0; }
-.report-h { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-4); flex-wrap: wrap; margin-bottom: var(--space-4); }
+.report-h { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2) var(--space-4); flex-wrap: wrap; margin-bottom: var(--space-3); }
+.report-h:has(> .seg, > .tabs, > .row .seg) { align-items: center; }
 .report-h h3 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
-.report-h p { font-size: var(--font-size-xs); color: var(--color-text-tertiary); margin-top: 2px; }
+.report-h p { font-size: var(--font-size-xs); color: var(--color-text-tertiary); margin-top: var(--space-1); }
 @container (max-width: 760px) {
   .report-split { grid-template-columns: minmax(0, 1fr); }
   .report-split > .report-sec + .report-sec { border-left: 0; border-top: 1px solid var(--color-border-subtle); }

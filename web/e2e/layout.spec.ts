@@ -181,3 +181,83 @@ test('long values stay readable inside their figures at a narrow width', async (
   expect(overflow).toBe(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
 })
+
+test('trading research: title and views share a line; filter and grouping sit together; the metric sits on its chart', async ({ page }) => {
+  for (const width of [1440, 1024]) {
+    await page.setViewportSize({ width, height: 900 })
+    await fresh(page, '/analytics')
+    const card = page.locator('#patterns')
+    const [title, tabs] = [await box(card.locator('.card-h h3')), await box(card.getByRole('tablist'))]
+    expect(Math.abs(title.y + title.height / 2 - (tabs.y + tabs.height / 2))).toBeLessThan(4)
+    expect(title.x + title.width).toBeLessThan(tabs.x)
+    // One toolbar row: Include then Group by, left-aligned and close together, same control height as the segments.
+    const [inc, grp] = [await box(card.getByLabel('Include')), await box(card.getByLabel('Group by'))]
+    expect(Math.abs(inc.y - grp.y)).toBeLessThan(2)
+    expect(grp.x - (inc.x + inc.width)).toBeLessThan(120)
+    expect(inc.x - title.x).toBeLessThan(80)
+    const seg = await box(card.getByRole('radiogroup', { name: 'Chart metric' }))
+    expect(Math.abs(seg.height - inc.height)).toBeLessThan(2)
+    // The metric selector is compact (not a full-width bar) and right above the bars it changes.
+    const bars = await box(card.getByRole('list').first())
+    expect(seg.width).toBeLessThan(bars.width * 0.6)
+    expect(bars.y - (seg.y + seg.height)).toBeLessThan(24)
+    expect(seg.y - (inc.y + inc.height)).toBeLessThan(28)
+  }
+  // The filter count is short and the filter survives a view change.
+  const card = page.locator('#patterns')
+  await card.getByLabel('Include').selectOption({ index: 1 })
+  await expect(card.locator('.tool-n')).toHaveText(/^\d+ of \d+ trades?$/)
+  await card.getByRole('tab', { name: 'Trade scatter' }).click()
+  await expect(card.locator('.tool-n')).toBeVisible()
+})
+
+test('trade results: the gains/losses choice sits with its list, not as a second header', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await fresh(page, '/analytics')
+  const card = page.locator('#results')
+  const tabs = await box(card.getByRole('tablist'))
+  const seg = await box(card.getByRole('radiogroup', { name: 'Largest results' }))
+  const first = await box(card.locator('.list-row').first())
+  expect(Math.abs(seg.x - first.x)).toBeLessThan(2) // aligned with the list it filters
+  expect(seg.y - (tabs.y + tabs.height)).toBeLessThan(20)
+  expect(first.y - (seg.y + seg.height)).toBeLessThan(20)
+  // Each view starts the same distance below the header.
+  const starts: number[] = []
+  for (const v of ['Largest results', 'By market', 'Distribution', 'Activity']) {
+    await card.getByRole('tab', { name: v }).click()
+    const [t, tools] = [await box(card.getByRole('tablist')), await box(card.locator('.res-tools').first())]
+    starts.push(Math.round(tools.y - (t.y + t.height)))
+  }
+  expect(Math.max(...starts) - Math.min(...starts)).toBeLessThan(2)
+})
+
+test('headers own their gap: no doubled padding between a header and its content', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await fresh(page, '/risk')
+  for (const id of ['#settlement', '#payoffs', '#calendar']) {
+    const h = await box(page.locator(`${id} > .card-h`))
+    // Where the next block's content starts: its top plus its own top padding (only one of the two may add space).
+    const next = await page.locator(`${id} > .card-h + *`).evaluate((el) => el.getBoundingClientRect().top + parseFloat(getComputedStyle(el).paddingTop))
+    expect(next - (h.y + h.height)).toBeLessThan(24)
+  }
+})
+
+test('narrow screens: header controls never cover the title or its info icon', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 800 })
+  for (const [path, id] of [['/analytics', '#patterns'], ['/analytics', '#results'], ['/risk', '#settlement']] as const) {
+    await fresh(page, path)
+    const h = page.locator(`${id} > .card-h`)
+    const title = await box(h.locator('h3')), ctl = await box(h.locator('> :last-child'))
+    const overlap = !(ctl.y >= title.y + title.height - 1 || ctl.x >= title.x + title.width - 1)
+    expect(overlap).toBe(false)
+    const tip = h.locator('.itip')
+    if (await tip.count()) { const t = await box(tip); expect(t.x + t.width).toBeLessThanOrEqual(375) }
+    // A control group too wide for the header scrolls inside it; its selected item stays reachable.
+    const c = await box(h.locator('> :last-child')), hb = await box(h)
+    expect(c.x + c.width).toBeLessThanOrEqual(hb.x + hb.width + 1)
+    const sel = h.locator('[aria-selected="true"], [aria-checked="true"]').first()
+    await sel.focus()
+    const sb = await box(sel)
+    expect(sb.x + sb.width).toBeLessThanOrEqual(hb.x + hb.width + 1)
+  }
+})

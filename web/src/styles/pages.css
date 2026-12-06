@@ -176,7 +176,6 @@
 .timing-b.warn b { color: var(--color-warn-fg); }
 .timing-b b { font-variant-numeric: tabular-nums; }
 .ret-metrics dt { font-size: var(--font-size-xs); color: var(--color-text-tertiary); }
-.pat-controls { flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
 .pat-chart { display: flex; flex-direction: column; gap: var(--space-3); padding-bottom: var(--space-4); }
 .pat-bars { display: flex; flex-direction: column; }
 .pat-bar { display: grid; grid-template-columns: minmax(110px, 200px) minmax(0, 1fr) minmax(64px, auto); align-items: center; gap: var(--space-3); width: 100%; padding: var(--space-2) 0; text-align: left; background: transparent; border: 0; color: inherit; font: inherit; cursor: pointer; border-radius: var(--radius-sm); }
@@ -238,9 +237,12 @@
 .waterfall .wf-l { font-size: var(--font-size-xs); fill: var(--color-text-tertiary); }
 .attr-bridge { padding-bottom: var(--space-2); }
 .attr-tools { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-2); padding: 0 var(--space-6) var(--space-3); }
-.res-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); padding: 0 var(--space-6) var(--space-3); }
-.res-sub { padding: 0 var(--space-6); margin-bottom: var(--space-2); font-size: var(--font-size-xs); }
-.res-block .card-b { padding-top: 0; }
+.res-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-5); padding: 0 var(--space-6) var(--space-3); min-height: var(--layout-control-height-sm); }
+/* Analysis toolbar: each control with its short label, grouped from the left next to the content it changes. */
+.tool { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-xs); color: var(--color-text-tertiary); white-space: nowrap; min-width: 0; }
+.tool-n { white-space: nowrap; }
+.pat-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.res-tools + .card-b, .res-tools + .research-view > .card-b:first-child { padding-top: 0; } /* the toolbar owns the gap */
 .research-view { min-width: 0; }
 .scatter .sc-pt { stroke: var(--color-bg-surface); stroke-width: 1; opacity: 0.85; cursor: pointer; }
 .scatter .sc-pt.gain { fill: var(--color-gain-fg); }
@@ -269,7 +271,8 @@
 .settle-range .sr-band { fill: var(--color-bg-raised); stroke: var(--color-border-default); }
 .sched-curve { margin-bottom: var(--space-3); }
 /* Toolbars inside cards: controls never push off the edge; a wide segmented control scrolls within the card. */
-.attr-tools .seg, .res-tools .seg, .perf-bar .tabs, .card-h .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.attr-tools .seg, .res-tools .seg, .pat-head .seg, .perf-bar .tabs, .card-h .seg, .card-h > .tabs { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.card-h > .tabs { min-width: 0; }
 .attr-tools > *, .res-tools > * { min-width: 0; }
 @container (max-width: 560px) { .attr-tools, .res-tools { justify-content: flex-start; padding-left: var(--space-4); padding-right: var(--space-4); } }
 /* Performance report hierarchy: the main chart dominates; drawdown, monthly and episodes are subordinate; statistics are on request. */
@@ -282,9 +285,6 @@
 .perf-stats[open] > summary { margin-bottom: var(--space-3); }
 .perf-stats > summary:hover { color: var(--color-text-primary); }
 .perf-stats > summary:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; border-radius: var(--radius-sm); }
-.res-filter { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: 0 var(--space-6) var(--space-3); }
-.res-tools > .res-filter { padding: 0; margin-right: auto; }
-@container (max-width: 520px) { .res-filter { padding-left: var(--space-4); padding-right: var(--space-4); } }
 .scatter .sc-pt.mixed { fill: var(--color-text-tertiary); }
 .scatter .sc-n { font-size: var(--font-size-caption); font-weight: var(--font-weight-semibold); fill: var(--color-bg-surface); font-family: var(--font-family-sans); }
 .settle-range .sr-end { stroke: var(--color-text-tertiary); stroke-width: 2; }
@@ -318,8 +318,9 @@
 .card.fill { display: flex; flex-direction: column; }
 .card.fill > .card-b { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; }
 .card.fill > .card-b.alloc { display: grid; align-content: center; }
-/* Beside the donut, the legend rows spread over the donut's height instead of bunching at its middle. */
-.card.fill > .card-b.alloc > [role="group"] { align-self: stretch; display: flex; flex-direction: column; justify-content: space-evenly; }
+/* The donut and its legend are one group, centred together; the legend keeps its own row rhythm rather than being
+   spread over the card's height. */
+.card.fill > .card-b.alloc { align-items: center; }
 #upcoming.fill > .card-b { justify-content: flex-start; }
 /* Overview hero: the chart takes whatever height the row has (at least its minimum), so it lines up with Summary
    without leaving a band in either card. */

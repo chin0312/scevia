@@ -113,7 +113,9 @@ export default function Risk() {
   const issue = portfolio ? null : rangeIssue([...new Set(Object.values(baseHoldings()).filter((h) => h.shares > 0).map((h) => h.eventId))], rels)
   const shownIds = new Set(rows.map((e) => e.event.id))
   const table = settlementRangeFor([...shownIds], rels)
-  const worstValue = portfolio ? acct.cash + committed + portfolio.min : null
+  // The headline uses the same worst path and the same holdings as the detailed settlement report: the change from
+  // today's value compares only holdings with a settlement rule against their own marks, and says when that is partial.
+  const worst = portfolio ? pathSummary(Object.values(baseHoldings()), portfolio.argmin) : null
   // Source relationships between held events, grouped by their note (e.g. one annotation covering several pairs).
   const relGroups = useMemo(() => {
     const groups = new Map<string, { key: string; title: string; cls: RelClass; provenance: (typeof rels)[number]['provenance']; ids: Set<string> }>()
@@ -152,7 +154,9 @@ export default function Risk() {
 
         <div className="tiles">
           <Tile label="Capital committed" info="Acquisition cost at risk: cost basis of open positions, fees included. Their current value is shown below and moves with market prices." value={fmt(committed)} foot={`Worth ${fmt(acct.positionsValue)} at current prices`} />
-          <Tile label="Worst-case settlement P&L" info={HELP.worstCase} value={portfolio ? sfmt(portfolio.min) : na} tone={portfolio ? 'loss' : undefined} foot={worstValue != null ? `${sfmt(worstValue - acct.totalValue)} from today’s value` : issue === 'too-many-events' ? `More than ${MAX_JOINT_EVENTS} events to check every combination` : issue === 'no-feasible-outcome' ? 'Recorded relationships leave no possible outcome' : 'Not available for this portfolio'} />
+          <Tile label="Worst-case settlement P&L" info={HELP.worstCase} value={worst ? sfmt(worst.pnl) : na} tone={worst ? 'loss' : undefined}
+            foot={worst ? sentences(worst.change == null ? 'Change from today’s value unavailable: a holding has no current price' : `${sfmt(worst.change)} from today’s value`, !worst.complete && `Partial: ${count(worst.unsupported, 'holding')} without a supported settlement rule not included`)
+              : issue === 'too-many-events' ? `More than ${MAX_JOINT_EVENTS} events to check every combination` : issue === 'no-feasible-outcome' ? 'Recorded relationships leave no possible outcome' : 'Not available for this portfolio'} />
           <Tile label="Largest single event" info="Capital committed to one event (the same outcome across platforms counts once) ÷ total committed." value={top ? pct(shareOf(top.cost)) : 'None'} tone={top && shareOf(top.cost) > limit ? 'warn' : undefined} foot={top ? `${top.event.short}, ${shareOf(top.cost) > limit ? `above your ${limit}% limit` : `within your ${limit}% limit`}` : 'No open positions'} />
           <Tile label="Top-3 concentration" info="Share of committed capital in your three largest events." value={pct(shareOf(top3), 0)} foot={`${fmt(top3)} of capital committed`} />
           <Tile label="Resolving within 30 days" info="Capital committed to events that resolve within 30 days." value={fmt(soon.reduce((a, e) => a + e.cost, 0))} foot={soon.length ? `${count(soon.length, 'event')}, first on ${fmtDate([...soon].sort((a, b) => a.days - b.days)[0].resolves)}` : 'None'} />
@@ -199,7 +203,7 @@ export default function Risk() {
 
         <section className="anchor section-stack" id="settlement-area" aria-label="Settlement analysis">
         <Card id="settlement" flush>
-          <CardHeader pad title="Settlement outcomes" info={HELP.settlementPaths} right={<Tabs label="Settlement path" options={['Worst case', 'Best case'] as const} value={pathView} onChange={setPathView} />} />
+          <CardHeader title="Settlement outcomes" info={HELP.settlementPaths} right={<Tabs label="Settlement path" options={['Worst case', 'Best case'] as const} value={pathView} onChange={setPathView} />} />
           {!portfolio ? <div className="card-b"><p className="unavailable">{issue === 'too-many-events' ? `More than ${MAX_JOINT_EVENTS} events to check every combination in this build.` : issue === 'no-feasible-outcome' ? 'Recorded relationships leave no possible outcome.' : 'Not available for this portfolio.'}</p></div> : (() => {
             const path = pathView === 'Worst case' ? portfolio.argmin : portfolio.argmax
             const sum = pathSummary(Object.values(baseHoldings()), path)
@@ -282,7 +286,7 @@ export default function Risk() {
           </section>
         </div>
         <Card id="payoffs" flush>
-          <CardHeader pad title="Outcome payoffs" info={HELP.payoffs} right={<Tabs label="Filter events" options={['All events', 'Next 30 days', 'Above limit'] as const} value={filter} onChange={setFilter} />} />
+          <CardHeader title="Outcome payoffs" info={HELP.payoffs} right={<Tabs label="Filter events" options={['All events', 'Next 30 days', 'Above limit'] as const} value={filter} onChange={setFilter} />} />
           <div className="po-row h"><span>Event and side</span><span>Resolves</span><span>Better outcome</span><span>Worse outcome</span><span className="r">Share</span></div>
           {rows.length === 0 && <div className="empty"><p>No events match “{filter}”. This filter only changes the table: the portfolio’s worst feasible outcome is still <b className="loss">{portfolio ? sfmt(portfolio.min) : na}</b>.</p><button type="button" className="link" onClick={() => setFilter('All events')}>Show all events</button></div>}
           {rows.map((e) => {

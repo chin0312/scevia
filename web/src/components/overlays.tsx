@@ -1,6 +1,6 @@
 /* Popovers, menus, modal, drawer, toast and the ⓘ InfoTip.
    Keyboard: Esc closes, Tab is trapped inside modal layers, focus returns to the trigger on close. */
-import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Icon } from './Icon'
 
@@ -104,15 +104,84 @@ export function Menu({ trigger, children, align = 'right', width = 260, label }:
   )
 }
 
-/* ⓘ "About this" popover: hover, focus or tap opens it; blur or Esc dismisses. */
-export function InfoTip({ text }: { text: string }) {
+/* ⓘ InfoTip: a short definition anchored to its trigger.
+   The popup is portalled out of the trigger's containers, so a clipping ancestor (a flush card, a report, a scrolling
+   drawer) can't cut it off. It renders into the trigger's own overlay layer (inside a drawer or modal) or into the
+   page, and stays under any open layer it doesn't belong to. Position: centred on the trigger, above it when there is
+   room and below otherwise, kept inside the viewport with an edge margin; recomputed on scroll (any container) and
+   resize. Hover (with a grace period to reach the popup), focus and tap open it; Esc, tapping elsewhere, blur or
+   leaving close it. Only one is open at a time. */
+const TIP_EDGE = 8, TIP_GAP = 6, TIP_W = 280
+let closeOpenTip: (() => void) | null = null
+type TipPos = { left: number; top: number; width: number; side: 'above' | 'below' }
+/** Viewport placement for a popup of `w` × `h` next to `r`, inside a `vw` × `vh` viewport (exported for tests). */
+export function placeTip(r: { left: number; top: number; bottom: number; width: number }, w: number, h: number, vw: number, vh: number): TipPos {
+  const width = Math.min(w, vw - TIP_EDGE * 2)
+  const left = Math.min(Math.max(r.left + r.width / 2 - width / 2, TIP_EDGE), vw - TIP_EDGE - width)
+  const above = r.top - TIP_GAP - h >= TIP_EDGE, below = r.bottom + TIP_GAP + h <= vh - TIP_EDGE
+  const side = above || !below && r.top > vh - r.bottom ? 'above' : 'below'
+  const top = side === 'above' ? Math.max(TIP_EDGE, r.top - TIP_GAP - h) : Math.min(r.bottom + TIP_GAP, Math.max(TIP_EDGE, vh - TIP_EDGE - h))
+  return { left, top, width, side }
+}
+export function InfoTip({ text, label }: { text: string; label?: string }) {
   const [open, setOpen] = useState(false)
+  const [pos, setPos] = useState<TipPos | null>(null)
+  const [name, setName] = useState(label ?? 'More information')
   const id = useId()
+  const btn = useRef<HTMLButtonElement>(null), pop = useRef<HTMLSpanElement>(null)
+  const timer = useRef<number | undefined>(undefined)
+  const host = useRef<HTMLElement | null>(null)
+  const cancel = () => window.clearTimeout(timer.current)
+  const hide = useCallback(() => { window.clearTimeout(timer.current); setOpen(false) }, [])
+  const show = () => {
+    cancel()
+    if (closeOpenTip && closeOpenTip !== hide) closeOpenTip()
+    closeOpenTip = hide
+    host.current = btn.current?.closest<HTMLElement>('.layer') ?? document.body
+    setOpen(true)
+  }
+  const later = () => { cancel(); timer.current = window.setTimeout(hide, 160) }
+  // A contextual name ("About Settlement outcomes") from the heading or label the icon sits in.
+  useEffect(() => {
+    if (label) { setName(label); return }
+    const h = btn.current?.closest('h1, h2, h3, h4, h5, h6, label, .l, .seg-label, dt, th')?.cloneNode(true) as HTMLElement | undefined
+    h?.querySelectorAll('.itip-wrap, small, .chip').forEach((n) => n.remove())
+    const t = h?.textContent?.replace(/\s+/g, ' ').trim()
+    if (t) setName(`About ${t}`)
+  }, [label])
+  useEffect(() => () => { window.clearTimeout(timer.current); if (closeOpenTip === hide) closeOpenTip = null }, [hide])
+  useLayoutEffect(() => {
+    if (!open) { setPos(null); return }
+    let frame = 0
+    const place = () => {
+      const b = btn.current, p = pop.current
+      if (!b || !p) return
+      const r = b.getBoundingClientRect()
+      if (!b.isConnected || (!r.width && !r.height)) { hide(); return } // the trigger was removed or hidden
+      setPos(placeTip(r, TIP_W, p.offsetHeight, window.innerWidth, document.documentElement.clientHeight))
+    }
+    const queue = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(place) }
+    place(); queue() // once now, once after the width is applied (the height depends on it)
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); hide(); btn.current?.focus() } }
+    const onDown = (e: PointerEvent) => { const t = e.target as Node; if (!btn.current?.contains(t) && !pop.current?.contains(t)) hide() }
+    window.addEventListener('scroll', queue, true)
+    window.addEventListener('resize', queue)
+    window.addEventListener('keydown', onKey, true) // before the layer stack's Esc: close the tip, not the drawer
+    document.addEventListener('pointerdown', onDown, true)
+    return () => {
+      cancelAnimationFrame(frame)
+      window.removeEventListener('scroll', queue, true); window.removeEventListener('resize', queue)
+      window.removeEventListener('keydown', onKey, true); document.removeEventListener('pointerdown', onDown, true)
+    }
+  }, [open, hide])
   return (
-    <span className="itip-wrap" onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)}>
-      <button type="button" className="itip" aria-label="About this figure" aria-describedby={open ? id : undefined}
-        onClick={() => setOpen(true)} onFocus={() => setOpen(true)} onBlur={() => setOpen(false)} onKeyDown={(e) => e.key === 'Escape' && setOpen(false)}>i</button>
-      {open && <span className="itip-pop" role="tooltip" id={id}><b>About this</b>{text}</span>}
+    <span className="itip-wrap" onMouseEnter={show} onMouseLeave={later}>
+      <button ref={btn} type="button" className="itip" aria-label={name} aria-describedby={open ? id : undefined} aria-expanded={open}
+        onClick={show} onFocus={show} onBlur={later}>i</button>
+      {open && host.current && createPortal(
+        <span ref={pop} className={`itip-pop ${pos?.side ?? ''}`} role="tooltip" id={id} onMouseEnter={cancel} onMouseLeave={later}
+          style={pos ? { left: pos.left, top: pos.top, width: pos.width } : { left: 0, top: 0, width: `min(${TIP_W}px, calc(100vw - ${TIP_EDGE * 2}px))`, visibility: 'hidden' }}>{text}</span>,
+        host.current)}
     </span>
   )
 }

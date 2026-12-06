@@ -145,7 +145,7 @@ export function PositionsCard({ E, adjs, baseline, mode, onMode, onAdjs, onAdd, 
   const refOf = (a: Adjustment) => describe(a, F).refPrice
   return (
     <Card id="positions" flush>
-      <CardHeader pad title={`Positions${adjs.length ? ` (${adjs.length})` : ''}`} sub={baseline === 'scratch' ? 'Bought from zero with this scenario’s capital' : 'Only positions you change are listed. The rest of your portfolio stays as it is.'}
+      <CardHeader title={`Positions${adjs.length ? ` (${adjs.length})` : ''}`} sub={baseline === 'scratch' ? 'Bought from zero with this scenario’s capital' : 'Only positions you change are listed. The rest of your portfolio stays as it is.'}
         right={<div className="row" style={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
           <span className="t3 seg-label">Size by <InfoTip text="Three ways to set the same position. Shares: the quantity. $ Amount: target position value at your assumed price (shares = amount ÷ price, rounded down to 0.01). % of start: share of this scenario’s starting value at reference marks, cash and added capital included. Switching only changes how targets are shown. Typing sets the target in that unit." /></span>
           <Seg label="Size positions by" options={[SIZE_LABEL.shares, SIZE_LABEL.amount, SIZE_LABEL.weight]} value={SIZE_LABEL[mode]} onChange={(v) => onMode((Object.keys(SIZE_LABEL) as SizeMode[]).find((k) => SIZE_LABEL[k] === v)!)} />

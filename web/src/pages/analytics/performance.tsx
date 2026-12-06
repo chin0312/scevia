@@ -73,7 +73,7 @@ export function PerformanceReport({ pts, priorPts, perf, stats, prior, compare, 
       <div className="perf-sec" id="returns">
         <div className="perf-bar">
           <Tabs label="Performance chart" options={(hasReturn ? ['Net P&L', 'Value', 'Return'] : ['Net P&L', 'Value']) as View[]} value={view} onChange={setView} />
-          <span className="row perf-range">{custom ? <><Chip tone="accent">Selected range</Chip><Button size="sm" variant="ghost" onClick={onReset}>Reset range</Button></> : <small className="t3">Drag across the chart to analyze a range</small>}<InfoTip text={HELP.twr} /></span>
+          <span className="row perf-range">{custom ? <><Chip tone="accent">Selected range</Chip><Button size="sm" variant="ghost" onClick={onReset}>Reset range</Button></> : <small className="t3">Drag across the chart to analyze a range</small>}<InfoTip label="About the return measure" text={HELP.twr} /></span>
         </div>
         <TimeChart label={`${main.series[0].label}, ${short(range.start)} to ${short(range.end)}`} series={main.series} bars={bars} markers={markers} includeZero={main.zero}
           domain={[pts[0]?.date ?? range.start, range.end]} yFmt={main.yFmt} hover={hover} onHover={setHover} onSelect={onRange} readout={readout} h={280} />
@@ -88,7 +88,7 @@ export function PerformanceReport({ pts, priorPts, perf, stats, prior, compare, 
           {bars.length > 0 && <span><i className="sq" style={{ background: 'var(--color-gain-fg)' }} />Realized by month (select to view trades)</span>}
           {markers.length > 0 && <span><i className="mk" />Deposits and withdrawals</span>}
         </div>
-        {[perf.annualizedMwr, perf.annualizedVolatility].some((m) => m.value == null) && <p className="t3 ret-na">Not available for this data: annualized money-weighted return, annualized volatility <InfoTip text={`Annualized money-weighted return: ${perf.annualizedMwr.reason}. Annualized volatility: ${perf.annualizedVolatility.reason}`} /></p>}
+        {[perf.annualizedMwr, perf.annualizedVolatility].some((m) => m.value == null) && <p className="t3 ret-na">Not available for this data: annualized money-weighted return, annualized volatility <InfoTip label="Why these are unavailable" text={`Annualized money-weighted return: ${perf.annualizedMwr.reason}. Annualized volatility: ${perf.annualizedVolatility.reason}`} /></p>}
       </div>
 
       {/* Side by side only when both have enough to show; one short list stacks under the heatmap instead of leaving

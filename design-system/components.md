@@ -83,21 +83,22 @@ Smaller screens reflow instead of shrinking. **Page columns follow the width of 
   - a compact strip for status (`.cov-strip`) instead of a column-height card;
   - otherwise one column (`.section-stack`). All grid tracks use `minmax(0, …)`.
 - **Card** `.card` + `.card-h` + `.card-b`: the only container. Use for any chart, table, or grouped content. Don't nest cards. Use `.divider` inside.
-  A header with a view control (Seg, Tabs) centres the title and control on one line and tightens the space to the body; a view's secondary controls and filters share one toolbar row (`.res-tools`, filter first). Don't repeat in a subtitle what the control already states, and don't stack Tabs under Tabs (use a Seg for the inner choice).
+  **Spacing ownership:** one layer owns each vertical gap. `.card-h` owns the space below itself (16px; 12px when it carries a control row), so a `.card-b`, toolbar or flush table that follows adds no top padding of its own; `.res-tools` owns the gap below the toolbar (`.res-tools + .card-b` has none). Rhythm: title ↔ info icon 4px, title ↔ subtitle 4px, title ↔ control on one centred line (8px when wrapped), control ↔ content 12px, report sections 20px, cards 16px, analytical areas 24–32px.
+  **Control hierarchy:** primary view navigation is `Tabs` in the header (underlined, `--font-size-sm`); analysis controls are an *analysis toolbar* `.res-tools` under it, left-aligned next to the content, each control with a short visible label (`.tool`: *Include*, *Group by*, *Rows*, *Columns*, *Sort by*), shared filter first; a chart's own metric is a compact `Seg` on the chart's line (`.pat-head`) with its sample caveat beside it. Don't repeat in a subtitle what a control states, and don't stack Tabs under Tabs (a Seg for the inner choice). Control groups too wide for their container scroll horizontally inside it (`overflow-x: auto`, inset focus ring).
 - **NarrativeSummary** `.summary`: 2–3 sentences explaining the numbers, with inline links. Use at the top of Overview and Analytics, and below any complex chart. Don't use it for marketing copy or advice. Partial data → must mention coverage.
 
 ## Figures
 - **HeroFigure** `.hero-fig`: large value with smaller decimals and a currency, then a DeltaBadge. One per page. Loading → skeleton block of the same size.
 - **DeltaBadge** `.delta.gain|loss|flat`: signed money or percent change. Always shows a sign. Don't use it for non-monetary values.
 - **MetricTile** `.tile` inside `.tiles`: label + ⓘ, value, footnote. Use 3–6 in a row (Delta / PV "Highlights"). Don't use it for a single number already shown as a HeroFigure.
-- **InfoTip** `.itip`: "How calculated" trigger. Required on every derived metric.
+- **InfoTip** `.itip`: definition trigger, required on every derived metric. 14px icon with a 30px hit area, kept beside its title.
 
 ## Controls
 - **Button** `.btn` `.btn-primary` (white) · `.btn-secondary` · `.btn-ghost` · `.btn-accent` (Scenario actions only). One primary per view. Disabled = 40% opacity and not focusable. Loading = spinner in place of the icon, width kept.
 - **IconButton** `.icon-btn`: needs `aria-label`. Hit area ≥ 34px.
-- **Segmented** `.seg`: 2–5 mutually exclusive views (period, grouping). Don't use it for navigation between pages.
+- **Segmented** `.seg`: 2–5 mutually exclusive options inside an analysis (period, grouping, metric). Same height as `.select` (`--layout-control-height-sm`), xs text, pill selection; disabled options at 40% with a reason. Don't use it for a card's primary views or for navigation between pages.
 - **Pills** `.pills`: filter chips (All / Polymarket / Kalshi; categories). Multi-select is allowed. Don't use pills for actions.
-- **Tabs** `.tabs`: sub-views inside a card (getquin pattern). Don't use tabs to switch pages.
+- **Tabs** `.tabs`: a card's primary views, in its header. Don't nest them, and don't use tabs to switch pages.
 - **Slider** `.slider`: scenario position sizing. Must show current value, a "current" marker, and min/max. Keyboard: arrows ±100, PageUp/Down ±1,000.
 - **Field** `.field`: labelled input. Label always visible. Error text sits below the field in `loss-fg`.
 
@@ -136,7 +137,7 @@ Smaller screens reflow instead of shrinking. **Page columns follow the width of 
 - **Seg** `Seg`: segmented radio group; optional `disabled(option)` returns a reason (shown as the title) for options that don't apply, e.g. periods the history doesn't cover.
 - **Switch** `.switch` (role=switch): a binary assumption (fees on/off). Don't use for view changes (use Segmented).
 - **Select** `.select`: native select for long option lists (outcome-matrix events).
-- **InfoTip**: "How calculated" popover on hover and focus; Esc closes. Text must match the definitions in `web/src/lib/finance.ts`.
+- **InfoTip** (`components/overlays.tsx`): a short definition (no generic heading) anchored to its trigger. The popup is portalled out of clipping containers: into the trigger's own overlay layer (drawer or modal) or the page, so a page tip stays under every open layer and a layer's tip sits above that layer's content. Placement (`placeTip`): centred, above when there's room and below otherwise, width `min(280px, viewport − 16px)`, kept 8px inside the viewport; recomputed on any scroll and on resize. Opens on hover (with a grace period to move onto the popup), focus or tap; closes on Escape (before the layer's own Escape), an outside tap, blur or leaving; one open at a time; it never outlives its trigger. The accessible name is contextual (*About Settlement outcomes*), from its heading or an explicit `label`. Text must match the definitions in `web/src/lib/finance.ts`. Chart readouts (`.tip`) stay inside their chart on purpose.
 - **InfoModal** (Help menu): the shared definitions list, and Data & privacy, which describes only what the current build does. *Clear saved scenarios & settings* asks for confirmation, removes only `scevia-` keys (`lib/storage.ts`) and reports failure instead of claiming success.
 - **useConnect()** (`ConnectSources.tsx`): a contextual shortcut that navigates to Portfolio › Sources (or Coverage). There is no separate data-sources modal.
 - **Staleness** `.stale`: warn-coloured source age when data is older than 24h. Pair it with an explanation of what “stale” means for the numbers.
@@ -188,7 +189,9 @@ Smaller screens reflow instead of shrinking. **Page columns follow the width of 
 - **Data coverage:** the sample portfolio's per-account coverage table, the availability vocabulary, and the record-management sample's counts.
 
 ## Adaptive compositions (this pass)
-- **Overview**: the value chart fills the hero row beside Summary (`.ov-hero`, wider chart column on a very wide page). Breakdown `.g-21.ov-break`: Allocation (`.card.fill`, larger donut beside a list with share bars `.al-bar` on a wide card) next to Upcoming resolutions (next four); edges aligned, the two share the width evenly once the page narrows. Holdings full width. Data coverage lives in Portfolio → Data coverage (with each venue's value), not on the dashboard.
+- **Overview**: the value chart fills the hero row beside Summary (`.ov-hero`, wider chart column on a very wide page). Breakdown `.g-21.ov-break`: Allocation (`.card.fill`: donut and legend centred as one group, legend at its own row rhythm, share bars `.al-bar` aligned on a wide card) next to Upcoming resolutions (next four); edges aligned, the two share the width evenly once the page narrows. Holdings full width. Data coverage lives in Portfolio → Data coverage (with each venue's value), not on the dashboard.
+- **Trading research** (`#patterns`): Tabs *Cohorts · Trade scatter · Cohort matrix*; toolbar *Include* (shared across views, “7 of 26 trades”) then the view's own dimensions; the Cohorts metric `Seg` and the limited-sample chip on the chart's line.
+- **Trade results** (`#results`): Tabs *Largest results · By market · Distribution · Activity*; each view opens with one toolbar row at the same distance (gains/losses `Seg`, *Sort by*, the distribution's measure, the fee burden), then its list or table.
 - **Lab Home**: the three workflow cards share one structure (icon, title, description, one facts block, action at the bottom).
 - **Risk exposure** (`#conc`): one panel. Header carries sort and basis (no subtitle); stats; then `.exp-body` (breakdown `.exp-list` beside the cumulative profile `.exp-profile` `#curve`, stacked under 820px).
 - **Downside ladder + relationships**: stacked full-width sections of one `.report`; the ladder chart sits beside its stats (`.ladder-body`).

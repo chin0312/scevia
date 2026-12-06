@@ -256,7 +256,7 @@ function PositionDetail({ E, focus, onClear, onEdit }: { E: Evaluation; focus: {
     .sort((p, q) => Number(!!q.t) - Number(!!p.t) || ((q.a?.shares ?? 0) * (q.a?.mark ?? 0)) - ((p.a?.shares ?? 0) * (p.a?.mark ?? 0)))
   return (
     <Card id="a-positions" flush>
-      <CardHeader pad title="Positions in detail" />
+      <CardHeader title="Positions in detail" />
       {focus && <div className="filter-bar"><span>Showing <b>{focus.label}</b></span><button type="button" className="link" onClick={onClear}>Show all</button></div>}
       <div className="dt-wrap"><table className="dt">
         <thead><tr><th scope="col">Position</th><th scope="col" className="r">Start</th><th scope="col" className="r">Scenario</th><th scope="col" className="r">Trade</th><th scope="col" className="r">Notional</th><th scope="col" className="r">Est. fee</th><th scope="col" className="r">Value at mark</th><th scope="col" className="r">Cost basis</th><th scope="col"><span className="sr-only">Edit</span></th></tr></thead>
