@@ -104,3 +104,18 @@ The multi-provider technical foundation merged in PR #8. Only approved populated
 | Demo Portfolio | Owner-scoped replay from versioned approved captures, with bounded authorized public-mark refresh, cutoff-qualified historical marks and explicit hypothetical transactions | Supply a permitted capture and verify replay, exposure and saved scenario results against it. No production guest access or synthetic fallback. |
 | Kalshi | Timestamp-conflict provenance, local title lookup and explicit settlement/redemption CSV mapping | Broader settlement confirmations, genuine additional settlement fees, unsupported fee schedules, representative venue exports and live statement reconciliation. |
 | Polymarket | User-targeted canonical finalized pUSD transfer receipt evidence | Coverage of history, fills, rebates, fees, transfers and settlements needs independent attribution and populated validation. |
+
+## PR #11 source routing (December 2026)
+
+| Source | Role | Budget | Status |
+|---|---|---|---|
+| Polymarket native (Gamma, CLOB, Data API) | Identity, books, wallet history. Aggregator Gamma ids resolve to exact conditions first. | Native public limits | Live tracking and wallet history validated |
+| Kalshi native | Markets, books, candles (`close_dollars`), signed portfolio | Native limits | Public market tracking validated. Signed portfolio needs maintainer RSA credentials. |
+| Jupiter Prediction API | General markets (Polymarket- and Kalshi-intermediated, JUPUSD), books, wallet positions and history, exchange trades | 57 per minute, paced at 1.05 s | Live, including wallet history |
+| Helius | Finalized transactions, address history, WebSocket logs | 600 per minute, 60,000 per day | Live, with continuous ingestion |
+| Predexon | Fallback discovery and DFlow analytics | 2,000 per day | DFlow wallet analytics need an eligible plan |
+| Prediction.com | Fallback books and listing dates. Kalshi asks are complements of opposite bids. | 900 per month | Book fallback validated |
+| CoinGecko Pro | Stablecoin FX (PUSD, JUPUSD) and underlying spot or history for stress | 300,000 per month | Live |
+| Hyperliquid | Outcome books and accounts | Native | Regression passed |
+
+A spot price is never used as a contract price. Manifold remains an isolated play-money source.

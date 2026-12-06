@@ -126,3 +126,60 @@ JUPITER_VALIDATION_EVENT=BISON-DtrKKWUSnyVGWVNJs9GEyxwncnHMCKJLyazrA9dSityH \
   node --env-file=/absolute/path/to/backend/.env --import tsx scripts/validate-jupiter-live.ts \
   --confirm-internal-forecast-evaluation --chain-archive
 ```
+
+## General Jupiter Prediction wallets and finalized Solana ingestion
+
+Jupiter Prediction also intermediates Polymarket and legacy Kalshi markets. A Jupiter position is a distinct
+Solana position account held through program `3ZZuTbwC6aJbvteyVxXUS7gtFYdf7AuXeitx6VyvjvUp` and settled from
+Jupiter's JUPUSD vault, so each market is registered once as a canonical `jupiter` market with `:yes` and `:no`
+JUPUSD instruments. The upstream condition and CLOB tokens, or the Kalshi ticker, are stored in
+`instrument_upstream_references` as a relationship only. No duplicate native Polymarket or Kalshi market is created.
+
+**Wallet tracking.** A `jupiter` public-wallet account has two streams.
+- `positions`: up to ten pages of `/positions`. A complete listing sets JUPUSD instruments that are no longer listed to zero, and a truncated listing proves nothing.
+- `history`: one `/history` page per sync call, newest first. The cursor is `s<start>:t<top>:c<cap>`, and the checkpoint is the newest history id of the last completed pass.
+
+Each history row registers its market from the row's own metadata. Order creation, closure and failure rows are not financial facts.
+
+**Chain verification.** For every fill, payout and lost-position row, the backend reads the finalized transaction through
+Helius (`HeliusTransactions`, budgeted) and decodes the program's own settlement logs (`decodeJupiterPredictionTransaction`).
+The decoder supports:
+- v1 and v2 `FillBuyOrder` and `FillSellOrder`. v1 fills carry an extra leading account, so owner and position anchor on the vault authority `2y9Ad2…rBuJ`.
+- `ClaimPayout` and `ClaimPayout2`.
+- `CloseLostPosition`.
+
+Program invocation alone is never a trade. A fill becomes `final` only when all of these hold in the same instruction:
+- The order id, owner, position and contracts match.
+- quantity × price equals the settled notional exactly.
+- The reported fee equals the whole on-chain friction: vault inflow − notional for a buy, notional − proceeds for a sell.
+- The JUPUSD amount moved in an exact SPL transfer.
+
+Jupiter rounds its average price to micro-dollars. When the reported price fails, the chain price (notional ÷ contracts) is used only if it terminates. Otherwise the fill stays `provider_reported`, and the replay reports `finality_unverified` instead of booking it.
+
+A verified payout posts settlement plus redemption. A verified lost position posts a zero settlement. A transaction that is not finalized yet caps the checkpoint below its row, so the next pass verifies it again. Decoded instructions are stored idempotently in `solana_execution_evidence`.
+
+**Continuous ingestion.** `SolanaWalletIngestion` keeps one finalized-slot checkpoint per tracked Jupiter wallet.
+- A Helius WebSocket `logsSubscribe` (finalized, wallet mention) marks the account due. It sends a 30 s heartbeat and reconnects with backoff.
+- Backfill pages `getTransactionsForAddress` strictly after the checkpoint (up to five pages, ten credits each). It deduplicates by signature and holds the checkpoint on any failure.
+- Failures are retained with backoff and retried every minute.
+
+`/v1/providers` reports the stream state, per-wallet slot and failures under `solanaIngestion`.
+
+**Executions are not marks.** Verified, market-attributed fills are projected as `historical_execution` observations
+(`jupiter_chain_fill`). Jupiter's exchange-wide `/trades` rows for registered markets become `jupiter_trade_feed`. Both
+appear only in the market-history route. Every current-reference, accounting, analytics, Risk and Scenario mark path
+excludes that method.
+
+**Negative case.** The Phase 9A native Forecast issuer transaction (slot `425643483`) decodes to no Jupiter Prediction
+instruction. It is a test fixture.
+
+### 6 December live validation (approved wallet, local only)
+
+- **Decoder sweep:** decoded 60 recent finalized program transactions with no parse errors. Every fill was transfer-verified.
+- **History:** 818 events read. 200 fills verified `final` and 77 remain `provider_reported`. Their prices do not terminate, for example 4.664798 / 6.86. 71 payout or lost-position settlements verified, and 164 markets registered. The incremental pass read one page.
+- **Replay:** posted 121 buys, 79 sells, 71 settlements and 64 redemptions. The reported discrepancies all trace back to the 77 unverified fills: 77 `finality_unverified`, 39 `insufficient_inventory` and 18 redemption mismatches. They are not silently booked.
+- **Executions:** 277 chain executions projected. The trade feed matched 0 of 20 recent exchange-wide rows to registered markets.
+- **Stream:** subscribed at finalized commitment with heartbeat. A rewound checkpoint backfilled to slot `478170860` with deduplication and zero failures.
+- **Credits:** Helius used about 1,700 credits that day, against the configured 60,000-per-day budget.
+
+The wallet address is kept only in local configuration. Repository fixtures from that wallet are pseudonymized.

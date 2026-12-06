@@ -101,3 +101,16 @@ PR #1's `web/src/data/providers.ts` should use the new `GET /v1/providers` secti
 For native references, `GET /v1/market-catalog/kalshi?status=open` supports open filtering when authorized. Polymarket registration can supply native CLOB depth and source-clock evidence. Kalshi depth is a retrieval-qualified observation with a complementary ask. Consumers should return `nextCursor` unchanged to the same history request. Aggregate cursors can point to additional pages inside the same interval and need not change the displayed date range. Capability discovery's `storedMarketEvidence` is a bounded development sample of canonical observations by venue, source and method. An empty sample leaves availability unverified.
 
 The latest Phase 9 backend rerun validates the ordinary Demo refresh, tracking, exposure, saved Scenario Lab and frozen Replay contracts for Hyperliquid BTC and HYPE. Use the provider and quote availability fields per venue. Jupiter's exact-mint and lifecycle contracts currently lack live active-market pricing acceptance. Polymarket and Kalshi likewise await permitted live evidence. See the [four-venue backend acceptance rerun](PHASE9_MULTIPLATFORM.md#four-venue-backend-acceptance-rerun--6-december-2026).
+
+### PR #11 backend contracts for Phase 10
+
+These are additive and read-only. No trade execution is exposed.
+- **`GET /v1/providers`** gains three sections:
+  - `jupiterPrediction`: upstreams, JUPUSD denomination, authorization scope and upstream-identity policy.
+  - `solanaIngestion`: program, commitment, decoded kinds, stream status and heartbeat, per-wallet `lastSlot`, and failures.
+  - `budgets`: per provider and window, with `limit`, `used` and `resetsAt`.
+- **Jupiter markets:** `POST /v1/market-evidence` accepts `{ provider: "jupiter", market: "POLY-…" | "<Kalshi ticker>" }` for general Jupiter markets. They are canonical `jupiter` markets with JUPUSD `:yes` / `:no` instruments. `{ provider: "polymarket_gamma", market: "<Gamma id>" }` resolves an aggregator Gamma id to its exact condition before registration.
+- **Execution history:** `GET /v1/market-references/history` includes `historical_execution` points with sources `jupiter_chain_fill` and `jupiter_trade_feed`. Label them as executions. They are never a current price.
+- **Underlying stress:** `POST /v1/portfolios/:id/analytics/underlying-stress` and `GET …/underlying-stress/:runId` (see [Analytics](ANALYTICS.md#conditional-underlying-stress)). Show determinations and reasons, and present the CoinGecko spot as an analytical reference, never as a forecast.
+- **Reviewed mappings:** `GET /v1/underlying-mappings` lists them, and `PUT` is a maintainer review action.
+- **Jupiter accounts:** Jupiter public-wallet accounts sync `positions` and `history`. Show fill finality: `final` (chain-verified) or `provider_reported`. Unverified fills surface as reconciliation discrepancies, never as booked trades.
