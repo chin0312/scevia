@@ -4188,6 +4188,12 @@ it('uses holdings-first values across manual entry, Analytics, and reviewed Risk
   expect(again.json().items.filter((row: { id: string }) => row.id === message.id)).toEqual([
     expect.objectContaining({ readAt: marked.json().readAt }),
   ])
+  const scoped = await get('/v1/notifications?portfolioId=' + paper.json().id)
+  expect(scoped.statusCode, scoped.body).toBe(200)
+  expect(scoped.json().items).toEqual([expect.objectContaining({ id: message.id })])
+  const emptyScope = '00000000-0000-4000-8000-000000099999'
+  expect((await get('/v1/notifications?portfolioId=' + emptyScope)).json()).toMatchObject({ total: 0, unread: 0, items: [] })
+  expect((await post('/v1/notifications/read-all?portfolioId=' + emptyScope, {})).json()).toEqual({ markedRead: 0 })
   const readAll = await post('/v1/notifications/read-all', {})
   expect(readAll.statusCode, readAll.body).toBe(200)
   expect((await get('/v1/notifications')).json().unread).toBe(0)

@@ -8,13 +8,15 @@ import { automaticMarketWatches, events, markets, operationalNotifications as in
 export function registerNotifications(app: FastifyInstance, database: Database) {
   app.get('/notifications', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (request, reply) => {
     const query = z.object({ limit: z.coerce.number().int().min(1).max(100).default(50),
-      offset: z.coerce.number().int().min(0).max(10_000).default(0) }).strict().safeParse(request.query)
+      offset: z.coerce.number().int().min(0).max(10_000).default(0), portfolioId: z.uuid().optional() }).strict().safeParse(request.query)
     if (!query.success) return reply.code(422).send({ error: { code: 'invalid_notification_page' } })
     const ownerId = request.principalId!
     const now = new Date()
     const week = 7 * 86_400_000
     return database.transaction(async (tx) => {
-      const scope = and(eq(portfolios.ownerId, ownerId), isNull(portfolios.archivedAt))
+      const { limit, offset, portfolioId } = query.data
+      const selectedPortfolio = portfolioId ? eq(portfolios.id, portfolioId) : undefined
+      const scope = and(eq(portfolios.ownerId, ownerId), isNull(portfolios.archivedAt), selectedPortfolio)
       const issues = await tx.select({ id: syncRuns.id, accountId: providerAccounts.id, portfolioId: portfolios.id,
         occurredAt: syncRuns.finishedAt, status: syncRuns.status, unresolved: syncRuns.unresolvedRecords })
         .from(syncCheckpoints).innerJoin(syncRuns, eq(syncRuns.id, syncCheckpoints.lastRunId))
@@ -36,8 +38,7 @@ export function registerNotifications(app: FastifyInstance, database: Database) 
           kind: 'upcoming_resolution_schedule_hint', occurredAt: now }] : []),
       ]
       if (candidates.length) await tx.insert(inbox).values(candidates).onConflictDoNothing()
-      const owner = eq(inbox.ownerId, ownerId)
-      const { limit, offset } = query.data
+      const owner = and(eq(inbox.ownerId, ownerId), portfolioId ? eq(inbox.portfolioId, portfolioId) : undefined)
       const items = await tx.select({ id: inbox.id, portfolioId: inbox.portfolioId, kind: inbox.kind, accountId: inbox.accountId,
         marketId: inbox.marketId, occurredAt: inbox.occurredAt, readAt: inbox.readAt }).from(inbox)
         .where(owner).orderBy(desc(inbox.occurredAt), desc(inbox.id)).limit(limit).offset(offset)
@@ -53,9 +54,13 @@ export function registerNotifications(app: FastifyInstance, database: Database) 
       .where(and(eq(inbox.ownerId, request.principalId!), eq(inbox.id, params.data.notificationId))).returning({ readAt: inbox.readAt })
     return updated ?? reply.code(404).send({ error: { code: 'not_found' } })
   })
-  app.post('/notifications/read-all', async (request) => {
+  app.post('/notifications/read-all', async (request, reply) => {
+    const query = z.object({ portfolioId: z.uuid().optional() }).strict().safeParse(request.query)
+    if (!query.success) return reply.code(422).send({ error: { code: 'invalid_notification_scope' } })
+    const { portfolioId } = query.data
     const result = await database.update(inbox).set({ readAt: new Date() })
-      .where(and(eq(inbox.ownerId, request.principalId!), isNull(inbox.readAt)))
+      .where(and(eq(inbox.ownerId, request.principalId!), isNull(inbox.readAt),
+        portfolioId ? eq(inbox.portfolioId, portfolioId) : undefined))
     return { markedRead: result.rowCount ?? 0 }
   })
 }

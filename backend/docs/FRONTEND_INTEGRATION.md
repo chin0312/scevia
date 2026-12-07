@@ -171,3 +171,5 @@ Aligned historical observations use `POST /v1/market-references/aligned` with tw
 Use `currency` on historical allocation to convert rows at each sampled cutoff. `basis=cash_inclusive` requires eligible selected cash and includes pending entitlements separately. An unresolved conversion qualifies the remaining subtotal.
 
 Aligned references accept `comparisonBasis=native`, `normalized_binary` or `reporting_currency`. The binary basis requires reviewed one-unit payout rules. Provide `currency` for the reporting basis. Use each sample's FX evidence and the pair's coverage when presenting correlation.
+
+The operational inbox supports optional `portfolioId` on `GET /v1/notifications` and `POST /v1/notifications/read-all`. The filter applies before pagination and unread counting. Requests without the filter retain owner-wide behavior.
