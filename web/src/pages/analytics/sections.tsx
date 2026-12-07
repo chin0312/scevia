@@ -3,7 +3,7 @@
    the trades behind a figure, and shows a metric as unavailable (with its reason) rather than estimating it. */
 import { useMemo, useState, type ReactNode } from 'react'
 import { InfoTip } from '../../components/overlays'
-import { Card, CardHeader, Chip, Seg, Tabs, cx } from '../../components/ui'
+import { Card, CardHeader, Chip, Seg, cx } from '../../components/ui'
 import { PLATFORM_NAME } from '../../data/labels'
 import type { ClosedTrade } from '../../data/types'
 import { activityByMonth, attributionBridge, byMarket, cohorts, COHORT_DIMS, feeBurden, marketKey, returnDistribution, type Cohort, type CohortDim, type QualityMetric } from '../../lib/analytics'
@@ -84,11 +84,13 @@ export function PatternExplorer({ trades: filtered, open, scope, filterLabel: fL
   const vals = cs.map((c) => metricOf(c, metric))
   const maxAbs = Math.max(1e-9, ...vals.map((v) => Math.abs(v ?? 0)))
   const signed = metric === 'Net P&L' || metric === 'Return on entry'
+  const [display, setDisplay] = useState<'Chart' | 'Table'>('Chart')
   return (
     <div className="research-view">
       <div className="res-tools">{lead}
-        <label className="tool">Group by<select className="select" value={dim} onChange={(e) => setDim(e.target.value as CohortDim)}>{COHORT_DIMS.map((d) => <option key={d}>{d}</option>)}</select></label></div>
-      {cs.length === 0 ? <div className="empty"><p>No trades closed in this period{fLabel ? ` for ${fLabel}` : ''}.</p></div> : (<>
+        <label className="tool">Group by<select className="select" value={dim} onChange={(e) => setDim(e.target.value as CohortDim)}>{COHORT_DIMS.map((d) => <option key={d}>{d}</option>)}</select></label>
+        <Seg label="Cohort display" options={['Chart', 'Table'] as const} value={display} onChange={setDisplay} /></div>
+      {cs.length === 0 ? <div className="empty"><p>No trades closed in this period{fLabel ? ` for ${fLabel}` : ''}.</p></div> : display === 'Chart' ? (
         <div className="card-b pat-chart">
           {/* The metric belongs to the chart: a compact selector on the chart's own line, with its sample caveat. */}
           <div className="pat-head"><Seg label="Chart metric" options={METRICS} value={metric} onChange={setMetric} />{small && <Chip tone="warn">Limited sample size</Chip>}</div>
@@ -101,7 +103,7 @@ export function PatternExplorer({ trades: filtered, open, scope, filterLabel: fL
                 <span className={cx('r', signed && v != null && (v >= 0 ? 'gain' : 'loss'), v == null && 't3')}>{v == null ? 'No data' : fmtMetric(v, metric)}</span>
               </button>) })}
           </div>
-        </div>
+        </div>) : (
         <div className="dt-wrap"><table className="dt">
           <thead><tr><th scope="col">{dim === 'Position size' ? 'Entry notional' : dim}</th><th scope="col" className="r">Trades</th><th scope="col" className="r">Resolved</th><th scope="col">{dim === 'Entry price' ? 'Resolved win rate vs. entry price' : 'Resolved win rate'}</th><th scope="col" className="r">Return on entry</th><th scope="col" className="r">Avg gain</th><th scope="col" className="r">Avg loss</th><th scope="col" className="r">Fees</th><th scope="col" className="r">Net P&amp;L</th></tr></thead>
           <tbody>{cs.map((c) => (
@@ -114,13 +116,14 @@ export function PatternExplorer({ trades: filtered, open, scope, filterLabel: fL
               <td className="r">{c.returnOnEntry == null ? <span className="t3">—</span> : spct(c.returnOnEntry, 0)}</td>
               <td className="r t2">{c.avgGain == null ? '—' : fmt(c.avgGain)}</td><td className="r t2">{c.avgLoss == null ? '—' : fmt(c.avgLoss)}</td>
               <td className="r t3">{fmt(c.fees)}</td><td className={cx('r', c.net >= 0 ? 'gain' : 'loss')}>{sfmt(c.net)}</td></tr>))}</tbody>
-        </table></div></>)}
+        </table></div>)}
       {early && <div className="foot"><span>In hindsight, {early.missed} of {count(early.n, 'exit')} before resolution later resolved in your favour, worth about {fmt(early.leftOnTable)} more if held.</span><span>{scope}</span></div>}
     </div>
   )
 }
 
-export function TradeAnalysis({ trades, open, openOne }: { trades: ClosedTrade[]; open: Open; openOne: (t: ClosedTrade) => void }) {
+/** Trade results inside Trading research: largest results, by market, the return distribution and monthly activity. */
+export function TradeResults({ trades, open, openOne, lead }: { trades: ClosedTrade[]; open: Open; openOne: (t: ClosedTrade) => void; lead?: ReactNode }) {
   const [side, setSide] = useState<'Largest gains' | 'Largest losses'>('Largest gains')
   const [mSort, setMSort] = useState<'Realized' | 'Trades' | 'Fees'>('Realized')
   const [allMarkets, setAllMarkets] = useState(false)
@@ -132,12 +135,14 @@ export function TradeAnalysis({ trades, open, openOne }: { trades: ClosedTrade[]
   const act = activityByMonth(trades), burden = feeBurden(trades)
   const ranked = byMarket(trades).sort((a, b) => (mSort === 'Trades' ? b.n - a.n : mSort === 'Fees' ? b.fees - a.fees : Math.abs(b.net) - Math.abs(a.net)))
   const markets = allMarkets ? ranked : ranked.slice(0, 8)
-  if (!trades.length) return <Card id="results"><div className="empty"><p>No trades closed in this period.</p></div></Card>
+  const gains = trades.filter((t) => tradeNet(t) > 0.005).length, losses = trades.filter((t) => tradeNet(t) < -0.005).length
+  const tools = (extra?: ReactNode) => <div className="res-tools">{lead}<Seg label="Trade results view" options={['Largest results', 'By market', 'Distribution', 'Activity'] as const} value={view} onChange={setView} />{extra}</div>
+  if (!trades.length) return <div className="research-view">{tools()}<div className="empty"><p>No trades closed in this period.</p></div></div>
   return (
-    <Card id="results" flush>
-      <CardHeader title="Trade results" right={<Tabs label="Trade results view" options={['Largest results', 'By market', 'Distribution', 'Activity'] as const} value={view} onChange={setView} />} />
+    <div className="research-view">
       {view === 'Largest results' && <div id="largest" className="res-block">
-        <div className="res-tools"><Seg label="Largest results" options={['Largest gains', 'Largest losses'] as const} value={side} onChange={setSide} /></div>
+        {tools(<Seg label="Largest results" options={['Largest gains', 'Largest losses'] as const} value={side} onChange={setSide} />)}
+        <dl className="conc-stats res-counts"><div><dt>Gains</dt><dd>{gains}</dd></div><div><dt>Losses</dt><dd>{losses}</dd></div><div><dt>Break-even</dt><dd>{trades.length - gains - losses}</dd></div></dl>
         <div className="card-b">{list.length === 0 ? <p className="t3">None in this period.</p> : list.map((t) => (
           <button type="button" key={t.id} className="list-row list-btn" onClick={() => openOne(t)}>
             <span className="trade-li"><b>{t.market}</b><small className="t3">{t.side}, {t.outcome === 'Closed early' ? 'sold' : t.outcome.toLowerCase()} {fmtDate(t.closed)}</small></span>
@@ -145,7 +150,7 @@ export function TradeAnalysis({ trades, open, openOne }: { trades: ClosedTrade[]
           {full.length > list.length && <button type="button" className="link more-link" onClick={() => open(side === 'Largest gains' ? 'All gains, largest first' : 'All losses, largest first', full)}>View all {full.length}</button>}</div>
       </div>}
       {view === 'Distribution' && <div id="distribution" className="res-block">
-        <div className="res-tools"><span className="t3">Return on entry per closed trade</span></div>
+        {tools(<span className="t3">Return on entry per closed trade</span>)}
         <div className="card-b">{dist.bins.map((b) => (
           <button type="button" key={b.label} className="dist-row hoverable" disabled={!b.n} onClick={() => open(`Trades returning ${b.label}`, b.trades)} aria-label={`${b.label}: ${count(b.n, 'trade')}${b.n ? '. View trades' : ''}`}>
             <span className="t2">{b.label}</span><span className="dist-bar"><i style={{ width: `${(b.n / dmax) * 100}%` }} /></span><span className="r t2">{b.n}</span><span className={cx('r', b.net >= 0 ? 'gain' : 'loss')}>{b.n ? sfmt(b.net) : ''}</span></button>))}
@@ -153,18 +158,18 @@ export function TradeAnalysis({ trades, open, openOne }: { trades: ClosedTrade[]
         </div>
       </div>}
       {view === 'By market' && <div id="by-market" className="res-block flush">
-        <div className="res-tools"><span className="tool">Sort by<Seg label="Sort markets by" options={['Realized', 'Trades', 'Fees'] as const} value={mSort} onChange={setMSort} /></span></div>
+        {tools(<span className="tool">Sort by<Seg label="Sort markets by" options={['Realized', 'Trades', 'Fees'] as const} value={mSort} onChange={setMSort} /></span>)}
         <div className="dt-wrap"><table className="dt"><thead><tr><th scope="col">Market</th><th scope="col" className="r">Trades</th><th scope="col" className="r">Fees</th><th scope="col" className="r">Realized</th></tr></thead>
           <tbody>{markets.map((m) => <tr key={m.key} className="clickable" tabIndex={0} onClick={() => open(m.market, m.trades)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); open(m.market, m.trades) } }}>
             <td className="mkt">{m.market}<small className="t3 cell-sub">{PLATFORM_NAME[m.platform]}</small></td><td className="r t2">{m.n}</td><td className="r t3">{fmt(m.fees)}</td><td className={cx('r', m.net >= 0 ? 'gain' : 'loss')}>{sfmt(m.net)}</td></tr>)}</tbody></table></div>
         {ranked.length > 8 && <div className="foot"><button type="button" className="link" onClick={() => setAllMarkets((x) => !x)}>{allMarkets ? 'Show top 8' : `Show all ${ranked.length} markets`}</button><span /></div>}
       </div>}
       {view === 'Activity' && <div id="activity" className="res-block flush">
-        <div className="res-tools">{<span className="t2 fee-burden">Fees <MetricValue m={burden} f={(v) => pct(v * 100, 2)} /> of entry notional{burden.reason === 'Includes estimated fees' && <InfoTip text="Some fees weren’t reported by the source and are estimated." />}</span>}</div>
+        {tools(<span className="t2 fee-burden">Fees <MetricValue m={burden} f={(v) => pct(v * 100, 2)} /> of entry notional{burden.reason === 'Includes estimated fees' && <InfoTip text="Some fees weren’t reported by the source and are estimated." />}</span>)}
         <div className="dt-wrap"><table className="dt"><thead><tr><th scope="col">Month</th><th scope="col" className="r">Closed trades</th><th scope="col" className="r">Entry notional</th><th scope="col" className="r">Fees</th><th scope="col" className="r">Realized</th></tr></thead>
           <tbody>{act.map((a) => <tr key={a.month} className="clickable" tabIndex={0} onClick={() => open(`Trades closed in ${fmtDate(`${a.month}-01`, { month: 'long', year: 'numeric' })}`, a.trades)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); open(`Trades closed in ${fmtDate(`${a.month}-01`, { month: 'long', year: 'numeric' })}`, a.trades) } }}>
             <td>{fmtDate(`${a.month}-01`, { month: 'short', year: 'numeric' })}</td><td className="r t2">{a.n}</td><td className="r t2">{kfmt(a.notional)}</td><td className="r t3">{fmt(a.fees)}</td><td className={cx('r', a.net >= 0 ? 'gain' : 'loss')}>{sfmt(a.net)}</td></tr>)}</tbody></table></div>
       </div>}
-    </Card>
+    </div>
   )
 }

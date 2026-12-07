@@ -26,7 +26,8 @@ export function OutcomeMatrix({ start, after, rels, onRelations }: { start: Simu
   const all = events.map((e) => e.id)
   const chain = constraintComponent([aId, bId], all, rels).relations
   const titleOf = (id: string) => events.find((e) => e.id === id)?.title ?? id
-  const why = chain.map((r) => `${titleOf(r.a)} ${r.cls === 'mutex' ? '× (not both YES)' : '≡ (same result)'} ${titleOf(r.b)}, ${PROVENANCE_TEXT[r.provenance]}`)
+  const SYMBOL: Partial<Record<typeof chain[number]['cls'], string>> = { mutex: '× (not both YES)', equivalent: '≡ (same result)', complementary: '⊕ (exactly one YES)', implies: '⇒ (YES means YES)' }
+  const why = chain.map((r) => `${titleOf(r.a)} ${SYMBOL[r.cls] ?? ''} ${titleOf(r.b)}, ${PROVENANCE_TEXT[r.provenance]}`)
   const cells = (['YES', 'NO'] as Outcome[]).flatMap((oa) => (['YES', 'NO'] as Outcome[]).map((ob) => {
     const o = { [aId]: oa, [bId]: ob }
     return { oa, ob, before: groupPnl(start, [aId, bId], o), after: groupPnl(after, [aId, bId], o), impossible: partialFeasible(o, all, rels) === false }
@@ -46,6 +47,8 @@ export function OutcomeMatrix({ start, after, rels, onRelations }: { start: Simu
     <p className="t3" style={{ fontSize: 'var(--font-size-xs)', marginBottom: 'var(--space-3)' }}>{
       rel === 'mutex' && binds ? `Both can’t resolve YES (${relation!.provenance === 'hypothetical' ? 'a hypothetical constraint in this scenario' : 'verified'}), so that combination is excluded. That changes the settlement range, not any probability.`
         : rel === 'equivalent' && binds ? 'They settle the same way, so mixed combinations are excluded.'
+        : rel === 'complementary' && binds ? 'Exactly one of them resolves YES, so both-YES and both-NO are excluded.'
+        : rel === 'implies' && binds ? `If ${titleOf(relation!.a)} resolves YES, ${titleOf(relation!.b)} does too, so only that one combination is excluded. The reverse doesn’t follow.`
         : cells.some((c) => c.impossible) ? 'No direct constraint, but constraints through other events in this portfolio exclude some combinations (see below).'
         : rel === 'related' ? 'They share drivers but settle on different rules: all four combinations are possible and nothing is netted.'
           : 'No constraint applies: all four combinations are possible. That isn’t an assumption that they’re independent.'}</p>

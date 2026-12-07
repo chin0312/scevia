@@ -208,11 +208,13 @@ export function composition(items: CompositionInput[]): Composition {
     denominator, missing, complete: missing === 0, concentration: conc }
 }
 /** Weight overlap of two compositions on the same dimension and basis: O(A, B) = Σ min(wA, wB) over every key, from 0
- *  (nothing in common) to 1 (identical weights). Unavailable when either side lacks a complete positive denominator. */
-export function weightOverlap(a: Composition, b: Composition): { value: number; shared: { key: string; label: string; a: number; b: number; overlap: number }[] } | null {
+ *  (nothing in common) to 1 (identical weights). Unavailable when either side lacks a complete positive denominator.
+ *  Keys that aren't `comparable` (Unclassified, "Multiple …", "None") never count as shared: an unknown on both sides
+ *  isn't evidence of the same exposure. */
+export function weightOverlap(a: Composition, b: Composition, comparable: (key: string) => boolean = () => true): { value: number; shared: { key: string; label: string; a: number; b: number; overlap: number }[] } | null {
   if (!a.complete || !b.complete || !a.denominator || !b.denominator) return null
   const wb = new Map(b.rows.map((r) => [r.key, r.weight ?? 0]))
-  const shared = a.rows.flatMap((r) => { const x = r.weight ?? 0, y = wb.get(r.key) ?? 0; return x > 0 && y > 0 ? [{ key: r.key, label: r.label, a: x, b: y, overlap: Math.min(x, y) }] : [] })
+  const shared = a.rows.flatMap((r) => { const x = r.weight ?? 0, y = wb.get(r.key) ?? 0; return comparable(r.key) && x > 0 && y > 0 ? [{ key: r.key, label: r.label, a: x, b: y, overlap: Math.min(x, y) }] : [] })
   return { value: sum(shared, (r) => r.overlap), shared: shared.sort((p, q) => q.overlap - p.overlap) }
 }
 

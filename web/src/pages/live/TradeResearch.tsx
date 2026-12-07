@@ -1,4 +1,4 @@
-/* Backend trading research: the same eight views as the Sample portfolio, over the backend's exit fills (sales) after
+/* Backend trading research: the same five views and cohort presets as the Sample portfolio, over the backend's exit fills (sales) after
    the period opening. Groups, bands and counts are the backend's (`groupBy`, `secondaryGroupBy`); bands are kept as the
    backend defines them (four price bands, lower bound included) and never re-derived. Views that need data the backend
    doesn't return (resolved outcomes for calibration, liquidity role) say what they need. */
@@ -7,10 +7,11 @@ import { Button, Callout, Card, CardHeader, Chip, Seg, Tabs, Tile, cx } from '..
 import { Heatmap } from '../../components/research/charts'
 import { count } from '../../lib/text'
 import { FAILURE_TEXT, failureKind } from '../../data/liveWorkspace'
-import { RESEARCH_GROUPS, readTradeResearch, type ExitFill, type ResearchGroup, type TradeResearch } from '../../data/live/research'
+import { RESEARCH_GROUPS, readResolved, readTradeResearch, type ResolvedSummary, type ExitFill, type ResearchGroup, type TradeResearch } from '../../data/live/research'
 import { day, native, num, venueName } from './common'
+import { COHORT_PRESETS, type CohortPreset } from '../analytics/researchViews'
 
-export const RESEARCH_VIEWS = ['Cohorts', 'Scatter', 'Matrix', 'Entry price', 'Calibration', 'YES/NO', 'Maker/Taker', 'Trade results'] as const
+export const RESEARCH_VIEWS = ['Cohorts', 'Scatter', 'Matrix', 'Calibration', 'Trade results'] as const
 export type ResearchView = (typeof RESEARCH_VIEWS)[number]
 const PAGE = 25
 const MIN = 5
@@ -50,19 +51,23 @@ function Loading({ cur, retry, children }: { cur: { v: TradeResearch | null; err
 
 export function TradeResearchCard({ portfolioId, asset, asOf, from }: { portfolioId: string; asset: string; asOf: string; from: string | null }) {
   const [view, setView] = useState<ResearchView>('Cohorts')
+  const [preset, setPreset] = useState<CohortPreset>('Entry price')
   if (!from) return <Card id="research"><CardHeader title="Trading research" /><div className="card-b"><p className="unavailable">Trade research needs an eligible period opening for {asset}.</p></div></Card>
   const q = { portfolioId, asset, asOf, from }
   return (
     <Card id="research" flush>
       <CardHeader title="Trading research" sub={`Exit fills (sales) in ${asset} since ${day(from)}, from the backend’s posted ledger`} info="Exit fills only. Results of positions held to settlement are a separate population and aren’t mixed in. Win rate counts fills with a known net result; the rest are shown as excluded." />
       <div className="card-b res-tabs"><Tabs label="Trading research view" options={RESEARCH_VIEWS} value={view} onChange={setView} /></div>
-      {view === 'Cohorts' && <Cohorts q={q} />}
+      {view === 'Cohorts' && <>
+        <div className="card-b res-tools res-presets"><span className="tool">Cohorts<Seg label="Cohort preset" options={COHORT_PRESETS} value={preset} onChange={setPreset} /></span></div>
+        {preset === 'Custom' && <Cohorts key="custom" q={q} />}
+        {preset === 'Entry price' && <Cohorts key="entry" q={q} fixed={['entryExecutionPriceBand', 'entryBasisBand']} note="The backend’s four bands of the average price paid per contract, lower bound included. Entry price excludes fees; entry basis includes them." />}
+        {preset === 'YES/NO' && <><Cohorts key="side" q={q} fixed={['outcome']} note="YES and NO exit fills compared directly; each outcome is its own population." /><h4 className="card-b comp-h">Matched entry-price bands</h4><Matrix q={q} asset={asset} fixed={['outcome', 'entryExecutionPriceBand']} /></>}
+        {preset === 'Maker/Taker' && <div className="card-b"><p className="unavailable">Maker and taker results need each fill’s liquidity role as the venue reports it. The backend doesn’t return a liquidity role yet; fills are never assigned one.</p></div>}
+      </>}
       {view === 'Scatter' && <Scatter q={q} asset={asset} />}
       {view === 'Matrix' && <Matrix q={q} asset={asset} />}
-      {view === 'Entry price' && <Cohorts q={q} fixed={['entryExecutionPriceBand', 'entryBasisBand']} note="The backend’s four bands of the average price paid per contract, lower bound included. Entry price excludes fees; entry basis includes them." />}
-      {view === 'Calibration' && <div className="card-b"><p className="unavailable">Calibration compares entry prices with how positions settled. It needs positions held to settlement with their entry basis and settled outcome, kept separate from exit fills. The backend returns exit fills only.</p></div>}
-      {view === 'YES/NO' && <><Cohorts q={q} fixed={['outcome']} note="YES and NO exit fills compared directly; each outcome is its own population." /><Matrix q={q} asset={asset} fixed={['outcome', 'entryExecutionPriceBand']} /></>}
-      {view === 'Maker/Taker' && <div className="card-b"><p className="unavailable">Maker and taker results need each fill’s liquidity role as the venue reports it. The backend doesn’t return a liquidity role yet; fills are never assigned one.</p></div>}
+      {view === 'Calibration' && <Calibration q={q} />}
       {view === 'Trade results' && <Results q={q} asset={asset} />}
     </Card>
   )
@@ -72,32 +77,33 @@ function Cohorts({ q, fixed, note }: { q: Q; fixed?: ResearchGroup[]; note?: str
   const options = fixed ?? RESEARCH_GROUPS.filter((g) => g !== 'entryBasisBand' && g !== 'entryExecutionPriceBand')
   const [group, setGroup] = useState<ResearchGroup>(options[0])
   const [metric, setMetric] = useState<'Win rate' | 'Known net realized'>('Win rate')
+  const [display, setDisplay] = useState<'Chart' | 'Table'>('Chart')
   const { cur, retry } = useResearch(q, group, '')
   const label = labeler(cur?.v)
   return <>
     <div className="card-b res-tools">
       {options.length > 1 && (fixed ? <Seg label="Band basis" options={options.map((g) => GROUP_LABEL[g])} value={GROUP_LABEL[group]} onChange={(l) => setGroup(options.find((g) => GROUP_LABEL[g] === l)!)} />
         : <label className="tool">Group by<select className="select" aria-label="Group by" value={group} onChange={(e) => setGroup(e.target.value as ResearchGroup)}>{options.map((g) => <option key={g} value={g}>{GROUP_LABEL[g]}</option>)}</select></label>)}
-      <Seg label="Cohort metric" options={['Win rate', 'Known net realized'] as const} value={metric} onChange={setMetric} />
+      {display === 'Chart' && <Seg label="Cohort metric" options={['Win rate', 'Known net realized'] as const} value={metric} onChange={setMetric} />}
+      <Seg label="Cohort display" options={['Chart', 'Table'] as const} value={display} onChange={setDisplay} />
     </div>
     {note && <p className="card-b t3 comp-denom">{note}</p>}
     <Loading cur={cur} retry={retry}>{(r) => {
       const val = (g: TradeResearch['groups'][number]) => num(metric === 'Win rate' ? g.winRate : g.knownNetRealized)
       const max = Math.max(1e-9, ...r.groups.map((g) => Math.abs(val(g) ?? 0)))
       const signed = metric !== 'Win rate'
-      return <>
-        <div className="card-b"><div role="list" aria-label={`${GROUP_LABEL[group]} cohorts`} className="cb">{r.groups.map((g) => { const v = val(g), small = g.eligibleCount < MIN, w = v == null ? 0 : (Math.abs(v) / max) * (signed ? 50 : 100)
+      return display === 'Chart'
+        ? <div className="card-b"><div role="list" aria-label={`${GROUP_LABEL[group]} cohorts`} className="cb">{r.groups.map((g) => { const v = val(g), small = g.eligibleCount < MIN, w = v == null ? 0 : (Math.abs(v) / max) * (signed ? 50 : 100)
           return <div role="listitem" key={String(g.id)} className={cx('cb-row', small && 'sparse')}>
             <span className="cb-l">{label(group, g.id)}<small className="t3">{g.eligibleCount} of {count(g.sampleCount, 'fill')} with a known result</small></span>
             <span className={cx('cb-track', signed && 'signed')}>{v != null && <i className={cx(signed && (v >= 0 ? 'pos' : 'neg'))} style={signed ? { width: `${w}%`, [v >= 0 ? 'left' : 'right']: '50%' } : { width: `${w}%` }} />}</span>
             <span className="cb-v tnum">{metric === 'Win rate' ? pct(g.winRate) : native(g.knownNetRealized, q.asset)}{small && v != null ? <> <Chip>small sample</Chip></> : null}</span>
           </div> })}</div></div>
-        <div className="dt-wrap"><table className="dt" aria-label="Trade results by group">
+        : <div className="dt-wrap"><table className="dt" aria-label="Trade results by group">
           <thead><tr><th scope="col">{GROUP_LABEL[group]}</th><th scope="col" className="r">Fills</th><th scope="col" className="r">With known result</th><th scope="col" className="r">Win rate</th><th scope="col" className="r">Known net realized</th></tr></thead>
           <tbody>{r.groups.map((g) => <tr key={String(g.id)}><td>{label(group, g.id)}</td><td className="r tnum">{g.sampleCount}</td><td className="r tnum">{g.eligibleCount}{g.excludedCount ? <small className="t3"> ({g.excludedCount} excluded)</small> : null}</td>
             <td className="r">{g.eligibleCount < MIN && g.winRate != null ? <span title={`Fewer than ${MIN} fills with a known result`}>{pct(g.winRate)} <Chip>small sample</Chip></span> : pct(g.winRate)}</td><td className="r">{native(g.knownNetRealized, q.asset)}</td></tr>)}</tbody>
         </table></div>
-      </>
     }}</Loading>
   </>
 }
@@ -201,4 +207,26 @@ function Results({ q, asset }: { q: Q; asset: string }) {
     <div className="foot"><span>{count(r.total, 'exit fill')}, page {page + 1} of {pages}</span>
       <span className="row"><Button size="sm" variant="ghost" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>Previous</Button><Button size="sm" variant="ghost" disabled={page >= pages - 1} onClick={() => setPage((p) => p + 1)}>Next</Button></span></div>
   </>}</Loading>
+}
+
+/** Positions held to settlement, from the backend's resolved-positions population (never mixed with exit fills). The
+ *  backend reports wins among records with a verified binary outcome, overall and per side; entry-price bands need the
+ *  backend's banded calibration, so they aren't derived here. */
+function Calibration({ q }: { q: Q }) {
+  const read = () => Promise.all([readResolved(q.portfolioId, q), readResolved(q.portfolioId, { ...q, side: 'yes' }), readResolved(q.portfolioId, { ...q, side: 'no' })])
+  const { cur, retry } = useRead<ResolvedSummary[]>(JSON.stringify(['resolved', q]), read)
+  const rate = (s: ResolvedSummary) => (s.winRate == null ? 'Unavailable' : `${(s.winRate * 100).toFixed(0)}%`)
+  if (!cur) return <div className="card-b"><div className="skeleton" style={{ height: 120 }} /></div>
+  if (cur.error || !cur.v) return <div className="card-b"><Callout tone="warn" icon="alert">Resolved positions couldn’t be loaded. {cur.error} <button type="button" className="link" onClick={retry}>Try again</button></Callout></div>
+  const [all, yes, no] = cur.v
+  return <div className="card-b">
+    {all.sampleCount === 0 ? <div className="empty"><p>No position settled in this period.</p></div> : <>
+      <div className="tiles">
+        {([['All settled', all], ['YES held to settlement', yes], ['NO held to settlement', no]] as const).map(([l, s]) =>
+          <Tile key={l} label={l} value={rate(s)} foot={`${s.wins} of ${count(s.eligibleCount, 'verified settlement')}${s.eligibleCount < MIN && s.eligibleCount ? ', small sample' : ''}`} />)}
+      </div>
+      {all.excludedCount > 0 && <p className="t3 comp-denom">{count(all.excludedCount, 'settlement')} without a verified outcome or posted record {all.excludedCount === 1 ? 'is' : 'are'} excluded, not counted as losses.</p>}
+    </>}
+    <p className="t3 comp-denom">Share of positions held to settlement whose outcome occurred, from verified settlements. Comparing it with entry prices by band needs the backend’s banded calibration, which this view doesn’t derive. A past rate isn’t a forecast.</p>
+  </div>
 }

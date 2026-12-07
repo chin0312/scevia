@@ -182,7 +182,7 @@ test('long values stay readable inside their figures at a narrow width', async (
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
 })
 
-test('trading research: title and views share a line; filter and grouping sit together; the metric sits on its chart', async ({ page }) => {
+test('trading research: title and views share a line; filter and preset sit together; the metric sits on its chart', async ({ page }) => {
   for (const width of [1440, 1024]) {
     await page.setViewportSize({ width, height: 900 })
     await fresh(page, '/analytics')
@@ -190,18 +190,17 @@ test('trading research: title and views share a line; filter and grouping sit to
     const [title, tabs] = [await box(card.locator('.card-h h3')), await box(card.getByRole('tablist'))]
     expect(Math.abs(title.y + title.height / 2 - (tabs.y + tabs.height / 2))).toBeLessThan(4)
     expect(title.x + title.width).toBeLessThan(tabs.x)
-    // One toolbar row: Include then Group by, left-aligned and close together, same control height as the segments.
-    const [inc, grp] = [await box(card.getByLabel('Include')), await box(card.getByLabel('Group by'))]
-    expect(Math.abs(inc.y - grp.y)).toBeLessThan(2)
-    expect(grp.x - (inc.x + inc.width)).toBeLessThan(120)
+    // One toolbar row: Include then the cohort preset, left-aligned and close together.
+    const [inc, pre] = [await box(card.getByLabel('Include')), await box(card.getByRole('radiogroup', { name: 'Cohort preset' }))]
+    expect(Math.abs(inc.y + inc.height / 2 - (pre.y + pre.height / 2))).toBeLessThan(4)
+    expect(pre.x - (inc.x + inc.width)).toBeLessThan(120)
     expect(inc.x - title.x).toBeLessThan(80)
-    const seg = await box(card.getByRole('radiogroup', { name: 'Chart metric' }))
-    expect(Math.abs(seg.height - inc.height)).toBeLessThan(2)
-    // The metric selector is compact (not a full-width bar) and right above the bars it changes.
-    const bars = await box(card.getByRole('list').first())
+    const seg = await box(card.getByRole('radiogroup', { name: 'Entry price metric' }))
+    expect(Math.abs(seg.height - pre.height)).toBeLessThan(2)
+    // The metric selector is compact and the bars it changes follow right below the toolbar.
+    const bars = await box(card.getByRole('list', { name: 'Entry price' }))
     expect(seg.width).toBeLessThan(bars.width * 0.6)
-    expect(bars.y - (seg.y + seg.height)).toBeLessThan(24)
-    expect(seg.y - (inc.y + inc.height)).toBeLessThan(28)
+    expect(bars.y - (seg.y + seg.height)).toBeLessThan(140)
   }
   // The filter count is short and the filter survives a view change.
   const card = page.locator('#patterns')
@@ -211,20 +210,19 @@ test('trading research: title and views share a line; filter and grouping sit to
   await expect(card.locator('.tool-n')).toBeVisible()
 })
 
-test('trade results: the gains/losses choice sits with its list, not as a second header', async ({ page }) => {
+test('trade results: the gains/losses choice sits with its list; every view starts at the same place', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await fresh(page, '/analytics')
-  const card = page.locator('#results')
+  const card = page.locator('#patterns')
+  await card.getByRole('tab', { name: 'Trade results' }).click()
   const tabs = await box(card.getByRole('tablist'))
   const seg = await box(card.getByRole('radiogroup', { name: 'Largest results' }))
-  const first = await box(card.locator('.list-row').first())
-  expect(Math.abs(seg.x - first.x)).toBeLessThan(2) // aligned with the list it filters
-  expect(seg.y - (tabs.y + tabs.height)).toBeLessThan(20)
-  expect(first.y - (seg.y + seg.height)).toBeLessThan(20)
-  // Each view starts the same distance below the header.
+  const first = await box(card.locator('#largest .list-row').first())
+  expect(seg.y - (tabs.y + tabs.height)).toBeLessThan(40)
+  expect(first.y - (seg.y + seg.height)).toBeLessThan(120)
   const starts: number[] = []
   for (const v of ['Largest results', 'By market', 'Distribution', 'Activity']) {
-    await card.getByRole('tab', { name: v }).click()
+    await card.getByRole('radiogroup', { name: 'Trade results view' }).getByRole('radio', { name: v }).click()
     const [t, tools] = [await box(card.getByRole('tablist')), await box(card.locator('.res-tools').first())]
     starts.push(Math.round(tools.y - (t.y + t.height)))
   }
@@ -244,7 +242,7 @@ test('headers own their gap: no doubled padding between a header and its content
 
 test('narrow screens: header controls never cover the title or its info icon', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 800 })
-  for (const [path, id] of [['/analytics', '#patterns'], ['/analytics', '#results'], ['/risk', '#settlement']] as const) {
+  for (const [path, id] of [['/analytics', '#patterns'], ['/risk', '#payoffs'], ['/risk', '#settlement']] as const) {
     await fresh(page, path)
     const h = page.locator(`${id} > .card-h`)
     const title = await box(h.locator('h3')), ctl = await box(h.locator('> :last-child'))

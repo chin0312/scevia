@@ -19,6 +19,7 @@ import { DEFAULT_FEES, estimateFee, type FeeAssumption, type FeeSchedule, type F
 import type { Denomination, PortfolioData, AccountRef, Category, ClosedTrade, DataSource, OpenPosition, Platform, RelClass, Relation, RiskEvent, Side } from '../data/types'
 import { orderVenues, venueName, venuesOf } from '../data/venues'
 import { composition, knownSubtotal as knownSubtotalOf, pearson, weightOverlap } from './analytics'
+import { DIMENSIONS, UNCLASSIFIED, comparableKey, countryOf, horizonOf, regionOf, underlyingOf, type Dimension } from './classification'
 export type { RelClass, Relation }
 export type { RelProvenance } from '../data/types'
 
@@ -122,7 +123,7 @@ const EDGE_LABEL: Record<Category, true> = { Economics: true, Climate: true, Cry
 /* ───────────── Events & relationships ───────────── */
 export type Outcome = 'YES' | 'NO'
 /** Only verified facts and a scenario's own hypothetical assumptions can remove joint outcomes. Annotations never do. */
-export const constrains = (r: Relation) => (r.cls === 'mutex' || r.cls === 'equivalent') && r.provenance !== 'annotation'
+export const constrains = (r: Relation) => r.cls !== 'related' && r.cls !== 'unknown' && r.provenance !== 'annotation'
 const samePair = (r: { a: string; b: string }, a: string, b: string) => (r.a === a && r.b === b) || (r.a === b && r.b === a)
 export function pairRelation(a: string, b: string, rels: Relation[]): RelClass | null {
   if (a === b) return 'equivalent'
@@ -146,7 +147,8 @@ export function withConstraints(base: Relation[], cs: Constraint[] = []): Relati
   return out
 }
 /** A joint outcome is feasible unless it breaks a constraint that applies (see `constrains`):
- *  mutually exclusive → both can't resolve YES; equivalent → must resolve the same way.
+ *  mutually exclusive → both can't resolve YES; equivalent → must resolve the same way; complementary → exactly one
+ *  resolves YES; implication (a ⇒ b, directional) → a YES with b NO is excluded, every other combination stays.
  *  Related, unknown and unclassified pairs impose no constraint. This is logical feasibility, not probability:
  *  excluding a combination changes the deterministic settlement range, never how likely anything is. */
 export function isFeasible(o: Record<string, Outcome>, rels: Relation[]) {
@@ -155,6 +157,8 @@ export function isFeasible(o: Record<string, Outcome>, rels: Relation[]) {
     if (!(r.a in o) || !(r.b in o)) return true
     if (r.cls === 'mutex') return !(o[r.a] === 'YES' && o[r.b] === 'YES')
     if (r.cls === 'equivalent') return o[r.a] === o[r.b]
+    if (r.cls === 'complementary') return o[r.a] !== o[r.b]
+    if (r.cls === 'implies') return !(o[r.a] === 'YES' && o[r.b] === 'NO')
     return true
   })
 }
@@ -423,16 +427,25 @@ export function groupPnl(sim: Simulation, eventIds: string[], o: Record<string, 
 
 /* ───────────── Allocation of any holdings (actual or hypothetical) ───────────── */
 export type AllocationBy = 'category' | 'platform' | 'event'
-export const COMPOSITION_BY = ['event', 'market', 'category', 'platform', 'account', 'position'] as const
-export type CompositionBy = (typeof COMPOSITION_BY)[number]
-export type CompositionBasis = 'value' | 'cost' | 'cashInclusive' | 'count'
+/** Composition groups by investment classification (lib/classification.ts). Event, market and position identities are
+ *  treemap levels and drill-down targets, not primary breakdowns. Cash is never part of composition. */
+export const COMPOSITION_BY = DIMENSIONS
+export type CompositionBy = Dimension
+export type TreeLevel = Dimension | 'event' | 'market' | 'position'
+export type CompositionBasis = 'value' | 'cost' | 'count'
 /** A level of the composition hierarchy (treemap). */
 export interface CompositionNode { key: string; label: string; value: number; missing: number; ids: string[]; children?: CompositionNode[] }
 /** Dimensions allocation history can use: closed trades in the Sample portfolio record no event. */
-export const HISTORY_BY = ['category', 'platform', 'account'] as const
+export const HISTORY_BY = ['category', 'platform', 'outcome', 'account'] as const
 export type HistoryBy = (typeof HISTORY_BY)[number]
 export type OverlapBasis = 'value' | 'cost'
-export type OverlapBy = 'event' | 'market' | 'category'
+/** Dimensions two holdings sets are compared on. Underlying and category are classifications; event and market are identities. */
+export const OVERLAP_BY = ['category', 'underlying', 'event', 'market'] as const
+export type OverlapBy = (typeof OVERLAP_BY)[number]
+/** Levels at which one portfolio repeats exposure: the same instrument in several accounts, several positions on one
+ *  event, on one recorded underlying, or in one category (thematic, weakest). */
+export const REPEAT_LEVELS = ['instrument', 'event', 'underlying', 'category'] as const
+export type RepeatLevel = (typeof REPEAT_LEVELS)[number]
 /** A comparison side: the whole portfolio, one venue or one account. */
 export interface OverlapSource { kind: 'all' | 'venue' | 'account'; id: string }
 /** Minimum common weekly changes before a mark correlation is shown. */
@@ -776,23 +789,38 @@ export function createFinance(P: PortfolioData) {
   /** Composition of open positions in scope by one dimension on one basis (`composition()` in lib/analytics):
    *  market value (shares × mark), cost basis (capital committed incl. purchase fees), or market value with cash as
    *  its own row. Positions are the items, so drill-down lists exactly the positions in a group. */
-  function compositionOf(f: PlatformFilter, by: CompositionBy, basis: CompositionBasis) {
-    const ps = positionsFor(f)
-    const keyOf = (p: Position): [string, string] => by === 'event' ? [p.eventId, eventName(p.eventId)] : by === 'market' ? [`${p.platform}:${p.marketId}`, p.market]
-      : by === 'category' ? [p.category, p.category] : by === 'platform' ? [p.platform, venueName(p.platform)] : by === 'account' ? [p.accountId, accountOf(p.accountId)?.label ?? 'Account']
-      : [p.id, `${p.market} · ${p.side}`]
-    const items = ps.map((p) => { const [key, label] = keyOf(p); return { key, label, amount: basis === 'count' ? 1 : basis === 'cost' ? p.cost : Number.isFinite(p.value) ? p.value : null, ids: [p.id] } })
-    if (basis === 'cashInclusive') items.push({ key: 'cash', label: 'Cash', amount: account(f).cash, ids: [] })
-    return composition(items)
+  /** The group a position belongs to on one dimension or identity level. Classification comes from the event's recorded
+   *  metadata; a missing value is Unclassified, never guessed. */
+  function groupOf(p: Position, by: TreeLevel): [string, string] {
+    const ev = EVENTS.find((e) => e.id === p.eventId)
+    const g = (x: { key: string; label: string }): [string, string] => [x.key, x.label]
+    switch (by) {
+      case 'event': return [p.eventId, eventName(p.eventId)]
+      case 'market': return [`${p.platform}:${p.marketId}`, p.market]
+      case 'position': return [p.id, `${p.market} (${p.side})`]
+      case 'category': return p.category ? [p.category, p.category] : g(UNCLASSIFIED)
+      case 'subcategory': return ev?.subcategory ? [ev.subcategory, ev.subcategory] : g(UNCLASSIFIED)
+      case 'underlying': return g(underlyingOf(ev?.underlying))
+      case 'region': return g(regionOf(ev?.geography))
+      case 'country': return g(countryOf(ev?.geography))
+      case 'platform': return [p.platform, venueName(p.platform)]
+      case 'outcome': return [p.side, p.side]
+      case 'horizon': return g(horizonOf(p.resolves, TODAY))
+      case 'settlement': { const d = accountOf(p.accountId)?.denomination; return d ? [d, d === 'PUSD' ? 'pUSD' : d] : g(UNCLASSIFIED) }
+      case 'contract': return ev?.contract ? [ev.contract, ev.contract] : g(UNCLASSIFIED)
+      case 'account': return [p.accountId, accountOf(p.accountId)?.label ?? 'Account']
+    }
+  }
+  const amountOn = (p: Position, basis: CompositionBasis) => basis === 'count' ? 1 : basis === 'cost' ? p.cost : Number.isFinite(p.value) ? p.value : null
+  function compositionOf(f: PlatformFilter, by: TreeLevel, basis: CompositionBasis) {
+    return composition(positionsFor(f).map((p) => { const [key, label] = groupOf(p, by); return { key, label, amount: amountOn(p, basis), ids: [p.id] } }))
   }
 
   /** Nested composition for a treemap: each level groups by one dimension; a node's value is the known subtotal of its
    *  positions on the basis (count = number of positions), and positions without a known amount are counted in `missing`. */
-  function hierarchyOf(f: PlatformFilter, levels: CompositionBy[], basis: Exclude<CompositionBasis, 'cashInclusive'>): CompositionNode {
-    const amount = (p: Position) => basis === 'count' ? 1 : basis === 'cost' ? p.cost : Number.isFinite(p.value) ? p.value : null
-    const keyOf = (p: Position, by: CompositionBy): [string, string] => by === 'event' ? [p.eventId, eventName(p.eventId)] : by === 'market' ? [`${p.platform}:${p.marketId}`, p.market]
-      : by === 'category' ? [p.category, p.category] : by === 'platform' ? [p.platform, venueName(p.platform)] : by === 'account' ? [p.accountId, accountOf(p.accountId)?.label ?? 'Account']
-      : [p.id, `${p.market} (${p.side})`]
+  function hierarchyOf(f: PlatformFilter, levels: TreeLevel[], basis: CompositionBasis): CompositionNode {
+    const amount = (p: Position) => amountOn(p, basis)
+    const keyOf = groupOf
     const build = (key: string, label: string, ps: Position[], depth: number): CompositionNode => {
       const k = knownSubtotalOf(ps.map(amount))
       const node: CompositionNode = { key, label, value: k.value, missing: k.missing, ids: ps.map((p) => p.id) }
@@ -811,8 +839,8 @@ export function createFinance(P: PortfolioData) {
   function allocationHistory(f: PlatformFilter, by: HistoryBy) {
     const dates = series(f).map((p) => p.date)
     const labelOf = (key: string) => by === 'platform' ? venueName(key) : by === 'account' ? accountOf(key)?.label ?? 'Account not recorded' : key
-    const keyOfOpen = (p: OpenPosition) => by === 'category' ? p.category : by === 'platform' ? p.platform : p.accountId
-    const keyOfClosed = (t: ClosedTrade) => by === 'category' ? t.category : by === 'platform' ? t.platform : t.accountId ?? 'unrecorded'
+    const keyOfOpen = (p: OpenPosition) => by === 'category' ? p.category : by === 'platform' ? p.platform : by === 'outcome' ? p.side : p.accountId
+    const keyOfClosed = (t: ClosedTrade) => by === 'category' ? t.category : by === 'platform' ? t.platform : by === 'outcome' ? t.side : t.accountId ?? 'unrecorded'
     const groups = new Map<string, number[]>()
     const add = (key: string, i: number, v: number) => { const g = groups.get(key) ?? dates.map(() => 0); g[i] += v; groups.set(key, g) }
     dates.forEach((date, i) => {
@@ -838,8 +866,7 @@ export function createFinance(P: PortfolioData) {
     return src.kind === 'all' ? positionsFor('all') : src.kind === 'venue' ? positionsFor(src.id as Platform) : POSITIONS.filter((p) => p.accountId === src.id)
   }
   function compositionOfPositions(ps: Position[], by: OverlapBy, basis: OverlapBasis) {
-    const keyOf = (p: Position): [string, string] => by === 'event' ? [p.eventId, eventName(p.eventId)] : by === 'market' ? [`${p.platform}:${p.marketId}`, p.market] : [p.category, p.category]
-    return composition(ps.map((p) => { const [key, label] = keyOf(p); return { key, label, amount: basis === 'cost' ? p.cost : Number.isFinite(p.value) ? p.value : null, ids: [p.id] } }))
+    return composition(ps.map((p) => { const [key, label] = groupOf(p, by); return { key, label, amount: amountOn(p, basis), ids: [p.id] } }))
   }
   /** Compares two sources on one dimension and basis. O(A, B) = Σ min(wA, wB) is computed only when both sides have a
    *  complete positive denominator on the same basis; the Venn regions count keys held only by A, by both, only by B. */
@@ -847,46 +874,93 @@ export function createFinance(P: PortfolioData) {
     const ca = compositionOfPositions(sourcePositions(a), by, basis), cb = compositionOfPositions(sourcePositions(b), by, basis)
     const wa = new Map(ca.rows.map((r) => [r.key, r])), wb = new Map(cb.rows.map((r) => [r.key, r]))
     const keys = [...new Set([...wa.keys(), ...wb.keys()])]
-    const rows = keys.map((k) => ({ key: k, label: (wa.get(k) ?? wb.get(k))!.label, a: wa.get(k)?.weight ?? (wa.has(k) ? null : 0), b: wb.get(k)?.weight ?? (wb.has(k) ? null : 0),
-      amountA: wa.get(k)?.amount ?? null, amountB: wb.get(k)?.amount ?? null, ids: [...(wa.get(k)?.ids ?? []), ...(wb.get(k)?.ids ?? [])] }))
-      .sort((x, y) => Math.max(y.a ?? 0, y.b ?? 0) - Math.max(x.a ?? 0, x.b ?? 0))
+    const rows = keys.map((k) => {
+      const a = wa.get(k)?.weight ?? (wa.has(k) ? null : 0), b = wb.get(k)?.weight ?? (wb.has(k) ? null : 0)
+      return { key: k, label: (wa.get(k) ?? wb.get(k))!.label, a, b, comparable: comparableKey(k),
+        // The part of this group both sides hold (Σ of these is O); null when a weight is unknown or the group is opaque.
+        shared: !comparableKey(k) || a == null || b == null ? null : Math.min(a, b),
+        amountA: wa.get(k)?.amount ?? null, amountB: wb.get(k)?.amount ?? null, ids: [...(wa.get(k)?.ids ?? []), ...(wb.get(k)?.ids ?? [])] }
+    }).sort((x, y) => Math.max(y.a ?? 0, y.b ?? 0) - Math.max(x.a ?? 0, x.b ?? 0))
     const region = (pred: (k: string) => boolean) => { const ks = keys.filter(pred); return { keys: ks, count: ks.length } }
-    return { a: ca, b: cb, overlap: weightOverlap(ca, cb), rows,
-      regions: { a: region((k) => wa.has(k) && !wb.has(k)), both: region((k) => wa.has(k) && wb.has(k)), b: region((k) => !wa.has(k) && wb.has(k)) },
+    return { a: ca, b: cb, overlap: weightOverlap(ca, cb, comparableKey), rows,
+      // Opaque groups (Unclassified, Multiple, None) are never "in both", even when both sides have one.
+      regions: { a: region((k) => wa.has(k) && (!wb.has(k) || !comparableKey(k))), both: region((k) => wa.has(k) && wb.has(k) && comparableKey(k)), b: region((k) => wb.has(k) && (!wa.has(k) || !comparableKey(k))) },
       sameSource: a.kind === b.kind && a.id === b.id }
   }
   /** Weight of each key within each source (columns), e.g. event weights per venue. Columns are separate denominators,
    *  so a row is never summed across columns. */
-  function exposureMatrix(by: OverlapBy, across: 'venue' | 'account', basis: OverlapBasis) {
+  function exposureMatrix(by: OverlapBy | RepeatLevel, across: 'venue' | 'account', basis: OverlapBasis) {
     const ps = positionsFor('all')
     const cols = across === 'venue' ? orderVenues([...new Set(ps.map((p) => p.platform))]).map((v) => ({ key: v, label: venueName(v), src: { kind: 'venue', id: v } as OverlapSource }))
       : [...new Set(ps.map((p) => p.accountId))].map((id) => ({ key: id, label: accountOf(id)?.label ?? 'Account', src: { kind: 'account', id } as OverlapSource }))
-    const comps = cols.map((c) => compositionOfPositions(sourcePositions(c.src), by, basis))
-    const all = compositionOfPositions(ps, by, basis)
+    const level: OverlapBy = by === 'instrument' ? 'market' : by
+    const comps = cols.map((c) => compositionOfPositions(sourcePositions(c.src), level, basis))
+    const all = compositionOfPositions(ps, level, basis)
     const cells = new Map(cols.flatMap((c, i) => comps[i].rows.map((r) => [`${r.key}|${c.key}`, { weight: r.weight, amount: r.amount, n: r.ids.length, ids: r.ids }] as const)))
     return { rows: all.rows.map((r) => ({ key: r.key, label: r.label })), cols: cols.map(({ key, label }) => ({ key, label })), cell: (r: string, c: string) => cells.get(`${r}|${c}`) ?? null }
   }
+  /** Classification of a position's event for attribute comparison. Each value is the group key and label; an
+   *  unrecorded value is the Unclassified group, which is never shared. */
+  const CLASS_ATTRS = ['category', 'subcategory', 'underlying', 'region', 'country', 'contract', 'horizon', 'settlement'] as const
+  function classOf(p: Position | undefined) {
+    const c = Object.fromEntries(CLASS_ATTRS.map((d) => [d, p ? groupOf(p, d) : null])) as Record<(typeof CLASS_ATTRS)[number], [string, string] | null>
+    return { classes: c, category: p?.category ?? null }
+  }
+  /** Attributes are shared only when every chosen item has the same KNOWN value. Unknown, unclassified, "multiple" or
+   *  "none" values are never shared, even when every item has one. */
+  function sameKnown<R>(rows: R[]) {
+    return <T,>(f: (r: R) => T) => rows.length > 1 && rows.every((r) => { const v = f(r); return v != null && !(typeof v === 'string' && !comparableKey(v)) && !(Array.isArray(v) && v.length === 0) && JSON.stringify(v) === JSON.stringify(f(rows[0])) })
+  }
+  function sharedClass<R extends { classes: Record<(typeof CLASS_ATTRS)[number], [string, string] | null> }>(same: (f: (r: R) => unknown) => boolean) {
+    return Object.fromEntries(CLASS_ATTRS.map((d) => [d, same((r) => r.classes[d]?.[0] ?? null)])) as Record<(typeof CLASS_ATTRS)[number], boolean>
+  }
+
+  /** Repeated exposure within one scope at a single level. A group repeats when two or more positions share a KNOWN
+   *  key (for instruments: the same contract and side in two or more accounts). Opaque groups (Unclassified, Multiple,
+   *  None) never repeat. Shares use one denominator, the scope's known amount on the basis; levels are separate views
+   *  of the same holdings and are never added together. */
+  function repeatedExposure(f: PlatformFilter, level: RepeatLevel, basis: OverlapBasis) {
+    const ps = positionsFor(f)
+    const keyOf = (p: Position): [string, string] => level === 'instrument' ? [`${p.platform}:${p.marketId}:${p.side}`, `${p.market} (${p.side})`] : groupOf(p, level)
+    const groups = new Map<string, { label: string; ps: Position[] }>()
+    for (const p of ps) { const [k, label] = keyOf(p); const g = groups.get(k) ?? { label, ps: [] }; g.ps.push(p); groups.set(k, g) }
+    const repeats = (k: string, g: Position[]) => comparableKey(k) && (level === 'instrument' ? new Set(g.map((p) => p.accountId)).size > 1 : g.length > 1)
+    const total = knownSubtotalOf(ps.map((p) => amountOn(p, basis)))
+    const share = (xs: Position[]) => (total.missing || !total.value ? null : sum(xs, (p) => amountOn(p, basis) ?? 0) / total.value)
+    const all = [...groups.entries()].map(([key, g]) => ({ key, label: g.label, ids: g.ps.map((p) => p.id), positions: g.ps.length, repeated: repeats(key, g.ps), opaque: !comparableKey(key),
+      accounts: new Set(g.ps.map((p) => p.accountId)).size, venues: new Set(g.ps.map((p) => p.platform)).size, opposing: new Set(g.ps.map((p) => p.side)).size > 1,
+      amount: knownSubtotalOf(g.ps.map((p) => amountOn(p, basis))), share: share(g.ps) }))
+    const rep = all.filter((g) => g.repeated).sort((a, b) => (b.share ?? 0) - (a.share ?? 0) || b.positions - a.positions)
+    const repPs = ps.filter((p) => rep.some((g) => g.ids.includes(p.id)))
+    const opaquePs = ps.filter((p) => all.some((g) => g.opaque && g.ids.includes(p.id)))
+    return { level, groups: rep, positions: ps.length, complete: total.missing === 0, total: total.missing ? null : total.value,
+      affected: repPs.length, accounts: new Set(repPs.map((p) => p.accountId)).size, venues: new Set(repPs.map((p) => p.platform)).size,
+      /** Repeated, single and unclassified parts of the same denominator; they add to 1 when the total is known. */
+      split: { repeated: share(repPs), unclassified: opaquePs.length ? share(opaquePs) : 0, single: share(ps.filter((p) => !repPs.includes(p) && !opaquePs.includes(p))) },
+      unclassified: opaquePs.length }
+  }
+
   /** Attributes of held events for side-by-side comparison; `shared` lists attributes equal across every chosen event. */
   function eventAttributes(ids: string[]) {
     const rels = sourceRelations()
     const rows = ids.map((id) => {
       const ps = positionsFor('all').filter((p) => p.eventId === id)
-      return { id, label: eventName(id), category: ps[0]?.category ?? null, resolves: ps[0]?.resolves ?? null, venues: orderVenues([...new Set(ps.map((p) => p.platform))]), positions: ps.length,
+      return { id, label: eventName(id), ...classOf(ps[0]), resolves: ps[0]?.resolves ?? null, venues: orderVenues([...new Set(ps.map((p) => p.platform))]), positions: ps.length,
         sides: [...new Set(ps.map((p) => p.side))].sort(), value: knownSubtotalOf(ps.map((p) => p.value)), cost: sum(ps, (p) => p.cost), ids: ps.map((p) => p.id) }
     })
-    const same = <T,>(f: (r: (typeof rows)[number]) => T) => rows.length > 1 && rows.every((r) => JSON.stringify(f(r)) === JSON.stringify(f(rows[0])))
+    const same = sameKnown(rows)
     const links = ids.flatMap((a, i) => ids.slice(i + 1).flatMap((b) => rels.filter((r) => (r.a === a && r.b === b) || (r.a === b && r.b === a)).map((r) => ({ a, b, cls: r.cls, provenance: r.provenance, note: r.note ?? null }))))
-    return { rows, shared: { category: same((r) => r.category), resolves: same((r) => r.resolves), venues: same((r) => r.venues), sides: same((r) => r.sides) }, links }
+    return { rows, shared: { ...sharedClass(same), resolves: same((r) => r.resolves), venues: same((r) => r.venues), sides: same((r) => r.sides) }, links }
   }
   /** Attributes of held markets (venue + market id) for comparison. */
   function marketAttributes(keys: string[]) {
     const rows = keys.map((k) => {
       const ps = positionsFor('all').filter((p) => `${p.platform}:${p.marketId}` === k)
-      return { key: k, label: ps[0]?.market ?? 'Market', venue: ps[0] ? venueName(ps[0].platform) : null, event: ps[0] ? eventName(ps[0].eventId) : null, eventId: ps[0]?.eventId ?? null, category: ps[0]?.category ?? null,
+      return { key: k, label: ps[0]?.market ?? 'Market', venue: ps[0] ? venueName(ps[0].platform) : null, event: ps[0] ? eventName(ps[0].eventId) : null, eventId: ps[0]?.eventId ?? null, ...classOf(ps[0]),
         resolves: ps[0]?.resolves ?? null, mark: ps[0]?.mark ?? null, sides: [...new Set(ps.map((p) => p.side))].sort(), accounts: new Set(ps.map((p) => p.accountId)).size, shares: sum(ps, (p) => p.shares), value: knownSubtotalOf(ps.map((p) => p.value)), ids: ps.map((p) => p.id) }
     })
-    const same = <T,>(f: (r: (typeof rows)[number]) => T) => rows.length > 1 && rows.every((r) => JSON.stringify(f(r)) === JSON.stringify(f(rows[0])))
-    return { rows, shared: { event: same((r) => r.eventId), category: same((r) => r.category), venue: same((r) => r.venue), resolves: same((r) => r.resolves) } }
+    const same = sameKnown(rows)
+    return { rows, shared: { ...sharedClass(same), event: same((r) => r.eventId), venue: same((r) => r.venue), resolves: same((r) => r.resolves) } }
   }
   /** Correlation of weekly mark changes between open positions in scope. A pair uses only weeks where both were held at
    *  the start and end of the week (no carry-forward across gaps); fewer than CORRELATION_MIN common changes is unavailable. */
@@ -938,6 +1012,6 @@ export function createFinance(P: PortfolioData) {
     return { exact, event, verified, thematic: compositionOf(f, 'category', basis === 'cost' ? 'cost' : 'value'), pairs, findings, positions: ps.length, complete: total.missing === 0 }
   }
 
-  return { compositionOf, hierarchyOf, allocationHistory, overlapOf, compareSources, exposureMatrix, eventAttributes, marketAttributes, markCorrelation, PORTFOLIO, TODAY, HISTORY_START, LAST_VISIT, CASH_FLOWS, OPEN_POSITIONS, CLOSED_TRADES, EVENTS, sourceOf, coverage, ACCOUNTS, accountOf, accountsOn, derivePosition, POSITIONS, POS_BY_ID, positionsFor, tradesIn, account, markAt, netPnlAt, depositsAt, series, periodAvailable, periodRange, customRangeIssue, periodStats, sourceRelations, baseHoldings, exposures, settlementRangeFor, instrumentOfPosition, holdingsOfInstrument, positionFor, startingValue, startingPoint, simulate, allocation, eventRelations, valueBridge }
+  return { groupOf, compositionOf, hierarchyOf, allocationHistory, overlapOf, repeatedExposure, compareSources, exposureMatrix, eventAttributes, marketAttributes, markCorrelation, PORTFOLIO, TODAY, HISTORY_START, LAST_VISIT, CASH_FLOWS, OPEN_POSITIONS, CLOSED_TRADES, EVENTS, sourceOf, coverage, ACCOUNTS, accountOf, accountsOn, derivePosition, POSITIONS, POS_BY_ID, positionsFor, tradesIn, account, markAt, netPnlAt, depositsAt, series, periodAvailable, periodRange, customRangeIssue, periodStats, sourceRelations, baseHoldings, exposures, settlementRangeFor, instrumentOfPosition, holdingsOfInstrument, positionFor, startingValue, startingPoint, simulate, allocation, eventRelations, valueBridge }
 }
 export type Finance = ReturnType<typeof createFinance>

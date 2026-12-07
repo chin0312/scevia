@@ -8,7 +8,7 @@ import { Button, Delta, PageHead } from '../components/ui'
 import { PLATFORM_NAME } from '../data/labels'
 import { attribution, fmtDate, tradeNet, type PeriodStats } from '../lib/finance'
 import { performanceFromSeries, type QualityMetric } from '../lib/analytics'
-import { AttributionCard, TradeAnalysis } from './analytics/sections'
+import { AttributionCard } from './analytics/sections'
 import { TradingResearch } from './analytics/research'
 import { fmt, pct, sfmt } from '../lib/format'
 import type { ClosedTrade } from '../data/types'
@@ -17,20 +17,21 @@ import { DataIssues } from '../components/Workspace'
 import { count } from '../lib/text'
 import { VenueFilter, useVenueFilter } from '../components/VenueFilter'
 import { CompositionExplorer } from '../components/Composition'
-import { COMPOSITION_BY, HISTORY_BY, type CompositionBasis, type CompositionBy, type CompositionNode, type HistoryBy, type PlatformFilter } from '../lib/finance'
+import { COMPOSITION_BY, HISTORY_BY, type CompositionBasis, type CompositionBy, type CompositionNode, type HistoryBy, type PlatformFilter, type TreeLevel } from '../lib/finance'
+import { DIMENSION_LABEL, PRIMARY_DIMENSIONS } from '../lib/classification'
 import type { TreeNode } from '../components/research/Treemap'
 
 const RAIL: RailSection[] = [
   { id: 'performance', label: 'Performance', icon: 'trend', children: [{ id: 'highlights', label: 'Summary' }, { id: 'returns', label: 'P&L, value and return' }, { id: 'drawdowns', label: 'Monthly and drawdowns' }, { id: 'metrics', label: 'Statistics' }] },
   { id: 'composition', label: 'Portfolio composition', icon: 'grid' },
   { id: 'attribution', label: 'Attribution', icon: 'bars' },
-  { id: 'research', label: 'Trading research', icon: 'spark', children: [{ id: 'patterns', label: 'Patterns' }, { id: 'results', label: 'Trade results' }] },
+  { id: 'patterns', label: 'Trading research', icon: 'spark' },
 ]
 const monthLabel = (m: string) => fmtDate(`${m}-01`, { month: 'short' })
 
 export default function Analytics() {
   const { ACCOUNTS, CASH_FLOWS, HISTORY_START, periodAvailable, periodRange, periodStats, series, TODAY } = useFinance()
-  const [compBy, setCompBy] = useState<CompositionBy>('event')
+  const [compBy, setCompBy] = useState<CompositionBy>('category')
   const [compBasis, setCompBasis] = useState<CompositionBasis>('value')
   useHashScroll()
   const vf = useVenueFilter(ACCOUNTS)
@@ -122,7 +123,6 @@ export default function Analytics() {
         <AttributionCard stats={stats} open={openTrades} initial={useSettings().settings.defaultGrouping === 'platform' ? 'Platform' : 'Category'} />
         <section className="anchor section-stack" id="research" aria-label="Trading research">
           <TradingResearch trades={stats.trades} open={openTrades} openOne={openOne} scope={f === 'all' ? range.label : `${range.label}, ${scope}`} />
-          <TradeAnalysis trades={stats.trades} open={openTrades} openOne={openOne} />
         </section>
       </main>
 
@@ -130,51 +130,41 @@ export default function Analytics() {
   )
 }
 
-const COMP_DIM: Record<CompositionBy, string> = { event: 'Event', market: 'Market', category: 'Category', platform: 'Platform', account: 'Account', position: 'Position' }
 const COMP_BASIS: { id: CompositionBasis; label: string; denom: string }[] = [
-  { id: 'value', label: 'Market value', denom: 'Market value of open positions (shares × latest mark), cash excluded' },
+  { id: 'value', label: 'Market value', denom: 'Market value of open positions (shares × latest mark)' },
   { id: 'cost', label: 'Cost basis', denom: 'Capital committed to open positions, including purchase fees' },
-  { id: 'cashInclusive', label: 'Market value with cash', denom: 'Market value of open positions plus cash' },
-  { id: 'count', label: 'Position count', denom: 'Number of open positions' },
 ]
-const HIERARCHIES: { id: string; label: string; levels: CompositionBy[] }[] = [
+const HIERARCHIES: { id: string; label: string; levels: TreeLevel[] }[] = [
   { id: 'cat', label: 'Category, event, position', levels: ['category', 'event', 'position'] },
-  { id: 'venue', label: 'Platform, account, event, position', levels: ['platform', 'account', 'event', 'position'] },
-  { id: 'event', label: 'Event, market, position', levels: ['event', 'market', 'position'] },
+  { id: 'geo', label: 'Region, country, event, position', levels: ['region', 'country', 'event', 'position'] },
+  { id: 'venue', label: 'Platform, account, position', levels: ['platform', 'account', 'position'] },
 ]
-const HIST_DIM: Record<HistoryBy, string> = { category: 'Category', platform: 'Platform', account: 'Account' }
+const HIST_DIM: Record<HistoryBy, string> = { category: 'Category', platform: 'Platform', outcome: 'Outcome', account: 'Account' }
 const toTree = (n: CompositionNode): TreeNode => ({ key: n.key, label: n.label, value: n.value, leafId: n.children ? undefined : n.ids[0], sub: n.missing ? `${count(n.missing, 'position')} without a value excluded` : undefined, children: n.children?.map(toTree) })
 
 function SampleComposition({ f, by, basis, setBy, setBasis, asOf, scope }: { f: PlatformFilter; by: CompositionBy; basis: CompositionBasis; setBy: (b: CompositionBy) => void; setBasis: (b: CompositionBasis) => void; asOf: string; scope: string }) {
   const details = useDetails()
-  const { compositionOf, hierarchyOf, allocationHistory, positionsFor, EVENTS, accountOf } = useFinance()
-  const eventName = (id: string) => EVENTS.find((e) => e.id === id)?.name ?? 'Event'
+  const { compositionOf, hierarchyOf, allocationHistory, ACCOUNTS } = useFinance()
   const [hier, setHier] = useState('cat')
   const [histBy, setHistBy] = useState<HistoryBy>('category')
   const c = useMemo(() => compositionOf(f, by, basis), [compositionOf, f, by, basis])
   const b = COMP_BASIS.find((x) => x.id === basis)!
-  const money = basis !== 'count'
-  const amt = (v: number) => (money ? fmt(v) : count(v, 'position'))
-  const treeBasis = basis === 'cashInclusive' ? 'value' : basis
-  const root = useMemo(() => toTree(hierarchyOf(f, HIERARCHIES.find((h) => h.id === hier)!.levels, treeBasis)), [hierarchyOf, f, hier, treeBasis])
-  const ps = useMemo(() => positionsFor(f), [positionsFor, f])
-  const total = ps.reduce((a, p) => a + p.value, 0)
+  // Treemap on the same basis as the other charts; switching chart never changes the basis.
+  const root = useMemo(() => toTree(hierarchyOf(f, HIERARCHIES.find((h) => h.id === hier)!.levels, basis)), [hierarchyOf, f, hier, basis])
   const hist = useMemo(() => allocationHistory(f, histBy), [allocationHistory, f, histBy])
+  // Account is a separate dimension only where it differs from platform (more than one account on a platform).
+  const multiAccount = new Set(ACCOUNTS.map((a) => a.venue)).size < ACCOUNTS.length
   return <CompositionExplorer sub={`Open positions on ${fmtDate(asOf, { month: 'short', day: 'numeric', year: 'numeric' })}, ${scope}`}
-    dims={COMPOSITION_BY.map((d) => ({ id: d, label: COMP_DIM[d] }))} dim={by} onDim={(d) => setBy(d as CompositionBy)}
+    dims={COMPOSITION_BY.map((d) => ({ id: d, label: DIMENSION_LABEL[d], unavailable: d === 'account' && !multiAccount ? 'one account per platform' : null }))} primary={[...PRIMARY_DIMENSIONS]} dim={by} onDim={(d) => setBy(d as CompositionBy)}
     bases={COMP_BASIS} basis={basis} onBasis={(x) => setBasis(x as CompositionBasis)}
-    rows={c.rows.map((r) => ({ key: r.key, label: r.label, value: r.amount, amount: r.amount == null ? null : amt(r.amount), weight: r.weight, count: r.ids.length, openable: r.ids.length > 0, sub: r.key === 'cash' ? undefined : `${count(r.ids.length, 'position')}` }))}
-    denominator={c.denominator == null ? null : `${b.denom}: ${amt(c.denominator)}${c.complete ? '' : ' (known values only)'}`}
-    concentration={c.concentration && { largest: c.concentration.top[0]?.weight ?? null, hhi: c.concentration.hhi, effective: c.concentration.effective }}
+    rows={c.rows.map((r) => ({ key: r.key, label: r.label, value: r.amount, amount: r.amount == null ? null : fmt(r.amount), weight: r.weight, count: r.ids.length, openable: r.ids.length > 0 }))}
+    denominator={c.denominator == null ? null : `${b.denom}: ${fmt(c.denominator)}${c.complete ? '' : ' (known values only)'}`}
+    center={c.denominator == null ? undefined : <><b>{fmt(c.denominator)}</b><small className="t3">{b.label.toLowerCase()}</small></>}
     note={c.missing ? `${count(c.missing, 'position')} without a value excluded.` : undefined}
-    fmtAmount={amt}
-    onOpen={(key) => { const r = c.rows.find((x) => x.key === key); if (r && r.ids.length) details.open({ kind: 'group', title: r.label, sub: `${COMP_DIM[by]}, ${b.label.toLowerCase()}, ${scope}`, ids: r.ids }) }}
+    fmtAmount={fmt}
+    onOpen={(key) => { const r = c.rows.find((x) => x.key === key); if (r && r.ids.length) details.open({ kind: 'group', title: r.label, sub: `${DIMENSION_LABEL[by]}, ${b.label.toLowerCase()}, ${scope}`, ids: r.ids }) }}
     tree={{ hierarchies: HIERARCHIES, hierarchy: hier, onHierarchy: setHier, root, onLeaf: (n) => n.leafId && details.open({ kind: 'position', id: n.leafId, scope: f }) }}
-    positions={{ fmt, onOpen: (id) => details.open({ kind: 'position', id, scope: f }),
-      rows: ps.map((p) => ({ id: p.id, label: p.market, venue: PLATFORM_NAME[p.platform], account: accountOf(p.accountId)?.label ?? 'Account', event: eventName(p.eventId), category: p.category, side: p.side,
-        quantity: String(p.shares), cost: p.cost, value: p.value, unrealized: p.upl, weight: total ? p.value / total : null, resolves: fmtDate(p.resolves, { month: 'short', day: 'numeric', year: 'numeric' }),
-        costText: fmt(p.cost, 2), valueText: fmt(p.value, 2), unrealizedText: sfmt(p.upl, 2) })) }}
-    history={{ dims: HISTORY_BY.map((d) => ({ id: d, label: HIST_DIM[d] })), dim: histBy, onDim: (d) => setHistBy(d as HistoryBy), fmt,
+    history={{ dims: HISTORY_BY.map((d) => ({ id: d, label: HIST_DIM[d], unavailable: d === 'account' && !multiAccount ? 'one account per platform' : null })), dim: histBy, onDim: (d) => setHistBy(d as HistoryBy), fmt,
       data: { dates: hist.dates, labels: hist.dates.map((d) => fmtDate(d, { month: 'short', day: 'numeric' })), series: hist.series },
-      note: 'Market value at each weekly mark, for positions held on that date (including ones since closed). Cash is excluded. Event and market history aren’t available because closed trades in the Sample portfolio don’t record an event.' }} />
+      note: 'Market value at each weekly mark, for the positions held on that date (including ones since closed). Classifications other than category, platform and outcome aren’t recorded on the Sample’s closed trades, so they have no history.' }} />
 }

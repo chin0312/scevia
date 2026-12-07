@@ -1,6 +1,6 @@
 # Composition, overlap and research intelligence: inventory, status and backend handoff
 
-The frontend is reviewed against backend PR #11 at `419d3dc`. Nothing here was run against a running backend. Backend contracts were checked by reading PR #11's source and docs, and by route-intercepted Playwright tests (`web/e2e/live.spec.ts`, project `live-contracts`). Those tests verify presentation, not backend behaviour.
+The frontend is reviewed against backend PR #11 at `b7cf0ea`. Nothing here was run against a running backend. Backend contracts were checked by reading PR #11's source and docs, and by route-intercepted Playwright tests (`web/e2e/live.spec.ts`, project `live-contracts`). Those tests verify presentation, not backend behaviour.
 
 ## 1. Inventory (§3)
 
@@ -89,30 +89,42 @@ Classes:
 | Paper portfolio | B | Fixture conversion. Creation is disabled. |
 | P3 items (§41) | E | Not started. |
 
-## 3. Backend handoff (§44)
+## 3. Final consolidation: information architecture
 
-Requests to the backend, each stated as the smallest contract that would unblock the frontend:
-1. **Historical allocation:** `allocation.byEvent` (and the other dimensions) at each `performance.history` point, or a `GET /analytics/allocation-history?dimension=&from=&asOf=` with the same row shape as `allocation.by*`.
-2. **Grouped tracked attribution:** `trackedAttribution` aggregated by `event`, `category`, `venue` and `account` with eligible and unavailable counts, so the frontend never sums.
-3. **Resolved-outcome research:** positions held to settlement, kept separate from exit fills. Each needs entry basis per contract, settled outcome and a payout, grouped by an entry band with configurable boundaries (the frontend uses 0.10/0.20/0.40/0.60/0.80/0.90). This is the input for calibration and matched YES/NO bins.
-4. **Liquidity role:** a `maker`/`taker`/`unknown` field on fills where the provider reports it.
-5. **Drawdown episodes:** peak, trough and recovery instants on the backend's own index.
-6. **Aligned mark histories:** for correlation and directional relationships, per-instrument references at common timestamps with no carry-forward, plus their coverage.
-7. **Portfolio comparison:** event weights per account (or per portfolio) on the same basis and cutoff, so O(A,B) can be computed by the backend or from complete backend weights.
-8. **Periodic returns:** a non-empty example of `periodicReturns` in a fixture or doc, so its shape can be parsed and tested.
+- **Composition**: *Breakdown* and *Allocation history* only (no *All positions*, no *Table* chart mode). Primary dimensions Category, Underlying, Region, Country, Platform, Outcome; *More*: Subcategory, Resolution horizon, Settlement asset, Contract type, Account. Bases: market value and cost basis (cash-inclusive removed). Concentration statistics moved to Risk. Historical allocation uses the holdings of each date (Sample) or the backend's `allocation-history` (backend portfolio); gaps stay gaps.
+- **Position DeepDive**: one six-tab layout (`PositionDeepDive`) for the Sample and backend portfolios, from Overview, Composition, Treemap, Overlap, Risk and scenario results.
+- **Overlap**: five views. Within portfolio is visual first (level selector, four metrics, repeated-versus-single donut, ranked groups, the exposure matrix, levels as collapsible evidence). Compare events and markets is one picker and matrix; unknown values are never shared. Compare portfolios shows genuine weighted-overlap donuts (each side on its own denominator) with Overlap / Composition / Exposure difference. Relationships adapt (rows when few, a triangular or directional matrix when many). Correlation lists coverage and the strongest pairs.
+- **Relationships engine**: `complementary` (exactly one YES) and directional `implies` (A YES ⇒ B YES) join equivalent, mutually exclusive, related and unknown. Only verified facts constrain; annotations never do.
+- **Trading research**: Cohorts, Scatter, Matrix, Calibration, Trade results. Entry price, YES/NO (matched bands) and Maker/Taker are Cohorts presets; each cohort shows a chart or a table. The separate Trade results card is merged into the research tab.
 
-## 4. Remaining P0 work in the frontend (§49)
+## 4. Backend bindings
 
-These routes exist in PR #11 but are not bound in this round:
-- independent scenarios under `/simulations/:collectionId/scenarios`, with `POST /simulations` to create the collection;
+Bound and covered by route-intercepted tests (not running-backend verified):
+- `GET /portfolios/:id/analytics/allocation-history` (Composition snapshot groupings and history);
+- `POST /portfolios/:id/analytics/overlap` (Overlap › Compare portfolios);
+- `GET /portfolios/:id/analytics/resolved-positions` (Trading research › Calibration: settled win rate overall and per side);
+- `/simulations` collection and `/simulations/:id/replays/evaluate` and save (Scenario Lab › Historical replay);
+- earlier this PR: periodic returns, drawdown episode, grouped tracked attribution, nullable exposure blocks, notifications inbox.
+
+Still needed from the backend, each the smallest contract that would unblock the frontend:
+1. **Classification:** subcategory, underlying (list), geography (`global`, `non_geographic` or regions and countries) and contract type per market, with provenance. Region, Country, Subcategory and Contract type stay unavailable for backend portfolios until then; nothing is inferred from titles.
+2. **Banded calibration:** resolved positions grouped by entry-price band (configurable boundaries), so the reliability plot needs no frontend banding.
+3. **Liquidity role:** `maker` / `taker` / `unknown` on fills.
+4. **Relationships list:** verified relationships between held events (class, direction, provenance) on the exposure result.
+5. **Overlap by underlying:** `byUnderlying` on `POST /analytics/overlap`.
+6. **Per-account composition on exposure:** so the backend exposure matrix can use per-column denominators.
+
+## 5. Remaining P0 work in the frontend
+
+These PR #11 routes are not bound in this round:
+- independent simulation scenarios under `/simulations/:collectionId/scenarios` (the client exists; the Lab UI still uses portfolio scenarios);
 - `POST /scenarios/evaluate-denominations` and `/denomination-scenarios`;
-- scenario rebase preview and confirm;
-- `POST /scenarios/baseline/instruments`;
+- scenario rebase preview and confirm, and `POST /scenarios/baseline/instruments`;
 - `/analytics/underlying-stress`;
-- Historical Replay under `/simulations/:collectionId/replays` (build, analyze, compare, preview token, save, readback).
+- `POST /market-references/aligned` (backend correlation) and `POST /market-references/calibration`;
+- replay compare and readback lists; Paper portfolio creation from a scenario;
+- `compareFrom` / `compareThrough` and backend trailing and rolling windows.
 
-Each needs its proxy routes reviewed, parsers, UI and route-intercepted tests. None of them was verified against a running backend.
+## 6. Running-backend acceptance
 
-## 5. Running-backend acceptance (§53)
-
-Not performed. It needs an isolated Postgres and PR #11 checked out in a separate worktree, with its migrations and seed. That could not be done within this round. No result here is described as running-backend verified.
+Not performed. It needs an isolated Postgres and PR #11 checked out in a separate worktree, with its migrations and seed. No result here is described as running-backend verified; the `live-contracts` Playwright project intercepts requests and verifies presentation only.

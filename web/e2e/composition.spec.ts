@@ -2,25 +2,29 @@ import { expect, test } from '@playwright/test'
 import { FIXTURE } from '../src/lib/fixtureFinance'
 import { fmt } from '../src/lib/format'
 
-test('Analytics composition: dimension tabs, basis, chart views and drill-down', async ({ page }) => {
+test('Analytics composition: primary dimensions, More menu, two bases, chart views and drill-down', async ({ page }) => {
   await page.goto('/analytics#composition')
   const card = page.locator('#composition')
-  const value = FIXTURE.compositionOf('all', 'event', 'value')
+  const value = FIXTURE.compositionOf('all', 'category', 'value')
   await expect(card).toContainText(fmt(value.denominator!))
-  // Dimension is a visible tab strip; the donut legend lists every group.
-  await expect(card.getByRole('tablist', { name: 'Group by' })).toBeVisible()
-  await card.getByRole('radiogroup', { name: 'Basis' }).getByRole('radio', { name: 'Market value with cash' }).click()
+  // Primary dimensions are a tab strip; Event, Market and Position aren't breakdown tabs; the rest sit under More.
+  const strip = card.getByRole('tablist', { name: 'Group by' })
+  await expect(strip.getByRole('tab')).toHaveText(['Category', 'Underlying', 'Region', 'Country', 'Platform', 'Outcome'])
+  await expect(card.getByRole('combobox', { name: 'More group by dimensions' })).toBeVisible()
+  // Two bases only: no cash-inclusive or count basis, and no Table chart mode.
+  await expect(card.getByRole('radiogroup', { name: 'Basis' }).getByRole('radio')).toHaveText(['Market value', 'Cost basis'])
+  await expect(card.getByRole('radiogroup', { name: 'Chart' }).getByRole('radio')).toHaveText(['Donut', 'Treemap', 'Bars'])
+  await expect(card.getByRole('tab', { name: 'All positions' })).toHaveCount(0)
+  // Region shows Global, Non-geographic and Unclassified as their own groups.
+  await strip.getByRole('tab', { name: 'Region' }).click()
+  for (const g of ['Global', 'Non-geographic', 'Unclassified']) await expect(card).toContainText(g)
+  await strip.getByRole('tab', { name: 'Platform' }).click()
   await card.getByRole('radiogroup', { name: 'Chart' }).getByRole('radio', { name: 'Bars' }).click()
-  await expect(card.getByRole('listitem').filter({ hasText: 'Cash' })).toBeVisible()
-  await card.getByRole('tablist', { name: 'Group by' }).getByRole('tab', { name: 'Platform' }).click()
-  await expect(card).toContainText('Kalshi')
-  await card.getByRole('radiogroup', { name: 'Basis' }).getByRole('radio', { name: 'Market value', exact: true }).click()
-  await card.getByRole('button', { name: /Kalshi/ }).click()
-  await expect(page.getByRole('dialog')).toContainText('Platform, market value')
+  await card.getByRole('button', { name: /^Kalshi/ }).click()
+  await expect(page.getByRole('dialog')).toContainText('Kalshi')
   await page.keyboard.press('Escape')
-  // Count basis states a number of positions.
-  await card.getByRole('radiogroup', { name: 'Basis' }).getByRole('radio', { name: 'Position count' }).click()
-  await expect(card).toContainText(`Number of open positions: ${FIXTURE.positionsFor('all').length} positions`)
+  // No concentration statistics here: they belong to Risk.
+  await expect(card).not.toContainText('HHI')
 })
 
 test('Composition treemap: zoom through the hierarchy with breadcrumbs; a leaf opens the position', async ({ page }) => {
@@ -39,28 +43,6 @@ test('Composition treemap: zoom through the hierarchy with breadcrumbs; a leaf o
   await expect(card.getByRole('button', { name: new RegExp(`^${top.label}:`) })).toBeVisible()
 })
 
-test('All positions: search, sort and grouping; a row opens the position detail with its tabs', async ({ page }) => {
-  await page.goto('/analytics#composition')
-  const card = page.locator('#composition')
-  await card.getByRole('tab', { name: 'All positions' }).click()
-  const table = card.getByRole('table', { name: 'All positions' })
-  const n = FIXTURE.positionsFor('all').length
-  await expect(table.locator('tbody tr')).toHaveCount(n)
-  const first = FIXTURE.positionsFor('all')[0]
-  await card.getByRole('searchbox', { name: 'Search positions' }).fill(first.market.slice(0, 12))
-  await expect(card).toContainText(/of \d+ positions/)
-  await card.getByRole('searchbox', { name: 'Search positions' }).fill('')
-  await card.getByRole('combobox', { name: 'Group positions by' }).selectOption('Venue')
-  await expect(table.getByRole('rowheader', { name: /Kalshi/ })).toBeVisible()
-  await table.getByRole('button', { name: 'Cost basis' }).click()
-  await expect(table.getByRole('columnheader', { name: /Cost basis/ })).toHaveAttribute('aria-sort', /ascending|descending/)
-  await table.getByRole('button', { name: first.market }).click()
-  const dialog = page.getByRole('dialog')
-  for (const t of ['Summary', 'Performance', 'Transactions', 'Market and underlying', 'Exposure and relationships', 'Liquidity and settlement']) await expect(dialog.getByRole('tab', { name: t })).toBeVisible()
-  await dialog.getByRole('tab', { name: 'Transactions' }).click()
-  await expect(dialog).toContainText('Weighted average')
-})
-
 test('Allocation history: stacked share, a selected date and drift to now', async ({ page }) => {
   await page.goto('/analytics#composition')
   const card = page.locator('#composition')
@@ -71,53 +53,60 @@ test('Allocation history: stacked share, a selected date and drift to now', asyn
   await slider.focus(); await page.keyboard.press('ArrowLeft')
   await expect(slider).not.toHaveAttribute('aria-valuetext', before!)
   await expect(card).toContainText('Drift in share')
-  await expect(card).toContainText('Event and market history aren’t available')
+  // History is by classification only; event and market aren't breakdown dimensions.
+  await expect(card.getByRole('tab', { name: 'Event' })).toHaveCount(0)
 })
 
-test('Risk overlap: within-portfolio findings and levels follow the chosen scope', async ({ page }) => {
+test('Risk overlap: five views; Within portfolio is visual first with levels, matrix and evidence', async ({ page }) => {
   await page.goto('/risk#overlap')
   const card = page.locator('#overlap')
-  for (const t of ['Within portfolio', 'Compare events', 'Compare markets', 'Compare portfolios', 'Relationships', 'Correlation']) await expect(card.getByRole('tab', { name: t })).toBeVisible()
-  for (const h of ['Same instrument in several accounts', 'Several positions on one event', 'Verified relationships', 'Thematic (category)', 'Venue comparison']) await expect(card.getByRole('heading', { name: h })).toBeVisible()
-  const all = FIXTURE.overlapOf('all')
-  if (all.event[0]) await expect(card).toContainText(all.event[0].label)
-  await expect(card.getByRole('list', { name: 'Repeated exposure' })).toContainText(all.event.length ? 'held through more than one position' : 'single position')
-  // Scope is respected: the thematic level lists only categories held on the chosen venue.
-  await card.getByRole('radiogroup', { name: 'Scope' }).getByRole('radio', { name: 'Kalshi' }).click()
-  const ks = FIXTURE.overlapOf('ks')
-  await expect(card.getByRole('region').or(card).getByRole('heading', { name: 'Thematic (category)' })).toBeVisible()
-  await expect(card).toContainText(`in Kalshi`)
-  expect(ks.positions).toBeLessThan(all.positions)
+  await expect(card.getByRole('tablist', { name: 'Overlap views' }).getByRole('tab')).toHaveText(['Within portfolio', 'Compare events and markets', 'Compare portfolios', 'Relationships', 'Correlation'])
+  const ev = FIXTURE.repeatedExposure('all', 'event', 'value')
+  await expect(card).toContainText(`${(ev.split.repeated! * 100).toFixed(1)}%`)
+  await expect(card.getByRole('list', { name: 'Repeated groups' }).getByRole('listitem')).toHaveCount(ev.groups.length)
+  // Underlying: opaque groups are never repeated and appear as their own slice.
+  await card.getByRole('radiogroup', { name: 'Overlap level' }).getByRole('radio', { name: 'Underlying' }).click()
+  await expect(card).toContainText('Unclassified or no single value')
+  await expect(card.getByRole('table', { name: /Underlying weight by platform/ })).toBeVisible()
+  await card.locator('.ov-evidence > summary').click()
+  for (const h of ['Same instrument in several accounts', 'Several positions on one event', 'Verified relationships', 'Platform comparison']) await expect(card.getByRole('heading', { name: h })).toBeVisible()
 })
 
-test('Overlap compare portfolios: Venn regions filter the rows; O(A,B) is stated; same source is refused', async ({ page }) => {
+test('Overlap compare portfolios: weighted-overlap donuts, Venn regions and same-source refusal', async ({ page }) => {
   await page.goto('/risk#overlap')
   const card = page.locator('#overlap')
   await card.getByRole('tab', { name: 'Compare portfolios' }).click()
   const c = FIXTURE.compareSources({ kind: 'venue', id: 'ks' }, { kind: 'venue', id: 'pm' }, 'event', 'value')
   await card.getByRole('combobox', { name: 'Source A' }).selectOption('venue:ks')
   await card.getByRole('combobox', { name: 'Source B' }).selectOption('venue:pm')
-  await expect(card).toContainText(`${(c.overlap!.value * 100).toFixed(1)}%`)
-  await card.getByRole('button', { name: /^In both:/ }).click()
-  await expect(card).toContainText(`In both (${c.regions.both.count})`)
-  await expect(card.getByRole('list', { name: /side by side/ }).getByRole('listitem')).toHaveCount(c.regions.both.count)
-  await card.getByRole('radiogroup', { name: 'Bars' }).getByRole('radio', { name: 'Difference' }).click()
+  await card.getByRole('radiogroup', { name: 'Compare by' }).getByRole('radio', { name: 'Event' }).click()
+  await expect(card.locator('.ov-big')).toHaveText(`${(c.overlap!.value * 100).toFixed(1)}%`)
+  // Each side's donut is on its own denominator; the unmatched slice is 1 − O.
+  await expect(card.getByRole('group', { name: /shared and unmatched weight/ })).toHaveCount(2)
+  await expect(card).toContainText('Not matched by B')
+  await card.getByRole('radiogroup', { name: 'Comparison view' }).getByRole('radio', { name: 'Exposure difference' }).click()
   await expect(card.getByRole('list', { name: /Difference/ })).toBeVisible()
-  await expect(card.getByRole('table', { name: /Event weight by venue/ })).toBeVisible()
   await card.getByRole('combobox', { name: 'Source B' }).selectOption('venue:ks')
   await expect(card).toContainText('A and B are the same source')
 })
 
-test('Overlap compare events: searchable picker and shared attributes', async ({ page }) => {
+test('Overlap compare events and markets: one picker, unknowns never shared, correlation uses changes', async ({ page }) => {
   await page.goto('/risk#overlap')
   const card = page.locator('#overlap')
-  await card.getByRole('tab', { name: 'Compare events' }).click()
-  await expect(card.getByRole('table', { name: 'Event comparison' })).toBeVisible()
-  await card.getByRole('searchbox', { name: 'Search events' }).fill('zzzz')
-  await expect(card).toContainText('Nothing matches.')
+  await card.getByRole('tab', { name: 'Compare events and markets' }).click()
+  await card.getByRole('checkbox').first().uncheck(); await card.getByRole('checkbox').nth(1).uncheck()
+  await card.getByRole('checkbox', { name: 'Celtics win 2027 Finals' }).check()
+  await card.getByRole('checkbox', { name: 'Chiefs win Super Bowl LXI' }).check()
+  const table = card.getByRole('table', { name: 'Event comparison' })
+  await expect(table.getByRole('row', { name: /^Category Shared/ })).toBeVisible()
+  // Both have no financial underlying, and one has no recorded geography: neither row is shared.
+  await expect(table.getByRole('row', { name: /^Underlying/ })).not.toContainText('Shared')
+  await expect(table.getByRole('row', { name: /^Region/ })).not.toContainText('Shared')
+  await card.getByRole('radiogroup', { name: 'Compare' }).getByRole('radio', { name: 'Markets' }).click()
+  await expect(card.getByRole('table', { name: 'Market comparison' })).toBeVisible()
   await card.getByRole('tab', { name: 'Correlation' }).click()
   await expect(card.getByRole('table', { name: 'Mark-change correlation' })).toBeVisible()
-  await expect(card).toContainText('nothing is carried forward')
+  await expect(card).toContainText('not price levels')
 })
 
 test('Trading research calibration: resolved trades only, YES and NO bins', async ({ page }) => {
@@ -131,20 +120,27 @@ test('Trading research calibration: resolved trades only, YES and NO bins', asyn
   await expect(card).toContainText('exits before resolution are excluded')
 })
 
-test('Trading research: shared tabs; seven entry bands; YES/NO, maker/taker and trade results open their trades', async ({ page }) => {
+test('Trading research: five tabs; presets for entry price, matched YES/NO and maker/taker; chart or table', async ({ page }) => {
   await page.goto('/analytics#patterns')
   const card = page.locator('#patterns')
-  await card.getByRole('tab', { name: 'Entry price' }).click()
+  await expect(card.getByRole('tablist', { name: 'Trading research view' }).getByRole('tab')).toHaveText(['Cohorts', 'Scatter', 'Matrix', 'Calibration', 'Trade results'])
+  const preset = card.getByRole('radiogroup', { name: 'Cohort preset' })
+  await expect(card.getByRole('list', { name: 'Entry price' })).toBeVisible()
+  await expect(card.getByRole('table', { name: 'Results by entry price' })).toHaveCount(0)
+  await card.getByRole('radiogroup', { name: 'Cohort display' }).getByRole('radio', { name: 'Table' }).click()
   await expect(card.getByRole('table', { name: 'Results by entry price' }).locator('tbody tr')).toHaveCount(7)
-  await card.getByRole('tab', { name: 'YES/NO' }).click()
+  await expect(card.getByRole('list', { name: 'Entry price' })).toHaveCount(0)
+  await preset.getByRole('radio', { name: 'YES/NO' }).click()
+  await expect(card).toContainText('Matched entry-price bands')
   await card.getByRole('list', { name: 'Side' }).getByRole('button').first().click()
   await expect(page.getByRole('dialog')).toContainText(/Side: (YES|NO)/)
   await page.keyboard.press('Escape')
-  await card.getByRole('tab', { name: 'Maker/Taker' }).click()
+  await preset.getByRole('radio', { name: 'Maker/Taker' }).click()
   await expect(card.getByRole('list', { name: 'Liquidity role' })).toContainText('Maker (added liquidity)')
   await card.getByRole('tab', { name: 'Trade results' }).click()
-  await expect(card.getByRole('list', { name: 'Distribution of net results' })).toBeVisible()
   await expect(card).toContainText('Largest gains')
+  await card.getByRole('radiogroup', { name: 'Trade results view' }).getByRole('radio', { name: 'Distribution' }).click()
+  await expect(card).toContainText('Return on entry per closed trade')
   // The matrix is a heatmap with a population selector; a cell opens its trades.
   await card.getByRole('tab', { name: 'Matrix' }).click()
   await card.getByRole('radiogroup', { name: 'Population' }).getByRole('radio', { name: 'Resolved' }).click()

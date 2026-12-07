@@ -124,7 +124,7 @@ export default function Risk() {
     for (const r of rels) {
       if (!exps.some((e) => e.event.id === r.a) || !exps.some((e) => e.event.id === r.b) || r.cls === 'unknown') continue
       const key = `${r.cls}|${r.provenance}|${r.note ?? `${r.a}-${r.b}`}`
-      const g = groups.get(key) ?? { key, title: r.note ?? 'Related events', cls: r.cls, provenance: r.provenance, ids: new Set<string>() }
+      const g = groups.get(key) ?? { key, title: r.note ?? (r.cls === 'implies' ? `${exps.find((e) => e.event.id === r.a)!.event.name} implies ${exps.find((e) => e.event.id === r.b)!.event.name}` : 'Related events'), cls: r.cls, provenance: r.provenance, ids: new Set<string>() }
       g.ids.add(r.a); g.ids.add(r.b); groups.set(key, g)
     }
     return [...groups.values()].map((g) => ({ ...g, events: exps.filter((e) => g.ids.has(e.event.id)) }))
@@ -273,7 +273,7 @@ export default function Risk() {
                 const classified = rels.filter((r) => held.includes(r.a) && held.includes(r.b) && r.cls !== 'unknown')
                 const by = (c: RelClass) => classified.filter((r) => r.cls === c).length
                 const merged = exps.filter((e) => e.positions.length > 1).length
-                return <div className="rel-sum">{merged > 0 && <Chip tone="yes">{count(merged, 'combined event')}</Chip>}{(['equivalent', 'mutex', 'related'] as RelClass[]).filter((c) => by(c)).map((c) => <Chip key={c} tone={REL_TEXT[c].tone}>{by(c)} {REL_TEXT[c].short.toLowerCase()}</Chip>)}<Chip>{count(Math.max(0, pairs - classified.length), 'unclassified pair')}</Chip></div> })()}
+                return <div className="rel-sum">{merged > 0 && <Chip tone="yes">{count(merged, 'combined event')}</Chip>}{(['equivalent', 'complementary', 'mutex', 'implies', 'related'] as RelClass[]).filter((c) => by(c)).map((c) => <Chip key={c} tone={REL_TEXT[c].tone}>{by(c)} {REL_TEXT[c].short.toLowerCase()}</Chip>)}<Chip>{count(Math.max(0, pairs - classified.length), 'unclassified pair')}</Chip></div> })()}
               {exps.filter((e) => e.positions.length > 1).map((e) => (
                 <details className="rel" key={e.event.id}><summary className="h"><b>{e.event.name}</b><Chip tone="yes">Confirmed equivalent</Chip>
                   <span className="rel-k">If it resolves {e.worst.outcome}: <span className={e.worst.pnl < 0 ? 'loss' : 'gain'}>{sfmt(e.worst.pnl)}</span> combined</span></summary>
@@ -283,7 +283,7 @@ export default function Risk() {
               {relGroups.map((g) => (
                 <details className="rel" key={g.key}><summary className="h"><b>{g.title}</b><Chip tone={REL_TEXT[g.cls].tone}>{REL_TEXT[g.cls].label}</Chip><small className="t3">{PROVENANCE_TEXT[g.provenance]}</small>
                   <span className="rel-k">{g.events.map((e) => `${e.event.short} (${e.side === 'Mixed' ? 'YES and NO' : e.side})`).join(', ')}</span></summary>
-                  <p>{g.cls === 'related' ? 'They may share drivers, but every combination of outcomes stays possible and nothing is netted.' : g.cls === 'mutex' ? 'Verified: they can’t both resolve YES, so that combination is excluded.' : g.cls === 'equivalent' ? 'Verified: they settle the same way.' : 'No constraint.'}{' '}
+                  <p>{g.cls === 'related' ? 'They may share drivers, but every combination of outcomes stays possible and nothing is netted.' : g.cls === 'mutex' ? 'Verified: they can’t both resolve YES, so that combination is excluded.' : g.cls === 'equivalent' ? 'Verified: they settle the same way.' : g.cls === 'complementary' ? 'Verified: exactly one resolves YES.' : g.cls === 'implies' ? 'Verified, one direction: the first resolving YES means the second resolves YES.' : 'No constraint.'}{' '}
                     <button type="button" className="link" onClick={() => nav(handoffPath(g.events.flatMap((e) => e.positions.map((p) => p.id)), `${g.title} in Risk`))} title="Choose a scenario and which of these holdings to add">Model them together in Scenario Lab…</button></p></details>
               ))}
             </div>

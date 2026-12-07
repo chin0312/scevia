@@ -414,6 +414,18 @@ test('exchange rates: stale, missing and other providers are presented from the 
   await expect(legs).not.toContainText(/Kraken|ECB|CoinGecko/)
 })
 
+/** Cohorts by any attribute (the Custom preset), shown as a chart or a table. */
+async function customCohorts(pat: import('@playwright/test').Locator, display: 'Chart' | 'Table' = 'Table') {
+  await pat.getByRole('tab', { name: 'Cohorts' }).click()
+  await pat.getByRole('radiogroup', { name: 'Cohort preset' }).getByRole('radio', { name: 'Custom' }).click()
+  await pat.getByRole('radiogroup', { name: 'Cohort display' }).getByRole('radio', { name: display }).click()
+}
+async function tradeResults(page: import('@playwright/test').Page, view: 'Largest results' | 'By market' | 'Distribution' | 'Activity') {
+  const pat = page.locator('#patterns')
+  await pat.getByRole('tab', { name: 'Trade results' }).click()
+  await pat.getByRole('radiogroup', { name: 'Trade results view' }).getByRole('radio', { name: view }).click()
+}
+
 test('analytics depth: performance, attribution, trading patterns and trade analysis keep one scope', async ({ page }) => {
   await fresh(page, '/analytics')
   const rail = page.getByRole('complementary', { name: 'Sections on this page' })
@@ -439,6 +451,7 @@ test('analytics depth: performance, attribution, trading patterns and trade anal
   await page.keyboard.press('Escape')
   // Patterns: any dimension, precise cohorts, sample-size qualification, hindsight only where it applies.
   const pat = page.locator('#patterns')
+  await customCohorts(pat)
   await expect(pat.getByRole('columnheader', { name: 'Win rate vs. entry price' })).toBeVisible()
   await pat.getByLabel('Group by').selectOption('Exit type')
   await expect(pat).toContainText('Sold before resolution')
@@ -446,15 +459,18 @@ test('analytics depth: performance, attribution, trading patterns and trade anal
   await expect(pat.locator('.foot')).toContainText('In hindsight')
   await pat.getByLabel('Group by').selectOption('Holding period')
   await expect(pat.locator('.foot')).toHaveCount(0)
+  await pat.getByRole('radiogroup', { name: 'Cohort display' }).getByRole('radio', { name: 'Chart' }).click()
   await expect(pat).toContainText('Limited sample size')
+  await pat.getByRole('radiogroup', { name: 'Cohort display' }).getByRole('radio', { name: 'Table' }).click()
   await pat.locator('tbody tr').first().click()
   await expect(page.getByRole('dialog')).toContainText(/^Holding period:/)
   await page.keyboard.press('Escape')
-  // Trade results.
+  // Trade results, inside Trading research.
+  await tradeResults(page, 'Largest results')
   await expect(page.locator('#largest .list-btn').first()).toBeVisible()
   await page.locator('#largest').getByRole('radio', { name: 'Largest losses' }).click()
   await expect(page.locator('#largest .list-btn').first().locator('.loss')).toBeVisible()
-  await page.locator('#results').getByRole('tab', { name: 'Activity' }).click()
+  await tradeResults(page, 'Activity')
   await expect(page.locator('#activity')).toContainText('of entry notional')
   await expectCleanCopy(page.locator('main'), 'analytics')
 })
@@ -465,7 +481,6 @@ test('analytics depth: a portfolio without closed trades shows empty states, not
   await page.getByRole('link', { name: 'Analytics' }).click()
   await expect(page.locator('#attribution')).toContainText('No trades closed in this period.')
   await expect(page.locator('#patterns')).toContainText('No trades closed in this period.')
-  await expect(page.locator('#results')).toContainText('No trades closed in this period.')
   await expectCleanCopy(page.locator('main'), 'analytics, fixture B')
 })
 
@@ -529,7 +544,7 @@ test('layout: analytical cards keep their spacing and nothing overflows at deskt
     await page.setViewportSize({ width: w, height: h })
     for (const path of ['/analytics', '/risk']) {
       await fresh(page, path)
-      await page.locator(path === '/analytics' ? '#results' : '#calendar').waitFor()
+      await page.locator(path === '/analytics' ? '#patterns' : '#calendar').waitFor()
       await page.locator('main .card').last().scrollIntoViewIfNeeded()
       expect(await cardLayoutIssues(page), `${path} at ${w}px`).toEqual([])
     }
@@ -543,15 +558,21 @@ test('layout: analytical cards keep their spacing and nothing overflows at deskt
   }
 })
 
-test('analytics interaction: pattern chart and table share one cohort result, with a filter applied before grouping', async ({ page }) => {
+test('analytics interaction: pattern chart and table show one cohort result, with a filter applied before grouping', async ({ page }) => {
   await fresh(page, '/analytics')
   const pat = page.locator('#patterns')
+  await customCohorts(pat, 'Chart')
   const bars = pat.getByRole('list', { name: /by entry price/ }).getByRole('listitem')
-  await expect(bars).toHaveCount(await pat.locator('tbody tr').count())
   await pat.getByRole('radiogroup', { name: 'Chart metric' }).getByRole('radio', { name: 'Trades' }).click()
+  const n = await bars.count()
   const firstBar = await bars.first().getAttribute('aria-label')
+  await pat.getByRole('radiogroup', { name: 'Cohort display' }).getByRole('radio', { name: 'Table' }).click()
+  // Chart or table, never both: the same cohorts in the same order.
+  await expect(bars).toHaveCount(0)
+  await expect(pat.locator('tbody tr')).toHaveCount(n)
   const firstRowTrades = await pat.locator('tbody tr').first().locator('td').nth(1).innerText()
   expect(firstBar).toContain(`: ${firstRowTrades}.`)
+  await pat.getByRole('radiogroup', { name: 'Cohort display' }).getByRole('radio', { name: 'Chart' }).click()
   await pat.getByLabel('Include').selectOption({ label: 'Polymarket' })
   await bars.first().click()
   const dlg = page.getByRole('dialog')
@@ -570,8 +591,9 @@ test('analytics interaction: comparison includes return metrics, rankings are co
   await expect(cmp.getByRole('row', { name: /P&L drawdown \(weekly\)/ })).toBeVisible()
   // Every market is reachable: the top of the ranking first, the rest on request.
   await page.getByRole('radiogroup', { name: 'Period' }).getByRole('radio', { name: 'All' }).click()
+  await tradeResults(page, 'Largest results')
   await expect(page.locator('#largest').getByRole('button', { name: /^View all \d+$/ })).toBeVisible()
-  await page.locator('#results').getByRole('tab', { name: 'By market' }).click()
+  await tradeResults(page, 'By market')
   const markets = page.locator('#by-market tbody tr')
   await expect(markets).toHaveCount(8)
   const more = page.locator('#by-market').getByRole('button', { name: /Show all \d+ markets/ })
@@ -584,7 +606,7 @@ test('analytics interaction: comparison includes return metrics, rankings are co
   // A multi-year period labels months with their year; months are labelled approximate.
   await expect(page.locator('#monthly')).toContainText('approximate')
   await expect(page.locator('#monthly .heat-c').first()).toContainText(/\d{2}/)
-  await page.locator('#results').getByRole('tab', { name: 'Activity' }).click()
+  await tradeResults(page, 'Activity')
   await expect(page.locator('#activity')).toContainText('of entry notional')
 })
 
@@ -629,6 +651,7 @@ test('provider readiness: filters, groups and sources follow the portfolio’s o
   // Position sizes are grouped per settlement asset, never on one mixed scale.
   await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Analytics' }).click()
   await page.getByRole('radiogroup', { name: 'Period' }).getByRole('radio', { name: 'All' }).click()
+  await customCohorts(page.locator('#patterns'))
   await page.locator('#patterns').getByLabel('Group by').selectOption('Position size')
   await expect(page.locator('#patterns tbody')).toContainText('USDC')
   await expect(page.locator('#patterns tbody')).toContainText('pUSD')
@@ -778,7 +801,7 @@ test('time chart: keyboard inspection, Shift + arrows and Enter select a range, 
 test('research and risk polish: shared filter, per-metric matrix samples, statistics on request, like-for-like settlement range', async ({ page }) => {
   await fresh(page, '/analytics')
   const research = page.locator('#patterns')
-  await expect(research.getByRole('tab')).toHaveText(['Cohorts', 'Scatter', 'Matrix', 'Entry price', 'Calibration', 'YES/NO', 'Maker/Taker', 'Trade results'])
+  await expect(research.getByRole('tab')).toHaveText(['Cohorts', 'Scatter', 'Matrix', 'Calibration', 'Trade results'])
   await research.getByLabel('Include').selectOption({ label: 'YES trades' })
   await expect(research.locator('.tool-n')).toHaveText(/^\d+ of \d+ trades$/)
   await research.getByRole('tab', { name: 'Matrix' }).click()

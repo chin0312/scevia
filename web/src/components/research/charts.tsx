@@ -10,16 +10,21 @@ const pct = (v: number) => `${(v * 100).toFixed(1)}%`
 
 /* ---------- Donut with legend ---------- */
 export interface LegendSlice { key: string; label: string; value: number; display: string; share: number | null; color?: string }
-/** Donut plus a legend list. Hover on either highlights the slice; selecting either calls `onSelect` (drill-down). */
+/** Donut beside a ranked legend. The donut is sized from the card (never a small fixed chart in a wide card) and the
+    pair stacks on narrow cards; long legends scroll within a bounded list. Hover on either highlights the slice;
+    selecting either calls `onSelect` (drill-down). */
 export function DonutLegend({ slices, center, onSelect, selected, label }: { slices: LegendSlice[]; center: ReactNode; onSelect?: (k: string) => void; selected?: string | null; label: string }) {
   const [hot, setHot] = useState<string | null>(null)
+  const [ref, w] = useWidth<HTMLDivElement>(640)
+  const stacked = w < 520
+  const size = Math.round(Math.max(144, Math.min(220, stacked ? w * 0.6 : w * 0.3)))
   const parts = slices.filter((s) => s.value > 0).map((s, i) => ({ key: s.key, value: s.value, color: s.color ?? colorAt(i) }))
   const colorOf = new Map(parts.map((p) => [p.key, p.color]))
   const active = hot ?? selected ?? null
   return (
-    <div className="dl" role="group" aria-label={label}>
-      <div aria-hidden="true"><Donut parts={parts} size={168} thickness={22} center={center} active={active} onHover={setHot} onSelect={onSelect} /></div>
-      <ul className="dl-legend">
+    <div ref={ref} className={cx('dl', stacked && 'dl-stack')} role="group" aria-label={label}>
+      <div className="dl-chart" aria-hidden="true"><Donut parts={parts} size={size} thickness={Math.round(size / 8)} center={center} active={active} onHover={setHot} onSelect={onSelect} /></div>
+      <ul className={cx('dl-legend', slices.length > 9 && 'dl-scroll')}>
         {slices.map((s) => (
           <li key={s.key}>
             <button type="button" className={cx('dl-item', active === s.key && 'hot')} aria-pressed={selected === s.key}
@@ -156,14 +161,17 @@ export function PairedBars({ rows, mode, a, b, onRow, fmt = pct }: { rows: PairR
 export interface AreaSeries { key: string; label: string; values: (number | null)[]; color?: string }
 /** Stacked area over time. `percent` normalises each timestamp to its known total; a timestamp with no known total
  *  is a gap. The selected timestamp is reported through `onPick` (click or arrow keys). */
-export function StackedArea({ dates, series, percent, picked, onPick, fmt, label }: {
-  dates: string[]; series: AreaSeries[]; percent: boolean; picked: number; onPick: (i: number) => void; fmt: (v: number) => string; label: string
+/** Stacked allocation over time. A value of 0 is a confirmed zero; null is a missing observation. A date where any group
+ *  is missing is a gap, never zero-filled and renormalised. `partial` marks dates whose source covers known values only
+ *  (they're drawn on the known subset and flagged below the axis). */
+export function StackedArea({ dates, series, percent, picked, onPick, fmt, label, partial }: {
+  dates: string[]; series: AreaSeries[]; percent: boolean; picked: number; onPick: (i: number) => void; fmt: (v: number) => string; label: string; partial?: boolean[]
 }) {
   const [ref, w] = useWidth<HTMLDivElement>(720)
   const svg = useRef<SVGSVGElement>(null)
   const H = 240, P = { l: 52, r: 12, t: 10, b: 24 }, n = dates.length
-  const totals = dates.map((_, i) => { const v = series.map((s) => s.values[i]); return v.every((x) => x == null) ? null : v.reduce<number>((a, x) => a + (x ?? 0), 0) })
-  const val = (s: AreaSeries, i: number) => { const v = s.values[i] ?? 0, t = totals[i]; return t == null ? null : percent ? (t ? v / t : 0) : v }
+  const totals = dates.map((_, i) => { const v = series.map((s) => s.values[i]); return v.some((x) => x == null) ? null : v.reduce<number>((a, x) => a + x!, 0) })
+  const val = (s: AreaSeries, i: number) => { const t = totals[i]; if (t == null) return null; const v = s.values[i]!; return percent ? (t > 0 ? v / t : null) : v }
   const top = percent ? 1 : Math.max(1e-9, ...totals.map((t) => t ?? 0))
   const x = (i: number) => P.l + (n <= 1 ? 0 : (i / (n - 1)) * (w - P.l - P.r))
   const y = (v: number) => P.t + (1 - v / top) * (H - P.t - P.b)
@@ -190,6 +198,7 @@ export function StackedArea({ dates, series, percent, picked, onPick, fmt, label
           {dates.map((d, i) => (i % step === 0 || i === n - 1) && <text key={i} x={x(i)} y={H - 6} textAnchor="middle">{d}</text>)}
         </g>
         {series.map((s, k) => <path key={s.key} d={area(k)} style={{ fill: s.color ?? colorAt(k), fillOpacity: 0.75 }} />)}
+        {partial?.map((p, i) => p && <rect key={i} className="sa-partial" x={x(i) - 3} y={H - P.b + 1} width={6} height={4} />)}
         <line x1={x(picked)} x2={x(picked)} y1={P.t} y2={H - P.b} style={{ stroke: 'var(--color-text-primary)' }} strokeWidth={1.5} />
       </svg>
     </div>

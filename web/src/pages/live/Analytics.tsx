@@ -93,7 +93,7 @@ export default function LiveAnalytics() {
 
         <PeriodicReturnsCard perf={perf} asset={asset} />
 
-        <LiveComposition exp={scope?.exposure.ok ? scope.exposure.value : null} asset={asset} />
+        <LiveComposition exp={scope?.exposure.ok ? scope.exposure.value : null} asset={asset} portfolioId={live.portfolioId} asOf={live.valuation.asOf} from={from} />
         <TrackedAttributionCard perf={perf} exp={scope?.exposure.ok ? scope.exposure.value : null} asset={asset} />
 
         <Card id="costs">

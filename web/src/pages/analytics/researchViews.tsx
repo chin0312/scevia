@@ -6,7 +6,7 @@ import { Heatmap } from '../../components/research/charts'
 import { Chip, Seg, cx } from '../../components/ui'
 import type { ClosedTrade } from '../../data/types'
 import { ENTRY, cohorts, type Cohort, type CohortDim } from '../../lib/analytics'
-import { fmtDate, isResolved, tradeNet } from '../../lib/finance'
+import { isResolved, tradeNet } from '../../lib/finance'
 import { fmt, pct, sfmt } from '../../lib/format'
 import { count } from '../../lib/text'
 
@@ -101,16 +101,21 @@ function CohortTable({ cs, dim }: { cs: Cohort[]; dim: string }) {
   )
 }
 
+/** Cohort presets: common groupings with their own presentation; Custom is any attribute. */
+export const COHORT_PRESETS = ['Entry price', 'YES/NO', 'Maker/Taker', 'Custom'] as const
+export type CohortPreset = (typeof COHORT_PRESETS)[number]
+const DISPLAYS = ['Chart', 'Table'] as const
+
 export function EntryPriceView({ trades, open, lead }: { trades: ClosedTrade[]; open: Open; lead?: ReactNode }) {
   const [metric, setMetric] = useState<BarMetric>('Return on entry')
+  const [display, setDisplay] = useState<(typeof DISPLAYS)[number]>('Chart')
   // All seven bands are listed; a band without trades says so instead of disappearing.
   const cs = useMemo(() => { const got = new Map(cohorts(trades, 'Entry price').map((c) => [c.key, c])); return ENTRY.map(([, , label], i) => got.get(String(i)) ?? emptyCohort(String(i), label)) }, [trades])
   return <div className="research-view">
-    <div className="res-tools">{lead}<Seg label="Entry price metric" options={BAR_METRICS} value={metric} onChange={setMetric} /></div>
+    <div className="res-tools">{lead}{display === 'Chart' && <Seg label="Entry price metric" options={BAR_METRICS} value={metric} onChange={setMetric} />}<Seg label="Cohort display" options={DISPLAYS} value={display} onChange={setDisplay} /></div>
     {!trades.length ? <div className="empty"><p>No trades closed in this period.</p></div> : <div className="card-b">
       <p className="t3 comp-denom">Seven bands of the price you paid per contract, lower bound included. A band’s result describes your past trades, not the chance of a future outcome.</p>
-      <CohortBars cs={cs} metric={metric} open={open} title="Entry price" />
-      <CohortTable cs={cs} dim="Entry price" />
+      {display === 'Chart' ? <CohortBars cs={cs} metric={metric} open={open} title="Entry price" /> : <CohortTable cs={cs} dim="Entry price" />}
     </div>}
   </div>
 }
@@ -118,13 +123,19 @@ export function EntryPriceView({ trades, open, lead }: { trades: ClosedTrade[]; 
 export function SideView({ trades, open, lead }: { trades: ClosedTrade[]; open: Open; lead?: ReactNode }) {
   const [metric, setMetric] = useState<BarMetric>('Return on entry')
   const cs = useMemo(() => cohorts(trades, 'Side'), [trades])
-  const bySide = useMemo(() => cs.map((c) => ({ side: c, bands: cohorts(c.trades, 'Entry price') })), [cs])
+  // Matched bands: only entry-price bands where both YES and NO have trades, so the two sides are compared like for like.
+  const bySide = useMemo(() => {
+    const per = cs.map((c) => ({ side: c, bands: cohorts(c.trades, 'Entry price') }))
+    const both = per.length > 1 ? per.map((x) => new Set(x.bands.map((b) => b.key))).reduce((a, b) => new Set([...a].filter((k) => b.has(k)))) : new Set<string>()
+    return per.map((x) => ({ ...x, bands: x.bands.filter((b) => both.has(b.key)) }))
+  }, [cs])
   return <div className="research-view">
     <div className="res-tools">{lead}<Seg label="Side metric" options={BAR_METRICS} value={metric} onChange={setMetric} /></div>
     {!trades.length ? <div className="empty"><p>No trades closed in this period.</p></div> : <div className="card-b">
       <p className="t3 comp-denom">YES and NO trades compared directly. Each side is a separate population; a NO contract bought at 0.30 is a 0.30 entry, not a 0.70 YES.</p>
       <CohortBars cs={cs} metric={metric} open={open} title="Side" />
-      <h4 className="comp-h">By entry price within each side</h4>
+      <h4 className="comp-h">Matched entry-price bands</h4>
+      {bySide.every((x) => x.bands.length === 0) ? <p className="t3">No entry-price band has both YES and NO trades.</p> : <p className="t3 comp-denom">Only bands where both sides have trades.</p>}
       <div className="side-grid">{bySide.map(({ side, bands }) => <div key={side.key}><h5 className="caps">{side.label}</h5><CohortBars cs={bands} metric={metric} open={(t, ts) => open(`${side.label}, ${t}`, ts)} title="Entry price" /></div>)}</div>
     </div>}
   </div>
@@ -132,48 +143,14 @@ export function SideView({ trades, open, lead }: { trades: ClosedTrade[]; open: 
 
 export function LiquidityRoleView({ trades, open, lead }: { trades: ClosedTrade[]; open: Open; lead?: ReactNode }) {
   const [metric, setMetric] = useState<BarMetric>('Return on entry')
+  const [display, setDisplay] = useState<(typeof DISPLAYS)[number]>('Chart')
   const cs = useMemo(() => cohorts(trades, 'Liquidity role'), [trades])
   const unknown = cs.find((c) => c.key === 'unknown')?.n ?? 0
   return <div className="research-view">
-    <div className="res-tools">{lead}<Seg label="Liquidity role metric" options={BAR_METRICS} value={metric} onChange={setMetric} /></div>
+    <div className="res-tools">{lead}{display === 'Chart' && <Seg label="Liquidity role metric" options={BAR_METRICS} value={metric} onChange={setMetric} />}<Seg label="Cohort display" options={DISPLAYS} value={display} onChange={setDisplay} /></div>
     {!trades.length ? <div className="empty"><p>No trades closed in this period.</p></div> : <div className="card-b">
       <p className="t3 comp-denom">Whether the opening fill added liquidity (maker, a resting order) or took it (taker), as the venue reported it. {unknown ? `${count(unknown, 'trade')} without a reported role ${unknown === 1 ? 'is' : 'are'} kept separate, never assigned.` : ''}</p>
-      <CohortBars cs={cs} metric={metric} open={open} title="Liquidity role" />
-      <CohortTable cs={cs} dim="Liquidity role" />
-    </div>}
-  </div>
-}
-
-/* ---------- Trade results: distribution, largest gains and losses, daily exits ---------- */
-export function TradeResultsView({ trades, open, openOne, lead }: { trades: ClosedTrade[]; open: Open; openOne: (t: ClosedTrade) => void; lead?: ReactNode }) {
-  const nets = trades.map((t) => ({ t, v: tradeNet(t) }))
-  const gains = nets.filter((x) => x.v > 0.005).sort((a, b) => b.v - a.v), losses = nets.filter((x) => x.v < -0.005).sort((a, b) => a.v - b.v)
-  const even = nets.length - gains.length - losses.length
-  // Histogram of net results: ten equal-width bins between the smallest and largest result.
-  const lo = Math.min(0, ...nets.map((x) => x.v)), hi = Math.max(0, ...nets.map((x) => x.v)), B = 10, wdt = (hi - lo) / B || 1
-  const bins = Array.from({ length: B }, (_, i) => ({ from: lo + i * wdt, to: lo + (i + 1) * wdt, ts: nets.filter((x) => (i === B - 1 ? x.v >= lo + i * wdt : x.v >= lo + i * wdt && x.v < lo + (i + 1) * wdt)).map((x) => x.t) }))
-  const top = Math.max(1, ...bins.map((b) => b.ts.length))
-  const months = [...trades.reduce((m, t) => m.set(t.closed.slice(0, 7), (m.get(t.closed.slice(0, 7)) ?? 0) + 1), new Map<string, number>()).entries()].sort(([a], [b]) => a.localeCompare(b))
-  const mTop = Math.max(1, ...months.map(([, n]) => n))
-  const list = (xs: { t: ClosedTrade; v: number }[]) => <ol className="plain-list res-top">{xs.slice(0, 5).map(({ t, v }) => <li key={t.id}><button type="button" className="link" onClick={() => openOne(t)}>{t.market}</button> <span className={cx('tnum', v > 0 ? 'gain' : 'loss')}>{sfmt(v, 2)}</span> <small className="t3">{fmtDate(t.closed, { month: 'short', day: 'numeric' })}</small></li>)}</ol>
-  return <div className="research-view">
-    <div className="res-tools">{lead}</div>
-    {!trades.length ? <div className="empty"><p>No trades closed in this period.</p></div> : <div className="card-b">
-      <dl className="conc-stats"><div><dt>Gains</dt><dd>{gains.length}</dd></div><div><dt>Losses</dt><dd>{losses.length}</dd></div><div><dt>Break-even</dt><dd>{even}</dd></div></dl>
-      <h4 className="comp-h">Distribution of net results per trade</h4>
-      <div className="hist" role="list" aria-label="Distribution of net results">
-        {bins.map((b, i) => <div role="listitem" key={i} className="hist-c">
-          <button type="button" className={cx('hist-b', b.to <= 0 ? 'neg' : b.from >= 0 ? 'pos' : 'mix')} style={{ height: `${(b.ts.length / top) * 100}%` }} disabled={!b.ts.length}
-            aria-label={`${sfmt(b.from)} to ${sfmt(b.to)}: ${count(b.ts.length, 'trade')}`} onClick={() => open(`Net result ${sfmt(b.from)} to ${sfmt(b.to)}`, b.ts)} />
-          <small className="t3 tnum">{b.ts.length || ''}</small></div>)}
-      </div>
-      <div className="hist-ax t3 tnum"><span>{sfmt(lo)}</span><span>{sfmt(hi)}</span></div>
-      <div className="side-grid">
-        <div><h4 className="comp-h">Largest gains</h4>{gains.length ? list(gains) : <p className="t3">No gains in this selection.</p>}</div>
-        <div><h4 className="comp-h">Largest losses</h4>{losses.length ? list(losses) : <p className="t3">No losses in this selection.</p>}</div>
-      </div>
-      <h4 className="comp-h">Exits per month</h4>
-      <div className="hist months" role="list" aria-label="Exits per month">{months.map(([m, n]) => <div role="listitem" key={m} className="hist-c"><span className="hist-b seq" role="img" style={{ height: `${(n / mTop) * 100}%` }} aria-label={`${fmtDate(`${m}-01`, { month: 'short', year: 'numeric' })}: ${count(n, 'trade')}`} /><small className="t3">{fmtDate(`${m}-01`, { month: 'short' })}</small></div>)}</div>
+      {display === 'Chart' ? <CohortBars cs={cs} metric={metric} open={open} title="Liquidity role" /> : <CohortTable cs={cs} dim="Liquidity role" />}
     </div>}
   </div>
 }

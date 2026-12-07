@@ -1,6 +1,7 @@
 /* Overview for a backend portfolio (Demo or your own): the established Overview composition (hero value and chart,
    summary, tiles, allocation, upcoming resolutions, holdings) bound to the backend's valuation, performance and
    exposure. Amounts stay in their own asset; the reporting currency uses the backend's FX reference only. */
+import { LivePositionDetail } from './PositionDetail'
 import { DataSourcesCard, TransactionHistory } from '../../components/PortfolioSidebar'
 import { useEffect, useState } from 'react'
 import { LiveHoldingActions } from '../../components/HoldingActions'
@@ -34,6 +35,7 @@ export default function LiveOverview() {
   const exp = scope?.exposure.ok ? scope.exposure.value : null
   const names = useEventNames(exp)
   const [hot, setHot] = useState<string | null>(null)
+  const [deep, setDeep] = useState<string | null>(null)
   const cash = v.cash.filter((c) => c.asset === asset)
   const total = rep.valuation?.reporting.completeValue ?? null
   // Without a supported complete value, the eligible marked holdings are still a known value: shown as such, never as
@@ -178,7 +180,7 @@ export default function LiveOverview() {
                   const basis = t?.feeInclusiveBasis ?? h.basis ?? t?.acquisitionNotional ?? null
                   return (
                     <tr key={h.account + h.instrument}>
-                      <td className="mkt"><div className="mk"><PlatformBadge p={h.venue} /><div><b>{d?.title ?? 'Unmapped instrument'}</b><small>{venueName(h.venue)}{d?.category ? `, ${d.category}` : ''}</small></div></div></td>
+                      <td className="mkt"><div className="mk"><PlatformBadge p={h.venue} /><div>{exp ? <button type="button" className="link mk-title" onClick={() => setDeep(`${h.venue}|${h.account}|${h.instrument}`)}><b>{d?.title ?? 'Unmapped instrument'}</b></button> : <b>{d?.title ?? 'Unmapped instrument'}</b>}<small>{venueName(h.venue)}{d?.category ? `, ${d.category}` : ''}</small></div></div></td>
                       <td>{d?.outcome ? <Chip>{d.outcome}</Chip> : <span className="t3">Unavailable</span>}</td>
                       <td className="r">{h.quantity}</td>
                       <td className="r t2">{basis == null ? <span className="t3">Unknown</span> : native(basis, asset)}{basis != null && t?.feeInclusiveBasis == null && <small className="t3" style={{ display: 'block' }}>before fees</small>}</td>
@@ -194,6 +196,7 @@ export default function LiveOverview() {
               </tbody>
             </table></div>
           )}
+          {deep && exp && <LivePositionDetail id={deep} exp={exp} asset={asset} onClose={() => setDeep(null)} />}
         </Card>
 
         <Card id="balances" flush>

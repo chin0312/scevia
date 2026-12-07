@@ -9,8 +9,9 @@
      POST /simulations/:collection/replays                        { name, previewToken } → saved preview, unchanged
      GET  /simulations/:collection/replays/:id                    saved replay
 
-   Ratios (TWR, drawdown, total return) are fractions, as everywhere in the backend. The Scenario Lab UI is not bound to
-   this client yet, and the development proxy doesn't forward these routes; see docs/DEVELOPMENT.md. */
+   Ratios (TWR, drawdown, total return) are fractions, as everywhere in the backend.
+   Historical replays are bound in the backend Scenario Lab (pages/live/Replay.tsx); the development proxy forwards the
+   collection and replay routes. Independent simulation scenarios aren't bound to the UI yet. */
 import { backendRequest } from '../liveWorkspace'
 import { ContractError, ratio, type Dec, type Ratio } from './contracts'
 import { readDecimal } from '../workspace'

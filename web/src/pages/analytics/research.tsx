@@ -1,6 +1,9 @@
-/* Trading research: one area with three views over the same closed trades in the page's scope. One filter (side,
+/* Trading research: one area with five views over the same closed trades in the page's scope. One filter (side,
    venue or category), applied before grouping, is shared by every view.
-   - Cohorts: one attribute at a time (PatternExplorer), chart and table from one cohort result.
+   - Cohorts: presets (entry-price bands, YES/NO with matched bands, maker/taker) or any one attribute, shown as a chart
+     or a table of the same cohort result.
+   - Calibration: resolved trades only, average entry price against the share settled in your favour.
+   - Trade results: largest results, by market, the return distribution and monthly activity.
    - Trade scatter: each closed trade as a point (entry price or holding period against return on entry), colored by
      gain or loss. Trades that land on the same spot are drawn as one larger point with their count; selecting a point
      opens its trade or trades.
@@ -19,17 +22,18 @@ import { pct, sfmt } from '../../lib/format'
 import { HELP } from '../../lib/help'
 import { count } from '../../lib/text'
 import { niceTicks } from '../../lib/timescale'
-import { PatternExplorer } from './sections'
-import { EntryPriceView, LiquidityRoleView, ResearchMatrix, SideView, TradeResultsView } from './researchViews'
+import { PatternExplorer, TradeResults } from './sections'
+import { COHORT_PRESETS, EntryPriceView, LiquidityRoleView, ResearchMatrix, SideView, type CohortPreset } from './researchViews'
 
 type Open = (title: string, trades: ClosedTrade[]) => void
 const spct = (v: number, d = 0) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${pct(Math.abs(v) * 100, d)}`
-const VIEWS = ['Cohorts', 'Scatter', 'Matrix', 'Entry price', 'Calibration', 'YES/NO', 'Maker/Taker', 'Trade results'] as const
+const VIEWS = ['Cohorts', 'Scatter', 'Matrix', 'Calibration', 'Trade results'] as const
 type View = (typeof VIEWS)[number]
 const price = (v: number) => v.toFixed(2)
 
 export function TradingResearch({ trades, open, openOne, scope }: { trades: ClosedTrade[]; open: Open; openOne: (t: ClosedTrade) => void; scope: string }) {
   const [view, setView] = useState<View>('Cohorts')
+  const [preset, setPreset] = useState<CohortPreset>('Entry price')
   const [filter, setFilter] = useState('all')
   // One optional filter, applied before grouping and shared by every view. Options come from the trades in scope.
   const options = useMemo(() => [
@@ -52,17 +56,18 @@ export function TradingResearch({ trades, open, openOne, scope }: { trades: Clos
       {fLabel && <span className="t3 tool-n">{filtered.length} of {count(trades.length, 'trade')}</span>}
     </span>
   )
+  const presetLead = <>{lead}<span className="tool">Cohorts<Seg label="Cohort preset" options={COHORT_PRESETS} value={preset} onChange={setPreset} /></span></>
   return (
     <Card id="patterns" flush>
       <CardHeader title="Trading research" info={HELP.patterns} right={<Tabs label="Trading research view" options={VIEWS} value={view} onChange={setView} />} />
-      {view === 'Cohorts' && <PatternExplorer trades={filtered} open={open} scope={scope} filterLabel={fLabel} lead={lead} />}
+      {view === 'Cohorts' && (preset === 'Custom' ? <PatternExplorer trades={filtered} open={open} scope={scope} filterLabel={fLabel} lead={presetLead} />
+        : preset === 'Entry price' ? <EntryPriceView trades={filtered} open={openF} lead={presetLead} />
+        : preset === 'YES/NO' ? <SideView trades={filtered} open={openF} lead={presetLead} />
+        : <LiquidityRoleView trades={filtered} open={openF} lead={presetLead} />)}
       {view === 'Scatter' && <TradeScatter trades={filtered} openOne={openOne} open={openF} lead={lead} />}
       {view === 'Matrix' && <ResearchMatrix trades={filtered} open={openF} lead={lead} />}
-      {view === 'Entry price' && <EntryPriceView trades={filtered} open={openF} lead={lead} />}
       {view === 'Calibration' && <Calibration trades={filtered} open={openF} lead={lead} />}
-      {view === 'YES/NO' && <SideView trades={filtered} open={openF} lead={lead} />}
-      {view === 'Maker/Taker' && <LiquidityRoleView trades={filtered} open={openF} lead={lead} />}
-      {view === 'Trade results' && <TradeResultsView trades={filtered} open={openF} openOne={openOne} lead={lead} />}
+      {view === 'Trade results' && <TradeResults trades={filtered} open={openF} openOne={openOne} lead={lead} />}
     </Card>
   )
 }

@@ -51,8 +51,19 @@ export interface OpenPosition {
   fills: Fill[]
 }
 
-/** Positions are grouped by the event that decides their payoff. */
-export interface RiskEvent { id: string; name: string; short: string; category: Category }
+/** Geographic subject of an event (what it is about, not where the user or venue is). */
+export type Geography = { scope: 'global' } | { scope: 'non_geographic' } | { scope: 'subjects'; regions: string[]; countries: string[] }
+/** Positions are grouped by the event that decides their payoff. Classification fields are recorded metadata; null or
+ *  absent is unclassified, never inferred from the title. */
+export interface RiskEvent {
+  id: string; name: string; short: string; category: Category
+  subcategory?: string | null
+  /** Financial underlyings the event references; [] = none (e.g. a sports result), null = not recorded. */
+  underlying?: string[] | null
+  geography?: Geography | null
+  /** Payoff structure; every sample market is a binary YES/NO contract. */
+  contract?: 'Binary' | null
+}
 
 export type ClosedOutcome = 'Won' | 'Lost' | 'Closed early'
 export interface ClosedTrade {
@@ -77,7 +88,8 @@ export interface ClosedTrade {
  *  differs from the venue (e.g. an RPC or aggregator). A provider never becomes a venue or a second instrument. */
 export interface DataSource { label: string; asOf: string; stale: boolean; provider?: string }
 
-export type RelClass = 'equivalent' | 'mutex' | 'related' | 'unknown'
+/** `implies` is directional: `a` resolving YES means `b` resolves YES (never the reverse). `complementary`: exactly one resolves YES. */
+export type RelClass = 'equivalent' | 'complementary' | 'mutex' | 'implies' | 'related' | 'unknown'
 /** Where a relationship comes from. Only 'verified' (source facts, e.g. settlement rules) and 'hypothetical' (a scenario's
  *  own assumption) constrain feasible outcomes; 'annotation' is a descriptive note and never removes an outcome. */
 export type RelProvenance = 'verified' | 'annotation' | 'hypothetical'

@@ -132,6 +132,20 @@ describe('relationships and feasible outcomes', () => {
     expect(isFeasible({ a: 'YES', b: 'NO' }, [{ a: 'a', b: 'b', cls: 'equivalent', provenance: 'verified' as const }])).toBe(false)
     for (const cls of ['related', 'unknown'] as const) expect(isFeasible({ a: 'YES', b: 'YES' }, [{ a: 'a', b: 'b', cls, provenance: 'verified' }])).toBe(true)
   })
+  it('complementary allows exactly one YES; implication is directional and only excludes A YES with B NO', () => {
+    const comp = [{ a: 'a', b: 'b', cls: 'complementary' as const, provenance: 'verified' as const }]
+    expect(isFeasible({ a: 'YES', b: 'NO' }, comp)).toBe(true)
+    expect(isFeasible({ a: 'NO', b: 'YES' }, comp)).toBe(true)
+    expect(isFeasible({ a: 'YES', b: 'YES' }, comp)).toBe(false)
+    expect(isFeasible({ a: 'NO', b: 'NO' }, comp)).toBe(false)
+    const imp = [{ a: 'a', b: 'b', cls: 'implies' as const, provenance: 'verified' as const }]
+    expect(isFeasible({ a: 'YES', b: 'NO' }, imp)).toBe(false)
+    expect(isFeasible({ a: 'NO', b: 'YES' }, imp)).toBe(true) // the reverse doesn't follow
+    expect(isFeasible({ a: 'YES', b: 'YES' }, imp)).toBe(true)
+    expect(isFeasible({ a: 'NO', b: 'NO' }, imp)).toBe(true)
+    // An annotation never constrains, whatever its class.
+    expect(isFeasible({ a: 'YES', b: 'NO' }, [{ ...imp[0], provenance: 'annotation' as const }])).toBe(true)
+  })
   it('excludes impossible combinations instead of adjusting afterwards', () => {
     const ids = ['x', 'y', 'z']
     const r = or(ids, [{ a: 'x', b: 'y', cls: 'mutex', provenance: 'verified' as const }], (o) => (o.x === 'YES' ? 10 : 0) + (o.y === 'YES' ? 7 : 0) + (o.z === 'YES' ? 1 : 0))
@@ -370,17 +384,58 @@ describe('joint-outcome enumeration bounds', () => {
 })
 
 describe('composition and overlap (Sample)', () => {
-  it('composition rows reconcile to the denominator on every dimension, and cash is its own row', async () => {
+  it('composition rows reconcile to the denominator on every dimension and identity level; cash is never a row', async () => {
     const { FIXTURE } = await import('./fixtureFinance')
-    for (const by of ['event', 'market', 'category', 'platform', 'account', 'position'] as const) {
+    const { DIMENSIONS } = await import('./classification')
+    for (const by of [...DIMENSIONS, 'event', 'market', 'position'] as const) {
       const c = FIXTURE.compositionOf('all', by, 'value')
       expect(c.rows.reduce((a, r) => a + (r.amount ?? 0), 0)).toBeCloseTo(c.denominator ?? 0, 6)
       expect(c.rows.reduce((a, r) => a + r.ids.length, 0)).toBe(positionsFor('all').length)
     }
     const cost = FIXTURE.compositionOf('all', 'event', 'cost')
     expect(cost.denominator).toBeCloseTo(positionsFor('all').reduce((a, p) => a + p.cost, 0), 6)
-    const withCash = FIXTURE.compositionOf('all', 'platform', 'cashInclusive')
-    expect(withCash.rows.find((r) => r.key === 'cash')?.amount).toBeCloseTo(account('all').cash, 6)
+    for (const by of DIMENSIONS) expect(FIXTURE.compositionOf('all', by, 'value').rows.some((r) => r.key === 'cash')).toBe(false)
+  })
+  it('classifies by recorded geography and underlying: Global, Non-geographic, Unclassified and multi-label groups', async () => {
+    const { FIXTURE } = await import('./fixtureFinance')
+    const labels = (by: 'region' | 'country' | 'underlying') => FIXTURE.compositionOf('all', by, 'value').rows.map((r) => r.label)
+    expect(labels('region')).toEqual(expect.arrayContaining(['North America', 'Global', 'Non-geographic', 'Unclassified']))
+    expect(labels('country')).toEqual(expect.arrayContaining(['United States', 'Global', 'Non-geographic', 'Unclassified']))
+    // ETH ETF flows references two underlyings: one exclusive "Multiple underlyings" group, never split or double counted.
+    const u = FIXTURE.compositionOf('all', 'underlying', 'value')
+    expect(u.rows.find((r) => r.key === 'multiple')?.ids).toEqual(['eth'])
+    expect(u.rows.find((r) => r.key === 'none')?.label).toBe('No financial underlying')
+    expect(u.rows.reduce((a, r) => a + (r.weight ?? 0), 0)).toBeCloseTo(1, 9)
+  })
+  it('repeated exposure: one denominator per level, opaque groups never repeat, parts add to 1', async () => {
+    const { FIXTURE } = await import('./fixtureFinance')
+    const ev = FIXTURE.repeatedExposure('all', 'event', 'value')
+    expect(ev.groups.map((g) => g.key)).toEqual(['fed']) // two Fed contracts on different platforms
+    expect(ev.affected).toBe(2)
+    const total = positionsFor('all').reduce((a, p) => a + p.value, 0)
+    close(ev.split.repeated, (POS_BY_ID.fedk.value + POS_BY_ID.fedp.value) / total, 1e-9)
+    close((ev.split.repeated ?? 0) + (ev.split.single ?? 0) + (ev.split.unclassified ?? 0), 1, 1e-9)
+    // Underlying: ETH (several underlyings) and Sports/Politics (none) are opaque and never repeated, even together.
+    const un = FIXTURE.repeatedExposure('all', 'underlying', 'value')
+    expect(un.groups.some((g) => g.key === 'multiple' || g.key === 'none' || g.key === 'unclassified')).toBe(false)
+    expect(un.unclassified).toBeGreaterThan(0)
+    // Instrument: the Sample holds one account per platform, so nothing repeats across accounts.
+    expect(FIXTURE.repeatedExposure('all', 'instrument', 'value').groups).toEqual([])
+    // Category is the weakest level and repeats wherever two positions share one.
+    expect(FIXTURE.repeatedExposure('all', 'category', 'value').groups.map((g) => g.key)).toEqual(expect.arrayContaining(['Economics', 'Crypto', 'Sports']))
+  })
+  it('weighted overlap and attribute comparison never treat unknown or multi-valued groups as shared', async () => {
+    const { FIXTURE } = await import('./fixtureFinance')
+    const c = FIXTURE.compareSources({ kind: 'all', id: 'all' }, { kind: 'venue', id: 'pm' }, 'underlying', 'value')
+    expect(c.regions.both.keys).not.toContain('none')
+    expect(c.rows.find((r) => r.key === 'none')?.shared).toBeNull()
+    close(c.overlap!.value, c.rows.reduce((a, r) => a + (r.shared ?? 0), 0), 1e-9)
+    // Two Sports events share category (known) but have no financial underlying: "none" is not a shared underlying.
+    const e = FIXTURE.eventAttributes(['cel', 'chf'])
+    expect(e.shared.category).toBe(true)
+    expect(e.shared.underlying).toBe(false)
+    // chf has no recorded geography, so region is never shared with it.
+    expect(e.shared.region).toBe(false)
   })
   it('count basis counts positions; the hierarchy nests and reconciles at every level', async () => {
     const { FIXTURE } = await import('./fixtureFinance')

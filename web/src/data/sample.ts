@@ -58,17 +58,19 @@ const OPEN_POSITIONS: OpenPosition[] = [
   { id: 'chf', market: 'Chiefs win Super Bowl LXI', eventId: 'chf', category: 'Sports', platform: 'pm', accountId: 'pm-main', marketId: 'pm-chiefs-lxi', feeSchedule: sampleFeeSchedule('pm', 'Sports'), side: 'YES', mark: 0.12, markAtLastVisit: 0.13, resolves: '2027-02-14', fills: fills('pm', 4000, 0.17, ['2026-08-31', '2026-09-21', '2026-10-05']) },
 ]
 
-/* ── Events: positions are grouped by the event that decides the payoff ── */
+/* ── Events: positions are grouped by the event that decides the payoff. Classification (subcategory, underlying,
+   geographic subject, contract) is fictional recorded metadata; the Chiefs event deliberately has no recorded
+   geography so the Unclassified state is exercised. ── */
 const EVENTS: RiskEvent[] = [
-  { id: 'hot', name: '2026 hottest year on record', short: 'Hottest year', category: 'Climate' },
-  { id: 'fed', name: 'Dec 2026 FOMC decision', short: 'Fed cut', category: 'Economics' },
-  { id: 'rec', name: 'US recession in 2027', short: 'Recession', category: 'Economics' },
-  { id: 'btc', name: 'Bitcoin above $150k, Dec 31', short: 'BTC > $150k', category: 'Crypto' },
-  { id: 'shut', name: 'Shutdown before Feb 1', short: 'Shutdown', category: 'Politics' },
-  { id: 'cpi', name: 'Nov CPI above 3.0%', short: 'CPI > 3%', category: 'Economics' },
-  { id: 'eth', name: 'ETH ETF inflows > $1B (Nov)', short: 'ETH flows', category: 'Crypto' },
-  { id: 'cel', name: 'Celtics win 2027 Finals', short: 'Celtics', category: 'Sports' },
-  { id: 'chf', name: 'Chiefs win Super Bowl LXI', short: 'Chiefs', category: 'Sports' },
+  { id: 'hot', name: '2026 hottest year on record', short: 'Hottest year', category: 'Climate', subcategory: 'Temperature records', underlying: ['Global surface temperature'], geography: { scope: 'global' }, contract: 'Binary' },
+  { id: 'fed', name: 'Dec 2026 FOMC decision', short: 'Fed cut', category: 'Economics', subcategory: 'Monetary policy', underlying: ['US federal funds rate'], geography: { scope: 'subjects', regions: ['North America'], countries: ['United States'] }, contract: 'Binary' },
+  { id: 'rec', name: 'US recession in 2027', short: 'Recession', category: 'Economics', subcategory: 'Growth', underlying: ['US real GDP'], geography: { scope: 'subjects', regions: ['North America'], countries: ['United States'] }, contract: 'Binary' },
+  { id: 'btc', name: 'Bitcoin above $150k, Dec 31', short: 'BTC > $150k', category: 'Crypto', subcategory: 'Price level', underlying: ['Bitcoin'], geography: { scope: 'non_geographic' }, contract: 'Binary' },
+  { id: 'shut', name: 'Shutdown before Feb 1', short: 'Shutdown', category: 'Politics', subcategory: 'Federal budget', underlying: [], geography: { scope: 'subjects', regions: ['North America'], countries: ['United States'] }, contract: 'Binary' },
+  { id: 'cpi', name: 'Nov CPI above 3.0%', short: 'CPI > 3%', category: 'Economics', subcategory: 'Inflation', underlying: ['US CPI'], geography: { scope: 'subjects', regions: ['North America'], countries: ['United States'] }, contract: 'Binary' },
+  { id: 'eth', name: 'ETH ETF inflows > $1B (Nov)', short: 'ETH flows', category: 'Crypto', subcategory: 'Fund flows', underlying: ['Ether', 'US spot ether ETFs'], geography: { scope: 'subjects', regions: ['North America'], countries: ['United States'] }, contract: 'Binary' },
+  { id: 'cel', name: 'Celtics win 2027 Finals', short: 'Celtics', category: 'Sports', subcategory: 'Basketball', underlying: [], geography: { scope: 'subjects', regions: ['North America'], countries: ['United States'] }, contract: 'Binary' },
+  { id: 'chf', name: 'Chiefs win Super Bowl LXI', short: 'Chiefs', category: 'Sports', subcategory: 'American football', underlying: [], contract: 'Binary' },
 ]
 
 /* ── Closed trades (resolved or sold early), generated deterministically ── */

@@ -115,9 +115,9 @@ test('Analytics: backend periodic returns with partial and unavailable months, d
   await expect(card).toContainText('Maximum drawdown episode')
   await expect(card).toContainText('Not yet')
   const attr = page.locator('#attribution')
-  await attr.getByRole('tab', { name: 'Venue' }).click()
+  await attr.getByRole('tab', { name: 'Platform' }).click()
   await attr.getByRole('radio', { name: 'Unrealized, after fees' }).click()
-  await expect(attr.getByRole('table', { name: 'Attribution by venue' })).toContainText('2 positions, 1 unavailable')
+  await expect(attr.getByRole('table', { name: 'Attribution by platform' })).toContainText('2 positions, 1 unavailable')
   await attr.getByRole('tab', { name: 'Event' }).click()
   await expect(attr).toContainText('No event rows for this period.')
 })
@@ -133,18 +133,22 @@ test('Analytics: trade results grouped by the backend, exit fills paged on the s
         groups: [{ id: q.get('groupBy') === 'venue' ? 'hyperliquid' : '0.25_to_0.50', secondaryId: q.get('secondaryGroupBy') === 'outcome' ? 'yes' : null, sampleCount: 30, eligibleCount: 27, winningCount: 27, excludedCount: 3, winRate: '1', knownNetRealized: '5.4' }],
         pagination: { offset: off, limit: lim, total: 30 }, items: all.slice(off, off + lim) } }
     }
+    if (path.endsWith('/analytics/resolved-positions')) return { body: { sampleCount: 6, eligibleCount: 5, excludedCount: 1, wins: q.get('side') === 'no' ? 1 : 3, resolutionWinRate: q.get('side') === 'no' ? '0.2' : '0.6', items: [] } }
     if (path.endsWith('/analytics/reporting-performance')) return { body: { currency: q.get('currency'), methodology: 'consolidated_cash_flow_boundary_twr', opening: { completeValue: '100' }, ending: { completeValue: '99.22' }, twr: null, twrUnavailableReason: 'insufficient_history', native: [{ asset: 'USDC' }] } }
     return undefined
   })
   await openDemo(page, '/analytics')
   const research = page.locator('#research')
-  await expect(research.getByRole('tab')).toHaveText(['Cohorts', 'Scatter', 'Matrix', 'Entry price', 'Calibration', 'YES/NO', 'Maker/Taker', 'Trade results'])
+  await expect(research.getByRole('tab')).toHaveText(['Cohorts', 'Scatter', 'Matrix', 'Calibration', 'Trade results'])
+  const preset = research.getByRole('radiogroup', { name: 'Cohort preset' })
+  await preset.getByRole('radio', { name: 'Custom' }).click()
   await expect(research).toContainText('Hyperliquid')
+  await research.getByRole('radiogroup', { name: 'Cohort display' }).getByRole('radio', { name: 'Table' }).click()
   await expect(research).toContainText('27 (3 excluded)')
   await research.getByRole('combobox', { name: 'Group by' }).selectOption('outcome')
   await expect(research.getByRole('table', { name: 'Trade results by group' })).toBeVisible()
-  // Entry price keeps the backend's own bands and basis.
-  await research.getByRole('tab', { name: 'Entry price' }).click()
+  // The entry-price preset keeps the backend's own bands and basis.
+  await preset.getByRole('radio', { name: 'Entry price' }).click()
   await research.getByRole('radiogroup', { name: 'Band basis' }).getByRole('radio', { name: 'Entry basis (with fees)' }).click()
   await expect(research).toContainText('0.25 to 0.50')
   expect(calls.some((c) => c.includes('groupBy=entryBasisBand'))).toBe(true)
@@ -153,10 +157,15 @@ test('Analytics: trade results grouped by the backend, exit fills paged on the s
   await research.getByRole('combobox', { name: 'Columns' }).selectOption('outcome')
   await expect(research.getByRole('table', { name: /by Outcome/ })).toContainText('YES')
   expect(calls.some((c) => c.includes('secondaryGroupBy=outcome'))).toBe(true)
-  // Views the backend can't support yet say what they need, never an estimate.
+  // Calibration reads the backend's settled population (overall and per side); bands aren't derived here.
   await research.getByRole('tab', { name: 'Calibration' }).click()
-  await expect(research).toContainText('positions held to settlement')
-  await research.getByRole('tab', { name: 'Maker/Taker' }).click()
+  await expect(research).toContainText('60%')
+  await expect(research).toContainText('3 of 5 verified settlements')
+  await expect(research).toContainText('excluded, not counted as losses')
+  expect(calls.some((c) => c.includes('resolved-positions?') && c.includes('side=no'))).toBe(true)
+  // A preset the backend can't support yet says what it needs, never an estimate.
+  await research.getByRole('tab', { name: 'Cohorts' }).click()
+  await preset.getByRole('radio', { name: 'Maker/Taker' }).click()
   await expect(research).toContainText('liquidity role')
   // Trade results: the fills themselves, paged on the server.
   await research.getByRole('tab', { name: 'Trade results' }).click()
@@ -181,6 +190,26 @@ test('Risk: distinct bid and ask, indicative depth per instrument, verified sett
   await expect(page.locator('#settlement')).not.toContainText('Worst payout')
   await expect(page.locator('#exposure')).toContainText('59.3%')
   await expect(page.locator('.tile', { hasText: 'Effective events' }).locator('.v')).toHaveText('1.9')
+})
+
+test('Overlap: compare portfolios reads the backend weighted overlap; relationships and correlation say what they need', async ({ page }) => {
+  const calls = await backend(page, (path, _q, method) => (method === 'POST' && path.endsWith('/analytics/overlap')
+    ? { body: { asOf: '2026-12-01T00:00:00Z', asset: 'USDC', dimension: 'byEvent', basis: 'selected_tracked_open_positions_native_marked_value_excluding_cash', ratio: '0.42', methodology: 'sum_minimum_weights_on_selected_marked_positions', coverage: 'comparable_known_subset',
+      left: { markedDenominator: '10', unmarkedHoldings: 1, unmappedHoldings: 0, unmappedKnownValue: '0', unmatchedMappedWeight: '0.58' }, right: { markedDenominator: '20', unmarkedHoldings: 0, unmappedHoldings: 1, unmappedKnownValue: '2', unmatchedMappedWeight: '0.48' },
+      rows: [{ id: 'e1', leftWeight: '0.42', rightWeight: '0.5', sharedWeight: '0.42' }] } } : undefined))
+  await openDemo(page, '/risk')
+  const card = page.locator('#overlap')
+  await expect(card.getByRole('tablist', { name: 'Overlap views' }).getByRole('tab')).toHaveText(['Within portfolio', 'Compare events and markets', 'Compare portfolios', 'Relationships', 'Correlation'])
+  // Underlying needs backend classification, so the level is disabled rather than guessed from titles.
+  await expect(card.getByRole('radiogroup', { name: 'Overlap level' }).getByRole('radio', { name: 'Underlying' })).toBeDisabled()
+  await card.getByRole('tab', { name: 'Compare portfolios' }).click()
+  await expect(card.locator('.ov-big')).toHaveText('42.0%')
+  await expect(card).toContainText('Known subset')
+  expect(calls.some((c) => c.startsWith('POST ') && c.includes('/analytics/overlap'))).toBe(true)
+  await card.getByRole('tab', { name: 'Relationships' }).click()
+  await expect(card).toContainText('isn’t independence')
+  await card.getByRole('tab', { name: 'Correlation' }).click()
+  await expect(card).toContainText('no carry-forward')
 })
 
 test('Risk: a response without liquidity or schedule blocks shows them as unavailable, not empty', async ({ page }) => {

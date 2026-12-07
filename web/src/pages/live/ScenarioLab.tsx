@@ -5,7 +5,7 @@
      is never assumed to be zero).
    - A hand-off from another page (`?add=instrument:<id>`) is shown for confirmation before it changes the draft.
    - Saved scenarios re-evaluate against their own frozen baseline; comparison reports the backend's compatibility.
-   Historical Replay isn't bound to the backend here. */
+   - Historical replay runs on the backend's independent simulations (Replay.tsx). */
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { SectionRail, useHashScroll, type RailSection } from '../../components/shell'
@@ -17,12 +17,14 @@ import { count } from '../../lib/text'
 import { BackendError, FAILURE_TEXT, failureKind } from '../../data/liveWorkspace'
 import { describeInstruments, type InstrumentInfo } from '../../data/live/instruments'
 import { compareScenarios, emptyInput, evaluateDraft, evaluateSaved, listScenarios, previewBaseline, saveScenario, type Baseline, type Comparison, type Evaluation, type Fee, type OpKind, type Operation, type SavedScenario } from '../../data/live/scenarios'
+import { ReplayCard } from './Replay'
 import { LiveNotices, contract, instant, native, num, pricePlaces, useAsset, useLive, venueName } from './common'
 
 const RAIL: RailSection[] = [
   { id: 'draft', label: 'Draft', icon: 'edit' },
   { id: 'result', label: 'Result', icon: 'bars' },
   { id: 'saved', label: 'Saved scenarios', icon: 'list' },
+  { id: 'replay', label: 'Historical replay', icon: 'trend' },
 ]
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 type Action = 'keep' | OpKind
@@ -201,6 +203,8 @@ export default function LiveScenarioLab() {
             {view.kind === 'compare' && view.v && <CompareView c={view.v} asset={asset} />}
           </div>}
         </Card>
+
+        <ReplayCard holdings={live.valuation.holdings} asset={asset} asOf={live.valuation.asOf} names={name} />
       </main>
     </div>
   )

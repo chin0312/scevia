@@ -3,6 +3,7 @@
    strings stay strings; a null is unavailable. */
 import { backendRequest } from '../liveWorkspace'
 import { ContractError } from './contracts'
+import { readDecimal } from '../workspace'
 
 type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -70,4 +71,31 @@ export async function readReportingPerformance(portfolioId: string, q: { from: s
   if (!isObj(r) || !s(r.currency)) throw new ContractError('reporting_performance')
   const o = isObj(r.opening) ? r.opening : {}, e = isObj(r.ending) ? r.ending : {}
   return { currency: s(r.currency)!, twr: s(r.twr), twrUnavailableReason: s(r.twrUnavailableReason), openingValue: s(o.completeValue), endingValue: s(e.completeValue), native: arr(r.native).flatMap((x) => { const a = s(x.asset); return a ? [{ asset: a }] : [] }) }
+}
+
+/* ── Resolved positions (GET /portfolios/:id/analytics/resolved-positions) ──
+   Posted settlement records with verified binary outcomes, a separate population from exit fills. The backend counts
+   eligible records and wins; the frontend never re-derives a rate or bands entries. Rate limited (8 per minute). */
+export interface ResolvedSummary { sampleCount: number; eligibleCount: number; excludedCount: number; wins: number; winRate: number | null }
+export function readResolvedSummary(raw: unknown): ResolvedSummary {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new ContractError('resolvedPositions')
+  const v = raw as Record<string, unknown>
+  const n = (x: unknown, f: string) => { if (typeof x !== 'number' || !Number.isInteger(x) || x < 0) throw new ContractError(f); return x }
+  const rate = v.resolutionWinRate == null ? null : typeof v.resolutionWinRate === 'string' ? readDecimal(v.resolutionWinRate) : null
+  if (v.resolutionWinRate != null && (rate == null || rate < 0 || rate > 1)) throw new ContractError('resolutionWinRate')
+  const out = { sampleCount: n(v.sampleCount, 'sampleCount'), eligibleCount: n(v.eligibleCount, 'eligibleCount'), excludedCount: n(v.excludedCount, 'excludedCount'), wins: n(v.wins, 'wins'), winRate: rate }
+  if (out.wins > out.eligibleCount || out.eligibleCount > out.sampleCount) throw new ContractError('resolvedPositions.counts')
+  return out
+}
+const resolvedCache = new Map<string, Promise<ResolvedSummary>>()
+export function readResolved(portfolioId: string, q: { asset: string; asOf: string; from: string; side?: 'yes' | 'no' }, t: typeof fetch = fetch): Promise<ResolvedSummary> {
+  const params = new URLSearchParams({ asset: q.asset, asOf: q.asOf, from: q.from, limit: '1', ...(q.side ? { side: q.side } : {}) })
+  const key = portfolioId + '?' + params
+  let p = resolvedCache.get(key)
+  if (!p) {
+    p = backendRequest('portfolios/' + encodeURIComponent(portfolioId) + '/analytics/resolved-positions?' + params, undefined, t).then(readResolvedSummary)
+    p.catch(() => resolvedCache.delete(key))
+    resolvedCache.set(key, p)
+  }
+  return p
 }

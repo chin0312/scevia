@@ -12,12 +12,13 @@ import { fmt, int, pct, sfmt } from '../lib/format'
 import { Icon } from './Icon'
 import { Drawer, focusTopLayer } from './overlays'
 import { useConnect } from './ConnectSources'
-import { Button, Callout, Chip, PlatformBadge, Seg, SideChip, Tabs, cx } from './ui'
+import { Button, Callout, Chip, PlatformBadge, Seg, SideChip, cx } from './ui'
 import { useFinance } from '../lib/financeContext'
 import { count } from '../lib/text'
 import { venueName } from '../data/venues'
 import { useInstrumentEvidence } from '../lib/evidenceContext'
 import { MarketReference, UnderlyingContext } from './MarketReference'
+import { PositionDeepDive, type DeepDiveModel } from './PositionDeepDive'
 
 export type Detail =
   /** `scope` is the platform scope of the view the panel was opened from; figures start in that scope. */
@@ -76,67 +77,65 @@ function useSimulate(close: () => void) {
   }
 }
 
-const POS_TABS = ['Summary', 'Performance', 'Transactions', 'Market and underlying', 'Exposure and relationships', 'Liquidity and settlement'] as const
 function PositionBody({ p, scope, open, close }: { p?: Position; scope: PlatformFilter; open: (d: Detail) => void; close: () => void }) {
-  const { exposures, sourceOf, eventRelations, sourceRelations } = useFinance()
+  const { exposures, sourceOf, eventRelations, sourceRelations, groupOf } = useFinance()
   const sim = useSimulate(close)
   const ev = useInstrumentEvidence(p?.instrumentId)
-  const [tab, setTab] = useState<(typeof POS_TABS)[number]>('Summary')
   if (!p) return <div className="empty"><p>This position is no longer in the portfolio.</p></div>
   const src = sourceOf(p.platform)
   const sameEvent = exposures('all').find((e) => e.event.id === p.eventId)
   const related = eventRelations(p.eventId, sourceRelations())
-  return (<>
-    <div className="row"><PlatformBadge p={p.platform} /><SideChip side={p.side} /><Chip>{int(p.shares)} shares</Chip><span className="spacer" />
-      <span className={cx('stale', !src.stale && 't3')}>{src.label}, as of {fmtDate(src.asOf)}{src.stale && ' (out of date)'}</span></div>
-    <Tabs label="Position details" options={POS_TABS} value={tab} onChange={setTab} />
-    {tab === 'Summary' && <div className="cov-grid" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
-      <div><span className="t3">Cost basis</span><b>{fmt(p.cost, 2)}</b></div>
-      <div><span className="t3">Value at mark {p.mark.toFixed(2)}</span><b>{fmt(p.value, 2)}</b></div>
-      <div><span className="t3">Unrealized (after purchase fees)</span><b className={p.upl >= 0 ? 'gain' : 'loss'}>{sfmt(p.upl, 2)}</b></div>
-    </div>}
-    {tab === 'Performance' && <>
-      <div className="cov-grid" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
-        <div><span className="t3">Return on cost</span><b className={tone(p.upl)}>{p.cost ? pct((p.upl / p.cost) * 100, 1) : 'Unavailable'}</b></div>
-        <div><span className="t3">Average cost</span><b>{p.avg.toFixed(3)}</b></div>
-        <div><span className="t3">Mark change since your last visit</span><b className={tone(p.mark - p.markAtLastVisit)}>{(p.mark - p.markAtLastVisit >= 0 ? '+' : '−') + Math.abs(p.mark - p.markAtLastVisit).toFixed(3)}</b></div>
-      </div>
-      <p className="t3" style={{ fontSize: 'var(--font-size-xs)' }}>First fill {fmtDate(p.opened, { month: 'short', day: 'numeric', year: 'numeric' })}. Fees paid on fills: {p.fees ? fmt(p.fees, 2) : 'none'}.</p>
-    </>}
-    {tab === 'Transactions' && <>
-      <table className="dt">
+  const cls = (by: Parameters<typeof groupOf>[1]) => groupOf(p, by)[1]
+  const m: DeepDiveModel = {
+    header: <><PlatformBadge p={p.platform} /><SideChip side={p.side} /><Chip>{int(p.shares)} shares</Chip><span className="spacer" />
+      <span className={cx('stale', !src.stale && 't3')}>{src.label}, as of {fmtDate(src.asOf)}{src.stale && ' (out of date)'}</span></>,
+    summary: { facts: [
+      { label: 'Cost basis', value: fmt(p.cost, 2) },
+      { label: `Value at mark ${p.mark.toFixed(2)}`, value: fmt(p.value, 2) },
+      { label: 'Unrealized (after purchase fees)', value: sfmt(p.upl, 2), tone: p.upl >= 0 ? 'gain' : 'loss' },
+    ] },
+    performance: { facts: [
+      { label: 'Return on cost', value: p.cost ? pct((p.upl / p.cost) * 100, 1) : 'Unavailable', tone: tone(p.upl) },
+      { label: 'Average cost', value: p.avg.toFixed(3) },
+      { label: 'Mark change since your last visit', value: (p.mark - p.markAtLastVisit >= 0 ? '+' : '−') + Math.abs(p.mark - p.markAtLastVisit).toFixed(3), tone: tone(p.mark - p.markAtLastVisit) },
+    ], body: <p className="t3 dd-note">First fill {fmtDate(p.opened, { month: 'short', day: 'numeric', year: 'numeric' })}. Fees paid on fills: {p.fees ? fmt(p.fees, 2) : 'none'}.</p> },
+    transactions: { body: <>
+      <div className="dt-wrap"><table className="dt">
         <thead><tr><th scope="col">Date</th><th scope="col">Action</th><th scope="col" className="r">Shares</th><th scope="col" className="r">Price</th><th scope="col" className="r">Fee</th></tr></thead>
         <tbody>{p.fills.map((f) => (
           <tr key={f.date}><td>{fmtDate(f.date, { month: 'short', day: 'numeric', year: 'numeric' })}</td><td>Buy</td><td className="r">{int(f.shares)}</td><td className="r">{f.price.toFixed(3)}</td><td className="r t3">{f.fee ? fmt(f.fee, 2) : '—'}</td></tr>
         ))}
           <tr><td colSpan={2}><b>Weighted average</b></td><td className="r">{int(p.shares)}</td><td className="r"><b>{p.avg.toFixed(3)}</b></td><td className="r t3">{p.fees ? fmt(p.fees, 2) : '—'}</td></tr>
         </tbody>
-      </table>
-      <Callout>Average cost = Σ(shares × price) ÷ shares. Fees aren’t in the average cost; {p.fees ? `the ${fmt(p.fees, 2)} paid on these fills is subtracted once in net P&L.` : 'no fees were charged on these fills.'} The mark is the last traded price on {PLATFORM_NAME[p.platform]}.</Callout>
-    </>}
-    {tab === 'Market and underlying' && (ev.reference || ev.underlying ? <>
+      </table></div>
+      <p className="t3 dd-note">Average cost = Σ(shares × price) ÷ shares. Fees aren’t in the average cost; {p.fees ? `the ${fmt(p.fees, 2)} paid on these fills is subtracted once in net P&L.` : 'no fees were charged on these fills.'} The mark is the last traded price on {PLATFORM_NAME[p.platform]}.</p>
+    </> },
+    market: ev.reference || ev.underlying ? { body: <>
       {ev.reference && <MarketReference r={ev.reference} fixture={ev.fixture} />}
       {ev.underlying && <UnderlyingContext u={ev.underlying} fixture={ev.fixture} />}
-    </> : <p className="t3">No market reference or underlying context is recorded for this contract.</p>)}
-    {tab === 'Exposure and relationships' && <>
-      {sameEvent && sameEvent.positions.length > 1 ? <Callout icon="link">This contract is one of {count(sameEvent.positions.length, 'position')} on <b>{sameEvent.event.name}</b>.</Callout> : <p className="t3">No other position on this event.</p>}
+    </> } : 'No market reference or underlying context is recorded for this contract.',
+    exposure: { facts: [
+      { label: 'Category', value: cls('category'), foot: cls('subcategory') },
+      { label: 'Underlying', value: cls('underlying') },
+      { label: 'Region', value: cls('region') }, { label: 'Country', value: cls('country') },
+    ], body: <>
+      {sameEvent && sameEvent.positions.length > 1 ? <Callout icon="link">This contract is one of {count(sameEvent.positions.length, 'position')} on <b>{sameEvent.event.name}</b>.</Callout> : <p className="t3 dd-note">No other position on this event.</p>}
       <h5 className="caps">Related events</h5>
-      {related.length === 0 ? <p className="t3" style={{ fontSize: 'var(--font-size-xs)' }}>No relationship recorded with other events.</p>
+      {related.length === 0 ? <p className="t3 dd-note">No relationship recorded with other events. That isn’t evidence they’re independent.</p>
         : related.map((r) => <div className="list-row" key={r.other.id}><span>{r.other.name}</span><span className="r row"><Chip tone={REL_TEXT[r.cls].tone}>{REL_TEXT[r.cls].label}</Chip><small className="t3">{PROVENANCE_TEXT[r.provenance]}</small></span></div>)}
-    </>}
-    {tab === 'Liquidity and settlement' && <>
-      <h5 className="caps">If it resolves</h5>
-      <div className="cov-grid" style={{ gridTemplateColumns: '1fr 1fr' }}>
-        <div><span className="t3">{p.side} (for you)</span><b className={tone(p.ifWin)}>{sfmt(p.ifWin, 2)}</b><span className="t3">{int(p.shares)} × $1 − cost basis</span></div>
-        <div><span className="t3">{p.side === 'YES' ? 'NO' : 'YES'} (against you)</span><b className={tone(p.ifLose)}>{sfmt(p.ifLose, 2)}</b><span className="t3">the cost basis is lost</span></div>
-      </div>
-      <p className="t3" style={{ fontSize: 'var(--font-size-xs)' }}>Resolves {fmtDate(p.resolves, { month: 'short', day: 'numeric', year: 'numeric' })}, in {count(p.days, 'day')}. Order-book depth isn’t recorded for the Sample portfolio.</p>
-    </>}
-    <div className="drawer-actions">
+    </> },
+    settlement: { facts: [
+      { label: `${p.side} (for you)`, value: sfmt(p.ifWin, 2), tone: tone(p.ifWin) === 'gain' ? 'gain' : tone(p.ifWin) === 'loss' ? 'loss' : undefined, foot: `${int(p.shares)} × $1 − cost basis` },
+      { label: `${p.side === 'YES' ? 'NO' : 'YES'} (against you)`, value: sfmt(p.ifLose, 2), tone: 'loss', foot: 'the cost basis is lost' },
+      { label: 'Scheduled resolution', value: fmtDate(p.resolves, { month: 'short', day: 'numeric', year: 'numeric' }), foot: `in ${count(p.days, 'day')}, ${cls('horizon').toLowerCase()}` },
+      { label: 'Contract', value: cls('contract'), foot: `settles in ${cls('settlement')}` },
+    ], body: <p className="t3 dd-note">Order-book depth isn’t recorded for the Sample portfolio.</p> },
+    actions: <>
       <Button icon="shield" onClick={() => open({ kind: 'event', id: p.eventId, scope })}>View event exposure</Button>
       <Button variant="primary" icon="flask" onClick={() => sim.go([p.id], `${p.market} on ${PLATFORM_NAME[p.platform]}`)}>{sim.label}</Button>
-    </div>
-  </>)
+    </>,
+  }
+  return <PositionDeepDive m={m} />
 }
 
 const SCOPE_LABEL: Record<PlatformFilter, string> = new Proxy({} as Record<PlatformFilter, string>, { get: (_t, f) => (f === 'all' ? 'All platforms' : typeof f === 'string' ? `${venueName(f)} only` : undefined) })
