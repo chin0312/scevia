@@ -4295,6 +4295,18 @@ it('tracks catalog-backed manual records and derives exact posted exit-fill rese
   expect(research.statusCode, research.body).toBe(200)
   expect(research.json()).toMatchObject({ sampleCount: 1, postedCount: 1, groups: [{ id: '0.50_to_0.75', secondaryId: 'under_10', eligibleCount: 1 }], items: [{ executionNotional: '4.870123',
     notionalBasis: 'user_declared', costBasis: '4.664798', realized: '0.005325' }] })
+  await database.execute(sql`
+    insert into scevia.fx_references (base, quote, rate, source, methodology, observed_at, retrieved_at, revision)
+    values ('EUR','USD',1.25,'trade_fx_fixture','fiat_reference','2026-11-25T02:00:00Z','2026-11-25T02:00:00Z','trade-fx-before'),
+      ('EUR','USD',2,'trade_fx_fixture','fiat_reference','2026-11-25T04:00:00Z','2026-11-25T04:00:00Z','trade-fx-after')
+  `)
+  const translated = await app.inject({ method: 'GET', url: prefix + '/analytics/trade-research?' + new URLSearchParams({
+    currency: 'EUR', accounts: accountId, from: '2026-11-25T00:00:00Z', asOf: '2026-11-25T06:00:00Z',
+  }), headers })
+  expect(translated.statusCode, translated.body).toBe(200)
+  expect(translated.json()).toMatchObject({ asset: null, reportingCurrency: 'EUR',
+    groups: [{ knownNetRealized: '0.00426' }], items: [{ asset: 'USD', realized: '0.005325',
+      reporting: { netRealized: '0.00426', reference: { rate: '0.8' } } }] })
 })
 
 it('resumes a paginated Solana backfill inside the same finalized slot after restart and failure', async () => {
@@ -4677,6 +4689,17 @@ it('projects verified Paper settlement exactly once and exposes explicit aligned
   expect(consolidated.json()).toMatchObject({ ratio: '1', currency: 'USD', left: {
     markedDenominator: '3.2', unavailableConversions: 0,
   }, rows: [{ id: event!.id, sharedWeight: '1' }] })
+  const { underlyingMarketMappings } = await import('../src/db/schema.js')
+  await database.insert(underlyingMarketMappings).values({ marketId: market!.id, underlying: 'bitcoin',
+    referenceId: 'fixture-reference', condition: 'close_at_or_above', threshold: '100',
+    settlementSource: 'fixture settlement source', yesOutcome: 'condition_false', review: 'maintainer_reviewed',
+    reviewedAt: new Date(at(1)), evidence: 'Fixture review maps YES to condition not met' })
+  const directional = await post(root + '/analytics/overlap', { currency: 'USD', asOf: at(2500),
+    dimension: 'byDirectionalExposure', basis: 'gross_acquisition_notional', left: {}, right: {} })
+  expect(directional.statusCode, directional.body).toBe(200)
+  expect(directional.json()).toMatchObject({ ratio: '1', rows: [
+    { id: JSON.stringify(['bitcoin', 'close_at_or_above', 'condition_false']), sharedWeight: '1' },
+  ] })
   const history = await get(root + '/analytics/allocation-history?' + new URLSearchParams({ asset: 'USD', from: at(0),
     asOf: at(2500), dimension: 'byEvent', basis: 'gross_acquisition_notional', sampling: 'daily' }))
   expect(history.statusCode, history.body).toBe(200)
