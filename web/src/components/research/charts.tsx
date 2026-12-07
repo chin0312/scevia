@@ -80,7 +80,7 @@ export function Heatmap({ rows, cols, cell, scale, minN, onCell, label, rowHead,
       </table></div>
       <div className="hm-key t3" aria-hidden="true">
         {scale === 'diverging' ? <><i className="hm-sw loss" /> Lower <i className="hm-sw gain" /> Higher</> : <><i className="hm-sw seq-lo" /> Lower <i className="hm-sw seq-hi" /> Higher</>}
-        <span>Faded cells have fewer than {minN} {unit} and are left out of the colour scale.</span>
+        {minN > 1 && <span>Faded cells have fewer than {minN} {unit} and are left out of the colour scale.</span>}
       </div>
     </div>
   )

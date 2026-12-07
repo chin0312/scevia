@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activityByMonth, byMarket, calibration, cohorts, composition, rollingReturns, trailingReturns, weightOverlap, concentration, feeBurden, holdingDays, knownSubtotal, pathContributions, pathSummary, performanceFromSeries, resolutionBuckets, returnDistribution } from './analytics'
+import { activityByMonth, byMarket, calibration, cohorts, composition, rollingReturns, rollingStats, trailingReturns, weightOverlap, concentration, feeBurden, holdingDays, knownSubtotal, pathContributions, pathSummary, performanceFromSeries, resolutionBuckets, returnDistribution } from './analytics'
 import { createFinance, settlementRange, type SeriesPoint } from './finance'
 import { SAMPLE_PORTFOLIO } from '../data/sample'
 import type { ClosedTrade } from '../data/types'
@@ -203,9 +203,15 @@ describe('calibration, composition, overlap and trailing returns', () => {
   })
   it('trailing returns need history reaching the window start; rolling uses full windows only', () => {
     const idx = [{ date: '2026-01-01', index: 1, drawdown: 0 }, { date: '2026-02-01', index: 1.1, drawdown: 0 }, { date: '2026-03-03', index: 1.21, drawdown: 0 }]
-    const t = trailingReturns(idx)
-    expect(t[0]).toMatchObject({ window: '1M', from: '2026-02-01' }); expect(t[0].value).toBeCloseTo(0.1)
-    expect(t[3]).toMatchObject({ window: '1Y', value: null })
+    const t = Object.fromEntries(trailingReturns(idx).map((x) => [x.window, x]))
+    expect(Object.keys(t)).toEqual(['7D', '30D', '90D', '6M', 'YTD', '1Y', 'All'])
+    expect(t['30D']).toMatchObject({ from: '2026-02-01' }); expect(t['30D'].value).toBeCloseTo(0.1)
+    expect(t['7D']).toMatchObject({ value: null }) // the nearest sampled point is 23 days before the window start
+    expect(t['1Y']).toMatchObject({ value: null })
+    expect(t.YTD).toMatchObject({ value: null }) // history starts after 31 Dec
+    expect(t.All).toMatchObject({ from: '2026-01-01' }); expect(t.All.value).toBeCloseTo(0.21)
+    const st = rollingStats([{ date: 'a', value: 0.1 }, { date: 'b', value: null }, { date: 'c', value: -0.1 }])
+    expect(st).toMatchObject({ count: 2, unavailable: 1, latest: -0.1, high: 0.1, low: -0.1 }); expect(st.average).toBeCloseTo(0)
     expect(rollingReturns(idx, 2)).toHaveLength(1)
     expect(rollingReturns(idx, 2)[0].value).toBeCloseTo(0.21)
   })

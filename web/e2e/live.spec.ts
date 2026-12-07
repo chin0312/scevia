@@ -88,7 +88,38 @@ test('Analytics: qualified ratios, unavailable TWR with its reason, and gated re
   await expect(perf.locator('.hl-tile', { hasText: 'Maximum drawdown' })).toContainText('Estimate')
   await expect(page.locator('#costs')).toContainText('8.65 USDC')
   await expect(page.locator('#costs')).toContainText('2 fills had no reported fee')
-  await expect(page.locator('#more')).toContainText('closed-trade records')
+  await expect(page.locator('#more')).toContainText('Period comparison')
+  await expect(page.locator('#more')).toContainText('Trailing and rolling returns')
+})
+
+test('Analytics: backend periodic returns with partial and unavailable months, drawdown episode, grouped attribution', async ({ page }) => {
+  // Test-only response shape: the demo fixture covers minutes, so richer periods are supplied here, not in the demo.
+  const per = (from: string, through: string, twr: object, partial = false) => ({ from, through, openingValue: '100', endingValue: '103', partial, knownNetExternalFlows: '0', twr, trading: { fills: 4, buys: 3, sells: 1, grossNotional: '20' }, fees: { netExecutionFees: '0.1', unknownEffects: 0, observedZeroEffects: 0 } })
+  const ok = (v: string) => ({ availability: 'calculated', value: v, quality: 'reconstructed_selected_value' })
+  const sub = (v: string | null, n: number, u = 0) => ({ knownSubtotal: v, eligiblePositions: n, unavailablePositions: u })
+  await backend(page, (path) => path.endsWith('/analytics/performance') ? { body: { ...fx.performance,
+    returns: { ...fx.performance.returns, drawdownEpisode: { peak: '2026-10-03T00:00:00Z', trough: '2026-10-20T00:00:00Z', recovery: null } },
+    periodicReturns: { daily: [per('2026-12-01T00:00:00Z', '2026-12-01T23:59:59Z', ok('0.01')), per('2026-12-02T00:00:00Z', '2026-12-02T23:59:59Z', ok('-0.02'))], weekly: [],
+      monthly: [per('2026-10-01T00:00:00Z', '2026-10-31T23:59:59Z', ok('0.034')), per('2026-11-01T00:00:00Z', '2026-11-30T23:59:59Z', ok('-0.012')), per('2026-12-01T00:00:00Z', '2026-12-07T00:00:00Z', { availability: 'unavailable', reason: 'insufficient_history' }, true)] },
+    trackedAttribution: { scope: 'selected_tracked_inventory', instruments: [], byVenue: [{ id: 'hyperliquid', changes: { netUnrealized: sub('-1.25', 2, 1) } }] } } } : undefined)
+  await openDemo(page, '/analytics')
+  const card = page.locator('#periodic')
+  const grid = card.getByRole('table', { name: 'Monthly returns' })
+  await expect(grid).toContainText('+3.40%')
+  await expect(grid).toContainText('−1.20%')
+  const table = card.getByRole('table', { name: 'Periodic returns' })
+  await expect(table.getByRole('row').nth(1)).toContainText('partial')
+  await expect(table.getByRole('row').nth(1)).toContainText('Unavailable') // never 0%
+  await card.getByRole('radio', { name: 'Daily' }).click()
+  await expect(card.getByRole('list', { name: 'Returns per period' }).getByRole('listitem')).toHaveCount(2)
+  await expect(card).toContainText('Maximum drawdown episode')
+  await expect(card).toContainText('Not yet')
+  const attr = page.locator('#attribution')
+  await attr.getByRole('tab', { name: 'Venue' }).click()
+  await attr.getByRole('radio', { name: 'Unrealized, after fees' }).click()
+  await expect(attr.getByRole('table', { name: 'Attribution by venue' })).toContainText('2 positions, 1 unavailable')
+  await attr.getByRole('tab', { name: 'Event' }).click()
+  await expect(attr).toContainText('No event rows for this period.')
 })
 
 test('Analytics: trade results grouped by the backend, exit fills paged on the server; consolidated reporting', async ({ page }) => {

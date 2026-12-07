@@ -217,17 +217,21 @@ export function weightOverlap(a: Composition, b: Composition): { value: number; 
 }
 
 /* ───────────── Trailing and rolling returns (sampled index) ───────────── */
-export const TRAILING = [['1M', 30], ['3M', 91], ['6M', 182], ['1Y', 365]] as const
-export interface TrailingReturn { window: string; days: number; from: string | null; value: number | null; reason: string | null }
-/** Return over the last N days on the flow-adjusted index: the sampled point on or before the window start to the last
- *  point. Unavailable when the history doesn't reach the window start or either point is broken; never annualized. */
+/** Trailing windows: fixed day counts, year to date (from the last 31 Dec on or before) and the whole history. */
+export const TRAILING = [['7D', 7], ['30D', 30], ['90D', 90], ['6M', 182], ['YTD', 'ytd'], ['1Y', 365], ['All', 'all']] as const
+export interface TrailingReturn { window: string; days: number | null; from: string | null; value: number | null; reason: string | null }
+/** Return over each trailing window on the flow-adjusted index: the sampled point on or before the window start to the
+ *  last point. Unavailable when the history doesn't reach the window start or either point is broken; never annualized. */
 export function trailingReturns(index: IndexPoint[]): TrailingReturn[] {
   const last = index.at(-1)
-  return TRAILING.map(([window, days]) => {
+  return TRAILING.map(([window, span]) => {
+    const days = typeof span === 'number' ? span : null
     if (!last || last.index == null) return { window, days, from: null, value: null, reason: 'No valuation at the end of the period' }
-    const start = new Date(Date.parse(`${last.date}T00:00:00Z`) - days * 86400000).toISOString().slice(0, 10)
-    const base = [...index].reverse().find((p) => p.date <= start)
-    if (!base) return { window, days, from: null, value: null, reason: 'History doesn’t reach the window start' }
+    const start = span === 'all' ? index[0].date : span === 'ytd' ? `${Number(last.date.slice(0, 4)) - 1}-12-31` : new Date(Date.parse(`${last.date}T00:00:00Z`) - span * 86400000).toISOString().slice(0, 10)
+    const base = span === 'all' ? index[0] : [...index].reverse().find((p) => p.date <= start)
+    if (!base || base === last) return { window, days, from: null, value: null, reason: 'History doesn’t reach the window start' }
+    // The sampled start may precede the window start, but not by so much that the window means something else.
+    if (days != null && (Date.parse(`${start}T00:00:00Z`) - Date.parse(`${base.date}T00:00:00Z`)) / 86400000 > Math.max(7, days * 0.25)) return { window, days, from: null, value: null, reason: 'No sampled valuation near the window start' }
     if (base.index == null) return { window, days, from: base.date, value: null, reason: 'The return chain is broken in this window' }
     return { window, days, from: base.date, value: last.index / base.index - 1, reason: null }
   })
@@ -235,6 +239,12 @@ export function trailingReturns(index: IndexPoint[]): TrailingReturn[] {
 /** Rolling return over `steps` sampled intervals at each point that has a full window behind it. */
 export function rollingReturns(index: IndexPoint[], steps: number): { date: string; value: number | null }[] {
   return index.slice(steps).map((p, i) => { const b = index[i]; return { date: p.date, value: p.index == null || b.index == null ? null : p.index / b.index - 1 } })
+}
+/** Summary of rolling windows: latest, average, highest and lowest over windows with a value; broken windows are counted. */
+export function rollingStats(rs: { date: string; value: number | null }[]) {
+  const v = rs.flatMap((r) => (r.value == null ? [] : [r.value]))
+  return { count: v.length, unavailable: rs.length - v.length, latest: rs.at(-1)?.value ?? null, average: v.length ? sum(v, (x) => x) / v.length : null,
+    high: v.length ? Math.max(...v) : null, low: v.length ? Math.min(...v) : null }
 }
 
 /* ───────────── Trade analysis ───────────── */

@@ -7,7 +7,7 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { TimeChart, type TimeBar, type TimeMarker } from '../../components/TimeChart'
 import { InfoTip } from '../../components/overlays'
 import { Button, Chip, Tabs, cx } from '../../components/ui'
-import { drawdownEpisodes, rollingReturns, trailingReturns, type PerformanceReadModel } from '../../lib/analytics'
+import { drawdownEpisodes, rollingReturns, rollingStats, trailingReturns, type PerformanceReadModel } from '../../lib/analytics'
 import { addDays, fmtDate, type PeriodStats, type SeriesPoint } from '../../lib/finance'
 import { fmt, kfmt, pct, sfmt } from '../../lib/format'
 import { HELP } from '../../lib/help'
@@ -45,8 +45,7 @@ export function PerformanceReport({ pts, priorPts, perf, stats, prior, compare, 
   const episodes = useMemo(() => drawdownEpisodes(perf.index), [perf])
   const trailing = useMemo(() => trailingReturns(perf.index), [perf])
   const rolling = useMemo(() => rollingReturns(perf.index, 4), [perf])
-  const rv = rolling.flatMap((r) => (r.value == null ? [] : [r.value]))
-  const best = rv.length ? Math.max(...rv) : null, worst = rv.length ? Math.min(...rv) : null
+  const rs = useMemo(() => rollingStats(rolling), [rolling])
   const at = (series: TimePoint[], t: string) => series.find((p) => p.t === t)?.v ?? null
   const readout = (t: string) => {
     const flow = markers.filter((m) => m.t <= t && m.t > (pts[pts.findIndex((p) => p.date === t) - 1]?.date ?? '')).map((m) => m.label)
@@ -118,7 +117,12 @@ export function PerformanceReport({ pts, priorPts, perf, stats, prior, compare, 
         <h4 className="perf-h">Trailing and rolling returns <small className="t3">sampled, flow-adjusted</small> <InfoTip text="Return of the flow-adjusted index from the sampled valuation on or before each window start to the end of the period. Not annualized. A window longer than the period’s history is unavailable." /></h4>
         <div className="dt-wrap"><table className="dt compact" aria-label="Trailing returns"><thead><tr><th scope="col">Window</th><th scope="col">From</th><th scope="col" className="r">Return</th></tr></thead>
           <tbody>{trailing.map((t) => <tr key={t.window}><td>{t.window}</td><td className="t2">{t.from ? short(t.from) : '—'}</td><td className={cx('r', t.value != null && (t.value >= 0 ? 'gain' : 'loss'))}>{t.value == null ? <span className="t3" title={t.reason ?? undefined}>Unavailable</span> : spct(t.value, 1)}</td></tr>)}</tbody></table></div>
-        {rolling.length > 0 && <p className="t3">Rolling 4-interval return: latest {rolling.at(-1)!.value == null ? 'unavailable' : spct(rolling.at(-1)!.value!, 1)}, best {best == null ? 'unavailable' : spct(best, 1)}, worst {worst == null ? 'unavailable' : spct(worst, 1)} across {count(rolling.length, 'window')}.</p>}
+        {rolling.length > 0 && <>
+          <h5 className="caps">Rolling 4-interval return</h5>
+          <dl className="conc-stats" aria-label="Rolling return statistics">
+            {([['Latest', rs.latest], ['Average', rs.average], ['High', rs.high], ['Low', rs.low]] as const).map(([l, v]) => <div key={l}><dt>{l}</dt><dd className={cx(v != null && (v >= 0 ? 'gain' : 'loss'))}>{v == null ? 'Unavailable' : spct(v, 1)}</dd></div>)}
+            <div><dt>Windows</dt><dd>{rs.count}{rs.unavailable ? <small className="t3" style={{ display: 'block' }}>{rs.unavailable} broken</small> : null}</dd></div>
+          </dl></>}
       </div>
 
       <details className="perf-sec perf-stats" id="metrics">

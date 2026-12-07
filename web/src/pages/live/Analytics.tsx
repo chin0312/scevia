@@ -11,12 +11,13 @@ import { count } from '../../lib/text'
 import type { RatioMetric } from '../../data/live/contracts'
 import { ReportingPerformanceCard } from './Research'
 import { TradeResearchCard } from './TradeResearch'
+import { PeriodicReturnsCard } from './Periodic'
 import { LiveComposition, TrackedAttributionCard } from './Composition'
 import { useReporting } from '../../lib/reporting'
 import { LiveNotices, QUALITY, QualityChip, Unavailable, instant, native, num, reasonText, useAsset, useLive , day, axis } from './common'
 
 const RAIL: RailSection[] = [
-  { id: 'performance', label: 'Performance', icon: 'trend', children: [{ id: 'value', label: 'Value' }, { id: 'drawdown', label: 'Drawdown' }] },
+  { id: 'performance', label: 'Performance', icon: 'trend', children: [{ id: 'value', label: 'Value' }, { id: 'drawdown', label: 'Drawdown' }, { id: 'periodic', label: 'Periodic returns' }] },
   { id: 'composition', label: 'Portfolio composition', icon: 'grid' },
   { id: 'attribution', label: 'Attribution', icon: 'bars' },
   { id: 'costs', label: 'Trading costs', icon: 'table' },
@@ -26,7 +27,7 @@ const RAIL: RailSection[] = [
 ]
 /** Research views and the evidence each needs before it can be shown for a backend portfolio. */
 export const GATED_RESEARCH: { view: string; needs: string }[] = [
-  { view: 'Attribution grouped by category, venue and event', needs: 'grouped tracked results from the backend; per-position attribution is above' },
+  { view: 'Trailing and rolling returns', needs: 'return windows from the backend; periodic returns are above' },
   { view: 'Period comparison', needs: 'performance for two eligible periods at the same cutoff and revisions' },
 ]
 
@@ -90,6 +91,8 @@ export default function LiveAnalytics() {
           </Card>
         </div>
 
+        <PeriodicReturnsCard perf={perf} asset={asset} />
+
         <LiveComposition exp={scope?.exposure.ok ? scope.exposure.value : null} asset={asset} />
         <TrackedAttributionCard perf={perf} exp={scope?.exposure.ok ? scope.exposure.value : null} asset={asset} />
 
@@ -101,17 +104,17 @@ export default function LiveAnalytics() {
                 <div><dt>Traded notional</dt><dd>{native(perf.grossNotional, asset)}</dd></div>
                 <div><dt>Net execution fees</dt><dd>{native(perf.netExecutionFees, asset)}</dd></div>
                 <div><dt>Fees ÷ notional</dt><dd>{fmtRatio(perf.feeToNotional.value, 2)}</dd></div>
-                <div><dt>Fee effects not reported</dt><dd>{perf.unknownFeeEffects}</dd></div>
+                <div><dt>Fee effects not reported</dt><dd>{perf.unknownFeeEffects ?? 'Unavailable'}</dd></div>
               </dl>
             )}
-            {perf && perf.unknownFeeEffects > 0 && <p className="stale">{count(perf.unknownFeeEffects, 'fill')} had no reported fee, so fee totals are incomplete{perf.feeToNotional.value == null ? ` and the fee ratio is unavailable (${reasonText(perf.feeToNotional.reason).toLowerCase()})` : ''}.</p>}
+            {perf && perf.unknownFeeEffects != null && perf.unknownFeeEffects > 0 && <p className="stale">{count(perf.unknownFeeEffects, 'fill')} had no reported fee, so fee totals are incomplete{perf.feeToNotional.value == null ? ` and the fee ratio is unavailable (${reasonText(perf.feeToNotional.reason).toLowerCase()})` : ''}.</p>}
           </div>
         </Card>
 
         <TradeResearchCard portfolioId={live.portfolioId} asset={asset} asOf={live.valuation.asOf} from={from} />
         <ReportingPerformanceCard portfolioId={live.portfolioId} asOf={live.valuation.asOf} from={from} currency={currency} />
         <Card id="more">
-          <CardHeader title="More research" sub="Attribution, patterns and period comparison" />
+          <CardHeader title="More research" sub="Return windows and period comparison" />
           <div className="card-b">
             <p className="t2">These views aren’t available for this portfolio yet. Each needs evidence the backend doesn’t provide, and none is estimated from the totals above.</p>
             <div className="gated" role="list">

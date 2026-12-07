@@ -89,8 +89,31 @@ describe('typed read models', () => {
       ending: { ...fx.performance.ending, trackedHoldings: { scope: 'selected_tracked_inventory', markedValue: { knownSubtotal: '110', eligiblePositions: 1, unavailablePositions: 0 }, grossUnrealized: { knownSubtotal: '30', eligiblePositions: 1, unavailablePositions: 1 } } },
       trackedAttribution: { scope: 'selected_tracked_inventory', instruments: [{ venue: 'kalshi', account: 'a', instrument: 'i', opening: tp(null), ending: tp('30'), changes: { grossUnrealized: null, netUnrealized: null, grossRealized: '0', netRealized: null } }] } })
     expect(p.trackedHoldings?.grossUnrealized).toEqual({ knownSubtotal: '30', eligiblePositions: 1, unavailablePositions: 1 })
-    expect(p.trackedHoldings?.netRealized).toEqual({ knownSubtotal: null, eligiblePositions: 0, unavailablePositions: 0 })
+    expect(p.trackedHoldings?.netRealized).toBeNull() // not returned: unavailable, never an empty zero subtotal
     expect(p.trackedAttribution[0].changes).toEqual({ grossUnrealized: null, netUnrealized: null, grossRealized: '0', netRealized: null })
     expect(readPerformance(fx.performance).trackedAttribution).toEqual([])
+  })
+  it('reads periodic returns, the drawdown episode and grouped tracked attribution without inventing values', () => {
+    const per = (from: string, through: string, twr: object, partial = false) => ({ from, through, openingValue: '100', endingValue: '104', partial, knownNetExternalFlows: '0', twr, trading: { fills: 3, buys: 2, sells: 1, grossNotional: '50' }, fees: { netExecutionFees: '0.4', unknownEffects: 0, observedZeroEffects: 0 } })
+    const p = readPerformance({ ...fx.performance,
+      returns: { ...fx.performance.returns, drawdownEpisode: { peak: '2026-03-01T00:00:00Z', trough: '2026-03-09T00:00:00Z', recovery: null } },
+      periodicReturns: { monthly: [per('2026-03-01T00:00:00Z', '2026-03-31T23:59:59Z', { availability: 'calculated', value: '0.04', quality: 'reconstructed_selected_value' }), per('2026-04-01T00:00:00Z', '2026-04-10T00:00:00Z', { availability: 'unavailable', reason: 'no_eligible_opening' }, true)], daily: [], weekly: [] },
+      trackedAttribution: { scope: 'selected_tracked_inventory', instruments: [], byEvent: [{ id: 'e1', changes: { netUnrealized: { knownSubtotal: '-2.5', eligiblePositions: 2, unavailablePositions: 1 } } }, { id: null, changes: {} }] } })
+    expect(p.drawdownEpisode).toEqual({ peak: '2026-03-01T00:00:00Z', trough: '2026-03-09T00:00:00Z', recovery: null })
+    const [mar, apr] = p.periodicReturns!.monthly
+    expect(mar.twr.value?.value).toBeCloseTo(0.04)
+    expect(mar.fills).toBe(3)
+    expect(apr.partial).toBe(true)
+    expect(apr.twr.value).toBeNull() // unavailable keeps its reason, never 0%
+    expect(apr.twr.reason).toBe('no_eligible_opening')
+    expect(p.trackedGroups!.byEvent[0].changes.netUnrealized).toEqual({ knownSubtotal: '-2.5', eligiblePositions: 2, unavailablePositions: 1 })
+    expect(p.trackedGroups!.byEvent[0].changes.grossRealized).toBeNull()
+    expect(p.trackedGroups!.byEvent[1].id).toBeNull()
+    expect(p.trackedGroups!.byVenue).toEqual([]) // a group the backend didn't send stays empty, not synthesised
+    const { periodicReturns: _omit, ...noPeriodic } = fx.performance as Record<string, unknown>
+    expect(readPerformance(noPeriodic).periodicReturns).toBeNull()
+    expect(readPerformance(fx.performance).trackedGroups).toBeNull()
+    expect(() => readPerformance({ ...fx.performance, periodicReturns: { monthly: [{ ...per('2026-03-01T00:00:00Z', '2026-03-31T00:00:00Z', { availability: 'calculated', value: 'x' }) }] } })).toThrow(ContractError)
+    expect(() => readPerformance({ ...fx.performance, periodicReturns: { monthly: [{ ...per('2026-03-01T00:00:00Z', '2026-03-31T00:00:00Z', { availability: 'unavailable' }), trading: { fills: -1 } }] } })).toThrow(ContractError)
   })
 })

@@ -150,40 +150,74 @@ export function readDenominations(raw: unknown): { asOf: string; groups: Denomin
 /* ── Performance (GET /analytics/performance) ── */
 export interface ValuePoint { asOf: string; value: Dec | null; knownValue: Dec | null; quality: Quality; staleReferenceCount: number; drawdown: Ratio | null; returnIndex: Dec | null
   /** The backend's investment gain since the period opening (after external flows), or null when unavailable. */
-  gain: Dec | null }
+  gain: Dec | null
+  /** History points only: return over the interval ending here, the index quality, and known flows (cumulative and interval). */
+  dailyReturn: Ratio | null; indexQuality: Quality | null; cumulativeContributions: Dec | null; intervalFlows: Dec | null }
+/** One period of the backend's periodic returns. TWR is the backend's; a partial period covers less than the full span. */
+export interface PeriodicReturn { from: string; through: string; openingValue: Dec | null; endingValue: Dec | null; partial: boolean; knownNetExternalFlows: Dec | null; twr: RatioMetric; fills: number | null; grossNotional: Dec | null; netExecutionFees: Dec | null }
+export const PERIODICITIES = ['daily', 'weekly', 'monthly'] as const
+export type Periodicity = (typeof PERIODICITIES)[number]
+function periodic(v: unknown): Record<Periodicity, PeriodicReturn[]> | null {
+  if (!isObj(v)) return null
+  return Object.fromEntries(PERIODICITIES.map((k) => [k, (Array.isArray(v[k]) ? v[k] as unknown[] : []).map((p, i) => { const f = `periodicReturns.${k}[${i}]`, o = obj(p, f)
+    const tr = isObj(o.trading) ? o.trading : null, fe = isObj(o.fees) ? o.fees : null
+    return { from: str(o.from, f + '.from'), through: str(o.through, f + '.through'), openingValue: optDec(o.openingValue, f + '.openingValue'), endingValue: optDec(o.endingValue, f + '.endingValue'),
+      partial: o.partial === true, knownNetExternalFlows: optDec(o.knownNetExternalFlows, f + '.knownNetExternalFlows'), twr: ratioMetric(o.twr, f + '.twr'),
+      fills: tr && tr.fills != null ? nat(tr.fills, f + '.trading.fills') : null, grossNotional: tr ? optDec(tr.grossNotional, f + '.trading.grossNotional') : null, netExecutionFees: fe ? optDec(fe.netExecutionFees, f + '.fees.netExecutionFees') : null } })])) as Record<Periodicity, PeriodicReturn[]>
+}
 export interface Performance {
   asset: string; from: string; asOf: string; evidenceRevision: string; coverageRevision: string; catalogRevision: string
   opening: ValuePoint; ending: ValuePoint; history: ValuePoint[]
   twr: RatioMetric; annualizedMwr: RatioMetric; annualizedVolatility: RatioMetric; maximumDrawdown: RatioMetric
-  grossNotional: Dec; feeToNotional: RatioMetric; netExecutionFees: Dec; unknownFeeEffects: number
+  /** Null when the backend didn't return them (never zero). */
+  grossNotional: Dec | null; feeToNotional: RatioMetric; netExecutionFees: Dec | null; unknownFeeEffects: number | null
+  periodicReturns: Record<Periodicity, PeriodicReturn[]> | null
+  /** The backend's maximum-drawdown episode on its own index: peak, trough and recovery (null if not recovered). */
+  drawdownEpisode: { peak: string; trough: string; recovery: string | null } | null
+  trackedGroups: Record<TrackedGroup, TrackedGroupRow[]> | null
   /** Selected tracked inventory at the ending cutoff: known subtotals with eligible and unavailable position counts. */
   trackedHoldings: TrackedTotals | null
   /** Per holding (account + instrument) tracked results at the opening and ending, and the change between them. */
   trackedAttribution: TrackedAttributionRow[]
 }
 export interface TrackedSubtotal { knownSubtotal: Dec | null; eligiblePositions: number; unavailablePositions: number }
-export interface TrackedTotals { markedValue: TrackedSubtotal; grossUnrealized: TrackedSubtotal; netUnrealized: TrackedSubtotal; grossRealized: TrackedSubtotal; netRealized: TrackedSubtotal }
+/** A metric the backend didn't return is null (unavailable), never an empty subtotal with zero counts. */
+export interface TrackedTotals { markedValue: TrackedSubtotal | null; grossUnrealized: TrackedSubtotal | null; netUnrealized: TrackedSubtotal | null; grossRealized: TrackedSubtotal | null; netRealized: TrackedSubtotal | null }
 export const TRACKED_METRICS = ['grossUnrealized', 'netUnrealized', 'grossRealized', 'netRealized'] as const
 export type TrackedMetric = (typeof TRACKED_METRICS)[number]
-export interface TrackedAttributionRow { venue: string; account: string; instrument: string; opening: TrackedPerformance | null; ending: TrackedPerformance | null; changes: Record<TrackedMetric, Dec | null> }
+export interface TrackedAttributionRow { venue: string; account: string; instrument: string; opening: TrackedPerformance | null; ending: TrackedPerformance | null; changes: Record<TrackedMetric, Dec | null>
+  /** 'tracked' (held at the opening), 'no_selected_inventory_at_opening' (established in the period) or 'unavailable'. */
+  openingStatus: string | null; event: string | null; market: string | null; category: string | null }
 function trackedTotals(v: unknown): TrackedTotals | null {
   if (!isObj(v)) return null
-  const sub = (k: string): TrackedSubtotal => { const o = isObj(v[k]) ? v[k] as Obj : {}
-    return { knownSubtotal: optDec(o.knownSubtotal, 'trackedHoldings.' + k), eligiblePositions: typeof o.eligiblePositions === 'number' ? o.eligiblePositions : 0, unavailablePositions: typeof o.unavailablePositions === 'number' ? o.unavailablePositions : 0 } }
+  const sub = (k: string): TrackedSubtotal | null => (isObj(v[k]) ? subtotal(v[k], 'trackedHoldings.' + k) : null)
   return { markedValue: sub('markedValue'), grossUnrealized: sub('grossUnrealized'), netUnrealized: sub('netUnrealized'), grossRealized: sub('grossRealized'), netRealized: sub('netRealized') }
+}
+const subtotal = (v: unknown, field: string): TrackedSubtotal => { const o = obj(v, field)
+  return { knownSubtotal: optDec(o.knownSubtotal, field + '.knownSubtotal'), eligiblePositions: nat(o.eligiblePositions, field + '.eligiblePositions'), unavailablePositions: nat(o.unavailablePositions, field + '.unavailablePositions') } }
+/** Tracked attribution grouped by the backend (event, market, category, venue, account); the frontend never sums rows. */
+export const TRACKED_GROUPS = ['byEvent', 'byMarket', 'byCategory', 'byVenue', 'byAccount'] as const
+export type TrackedGroup = (typeof TRACKED_GROUPS)[number]
+export interface TrackedGroupRow { id: string | null; changes: Record<TrackedMetric, TrackedSubtotal | null> }
+function trackedGroups(v: unknown): Record<TrackedGroup, TrackedGroupRow[]> | null {
+  if (!isObj(v) || !TRACKED_GROUPS.some((g) => Array.isArray(v[g]))) return null
+  return Object.fromEntries(TRACKED_GROUPS.map((g) => [g, (Array.isArray(v[g]) ? v[g] as unknown[] : []).filter(isObj).map((r, i) => { const ch = isObj(r.changes) ? r.changes : {}
+    return { id: optStr(r.id), changes: Object.fromEntries(TRACKED_METRICS.map((m) => [m, isObj(ch[m]) ? subtotal(ch[m], `trackedAttribution.${g}[${i}].${m}`) : null])) as Record<TrackedMetric, TrackedSubtotal | null> } })])) as Record<TrackedGroup, TrackedGroupRow[]>
 }
 function trackedAttribution(v: unknown): TrackedAttributionRow[] {
   if (!isObj(v) || !Array.isArray(v.instruments)) return []
   return v.instruments.filter(isObj).map((r, i) => { const ch = isObj(r.changes) ? r.changes : {}
     return { venue: str(r.venue, `trackedAttribution[${i}].venue`), account: str(r.account, `trackedAttribution[${i}].account`), instrument: str(r.instrument, `trackedAttribution[${i}].instrument`),
-      opening: readTracked(r.opening), ending: readTracked(r.ending),
+      opening: readTracked(r.opening), ending: readTracked(r.ending), openingStatus: optStr(r.openingStatus), event: optStr(r.event), market: optStr(r.market), category: optStr(r.category),
       changes: Object.fromEntries(TRACKED_METRICS.map((m) => [m, optDec(ch[m], `trackedAttribution[${i}].changes.${m}`)])) as Record<TrackedMetric, Dec | null> } })
 }
 function valuePoint(v: unknown, field: string): ValuePoint {
   const o = obj(v, field)
   return { asOf: str(o.asOf, field + '.asOf'), value: optDec(o.value, field + '.value'), knownValue: optDec(o.knownValue, field + '.knownValue'),
     quality: oneOf(o.valuationQuality, QUALITIES, field + '.valuationQuality'), staleReferenceCount: nat(o.staleReferenceCount ?? 0, field + '.staleReferenceCount'),
-    drawdown: ratio(o.drawdown), returnIndex: optDec(o.returnIndex, field + '.returnIndex'), gain: optDec(o.investmentGainSinceOpening, field + '.investmentGainSinceOpening') }
+    drawdown: ratio(o.drawdown), returnIndex: optDec(o.returnIndex, field + '.returnIndex'), gain: optDec(o.investmentGainSinceOpening, field + '.investmentGainSinceOpening'),
+    dailyReturn: ratio(o.dailyReturn), indexQuality: o.indexQuality == null ? null : oneOf(o.indexQuality, QUALITIES, field + '.indexQuality'),
+    cumulativeContributions: optDec(o.knownCumulativeNetContributions, field + '.knownCumulativeNetContributions'), intervalFlows: optDec(o.knownIntervalExternalFlows, field + '.knownIntervalExternalFlows') }
 }
 export function readPerformance(raw: unknown): Performance {
   const v = obj(raw, 'performance'), ctx = obj(v.context, 'context'), r = obj(v.returns, 'returns')
@@ -196,10 +230,12 @@ export function readPerformance(raw: unknown): Performance {
     history: arr(v.history, 'history').map((p, i) => valuePoint(p, `history[${i}]`)),
     twr: ratioMetric(r.twr, 'returns.twr'), annualizedMwr: ratioMetric(r.annualizedMwr, 'returns.annualizedMwr'),
     annualizedVolatility: ratioMetric(r.annualizedVolatility, 'returns.annualizedVolatility'), maximumDrawdown: ratioMetric(r.maximumDrawdown, 'returns.maximumDrawdown'),
-    grossNotional: typeof trading.grossNotional === 'string' ? trading.grossNotional : '0',
+    grossNotional: optDec(trading.grossNotional, 'trading.grossNotional'),
     feeToNotional: isObj(trading.netExecutionFeeToNotional) ? ratioMetric(trading.netExecutionFeeToNotional, 'trading.netExecutionFeeToNotional') : { value: null, reason: 'unavailable', quality: null },
-    netExecutionFees: typeof fees.netExecutionFees === 'string' ? fees.netExecutionFees : '0', unknownFeeEffects: typeof fees.unknownEffects === 'number' ? fees.unknownEffects : 0,
+    netExecutionFees: optDec(fees.netExecutionFees, 'fees.netExecutionFees'), unknownFeeEffects: fees.unknownEffects == null ? null : nat(fees.unknownEffects, 'fees.unknownEffects'),
     trackedHoldings: trackedTotals(isObj(v.ending) ? v.ending.trackedHoldings : null), trackedAttribution: trackedAttribution(v.trackedAttribution),
+    periodicReturns: periodic(v.periodicReturns), trackedGroups: trackedGroups(v.trackedAttribution),
+    drawdownEpisode: isObj(r.drawdownEpisode) && optStr(r.drawdownEpisode.peak) && optStr(r.drawdownEpisode.trough) ? { peak: r.drawdownEpisode.peak as string, trough: r.drawdownEpisode.trough as string, recovery: optStr(r.drawdownEpisode.recovery) } : null,
   }
 }
 

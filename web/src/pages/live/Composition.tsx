@@ -3,11 +3,11 @@
    Dimension × basis combinations the backend doesn't compute are unavailable, never derived here. */
 import { useMemo, useState } from 'react'
 import { CompositionExplorer, type CompositionViewRow } from '../../components/Composition'
-import { Card, CardHeader, Tabs } from '../../components/ui'
+import { Card, CardHeader, Seg, Tabs, cx } from '../../components/ui'
 import { Drawer } from '../../components/overlays'
 import type { TreeNode } from '../../components/research/Treemap'
 import { count } from '../../lib/text'
-import { ALLOCATION_DIMENSIONS, TRACKED_METRICS, type AllocationDimension, type Exposure, type InstrumentRow, type Performance, type TrackedMetric } from '../../data/live/contracts'
+import { ALLOCATION_DIMENSIONS, TRACKED_METRICS, type AllocationDimension, type Exposure, type InstrumentRow, type Performance, type TrackedGroup, type TrackedMetric } from '../../data/live/contracts'
 import { native, num, reasonText, venueName } from './common'
 
 const DIM_LABEL: Record<AllocationDimension, string> = { byEvent: 'Event', byMarket: 'Market', byCategory: 'Category', byVenue: 'Venue', byAccount: 'Account', byInstrument: 'Position' }
@@ -113,24 +113,65 @@ export function LiveComposition({ exp, asset }: { exp: Exposure | null; asset: s
 
 const METRIC_LABEL: Record<TrackedMetric, string> = { grossUnrealized: 'Unrealized, before fees', netUnrealized: 'Unrealized, after fees', grossRealized: 'Realized, before fees', netRealized: 'Realized, after fees' }
 /** Per-position change in tracked results between the period opening and ending, as the backend reports it. */
+const ATTR_DIMS = ['Position', 'Event', 'Market', 'Category', 'Venue', 'Account'] as const
+type AttrDim = (typeof ATTR_DIMS)[number]
+const ATTR_GROUP: Record<Exclude<AttrDim, 'Position'>, TrackedGroup> = { Event: 'byEvent', Market: 'byMarket', Category: 'byCategory', Venue: 'byVenue', Account: 'byAccount' }
+const OPENING: Record<string, string> = { no_selected_inventory_at_opening: 'Opened in period', unavailable: 'Opening unavailable' }
+interface AttrRow { key: string; label: string; sub: string | null; value: number | null; text: string; counts: string | null }
+
+/** Tracked attribution: ranked signed bars and a table, per position or grouped by the backend. The frontend never sums
+    positions into groups; a group's subtotal, eligible and unavailable counts are the backend's. */
 export function TrackedAttributionCard({ perf, exp, asset }: { perf: Performance | null; exp: Exposure | null; asset: string }) {
+  const [dim, setDim] = useState<AttrDim>('Position')
+  const [metric, setMetric] = useState<TrackedMetric>('netUnrealized')
   const rows = perf?.trackedAttribution ?? []
   const t = perf?.trackedHoldings
   const name = (instrument: string) => { const m = exp?.instruments.find((i) => i.instrument === instrument); return m ? titleOf(m) : 'Closed or unnamed position' }
+  const view = useMemo((): AttrRow[] | null => {
+    if (dim === 'Position') return rows.map((r) => { const d = r.changes[metric]
+      return { key: `${r.venue}|${r.account}|${r.instrument}`, label: name(r.instrument), sub: [venueName(r.venue), r.openingStatus ? OPENING[r.openingStatus] : null].filter(Boolean).join(', '), value: num(d), text: d == null ? 'Unavailable' : native(d, asset), counts: null } })
+    const g = perf?.trackedGroups?.[ATTR_GROUP[dim]]
+    if (!g) return null
+    return g.map((r, i) => { const x = r.changes[metric]; const id = r.id
+      const label = id == null ? 'Unmapped' : exp ? labelOf(exp, ATTR_GROUP[dim], id) : dim === 'Venue' ? venueName(id) : dim === 'Category' ? id : `${dim} ${i + 1}`
+      return { key: id ?? `null-${i}`, label, sub: null, value: num(x?.knownSubtotal), text: x?.knownSubtotal == null ? 'Unavailable' : native(x.knownSubtotal, asset),
+        counts: x ? `${count(x.eligiblePositions, 'position')}${x.unavailablePositions ? `, ${x.unavailablePositions} unavailable` : ''}` : 'Not returned' } })
+  }, [dim, metric, rows, perf, exp, asset]) // eslint-disable-line react-hooks/exhaustive-deps
+  const ranked = view ? [...view].sort((a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity)) : null
+  const max = Math.max(1e-9, ...(ranked ?? []).map((r) => Math.abs(r.value ?? 0)))
+  const missing = ranked?.filter((r) => r.value == null).length ?? 0
   return (
-    <Card id="attribution" flush>
-      <CardHeader title="Attribution" sub="Change in each position’s tracked results over the period" info="Opening and ending results of the selected tracked inventory per position, from the backend. A change is unavailable when either end is; it’s never assumed to be zero. Realized results are cumulative from the first selected record." />
-      {!perf ? <div className="card-b"><p className="unavailable">Needs the backend’s performance result.</p></div>
-        : rows.length === 0 ? <div className="card-b"><p className="unavailable">The backend didn’t return per-position attribution for this period.</p></div> : <>
-          {t && <div className="card-b"><dl className="conc-stats">
-            {TRACKED_METRICS.map((m) => <div key={m}><dt>{METRIC_LABEL[m]}</dt><dd>{native(t[m].knownSubtotal, asset)}{t[m].unavailablePositions ? <small className="t3" style={{ display: 'block' }}>{count(t[m].unavailablePositions, 'position')} unavailable</small> : null}</dd></div>)}
-          </dl></div>}
-          <div className="dt-wrap"><table className="dt" aria-label="Attribution by position">
-            <thead><tr><th scope="col">Position</th>{TRACKED_METRICS.map((m) => <th key={m} scope="col" className="r">{METRIC_LABEL[m]}</th>)}</tr></thead>
-            <tbody>{rows.map((r) => <tr key={`${r.venue}|${r.account}|${r.instrument}`}><td className="mkt">{name(r.instrument)}<small className="t3" style={{ display: 'block' }}>{venueName(r.venue)}</small></td>
-              {TRACKED_METRICS.map((m) => <td key={m} className="r">{r.changes[m] == null ? <span className="t3">Unavailable</span> : native(r.changes[m], asset)}</td>)}</tr>)}</tbody>
-          </table></div>
+    <Card id="attribution">
+      <CardHeader title="Attribution" sub="Change in tracked results over the period" info="Opening and ending results of the selected tracked inventory, from the backend. A change is unavailable when either end is; it’s never assumed to be zero. Group subtotals and their position counts are the backend’s. Realized results are cumulative from the first selected record." />
+      <div className="card-b">
+        {!perf ? <p className="unavailable">Needs the backend’s performance result.</p>
+          : rows.length === 0 && !perf.trackedGroups ? <p className="unavailable">The backend didn’t return attribution for this period.</p> : <>
+          {t && <dl className="conc-stats">
+            {TRACKED_METRICS.map((m) => { const x = t[m]; return <div key={m}><dt>{METRIC_LABEL[m]}</dt><dd>{x ? native(x.knownSubtotal, asset) : 'Unavailable'}{x?.unavailablePositions ? <small className="t3" style={{ display: 'block' }}>{count(x.unavailablePositions, 'position')} unavailable</small> : null}</dd></div> })}
+          </dl>}
+          <div className="attr-ctl">
+            <Tabs label="Attribute by" options={ATTR_DIMS} value={dim} onChange={setDim} />
+            <Seg label="Attribution metric" options={TRACKED_METRICS.map((m) => METRIC_LABEL[m])} value={METRIC_LABEL[metric]} onChange={(l) => setMetric(TRACKED_METRICS.find((m) => METRIC_LABEL[m] === l)!)} />
+          </div>
+          {!ranked ? <p className="unavailable">The backend didn’t group attribution by {dim.toLowerCase()}.</p>
+            : ranked.length === 0 ? <p className="unavailable">No {dim.toLowerCase()} rows for this period.</p> : <>
+            <ul className="ab-list" aria-label={`${METRIC_LABEL[metric]} by ${dim.toLowerCase()}, ranked`}>
+              {ranked.filter((r) => r.value != null).slice(0, 12).map((r) => <li key={r.key} className="ab-row">
+                <span className="ab-l" title={r.label}>{r.label}</span>
+                <span className="ab-track"><span className="ab-neg">{r.value! < 0 && <i style={{ width: `${(-r.value! / max) * 100}%` }} />}</span><span className="ab-pos">{r.value! > 0 && <i style={{ width: `${(r.value! / max) * 100}%` }} />}</span></span>
+                <span className={cx('ab-v tnum', r.value! > 0 ? 'gain' : r.value! < 0 ? 'loss' : undefined)}>{r.text}</span>
+              </li>)}
+            </ul>
+            {missing > 0 && <p className="t3">{count(missing, dim === 'Position' ? 'position' : 'group')} unavailable, not ranked.</p>}
+            <div className="dt-wrap"><table className="dt" aria-label={`Attribution by ${dim.toLowerCase()}`}>
+              <thead><tr><th scope="col">{dim}</th><th scope="col" className="r">{METRIC_LABEL[metric]}</th>{dim !== 'Position' && <th scope="col" className="r">Positions</th>}</tr></thead>
+              <tbody>{ranked.map((r) => <tr key={r.key}><td className="mkt">{r.label}{r.sub && <small className="t3" style={{ display: 'block' }}>{r.sub}</small>}</td>
+                <td className={cx('r', r.value != null && (r.value > 0 ? 'gain' : r.value < 0 ? 'loss' : undefined))}>{r.value == null ? <span className="t3">Unavailable</span> : r.text}</td>
+                {dim !== 'Position' && <td className="r t3">{r.counts}</td>}</tr>)}</tbody>
+            </table></div>
+          </>}
         </>}
+      </div>
     </Card>
   )
 }
