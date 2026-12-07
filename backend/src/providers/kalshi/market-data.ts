@@ -203,7 +203,7 @@ export class KalshiMarketDataService {
       evidence: (archive ? 'archived' : 'recent') + (side === 'yes' ? '_yes_close' : '_yes_close_complement'),
       continuousCoverage: 'unverified', items }
   }
-  async resolve(link: string, signal: AbortSignal, outcomeId?: string) {
+  async resolve(link: string, signal: AbortSignal, outcomeId?: string, cursor?: string) {
     const reference = parseKalshiLink(link)
     if (reference.kind === 'series_event') {
       const parsed = z.object({ event: z.object({ event_ticker: ticker, series_ticker: ticker }) }).parse(
@@ -222,7 +222,7 @@ export class KalshiMarketDataService {
       }
       return { provider: 'kalshi', items: [item], nextCursor: null, partial: false }
     }
-    if (reference.kind !== 'market') return this.list(reference.ticker, undefined, signal)
+    if (reference.kind !== 'market') return this.list(reference.ticker, cursor, signal)
     return { provider: 'kalshi', items: [await this.lookup(reference.ticker, signal)], nextCursor: null, partial: false }
   }
 }

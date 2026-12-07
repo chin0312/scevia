@@ -29,6 +29,8 @@ export const evaluationResponse = model({
   hypotheticalRealized: numberText, knownAdditionalCapitalRequired: text, valuationBasis: text,
   availability: model({ funding: text, underfunded: { type: 'boolean' }, quantities: text, valuation: text, basis: text,
     realized: text, unrealized: text, fees: text, settlement: text }),
+  trackedScope: { anyOf: [model({ startingHoldingsValue: numberText, endingHoldingsValue: numberText,
+    hypotheticalStartingValue: numberText, hypotheticalEndingValue: numberText, grossChange: numberText, netChange: numberText }), { type: 'null' }] },
   bridge: model({ evidenceStartingValue: numberText, startingValue: numberText, addedCapital: text, withdrawnCapital: text, executionEffect: numberText,
     fees: numberText, remarkEffect: numberText, endingValue: numberText, normalizedChange: numberText, unexplained: numberText }),
   funding: list(model({ bucket: text, venue: text, account: text, asset: text, actualOrScratchStartingCash: numberText, cashObservation: observation,

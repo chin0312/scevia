@@ -46,6 +46,7 @@ export interface Operation {
   amount?: string | undefined; price: string; fee: Fee; abstract?: boolean | undefined
 }
 export interface ScenarioInput {
+  scope?: 'tracked_holdings' | undefined
   hypotheticalBuckets?: Array<{ id: string; venue: string; account: string; asset: string; startingCapital: string }> | undefined
   operations: Operation[]
   funding: Array<{ bucket: string; added: string; withdrawn?: string | undefined; assumedCash?: string | undefined }>
@@ -136,8 +137,8 @@ function evaluateInternal(baseline: ScenarioBaseline, changes: ScenarioInput, op
     bucket.added = bucket.added.plus(funding.added)
     bucket.withdrawn = new D(funding.withdrawn ?? 0)
   }
-  const marked = (rows: Iterable<{ instrument: string; quantity: Decimal; quantityKnown?: boolean; mark?: string | null }>, proposed: boolean) => {
-    let total: Decimal | null = inventoryComplete ? zero() : null
+  const marked = (rows: Iterable<{ instrument: string; quantity: Decimal; quantityKnown?: boolean; mark?: string | null }>, proposed: boolean, tracked = false) => {
+    let total: Decimal | null = inventoryComplete || tracked ? zero() : null
     for (const row of rows) {
       if (row.quantity.isZero() && row.quantityKnown !== false) continue
       const price = (proposed ? overrides.get(row.instrument) : undefined) ?? holdingMark(row)
@@ -193,7 +194,7 @@ function evaluateInternal(baseline: ScenarioBaseline, changes: ScenarioInput, op
     if (!bucket || !instruments.has(op.instrument) || used.has(id)) throw new ScenarioError('invalid_operation_scope', index)
     used.add(id)
     const existing = holdings.get(id)
-    if (!existing && bucket.inventoryComplete === false) throw new ScenarioError('inventory_unavailable', index)
+    if (!existing && bucket.inventoryComplete === false && input.scope !== 'tracked_holdings') throw new ScenarioError('inventory_unavailable', index)
     const prior = existing ?? { bucket: op.bucket, instrument: op.instrument, quantity: zero(), basis: zero(), quantityKnown: true }
     if (prior.quantityKnown === false) throw new ScenarioError('quantity_unavailable', index)
     const price = new D(op.price)
@@ -410,13 +411,18 @@ function evaluateInternal(baseline: ScenarioBaseline, changes: ScenarioInput, op
       cashInclusive: result.status === 'exact' && inventoryComplete && !unsupported.length && cash !== null && pending !== null && !cash.lt(0)
         && (after ? shortfall?.isZero() : openingCashNonnegative) ? { best: cash.plus(pending).plus(result.best.payout).toFixed(),
           worst: cash.plus(pending).plus(result.worst.payout).toFixed() } : null,
-      basisRelative: result.status === 'exact' && inventoryComplete && !unsupported.length && allBasis !== null
+      basisRelative: result.status === 'exact' && (inventoryComplete || input.scope === 'tracked_holdings') && !unsupported.length && allBasis !== null
         ? { best: new D(result.best.payout).minus(allBasis).toFixed(), worst: new D(result.worst.payout).minus(allBasis).toFixed() } : null }
   }
   const baselinePositions = new Map(baseline.holdings.map((row) => [key(row.bucket, row.instrument), row]))
   const original = baseline.holdings.map((row) => ({ ...row, quantity: new D(row.quantity), basis: amount(row.basis) }))
   const settlement = { before: modeled(original, false, false), verified: modeled(proposed, true, false),
     conditional: modeled(proposed, true, true) }
+  const trackedStarting = input.scope === 'tracked_holdings' ? marked(original, false, true) : null
+  const trackedEnding = input.scope === 'tracked_holdings' ? marked(proposed, true, true) : null
+  const trackedGrossChange = add(executionEffect, remarkEffect)
+  const trackedStartWithCash = add(trackedStarting, openingCash)
+  const trackedEndWithCash = add(trackedEnding, endingCash)
   return { methodology, asset: baseline.asset, mode: baseline.mode, baselineAsOf: baseline.asOf, revisions: baseline.revisions,
     status: funding.some((row) => row.shortfall !== null && new D(row.shortfall).gt(0)) ? 'underfunded'
       : shortfall === null || endingValue === null ? 'partial' : 'calculated',
@@ -443,6 +449,12 @@ function evaluateInternal(baseline: ScenarioBaseline, changes: ScenarioInput, op
         initialValue: fixed(initialValue), initialMark: fixed(originalReference),
         value: fixed(value), unrealized: fixed(add(value, row.basis?.neg() ?? null)), resolvesAt: instruments.get(row.instrument)?.resolvesAt ?? null }
     }),
+    trackedScope: input.scope === 'tracked_holdings' ? {
+      startingHoldingsValue: fixed(trackedStarting), endingHoldingsValue: fixed(trackedEnding),
+      hypotheticalStartingValue: fixed(trackedStartWithCash), hypotheticalEndingValue: fixed(trackedEndWithCash),
+      grossChange: fixed(trackedStarting === null || trackedEnding === null ? null : trackedGrossChange),
+      netChange: fixed(trackedStarting === null || trackedEnding === null ? null : add(trackedGrossChange, fees?.neg() ?? null)),
+    } : null,
     bridge: { evidenceStartingValue: fixed(add(add(initialMarked, actualOpeningCash), pending)), startingValue: fixed(startingValue), addedCapital: fixed(capital), withdrawnCapital: fixed(withdrawn), executionEffect: fixed(executionEffect),
       fees: fixed(fees?.neg() ?? null), remarkEffect: fixed(remarkEffect), endingValue: fixed(endingValue),
       normalizedChange: explained === null || endingValue === null || !shortfall?.isZero() || !weightBudget?.gt(0)

@@ -1,3 +1,4 @@
+import { createPaperPortfolio, paperCreation, type PaperOpening } from '../accounting/paper.js'
 import { fxReferenceSource, loadFx, reportingCurrency, selectRate } from '../fx/reference.js'
 import { Decimal } from 'decimal.js'
 import { randomBytes } from 'node:crypto'
@@ -39,6 +40,7 @@ const fee = z.union([
   z.object({ mode: z.literal('provider'), role: z.enum(['maker', 'taker']) }).strict(),
 ])
 const input = z.object({
+  scope: z.literal('tracked_holdings').optional(),
   hypotheticalBuckets: z.array(z.object({ id: bucketId.refine((value) => value.startsWith('hypothetical:')),
     venue: id, account: id, asset: sourceCommon.asset, startingCapital: cashAmount }).strict()).max(100).optional(),
   operations: z.array(z.object({ bucket: bucketId, instrument: id,
@@ -156,7 +158,8 @@ function run(baseline: ScenarioBaseline, changes: ScenarioInput) {
   if (!basis) return result
   const convert = (value: string | null) => value === null || basis.reference.rate === null
     ? null : new Decimal(value).mul(basis.reference.rate).toFixed()
-  return { ...result, reporting: { ...basis, startingValue: convert(result.bridge.startingValue), endingValue: convert(result.bridge.endingValue) } }
+  return { ...result, reporting: { ...basis, startingValue: convert(result.bridge.startingValue), endingValue: convert(result.bridge.endingValue), trackedScope: result.trackedScope
+    ? Object.fromEntries(Object.entries(result.trackedScope).map(([key, value]) => [key, convert(value)])) : null } }
 }
 
 export function registerScenarioRoutes(app: FastifyInstance, db: Database,
@@ -384,7 +387,14 @@ export function registerScenarioRoutes(app: FastifyInstance, db: Database,
     return {
       ...(basis ? { reporting: { ...basis, components: display, hypotheticalUsdOverrides: frozen.assumedUsdPerUnit ?? null,
         startingValue: converted((item) => item.bridge.startingValue), endingValue, investmentGain,
-        fees: converted((item) => item.bridge.fees), hypotheticalRealized: converted((item) => item.hypotheticalRealized) } } : {}),
+        trackedScope: components.some((item) => item.trackedScope) ? {
+          startingHoldingsValue: converted((item) => item.trackedScope?.startingHoldingsValue ?? null),
+          endingHoldingsValue: converted((item) => item.trackedScope?.endingHoldingsValue ?? null),
+          hypotheticalStartingValue: converted((item) => item.trackedScope?.hypotheticalStartingValue ?? null),
+          hypotheticalEndingValue: converted((item) => item.trackedScope?.hypotheticalEndingValue ?? null),
+          grossChange: converted((item) => item.trackedScope?.grossChange ?? null),
+          netChange: converted((item) => item.trackedScope?.netChange ?? null),
+        } : null, fees: converted((item) => item.bridge.fees), hypotheticalRealized: converted((item) => item.hypotheticalRealized) } } : {}),
       components, indicativeUsd: comparable ? { valuationBasis: 'assumed_reporting_conversion', rates,
         value: components.reduce((sum, row) => sum.plus(new Report(row.bridge.endingValue!).mul(rates[row.asset]!)), new Report(0)).toFixed(),
       } : null,
@@ -415,6 +425,78 @@ export function registerScenarioRoutes(app: FastifyInstance, db: Database,
     return (await db.update(bundles).set({ frozen, revision: version + 1, updatedAt: new Date() })
       .where(and(eq(bundles.portfolioId, portfolioId), eq(bundles.id, scenarioId), eq(bundles.revision, version))).returning())[0]
   }
+  const paperRequest = z.object({ name, inception: time, clientId: z.uuid(), revision }).strict()
+  for (const kind of ['single', 'bundle'] as const) for (const phase of ['preview', 'confirm'] as const) {
+    const table = kind === 'single' ? scenarios : bundles
+    const suffix = (kind === 'single' ? '' : bundlePath) + '/:scenarioId/paper/' + phase
+    route('POST', suffix, paperRequest.extend({ previewDigest: z.string().length(64).optional() }).strict(),
+      async ({ portfolioId, scenarioId }, value, reply) => {
+        const saved = kind === 'single' ? await find(portfolioId, scenarioId!) : await getBundle(portfolioId, scenarioId!)
+        if (!saved) return notFound(reply)
+        if (value.revision !== saved.revision) return stale(reply)
+        const inception = new Date(value.inception).toISOString()
+        if (Date.parse(inception) > Date.now()) throw new ScenarioError('invalid_paper_inception')
+        const components = 'frozen' in saved ? saved.frozen.components : [saved]
+        const opening = new Map<string, PaperOpening>()
+        const available = new Map<string, { venue: string; asset: string; cash: Decimal }>()
+        for (const component of components) {
+          const { baseline, input } = component
+          if (inception < baseline.asOf) throw new ScenarioError('invalid_paper_inception')
+          const result = run(baseline, input)
+          const byBucket = new Map<string, string>()
+          for (const row of result.funding) {
+            const [bucket] = baseline.buckets.filter((entry) => entry.id === row.bucket)
+            const venue = bucket?.tradingVenue ?? row.venue
+            if (row.endingCash === null || row.shortfall === null || !new Decimal(row.shortfall).isZero() || new Decimal(row.endingCash).lt(0)) {
+              throw new ScenarioError('paper_conversion_funding_unavailable')
+            }
+            const key = venue + ':' + baseline.asset
+            byBucket.set(row.bucket, venue)
+            const prior = available.get(key)
+            available.set(key, { venue, asset: baseline.asset, cash: new Decimal(row.endingCash).plus(prior?.cash ?? 0) })
+          }
+          if (result.knownPending !== '0') throw new ScenarioError('paper_conversion_pending_entitlements')
+          for (const position of result.positions) {
+            if (new Decimal(position.quantity).isZero()) continue
+            const identity = baseline.instruments.find((item) => item.id === position.instrument)
+            const original = baseline.holdings.find((item) => item.bucket === position.bucket && item.instrument === position.instrument)
+            const reference = original?.mark ?? identity?.mark
+            const observed = original?.markAt ?? identity?.markAt
+            const venue = byBucket.get(position.bucket)
+            const age = observed ? Date.parse(inception) - Date.parse(observed) : Infinity
+            if (!venue || !identity || !z.uuid().safeParse(identity.id).success || identity.provider !== venue
+              || identity.settlementAsset !== baseline.asset || identity.lifecycle !== 'open' || !reference || age < 0 || age > (venue === 'hyperliquid' ? 120_000 : 360_000)
+              || identity.markSource === 'assumed_current_quote' || position.quantityKnown === false || position.mark !== reference) {
+              throw new ScenarioError('paper_conversion_inception_reference_unavailable')
+            }
+            const key = venue + ':' + baseline.asset + ':' + identity.id
+            const prior = opening.get(key)
+            opening.set(key, { venue, asset: baseline.asset, instrumentId: identity.id,
+              quantity: new Decimal(position.quantity).plus(prior?.quantity ?? 0).toFixed(),
+              basis: new Decimal(position.quantity).mul(reference).plus(prior?.basis ?? 0).toFixed() })
+          }
+        }
+        const funding = [...available.values()].map((row) => ({ ...row, cash: row.cash.toFixed() }))
+        const creation = paperCreation.safeParse({ name: value.name, inception, clientId: value.clientId, funding })
+        if (!creation.success) throw new ScenarioError('paper_conversion_bucket_unsupported')
+        const holdings = [...opening.values()]
+        const previewDigest = digest([kind, scenarioId, saved.revision, creation.data, holdings])
+        if (phase === 'preview') return { previewDigest, sourceRevision: saved.revision, inception, funding, holdings }
+        if (value.previewDigest !== previewDigest) return stale(reply)
+        const [sourcePortfolio] = await db.select({ owner: portfolios.ownerId }).from(portfolios).where(eq(portfolios.id, portfolioId)).limit(1)
+        if (!sourcePortfolio) return notFound(reply)
+        const created = await createPaperPortfolio(db, sourcePortfolio.owner, creation.data, holdings, {
+          revision: previewDigest,
+          stillCurrent: async (tx) => {
+            const [row] = await tx.select({ id: table.id }).from(table).where(and(eq(table.id, scenarioId!),
+              eq(table.portfolioId, portfolioId), eq(table.revision, saved.revision))).for('update')
+            return !!row
+          },
+        })
+        return created ? reply.code(201).send(created) : stale(reply)
+      })
+  }
+
   route('GET', bundlePath, z.undefined(), async ({ portfolioId }) => ({ items: await db.select({
     id: bundles.id, name: bundles.name, revision: bundles.revision, createdAt: bundles.createdAt, updatedAt: bundles.updatedAt,
   }).from(bundles).where(eq(bundles.portfolioId, portfolioId)).orderBy(desc(bundles.updatedAt)).limit(50) }))

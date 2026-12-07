@@ -80,11 +80,14 @@ export const portfolios = scevia.table(
     ownerId: uuid('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
     name: text('name').notNull(),
     simulationOnly: boolean('simulation_only').default(false).notNull(),
+    paper: jsonb('paper').$type<{ clientId: string; revision: string; inception: string }>(),
     demo: jsonb('demo').$type<{ revision: string; catalogRevision?: string; marketRetrievedAt?: Record<string, string>; dataset: import('../demo/dataset.js').DemoDataset; priorMarkets?: import('../demo/dataset.js').DemoDataset['markets'] }>(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [index('portfolios_owner_id_idx').on(table.ownerId),
-    uniqueIndex('simulation_collection_owner_unique').on(table.ownerId).where(sql`${table.simulationOnly}`)],
+    uniqueIndex('simulation_collection_owner_unique').on(table.ownerId).where(sql`${table.simulationOnly}`),
+    uniqueIndex('paper_portfolio_request_unique').on(table.ownerId, sql`(${table.paper}->>'clientId')`).where(sql`${table.paper} is not null`),
+    check('paper_portfolio_mode_exclusive', sql`${table.paper} is null or (${table.demo} is null and not ${table.simulationOnly})`)],
 )
 
 export const providerAccounts = scevia.table(
@@ -138,6 +141,7 @@ export const markets = scevia.table(
     externalId: text('external_id').notNull(),
     eventIdentityKind: text('event_identity_kind').notNull().default('provider_native'),
     title: text('title').notNull(),
+    category: text('category'),
     lifecycle: text('lifecycle').notNull().default('unknown'),
     settlementRules: text('settlement_rules'),
     settlementAssetCode: text('settlement_asset_code'),
@@ -905,3 +909,19 @@ export const underlyingMarketMappings = scevia.table('underlying_market_mappings
   evidence: text('evidence').notNull(),
   reviewedAt: timestamp('reviewed_at', { withTimezone: true }).notNull(),
 }, (table) => [index('underlying_market_mappings_underlying_idx').on(table.underlying)])
+
+export const operationalNotifications = scevia.table('operational_notifications', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  ownerId: uuid('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  portfolioId: uuid('portfolio_id').notNull().references(() => portfolios.id, { onDelete: 'cascade' }),
+  eventKey: text('event_key').notNull(),
+  kind: text('kind').notNull(),
+  accountId: uuid('account_id').references(() => providerAccounts.id, { onDelete: 'cascade' }),
+  marketId: uuid('market_id').references(() => markets.id, { onDelete: 'cascade' }),
+  occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
+  readAt: timestamp('read_at', { withTimezone: true }),
+}, (table) => [
+  uniqueIndex('operational_notification_event_unique').on(table.ownerId, table.eventKey),
+  index('operational_notification_inbox_idx').on(table.ownerId, table.occurredAt, table.id),
+  index('operational_notification_unread_idx').on(table.ownerId).where(sql`${table.readAt} is null`),
+])

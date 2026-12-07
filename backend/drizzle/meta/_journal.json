@@ -211,6 +211,27 @@
       "when": 1796600000000,
       "tag": "0029_foreign_legacy_attribution",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1796630107295,
+      "tag": "0030_paper_portfolios",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1796645386021,
+      "tag": "0031_operational_notifications",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1796645512852,
+      "tag": "0032_research_market_category",
+      "breakpoints": true
     }
   ]
 }

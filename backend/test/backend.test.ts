@@ -4008,7 +4008,7 @@ it('uses holdings-first values across manual entry, Analytics, and reviewed Risk
   const root = '/v1/portfolios/' + portfolio.json().id
   const account = await post(root + '/accounting/accounts', { venue: 'hyperliquid', label: 'Manual' })
   const [event] = await database.insert(events).values({ providerCode: 'hyperliquid', externalId: 'holdings-first-event', name: 'Tracked event' }).returning()
-  const [market] = await database.insert(markets).values({ providerCode: 'hyperliquid', eventId: event!.id, externalId: 'holdings-first-market',
+  const [market] = await database.insert(markets).values({ providerCode: 'hyperliquid', eventId: event!.id, externalId: '610001',
     title: 'Tracked market', settlementAssetCode: 'USDC', lifecycle: 'open' }).returning()
   const legs = await database.insert(instruments).values(['yes', 'no'].map((outcome) => ({
     marketId: market!.id, externalId: 'holding-first-' + outcome, outcomeName: outcome, outcomeType: outcome, settlementAssetCode: 'USDC',
@@ -4056,6 +4056,98 @@ it('uses holdings-first values across manual entry, Analytics, and reviewed Risk
     liquidity: { scope: 'identified_tracked_positions', rows: [{ visibleBidValue: '54', unpricedBeyondTopBid: '100' }] },
     settlement: { result: { worst: { payout: '0' }, best: { payout: '200' } },
       grossPayoff: { basis: '80', worst: '-80', best: '120' }, feeInclusivePayoff: null, cashInclusive: null } })
+  const paperInput = { name: 'Paper mode regression', inception: from, clientId: '00000000-0000-4000-8000-000000000721',
+    funding: [{ venue: 'hyperliquid', asset: 'USDC', cash: '100' }, { venue: 'kalshi', asset: 'USD', cash: '40' },
+      { venue: 'polymarket', asset: 'PUSD', cash: '75' }, { venue: 'jupiter', asset: 'JUPUSD', cash: '30' }] }
+  const createPaper = () => post('/v1/portfolios/paper', paperInput)
+  const paper = await createPaper()
+  expect(paper.statusCode, paper.body).toBe(201)
+  expect((await createPaper()).json()).toEqual(paper.json())
+  const paperRoot = '/v1/portfolios/' + paper.json().id
+  expect((await get('/v1/portfolios')).json().items).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: paper.json().id, mode: 'paper', providerAccountCount: 4 }),
+  ]))
+  const virtualAccount = paper.json().funding.find((row: { venue: string }) => row.venue === 'hyperliquid').id
+  const virtualBuy = { ...record, accountId: virtualAccount, clientId: '00000000-0000-4000-8000-000000000722',
+    event: { ...record.event, quantity: '100', declaredNotional: '40', fee: '0' } }
+  const purchased = await post(paperRoot + '/accounting/manual-records', virtualBuy)
+  expect(purchased.statusCode, purchased.body).toBe(200)
+  const paperOverview = await get(paperRoot + '/accounting?view=detail')
+  expect(paperOverview.statusCode, paperOverview.body).toBe(200)
+  expect(paperOverview.json()).toMatchObject({ holdings: [{ quantity: '100', marketValue: '55' }] })
+  expect(paperOverview.json().cash).toEqual(expect.arrayContaining([
+    expect.objectContaining({ account: virtualAccount, balance: '60', portfolioValue: '115' }),
+  ]))
+  const underfunded = await post(paperRoot + '/accounting/manual-records', { ...virtualBuy,
+    clientId: '00000000-0000-4000-8000-000000000723', event: { ...virtualBuy.event,
+      timestamp: new Date().toISOString(), quantity: '200', declaredNotional: '80' } })
+  expect(underfunded.statusCode, underfunded.body).toBe(422)
+  expect(underfunded.json().error.code).toBe('paper_funding_or_inventory_unavailable')
+  const paperAsOf = new Date().toISOString()
+  const paperSource = { mode: 'actual', asset: 'USDC', asOf: paperAsOf, accounts: [virtualAccount] }
+  const stored = await post(paperRoot + '/scenarios', { name: 'Paper snapshot', source: paperSource, input: {} })
+  expect(stored.statusCode, stored.body).toBe(201)
+  const conversion = { name: 'From frozen paper scenario', inception: new Date().toISOString(),
+    clientId: '00000000-0000-4000-8000-000000000724', revision: stored.json().revision }
+  const conversionUrl = paperRoot + '/scenarios/' + stored.json().id + '/paper'
+  const convertedPreview = await post(conversionUrl + '/preview', conversion)
+  expect(convertedPreview.statusCode, convertedPreview.body).toBe(200)
+  expect(convertedPreview.json()).toMatchObject({ funding: [{ cash: '60' }], holdings: [{ instrumentId: yes.id, quantity: '100', basis: '55' }] })
+  const convert = () => post(conversionUrl + '/confirm', { ...conversion, previewDigest: convertedPreview.json().previewDigest })
+  const converted = await convert()
+  expect(converted.statusCode, converted.body).toBe(201)
+  expect((await convert()).json()).toEqual(converted.json())
+  expect(converted.json().id).not.toBe(paper.json().id)
+  const convertedAccounting = await get('/v1/portfolios/' + converted.json().id + '/accounting?view=detail')
+  expect(convertedAccounting.json()).toMatchObject({ holdings: [{ quantity: '100', basis: '55', marketValue: '55' }] })
+
+  const [second] = await database.insert(markets).values({ providerCode: 'hyperliquid', eventId: event!.id, externalId: '610002',
+    title: 'Second tracked market', settlementAssetCode: 'USDC', lifecycle: 'open' }).returning()
+  const [newLeg] = await database.insert(instruments).values({ marketId: second!.id,
+    externalId: 'new-market-yes', outcomeName: 'yes', outcomeType: 'yes', settlementAssetCode: 'USDC' }).returning()
+  await database.insert(marketLifecycleEvidence).values({ revision: 'holdings-first-second-open', marketId: second!.id,
+    retrievedAt: stamp, lifecycle: 'open', tradingClosesAt: new Date(stamp.getTime() + 86_400_000) })
+  await database.insert(sharedMarketObservations).values({ instrumentId: newLeg!.id, asset: 'USDC', method: 'book_midpoint',
+    price: '0.6', effectiveAt: stamp, observedAt: stamp, retrievedAt: stamp, source: 'hyperliquid_outcome_book', revision: 'holdings-first-second-book' })
+  const trackedSource = { mode: 'actual', asset: 'USDC', reportingCurrency: 'USD',
+    asOf: new Date().toISOString(), accounts: [account.json().id], catalog: [newLeg!.id] }
+  const bucket = scenario.json().buckets[0].id
+  const trackedInput = { scope: 'tracked_holdings', funding: [{ bucket, added: '0', assumedCash: '20' }],
+    operations: [{ bucket, instrument: newLeg!.id, kind: 'buy', amount: '10', price: '0.5', fee: { mode: 'fixed', value: '1' } },
+      { bucket, instrument: yes.id, kind: 'sell', amount: '20', price: '0.55', fee: { mode: 'fixed', value: '0' } }] }
+  const evaluated = await post(root + '/scenarios/evaluate', { source: trackedSource, input: trackedInput })
+  expect(evaluated.statusCode, evaluated.body).toBe(200)
+  expect(evaluated.json()).toMatchObject({ trackedScope: { startingHoldingsValue: '110', endingHoldingsValue: '105',
+    hypotheticalStartingValue: '130', hypotheticalEndingValue: '130', grossChange: '1', netChange: '0' },
+    funding: [{ actualOrScratchStartingCash: null, assumedStartingCash: '20', endingCash: '25' }],
+    bridge: { evidenceStartingValue: null, endingValue: null } })
+  const saveTracked = (name: string) => post(root + '/scenarios', { name, source: trackedSource, input: trackedInput })
+  const savedTracked = await saveTracked('Tracked with virtual liquidity')
+  const secondTracked = await saveTracked('Tracked comparison')
+  expect(savedTracked.statusCode, savedTracked.body).toBe(201)
+  expect(secondTracked.statusCode, secondTracked.body).toBe(201)
+  const compared = await post(root + '/scenarios/compare', { scenarioIds: [savedTracked.json().id, secondTracked.json().id] })
+  expect(compared.statusCode, compared.body).toBe(200)
+  expect(compared.json().items[0].result.trackedScope).toEqual(evaluated.json().trackedScope)
+  const read = await get(root + '/scenarios/' + savedTracked.json().id)
+  expect(read.json().baseline.buckets[0].cash).toBeNull()
+
+  await database.update(events).set({ resolvesAt: new Date(Date.now() + 86_400_000) }).where(eq(events.id, event!.id))
+  const inbox = await get('/v1/notifications')
+  expect(inbox.statusCode, inbox.body).toBe(200)
+  const message = inbox.json().items.find((row: { portfolioId: string; kind: string }) =>
+    row.portfolioId === paper.json().id && row.kind === 'upcoming_resolution_schedule_hint')
+  expect(message).toMatchObject({ marketId: market!.id, readAt: null })
+  const marked = await post('/v1/notifications/' + message.id + '/read', {})
+  expect(marked.statusCode, marked.body).toBe(200)
+  const again = await get('/v1/notifications')
+  expect(again.json().items.filter((row: { id: string }) => row.id === message.id)).toEqual([
+    expect.objectContaining({ readAt: marked.json().readAt }),
+  ])
+  const readAll = await post('/v1/notifications/read-all', {})
+  expect(readAll.statusCode, readAll.body).toBe(200)
+  expect((await get('/v1/notifications')).json().unread).toBe(0)
+
   const withdrawal = { accountId: account.json().id, clientId: '00000000-0000-4000-8000-000000000716',
     event: { asset: 'USDC', type: 'withdrawal', timestamp: new Date().toISOString(), amount: '1' } }
   const proposed = await post(root + '/accounting/manual-records/preview', withdrawal)
@@ -4065,6 +4157,24 @@ it('uses holdings-first values across manual entry, Analytics, and reviewed Risk
   expect(other.statusCode, other.body).toBe(200)
   const stale = await post(root + '/accounting/manual-records/confirm', { ...withdrawal, revision: proposed.json().revision })
   expect(stale.statusCode, stale.body).toBe(409)
+
+  const correction = { changes: [{ key: buy.json().key, action: 'correct', correction: { fee: '0' } }] }
+  const reviewed = await post(root + '/accounting/adjustments/preview', correction)
+  expect(reviewed.statusCode, reviewed.body).toBe(200)
+  const corrected = await post(root + '/accounting/adjustments/confirm', { ...correction, revision: reviewed.json().revision })
+  expect(corrected.statusCode, corrected.body).toBe(200)
+  for (const [suffix, type, amount] of [
+    ['725', 'opening_cash', '100'],
+    ['726', 'opening_inventory', undefined],
+  ] as const) {
+    const supplement = await post(root + '/accounting/manual-records', { accountId: account.json().id,
+      clientId: '00000000-0000-4000-8000-000000000' + suffix,
+      event: { asset: 'USDC', type, amount, timestamp: from } })
+    expect(supplement.statusCode, supplement.body).toBe(200)
+  }
+  const progressed = await get(root + '/accounting?view=detail')
+  expect(progressed.json()).toMatchObject({ holdings: [{ quantity: '200', marketValue: '110', trackedPerformance: { grossUnrealized: '30', netUnrealized: '30' } }],
+    cash: [{ balance: '22', portfolioValue: '132' }] })
 
 })
 

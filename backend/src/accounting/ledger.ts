@@ -46,7 +46,7 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
     || (a.sequence ?? 0) - (b.sequence ?? 0) || a.economicId.localeCompare(b.economicId))
   const positions = new Map<string, {
     venue: string; account: string; asset: string; instrument: string
-    quantity: Decimal; basis: Decimal | null; grossBasis: Decimal | null; acquisitionFees: Decimal | null; grossRealized: Decimal | null; netRealized: Decimal | null; observedInventory: boolean; declaredOpening: boolean; entitlements: Map<string, { quantity: Decimal; rate: Decimal }>; pendingQuantity: Decimal; pending: Decimal
+    quantity: Decimal; basis: Decimal | null; grossBasis: Decimal | null; meanAcquisitionTime: Decimal | null; acquisitionFees: Decimal | null; grossRealized: Decimal | null; netRealized: Decimal | null; observedInventory: boolean; declaredOpening: boolean; entitlements: Map<string, { quantity: Decimal; rate: Decimal }>; pendingQuantity: Decimal; pending: Decimal
     marketTerminalAt?: string; resolvedAt?: string; settledAt?: string; mark: Decimal | null; markAt: string | null; markSources: EvidenceReference[]; marketReference?: Evidence['marketReference']
   }>()
   const cash = new Map<string, {
@@ -55,7 +55,7 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
   }>()
   type FeeEffect = { kind: 'execution' | 'standalone' | 'funding'; amount: string | null }
   const ledger: Array<{
-    eventId: string; asset: string; instrument?: string; cashDelta: string; quantityDelta: string; basisDelta: string | null; entitlementDelta: string; realized: string | null; grossRealized?: string | null; grossBasisReleased?: string | null; quantityBeforeExit?: string; feeEffect?: FeeEffect
+    eventId: string; asset: string; instrument?: string; cashDelta: string; quantityDelta: string; basisDelta: string | null; entitlementDelta: string; realized: string | null; grossRealized?: string | null; grossBasisReleased?: string | null; quantityBeforeExit?: string; meanAcquisitionAgeMs?: string | null; feeEffect?: FeeEffect
   }> = []
   const getCash = (event: FinancialObservation, asset = event.asset) => {
     const key = JSON.stringify([event.venue, event.account, asset])
@@ -72,7 +72,7 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
     let holding = positions.get(key)
     if (!holding) {
       holding = { venue: event.venue, account: event.account, asset: event.asset, instrument,
-        quantity: zero(), basis: zero(), grossBasis: zero(), acquisitionFees: zero(), grossRealized: zero(), netRealized: zero(), observedInventory: false, declaredOpening: false, entitlements: new Map(),
+        quantity: zero(), basis: zero(), grossBasis: zero(), meanAcquisitionTime: null, acquisitionFees: zero(), grossRealized: zero(), netRealized: zero(), observedInventory: false, declaredOpening: false, entitlements: new Map(),
         pendingQuantity: zero(), pending: zero(), mark: null, markAt: null, markSources: [] }
       positions.set(key, holding)
     }
@@ -158,7 +158,7 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
     let basisDelta: Decimal | null = zero()
     let entitlementDelta = zero()
     let realized: Decimal | null = null
-    let exitEvidence: { grossRealized: string | null; grossBasisReleased: string | null; quantityBeforeExit: string } | undefined
+    let exitEvidence: { grossRealized: string | null; grossBasisReleased: string | null; quantityBeforeExit: string; meanAcquisitionAgeMs: string | null } | undefined
     if (event.type === 'history_complete') {
       if (!event.coveredThrough || money.coverageFrom !== null) { reject('history_declaration_conflict'); continue }
       money.coverageFrom = event.timestamp
@@ -240,6 +240,7 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
         holding.basis = holding.quantity.isZero() ? zero()
           : holding.basis === null || cost === null ? null : holding.basis.plus(cost)
         holding.grossBasis = holding.quantity.isZero() ? zero() : null
+        holding.meanAcquisitionTime = null
         holding.acquisitionFees = holding.quantity.isZero() ? zero() : null
         if (!split) { holding.grossRealized = null; holding.netRealized = null }
         released = released === null || cost === null ? null : released.minus(cost)
@@ -305,7 +306,13 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
         const notional = event.type === 'buy'
           ? new Money(event.verifiedNotional ?? event.declaredNotional ?? quantity.mul(price).toFixed())
           : quantity.isZero() ? zero() : event.openingAcquisitionNotional === undefined ? null : new Money(event.openingAcquisitionNotional)
-        holding.quantity = holding.quantity.plus(quantity)
+        const priorQuantity = holding.quantity
+        holding.quantity = priorQuantity.plus(quantity)
+        if (event.type === 'buy') {
+          const acquiredAt = new Money(Date.parse(event.timestamp))
+          holding.meanAcquisitionTime = priorQuantity.isZero() ? acquiredAt : holding.meanAcquisitionTime === null ? null
+            : holding.meanAcquisitionTime.mul(priorQuantity).plus(acquiredAt.mul(quantity)).div(holding.quantity)
+        } else if (!quantity.isZero()) holding.meanAcquisitionTime = null
         const cost = event.type === 'opening_position' ? (event.amount === null && !quantity.isZero() ? null : amount)
           : event.fee === null || !sameAsset ? null : notional!.plus(fee)
         const openingFees = event.openingAcquisitionFees === undefined ? null : new Money(event.openingAcquisitionFees)
@@ -350,7 +357,10 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
         }
         const grossGain = grossReleased === null ? null : gross.minus(grossReleased)
         if (event.type === 'sell') exitEvidence = { quantityBeforeExit,
+          meanAcquisitionAgeMs: holding.meanAcquisitionTime === null ? null
+            : new Money(Date.parse(event.timestamp)).minus(holding.meanAcquisitionTime).toDecimalPlaces(0).toFixed(),
           grossRealized: grossGain?.toFixed() ?? null, grossBasisReleased: grossReleased?.toFixed() ?? null }
+        if (holding.quantity.isZero()) holding.meanAcquisitionTime = null
         holding.grossRealized = holding.grossRealized === null || grossGain === null ? null : holding.grossRealized.plus(grossGain)
         holding.netRealized = holding.netRealized === null || realized === null ? null : holding.netRealized.plus(realized)
         if (realized === null) money.pnlIncomplete = true

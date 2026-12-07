@@ -15,7 +15,7 @@ Frontend reference `026f10b03caea048e193432a9a79573ac7219f2c`. This audit covers
 | Risk, event and cross-platform exposure | `/analytics/exposure`, `/analytics/underlying-stress`, `/market-catalog/:id/relationships` | Exact native event membership and observed upstream relations. Event or upstream identity alone establishes no payoff equivalence. Reviewed cross-venue equivalence/related-event management remains open. |
 | Portfolio-based Scenario Lab, Build from Scratch, comparison | `/scenarios`, `/simulations/:id/scenarios`, `/evaluate-denominations`, `/denomination-scenarios` | Keeps native funding segregated and saves frozen denomination bundles. The live product journey checks all four venues in each mode. |
 | Historical Replay Build, Analyze, Compare | `/simulations/:id/replays`, `/market-references/history` | Existing four-venue Replay with frozen evidence. Qualified last trades may fill a gap before an archive becomes available at the selected cutoff. |
-| Reporting settings, FX provenance and data coverage | `/preferences/reporting`, `/providers`, `/tracking`, analytics coverage and FX reference objects | Reporting preference is authoritative; UI display and refresh preferences remain local. Server notification inbox, persisted read state and portfolio event notifications remain open. |
+| Reporting settings, FX provenance and data coverage | `/preferences/reporting`, `/providers`, `/tracking`, analytics coverage and FX reference objects | Reporting preference is authoritative; UI display and refresh preferences remain local. Owner-scoped notification inbox includes recent sync failures, reconciliation warnings, and tracked-event schedule hints. |
 
 The isolated normal-server rerun passed steps 1–27, including a genuine Kalshi link, native identifiers for all four venues, manual holdings and research using synthetic financial entries against a genuine Hyperliquid quote, and approved account pause/resume. A separate run passed both four-venue bundle journeys, with USD reporting of 2032.34726788 for the portfolio-based bundle and 399.9188 for the independent bundle. Both saved bundles matched their previews.
 
@@ -33,10 +33,20 @@ Manual opening positions accept `openingAcquisitionNotional` and `openingAcquisi
 
 Current tracking valuation also includes `reporting.trackedHoldings`, a reporting-currency conversion of eligible marked open positions. Its `completeValue` is scoped to selected tracked holdings. Only the outer `reporting.completeValue` describes a supported complete portfolio value. Market observations retain their quote qualification.
 
-## Remaining integration work against the current frontend
+## Product workflows added in this checkpoint
 
-- Paper Portfolio creation, isolated virtual funding and management, and revision-bound Scenario-to-Paper preview and confirmation.
-- Jupiter and Hyperliquid share-link coverage, full event choice expansion, and uniform provider-backed discovery filters and continuation.
-- Remaining supported manual record families, source and portfolio lifecycle actions, and complete history read models.
-- Advanced research dimensions and holding-period methodology, reviewed event relationships, and richer Scenario and Replay interoperability.
-- Persisted notification and operational workflows, mode-by-mode parity, and integrated acceptance for the outstanding capabilities.
+| Workflow | Backend contract | Scope |
+| --- | --- | --- |
+| Tracked Scenario evaluation | Existing Scenario routes with `input.scope: "tracked_holdings"` | Separately scoped marked holdings and hypothetical cash, explicit virtual funding, native and converted results, saved evaluation and comparison. Observed-account mode can use a supported provider snapshot instead of incomplete reconstructed quantity. |
+| Paper creation and ledger | `POST /v1/portfolios/paper`, existing accounting, records, tracking and analytics routes | Owner-scoped virtual native buckets across four venues. Paper trades use exact registered instruments and explicit fees. Writes validate chronological inventory and cash. Source connections, manual-account insertion and actual imports are blocked. |
+| Scenario-to-Paper | `POST /v1/portfolios/:id/scenarios/:scenarioId/paper/{preview,confirm}` and the corresponding denomination-bundle and independent collection routes | Preview derives virtual funding and opening inventory from frozen backend results. Confirm binds the source revision, preview digest and client ID atomically. Negative or unknown cash, pending entitlements, and unavailable inception references block conversion. |
+| Operational inbox | `GET /v1/notifications`, `POST /v1/notifications/:id/read`, `POST /v1/notifications/read-all` | Owner-scoped pagination and unread counts, deduplicated sync or reconciliation messages, and upcoming-event schedule hints. |
+| Entry and exit research | `GET /v1/portfolios/:id/analytics/trade-research` | Provider-supplied category where available. Weighted acquisition age uses proportional release and is unavailable for unproven opening positions or complete-set conversions. Includes execution-price bands, distributions and largest net exits. |
+| Event continuation | `POST /v1/market-catalog/resolve` | Kalshi event links expose provider event identity and the native next cursor. Resubmit the same trusted URL with its cursor. |
+
+## Outstanding integration and acceptance
+
+- Complete provider-specific Market Explorer parity, Jupiter and Hyperliquid share-link evidence, and remaining event choice coverage.
+- Portfolio archive and restore, full source disconnect/reconnect and capabilities parity, and additional reviewed Paper ledger management and settlement workflows.
+- Cross-venue reporting research and period-comparison contracts, durable event relationship review, and related catalog/Risk interoperability.
+- Expand operational coverage and acceptance beyond the current inbox event families. Preserve external data rights and independent private-account reconciliation as separate release gates.

@@ -147,3 +147,11 @@ Keep these concepts in separate fields and never merge them:
 **Solana checkpoints.** Wallet history checkpoints are versioned (`v3:<id>`). A legacy `v2:` or bare checkpoint triggers one full re-verification. Migration `0029` demotes legacy-attributed instructions owned by another wallet to `unattributed`.
 
 See the [PR #1 backend coverage matrix](PR1_BACKEND_COVERAGE.md) for shared market selection, manual positions, trade research, and the development account lifecycle contracts.
+
+## Paper Portfolio and tracked Scenario API
+
+Create a paper workspace with `POST /v1/portfolios/paper`. Send `name`, `clientId`, an ISO `inception` and `funding: [{ venue, asset, cash }]` with native cash expressed as decimal strings. The response includes `mode: "paper"` and the virtual account identifiers. Select genuine outcomes through the shared catalog, then use the existing accounting manual-record and preview/confirm routes. Paper trades require explicit native fees and respect the bucket's virtual cash and tracked inventory. Paper records carry the `hypothetical_paper` journal scope.
+
+To save a frozen scenario as Paper, submit `name`, `clientId`, `inception` and the saved `revision` to the saved scenario resource's `/paper/preview` route. Review the returned virtual funding and opening position basis. Submit the same request plus `previewDigest` to `/paper/confirm`. The bundle resource supports the same actions. Conversion writes opening declarations at inception. It preserves the original scenario and rejects missing inception marks or funding that cannot be established.
+
+For a holdings-only Scenario, use `input.scope: "tracked_holdings"` and explicit scenario funding. Use `trackedScope` for the resulting position valuation and hypothetical cash bridge. Whole-account valuations use the existing `bridge` and retain their existing coverage requirements.

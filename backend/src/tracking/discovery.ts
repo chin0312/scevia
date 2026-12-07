@@ -283,6 +283,11 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
       if (!preserveCatalog) await upsertMarket(tx, input.provider, catalog)
       const [entry] = await tx.select({ id: markets.id }).from(markets).where(and(eq(markets.providerCode, input.provider),
         eq(markets.externalId, catalog.externalMarketId))).limit(1)
+      const category = z.object({ category: z.string().trim().min(1).max(100) }).safeParse(metadata)
+      if (category.success && catalog.sourceUpdatedAt) {
+        await tx.update(markets).set({ category: category.data.category }).where(and(eq(markets.id, entry!.id),
+          sql`${markets.sourceUpdatedAt} <= ${new Date(catalog.sourceUpdatedAt).toISOString()}::timestamptz`))
+      }
       const legs = await tx.select().from(instruments).where(eq(instruments.marketId, entry!.id))
       if (mappings.length && generation && catalog.settlementAssetCode) {
         await registerInstrumentMappings(tx, entry!.id, catalog.settlementAssetCode, generation, mappings)
@@ -573,7 +578,7 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
 
   app.post('/market-catalog/resolve', { config: { rateLimit: { max: 12, timeWindow: '1 minute' } } }, async (request, reply) => {
     const schema = z.union([
-      z.object({ url: z.string().min(1).max(2048) }).strict(),
+      z.object({ url: z.string().min(1).max(2048), cursor: z.string().min(1).max(1024).optional() }).strict(),
       z.object({ provider: z.enum(['polymarket', 'kalshi', 'jupiter', 'hyperliquid']), market: z.string().min(1).max(128) }).strict(),
     ])
     const input = schema.safeParse(request.body)
@@ -588,21 +593,26 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
       }
       const parsed = parseCatalogLink(input.data.url)
       if (parsed.status !== 'supported') return parsed
+      if (input.data.cursor && (parsed.provider !== 'kalshi' || parsed.kind !== 'event')) {
+        return reply.code(422).send({ status: 'event_continuation_unsupported', provider: parsed.provider })
+      }
       const signal = AbortSignal.timeout(10_000)
       if (parsed.provider === 'polymarket' && !polymarketGamma?.resolve || parsed.provider === 'kalshi' && !kalshi?.resolve) {
         return { status: 'provider_disabled', provider: parsed.provider }
       }
       const entry = parsed.provider === 'polymarket'
-        ? await polymarketGamma!.resolve!(parsed.url, signal) : await kalshi!.resolve!(parsed.url, signal)
-      const shape = z.object({ item: z.object({ markets: z.array(z.object({ conditionId: z.string(),
+        ? await polymarketGamma!.resolve!(parsed.url, signal) : await kalshi!.resolve!(parsed.url, signal, undefined, input.data.cursor)
+      const shape = z.object({ item: z.object({ id: z.string().nullish(), markets: z.array(z.object({ conditionId: z.string(),
         title: z.string(), lifecycle: z.string(), outcomes: z.array(z.unknown()) })).optional() }).optional(),
-        items: z.array(z.object({ marketTicker: z.string(), title: z.string(), lifecycle: z.string(), outcomes: z.array(z.unknown()) })).optional(),
+        items: z.array(z.object({ marketTicker: z.string(), eventTicker: z.string().optional(), title: z.string(), lifecycle: z.string(), outcomes: z.array(z.unknown()) })).optional(),
         nextCursor: z.string().nullish(), partial: z.boolean().optional() }).passthrough().parse(entry)
       const choices = parsed.provider === 'polymarket' ? (shape.item?.markets ?? []).map(({ conditionId, ...row }) => ({ market: conditionId, ...row }))
         : (shape.items ?? []).map(({ marketTicker, ...row }) => ({ market: marketTicker, ...row }))
       if (!choices.length) return { status: 'unknown_market', provider: parsed.provider }
       if (parsed.kind === 'event') return { status: 'event_choices', provider: parsed.provider,
-        choices, partial: shape.partial === true || Boolean(shape.nextCursor), selectionRequired: true }
+        eventIdentity: parsed.provider === 'polymarket' ? shape.item?.id ?? null
+          : shape.items?.[0]?.eventTicker ?? null,
+        choices, partial: shape.partial === true || Boolean(shape.nextCursor), nextCursor: shape.nextCursor ?? null, selectionRequired: true }
       if (choices.length !== 1) return { status: 'market_identity_conflict', provider: parsed.provider }
       const selected = selection.parse({ provider: parsed.provider, market: choices[0]!.market })
       const result = await acquireShared(selected)

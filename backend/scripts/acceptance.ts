@@ -519,8 +519,32 @@ async function productJourneys() {
     const baseline = await v1('POST', root + '/scenarios/baseline', { asOf, mode: 'actual', asset: leg.denomination, accounts: [account.id] })
     check(baseline.buckets[0]?.cash === null && baseline.holdings.some((row: Json) => row.instrument === leg.id
       && row.quantityKnown && row.quantity === '200'), 'Scenario baseline did not preserve tracked holdings with unknown cash')
+    const another = plan.markets.find((row) => row.provider === choice.provider && row.market !== choice.market)
+    check(another, 'second market for tracked Scenario unavailable')
+    const resolved = await v1('POST', '/market-catalog/resolve', { provider: another.provider, market: another.market })
+    check(resolved.status === 'identified', 'second Scenario market not identified')
+    const quotes = await v1('GET', '/market-references?instruments=' + resolved.outcomes.map((row: Json) => row.id).join(','))
+    const reference = quotes.references.find((row: Json) => row.price != null && row.availability === 'recent_reference')
+    check(reference, 'second Scenario market unavailable')
+    const source = { mode: 'actual', asset: leg.denomination, asOf: new Date().toISOString(),
+      accounts: [account.id], catalog: [reference.id] }
+    const bucket = baseline.buckets[0].id
+    const input = { scope: 'tracked_holdings', funding: [{ bucket, assumedCash: '0', added: '100' }],
+      operations: [{ bucket, instrument: reference.id, kind: 'buy', amount: '10', price: reference.price, fee: { mode: 'fixed', value: '0' } }] }
+    const path = root + '/scenarios'
+    const evaluated = await v1('POST', path + '/evaluate', { source, input })
+    const newPosition = evaluated.positions.find((row: Json) => row.instrument === reference.id)
+    check(evaluated.trackedScope?.hypotheticalEndingValue != null && newPosition?.quantity === '10'
+      && evaluated.funding[0].actualOrScratchStartingCash === null && evaluated.funding[0].shortfall === '0', 'tracked Scenario evaluation unavailable')
+    const stored = await v1('POST', path, { name: 'Acceptance tracked scenario', source, input })
+    const duplicate = await v1('POST', path, { name: 'Acceptance tracked comparison', source, input })
+    const comparison = await v1('POST', path + '/compare', { scenarioIds: [stored.id, duplicate.id] })
+    check(comparison.items.every((row: Json) => same(row.result.trackedScope, evaluated.trackedScope)), 'tracked Scenario changed after save')
+    const frozen = await v1('GET', path + '/' + stored.id)
+    check(frozen.baseline.buckets[0].cash === null, 'tracked Scenario mutated actual cash')
     return { market: choice.market, asset: leg.denomination, mark: holding.mark, value: holding.marketValue,
-      quantity: holding.quantity, grossUnrealized: holding.trackedPerformance.grossUnrealized, completeValue: valuation.reporting.completeValue }
+      quantity: holding.quantity, grossUnrealized: holding.trackedPerformance.grossUnrealized, completeValue: valuation.reporting.completeValue,
+      trackedScenarioMarket: another.market, trackedScenario: evaluated.trackedScope }
   })
   await run(26, 'Verify exact execution notional in trade research', async () => {
     check(manual, 'manual workspace did not initialize')
@@ -552,6 +576,64 @@ async function productJourneys() {
   })
 }
 
+let paperLegs: Array<{ venue: string; asset: string; instrument: string; mark: string }> = []
+let paperBundle: { path: string; revision: number } | undefined
+
+async function paperJourneys() {
+  await run(30, 'Create and value a four-venue Paper Portfolio', async () => {
+    check(paperLegs.length === 4, 'live four-venue instrument selection unavailable')
+    const inception = new Date(Date.now() - 30_000).toISOString()
+    const request = { name: 'Acceptance four-venue paper', inception, clientId: randomUUID(),
+      funding: paperLegs.map(({ venue, asset }) => ({ venue, asset, cash: '100' })) }
+    const paper = await v1('POST', '/portfolios/paper', request)
+    check(same(paper, await v1('POST', '/portfolios/paper', request)), 'paper request was not idempotent')
+    const root = '/portfolios/' + paper.id
+    const native = []
+    for (const leg of paperLegs) {
+      const account = paper.funding.find((row: Json) => row.venue === leg.venue && row.asset === leg.asset)
+      check(account, 'paper funding bucket unavailable')
+      const timestamp = new Date(Date.now() - 1000).toISOString()
+      await v1('POST', root + '/accounting/manual-records', { accountId: account.id, clientId: randomUUID(), instrumentId: leg.instrument,
+        event: { type: 'buy', timestamp, asset: leg.asset, quantity: '10', price: leg.mark, fee: '0' } })
+      native.push({ ...leg, account: account.id, expectedCash: new Decimal(100).minus(new Decimal(leg.mark).mul(10)).toFixed() })
+    }
+    const result = await v1('GET', root + '/accounting?view=detail')
+    const schedule = await v1('GET', root + '/tracking')
+    check(schedule.holdingsMarkets.length >= 4, 'paper holdings did not create shared demand')
+    for (const leg of native) {
+      const holding = result.holdings.find((row: Json) => row.instrument === leg.instrument && row.account === leg.account)
+      const cash = result.cash.find((row: Json) => row.account === leg.account && row.asset === leg.asset)
+      check(cash?.balance === leg.expectedCash && holding?.quantity === '10' && holding.marketValue !== null
+        && new Decimal(holding.marketValue).eq(new Decimal(holding.mark).mul(10)), 'paper native cash or valuation differs')
+    }
+    const journal = await v1('GET', root + '/accounting/records?type=buy')
+    check(journal.financialMode === 'hypothetical_paper' && journal.total === 4, 'paper trade history unavailable')
+    const leg = native[0]!
+    const baseline = await v1('POST', root + '/scenarios/baseline', { asOf: new Date().toISOString(),
+      mode: 'actual', asset: leg.asset, accounts: [leg.account] })
+    check(baseline.holdings.some((row: Json) => row.instrument === leg.instrument && row.quantity === '10'), 'paper Scenario baseline unavailable')
+    const evaluated = await v1('POST', root + '/scenarios/evaluate', { baselineToken: baseline.baselineToken, input: {} })
+    check(evaluated.bridge.endingValue !== null, 'paper Scenario evaluation unavailable')
+    return { positions: result.holdings.length, native: native.map(({ venue, asset, expectedCash }) => ({ venue, asset, expectedCash })) }
+  })
+  await run(31, 'Convert a frozen four-venue bundle into isolated Paper holdings', async () => {
+    check(paperBundle, 'frozen scratch bundle unavailable')
+    const body = { name: 'Acceptance scenario conversion', inception: new Date().toISOString(),
+      clientId: randomUUID(), revision: paperBundle.revision }
+    const preview = await v1('POST', paperBundle.path + '/paper/preview', body)
+    check(preview.holdings.length === 4 && preview.funding.length === 4, 'conversion omitted a holding or bucket')
+    const confirm = { ...body, previewDigest: preview.previewDigest }
+    const paper = await v1('POST', paperBundle.path + '/paper/confirm', confirm)
+    check(same(paper, await v1('POST', paperBundle.path + '/paper/confirm', confirm)), 'conversion was not idempotent')
+    const result = await v1('GET', '/portfolios/' + paper.id + '/accounting?view=detail')
+    check(preview.holdings.every((row: Json) => result.holdings.some((holding: Json) => row.instrumentId === holding.instrument
+      && row.quantity === holding.quantity && row.basis === holding.basis)), 'converted opening inventory differs from preview')
+    const frozen = await v1('GET', paperBundle.path)
+    check(frozen.revision === paperBundle.revision, 'conversion rewrote source bundle')
+    return { positions: result.holdings.length, native: preview.funding }
+  })
+}
+
 async function fourVenueScenarioBundles() {
   for (const mode of ['actual', 'scratch'] as const) await run(mode === 'actual' ? 28 : 29,
     'Evaluate and freeze the four-venue ' + mode + ' Scenario Lab bundle', async () => {
@@ -561,6 +643,7 @@ async function fourVenueScenarioBundles() {
       if (mode === 'actual') {
         const demo = await v1('GET', '/demo')
         check(demo.portfolioId, 'four-venue Demo unavailable')
+        await v1('POST', '/demo/refresh', { portfolioId: demo.portfolioId, revision: demo.revision })
         path = '/portfolios/' + demo.portfolioId + '/scenarios'
         const current = await v1('GET', '/portfolios/' + demo.portfolioId + '/accounting?view=detail')
         for (const venue of venues) {
@@ -608,6 +691,10 @@ async function fourVenueScenarioBundles() {
       })
       const readback = await v1('GET', path + '/denomination-scenarios/' + saved.id)
       check(readback.result?.reporting?.endingValue === ending && isDeepStrictEqual(readback.result.components, preview.components), 'saved bundle differs from preview')
+      if (mode === 'scratch') {
+        paperLegs = legs
+        paperBundle = { path: path + '/denomination-scenarios/' + saved.id, revision: saved.revision }
+      }
       return { venues, assets: preview.components.map((row: Json) => row.asset), reportingEnding: ending, reportingCurrency: plan.currency }
     })
 }
@@ -617,7 +704,10 @@ async function selectedJourneys() {
   else if (args.spawn) await startServer()
   else await waitHealthy(5000)
   if (args['product-only'] || args['product-journeys']) await productJourneys()
-  if (args['bundle-only'] || args['product-journeys']) await fourVenueScenarioBundles()
+  if (args['bundle-only'] || args['product-journeys']) {
+    await fourVenueScenarioBundles()
+    await paperJourneys()
+  }
 }
 
 try { await selectedJourneys() } finally {

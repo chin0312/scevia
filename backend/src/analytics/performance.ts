@@ -468,9 +468,16 @@ export function analyzePerformance(evidence: Evidence[], accounts: string[], ass
     trackedAttribution: { scope: 'selected_tracked_inventory', realizedBasis: 'cumulative_since_first_selected_event',
       instruments: [...trackedAttribution].map(([identity, endpoints]) => {
         const [venue, account, instrument] = JSON.parse(identity) as [string, string, string]
-        return { venue, account, instrument, opening: endpoints.opening ?? null, ending: endpoints.ending ?? null,
+        const establishedInPeriod = !endpoints.opening && !!endpoints.ending
+          && !initialState.discrepancies.some(({ scope }) => scope.venue === venue && scope.account === account
+            && (scope.asset === asset || scope.asset === 'UNKNOWN') && (scope.instrument === instrument || (scope.instrument === null
+              && (scope.type === 'unresolved_activity' || scope.type === 'opening_inventory'))))
+          && !initialState.events.some((row) => row.venue === venue && row.account === account && row.instrument === instrument
+            && row.asset === asset && row.type !== 'mark')
+        return { venue, account, instrument, openingStatus: endpoints.opening ? 'tracked' : establishedInPeriod
+          ? 'no_selected_inventory_at_opening' : 'unavailable', opening: endpoints.opening ?? null, ending: endpoints.ending ?? null,
           changes: Object.fromEntries(trackedMetrics.map((metric) => {
-            const before = endpoints.opening?.[metric]
+            const before = establishedInPeriod ? '0' : endpoints.opening?.[metric]
             const after = endpoints.ending?.[metric]
             return [metric, before == null || after == null ? null : decimal(after).minus(before).toFixed()]
           })) }
