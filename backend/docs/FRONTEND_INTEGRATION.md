@@ -145,3 +145,5 @@ Keep these concepts in separate fields and never merge them:
 **Demo coverage.** The Demo's declared history covers each held market through its latest tracker lifecycle confirmation plus the live-reference window (360 s), capped at the requested cutoff.
 
 **Solana checkpoints.** Wallet history checkpoints are versioned (`v3:<id>`). A legacy `v2:` or bare checkpoint triggers one full re-verification. Migration `0029` demotes legacy-attributed instructions owned by another wallet to `unattributed`.
+
+See the [PR #1 backend coverage matrix](PR1_BACKEND_COVERAGE.md) for shared market selection, manual positions, trade research, and the development account lifecycle contracts.

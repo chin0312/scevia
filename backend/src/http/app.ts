@@ -43,7 +43,7 @@ import cors from '@fastify/cors'
 import rateLimit from '@fastify/rate-limit'
 import swagger from '@fastify/swagger'
 import swaggerUi from '@fastify/swagger-ui'
-import { and, asc, desc, eq, gt, lt, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, isNull, lt, sql } from 'drizzle-orm'
 import { Decimal } from 'decimal.js'
 import type { ServerConfig } from '../config.js'
 import type { Database } from '../db/client.js'
@@ -700,9 +700,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const tracking = options.config.tracking
   let solanaIngestion: SolanaWalletIngestion | undefined
   if (tracking && options.config.nodeEnv === 'development' && ['127.0.0.1', '::1'].includes(options.config.host)) {
-    const accountIds = await initializeTrackedAccounts(options.database, options.config.devPrincipalId,
-      tracking.accountIds, liveAllowed, kalshiLive?.accountId,
-      [...(hyperliquidAccounts ? ['hyperliquid'] as const : []), ...(helius || jupiterMarkets ? ['jupiter'] as const : [])], Boolean(jupiterMarkets))
+    const outcomeWallets = [...(hyperliquidAccounts ? ['hyperliquid'] as const : []), ...(helius || jupiterMarkets ? ['jupiter'] as const : [])]
+    const refreshAccounts = () => initializeTrackedAccounts(options.database, options.config.devPrincipalId,
+      undefined, liveAllowed, kalshiLive?.accountId, outcomeWallets, Boolean(jupiterMarkets))
+    const accountIds = await refreshAccounts()
     trackingRuntime.accountIds = accountIds
     solanaIngestion = solanaTransactions && jupiterMarkets ? new SolanaWalletIngestion(options.database, solanaTransactions, accountIds) : undefined
     const worker = new TrackingWorker(options.database, { ...tracking, accountIds, ingestion,
@@ -740,7 +741,11 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       loop(reconcile, 30_000),
       ...(liveAllowed && options.config.polymarketStreamAuthorized
         ? [startPolymarketStream(options.database, stopping.signal, trackingRuntime.stream)] : []),
-      loop((signal) => worker.account(signal)),
+      loop(async (signal) => {
+        const eligible = await refreshAccounts()
+        accountIds.splice(0, accountIds.length, ...eligible)
+        return worker.account(signal)
+      }),
       loop(() => worker.pruneObservations(tracking.retentionDays), 60_000),
       ...(solanaIngestion ? [
         loop((signal) => solanaIngestion!.backfill(signal), 10_000),
@@ -1016,6 +1021,17 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       })
       if (!portfolio) throw new Error('portfolio_creation_failed')
       return reply.code(201).send(portfolio)
+    })
+
+    privateApi.patch('/portfolios/:portfolioId', async (request, reply) => {
+      const params = z.object({ portfolioId: z.uuid() }).safeParse(request.params)
+      const body = z.object({ name: z.string().trim().min(1).max(120) }).strict().safeParse(request.body)
+      if (!params.success || !body.success) return reply.code(422).send(errorBody(request.id, 'invalid_portfolio_update', 'Enter a valid portfolio name.'))
+      const [portfolio] = await options.database.update(portfolios).set({ name: body.data.name })
+        .where(and(eq(portfolios.id, params.data.portfolioId), eq(portfolios.ownerId, request.principalId!),
+          eq(portfolios.simulationOnly, false), isNull(portfolios.demo)))
+        .returning({ id: portfolios.id, name: portfolios.name })
+      return portfolio ?? reply.code(404).send(errorBody(request.id, 'not_found', 'The requested portfolio was not found.'))
     })
 
     privateApi.post<{ Params: PortfolioParams; Body: { walletAddress: string; label?: string } }>(

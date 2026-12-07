@@ -103,7 +103,7 @@ Jupiter Forecast catalog and trading windows are available through the [Phase 9A
 ## Four-venue evidence (PR #11)
 
 - **Venues:** `polymarket`, `kalshi`, `hyperliquid` and `jupiter`. A `jupiter` bucket must use JUPUSD, and JUPUSD is used only by `jupiter`.
-- **Research mode** values from completed archives (`historical_close`, `historical_sample`). When an instrument has no archive, it falls back to qualified last trades: verified chain fills or the trade feed, each valid for 24 hours from execution and unavailable afterwards.
+- **Research mode** values from completed archives (`historical_close`, `historical_sample`). At each cutoff with no eligible archive, it falls back to qualified last trades: verified chain fills or the trade feed, each valid for 24 hours from execution and unavailable afterwards.
 - **Knowledge mode** also reads tracker-recorded book midpoints (`kalshi_book`, `polymarket_clob`, `polymarket_clob_ws`, `hyperliquid_outcome_book`, `jupiter_orderbook`). Each is dated by its retrieval time. A last trade is usable only from its retrieval time.
 - **Valuation quality** adds `lastTradeReferenceCount` and `qualified_last_trade_estimate`. An expired last trade counts as missing.
 - **Flows:** a cash flow that shares its instant with another observation of the replay (for example an hourly close) has no defined order. The engine reports TWR as unavailable at that point rather than drop the move.

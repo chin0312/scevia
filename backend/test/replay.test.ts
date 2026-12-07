@@ -275,6 +275,13 @@ describe('historical hypothetical replay', () => {
     const late = run('knowledge', [fill('jupiter_trade_feed', hour(5, 0))])
     expect(late.map(([, value]) => value)).not.toContain('qualified_last_trade_estimate')
     expect(quality(run('knowledge', [fill('jupiter_trade_feed', hour(3, 13))]), '2025-02-03T23:59:59.999Z')).toBe('qualified_last_trade_estimate')
+    const archive = { ...fill('qualified_archive', at(6)), effectiveAt: new Date(at(5)), observedAt: new Date(at(5)),
+      method: 'historical_close' }
+    const mixed = run('knowledge', [fill('jupiter_trade_feed', hour(3, 13)), archive])
+    expect(quality(mixed, '2025-02-03T23:59:59.999Z')).toBe('qualified_last_trade_estimate')
+    expect(quality(mixed, '2025-02-05T23:59:59.999Z')).toBe('missing_references')
+    expect(quality(mixed, '2025-02-06T23:59:59.999Z')).not.toBe('missing_references')
+
     expect(() => replayConfig.parse({ ...base, buckets: [{ id: 'j', venue: 'jupiter', asset: 'USDC', capital: '1' }], positions: [] }))
       .not.toThrow()
     expect(() => validateReplay(config({ ...base, buckets: [{ id: 'j', venue: 'jupiter', asset: 'USDC', capital: '1' }], positions: [] }), at(11)))

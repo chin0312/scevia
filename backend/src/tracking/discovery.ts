@@ -1,3 +1,4 @@
+import { parseCatalogLink } from './market-link.js'
 import { acquireAggregatedMarket } from './aggregated-market.js'
 import type { MarketRouter } from '../providers/market-router.js'
 import { AcquisitionError } from '../providers/prediction/client.js'
@@ -35,9 +36,9 @@ const selection = z.discriminatedUnion('provider', [
 type Choice = z.infer<typeof selection>
 
 export function registerMarketEvidence(app: FastifyInstance, db: Database,
-  kalshi?: Pick<KalshiMarketDataService, 'lookup'> & Partial<Pick<KalshiMarketDataService, 'depth'>>, polymarket?: Pick<PolymarketMarketDataService, 'discoverCondition' | 'trackingSnapshot'> & Partial<Pick<PolymarketMarketDataService, 'nativeBooks'>>, jupiter?: Pick<JupiterForecastService, 'list' | 'lookup'> & Partial<Pick<JupiterForecastService, 'search' | 'orderbook'>>, solana?: Pick<HeliusMintVerifier, 'verify'>, coingeckoKey?: string, manifold?: ManifoldMarketData, hyperliquid?: HyperliquidOutcomes, hyperliquidContextKey?: string, router?: MarketRouter,
+  kalshi?: Pick<KalshiMarketDataService, 'lookup'> & Partial<Pick<KalshiMarketDataService, 'depth' | 'resolve'>>, polymarket?: Pick<PolymarketMarketDataService, 'discoverCondition' | 'trackingSnapshot'> & Partial<Pick<PolymarketMarketDataService, 'nativeBooks'>>, jupiter?: Pick<JupiterForecastService, 'list' | 'lookup'> & Partial<Pick<JupiterForecastService, 'search' | 'orderbook'>>, solana?: Pick<HeliusMintVerifier, 'verify'>, coingeckoKey?: string, manifold?: ManifoldMarketData, hyperliquid?: HyperliquidOutcomes, hyperliquidContextKey?: string, router?: MarketRouter,
   jupiterMarkets?: Pick<JupiterPredictionService, 'market' | 'book'> & Partial<Pick<JupiterPredictionService, 'discover' | 'search'>>,
-  polymarketGamma?: Pick<PolymarketMarketDataService, 'discoverGammaMarket'>) {
+  polymarketGamma?: Pick<PolymarketMarketDataService, 'discoverGammaMarket'> & Partial<Pick<PolymarketMarketDataService, 'resolve'>>) {
   const pending = new Map<string, { expires: number; value: ReturnType<typeof acquire> }>()
   type CoreChoice = Exclude<Choice, { provider: 'polymarket_gamma' }>
   async function acquire(choice: Choice, forceAggregator = false) {
@@ -485,6 +486,128 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
     try { return { markets: await manifold.discover(query.data.q, AbortSignal.timeout(8000)), virtualCurrency: true } }
     catch { return reply.code(502).send({ error: { code: 'market_evidence_unavailable' } }) }
   })
+  app.get('/market-catalog/:marketId/relationships', async (request, reply) => {
+    const params = z.object({ marketId: z.uuid() }).safeParse(request.params)
+    if (!params.success) return reply.code(422).send({ error: { code: 'invalid_market_catalog_scope' } })
+    const [market] = await db.select({ id: markets.id, event: markets.eventId }).from(markets)
+      .where(eq(markets.id, params.data.marketId)).limit(1)
+    if (!market) return reply.code(404).send({ error: { code: 'unknown_market' } })
+    const sameEvent = await db.select({ id: markets.id, nativeMarket: markets.externalId, provider: markets.providerCode,
+      title: markets.title, lifecycle: markets.lifecycle }).from(markets).where(eq(markets.eventId, market.event)).limit(101)
+    const upstream = await db.select({ instrumentId: instruments.id, venue: instrumentUpstreamReferences.venue,
+      nativeMarket: instrumentUpstreamReferences.nativeMarket, nativeInstrument: instrumentUpstreamReferences.nativeInstrument,
+      identity: instrumentUpstreamReferences.identity, relation: instrumentUpstreamReferences.relation,
+      provenance: instrumentUpstreamReferences.provenance }).from(instrumentUpstreamReferences)
+      .innerJoin(instruments, eq(instruments.id, instrumentUpstreamReferences.instrumentId))
+      .where(eq(instruments.marketId, market.id)).limit(101)
+    return { marketId: market.id, eventId: market.event, sameEvent: sameEvent.filter((row) => row.id !== market.id).slice(0, 100),
+      upstream: upstream.slice(0, 100), limited: sameEvent.length > 100 || upstream.length > 100,
+      payoffEquivalence: 'not_established_by_event_or_upstream_identity' }
+  })
+
+  app.get('/market-catalog', { config: { rateLimit: { max: 8, timeWindow: '1 minute' } } }, async (request, reply) => {
+    const venues = ['polymarket', 'kalshi', 'jupiter', 'hyperliquid'] as const
+    const query = z.object({ provider: z.enum(venues).optional(), q: z.string().trim().min(2).max(100).optional(),
+      category: z.string().trim().min(1).max(80).optional(), status: z.enum(['active', 'closed', 'all', 'upcoming']).default('active'),
+      source: z.enum(['auto', 'predexon', 'prediction']).default('auto'),
+      cursor: z.string().min(1).max(1024).optional() }).strict().safeParse(request.query)
+    if (!query.success || query.data.cursor && !query.data.provider) {
+      return reply.code(422).send({ error: { code: 'invalid_market_catalog_scope' } })
+    }
+    const scope = query.data
+    const signal = AbortSignal.timeout(12_000)
+    const pages = await Promise.all((scope.provider ? [scope.provider] : venues).map(async (provider) => {
+      const empty = (status: string) => ({ provider, status, items: [], nextCursor: null })
+      try {
+        if (provider === 'polymarket' || provider === 'kalshi') {
+          if (scope.status === 'upcoming') return empty('filter_unsupported')
+          if (!router?.enabled(provider, scope.source)) return empty('provider_disabled')
+          if (scope.cursor && scope.source === 'auto') return empty('source_required_for_cursor')
+          const result = z.object({ source: z.string(), fallback: z.boolean(), data: z.unknown() }).parse(
+            await router.discover(provider, { status: scope.status, q: scope.q, category: scope.category, cursor: scope.cursor }, scope.source, signal))
+          const page = z.object({ markets: z.array(z.object({
+            nativeMarket: z.string(), nativeEvent: z.string().nullish(), title: z.string().nullish(), eventTitle: z.string().nullish(),
+            category: z.string().nullish(), lifecycle: z.string().nullish(), outcomes: z.array(z.unknown()).optional(),
+          }).passthrough()), nextCursor: z.string().nullable() }).parse(result.data)
+          return { provider, status: 'observed', source: result.source, fallback: result.fallback, nextCursor: page.nextCursor,
+            items: page.markets.map((row) => ({ ...row, settlementAsset: provider === 'kalshi' ? 'USD' : null,
+              identityStatus: 'requires_exact_resolution', currentReferenceStatus: 'requires_read' })) }
+        }
+        if (provider === 'jupiter') {
+          if (!jupiterMarkets?.discover || !jupiterMarkets.search) return empty('provider_disabled')
+          const category = jupiterEventCategory.optional().safeParse(scope.category)
+          if (!category.success || scope.cursor && (!/^\d{1,4}$/.test(scope.cursor) || Number(scope.cursor) > 2000)
+            || scope.q && (scope.cursor || scope.category || scope.status === 'upcoming')) return empty('filter_unsupported')
+          const result = scope.q ? await jupiterMarkets.search(scope.q, signal) : await jupiterMarkets.discover({
+            start: Number(scope.cursor ?? '0'), category: category.data,
+            filter: scope.status === 'upcoming' ? 'upcoming' : scope.status === 'active' ? 'live' : undefined,
+          }, signal)
+          return { provider, status: 'observed', source: 'jupiter', nextCursor: 'nextStart' in result && result.nextStart != null
+            ? String(result.nextStart) : null,
+            items: result.events.flatMap((event) => event.markets).filter((row) => scope.status === 'all' || scope.status === 'upcoming'
+              || (scope.status === 'active' ? row.lifecycle === 'open' : ['closed', 'resolved'].includes(row.lifecycle)))
+              .map((row) => ({ ...row, nativeMarket: row.marketId, nativeEvent: row.eventId,
+                identityStatus: 'requires_exact_resolution', currentReferenceStatus: row.quotes.some((quote) => quote.bid && quote.ask)
+                  ? 'provider_reference' : 'unavailable' })) }
+        }
+        if (!hyperliquid) return empty('provider_disabled')
+        if (scope.cursor || scope.category || scope.status === 'closed' || scope.status === 'upcoming') return empty('filter_unsupported')
+        const catalog = await hyperliquid.coverage(signal)
+        const q = scope.q?.toLowerCase()
+        return { provider, status: 'supported_families_only', source: 'hyperliquid', nextCursor: null,
+          items: catalog.markets.filter((row) => !q || row.title.toLowerCase().includes(q) || row.id === q)
+            .map((row) => ({ ...row, nativeMarket: row.id, nativeEvent: row.id, settlementAsset: 'USDC',
+              lifecycle: 'catalog_candidate', identityStatus: 'requires_exact_resolution', currentReferenceStatus: 'requires_read' })) }
+      } catch { return empty('provider_temporarily_unavailable') }
+    }))
+    return { pages, coverage: 'bounded_provider_pages' }
+  })
+
+  app.post('/market-catalog/resolve', { config: { rateLimit: { max: 12, timeWindow: '1 minute' } } }, async (request, reply) => {
+    const schema = z.union([
+      z.object({ url: z.string().min(1).max(2048) }).strict(),
+      z.object({ provider: z.enum(['polymarket', 'kalshi', 'jupiter', 'hyperliquid']), market: z.string().min(1).max(128) }).strict(),
+    ])
+    const input = schema.safeParse(request.body)
+    if (!input.success) return reply.code(422).send({ status: 'invalid_market_reference' })
+    try {
+      if ('provider' in input.data) {
+        const selected = selection.safeParse(input.data)
+        if (!selected.success) return reply.code(422).send({ status: 'invalid_market_reference' })
+        const result = await acquireShared(selected.data)
+        const { forecastMetadata: _forecastMetadata, ...resolved } = result.status === 'identified' ? result : { ...result, forecastMetadata: undefined }
+        return { provider: input.data.provider, ...resolved, selectionRequired: true }
+      }
+      const parsed = parseCatalogLink(input.data.url)
+      if (parsed.status !== 'supported') return parsed
+      const signal = AbortSignal.timeout(10_000)
+      if (parsed.provider === 'polymarket' && !polymarketGamma?.resolve || parsed.provider === 'kalshi' && !kalshi?.resolve) {
+        return { status: 'provider_disabled', provider: parsed.provider }
+      }
+      const entry = parsed.provider === 'polymarket'
+        ? await polymarketGamma!.resolve!(parsed.url, signal) : await kalshi!.resolve!(parsed.url, signal)
+      const shape = z.object({ item: z.object({ markets: z.array(z.object({ conditionId: z.string(),
+        title: z.string(), lifecycle: z.string(), outcomes: z.array(z.unknown()) })).optional() }).optional(),
+        items: z.array(z.object({ marketTicker: z.string(), title: z.string(), lifecycle: z.string(), outcomes: z.array(z.unknown()) })).optional(),
+        nextCursor: z.string().nullish(), partial: z.boolean().optional() }).passthrough().parse(entry)
+      const choices = parsed.provider === 'polymarket' ? (shape.item?.markets ?? []).map(({ conditionId, ...row }) => ({ market: conditionId, ...row }))
+        : (shape.items ?? []).map(({ marketTicker, ...row }) => ({ market: marketTicker, ...row }))
+      if (!choices.length) return { status: 'unknown_market', provider: parsed.provider }
+      if (parsed.kind === 'event') return { status: 'event_choices', provider: parsed.provider,
+        choices, partial: shape.partial === true || Boolean(shape.nextCursor), selectionRequired: true }
+      if (choices.length !== 1) return { status: 'market_identity_conflict', provider: parsed.provider }
+      const selected = selection.parse({ provider: parsed.provider, market: choices[0]!.market })
+      const result = await acquireShared(selected)
+      return { ...result, provider: parsed.provider, selectionRequired: true }
+    } catch (error) {
+      if (error instanceof IdentityConflict) return { status: 'market_identity_conflict' }
+      if (error instanceof OutcomeNotListed || error && typeof error === 'object' && 'status' in error && error.status === 404) {
+        return { status: 'unknown_market' }
+      }
+      return reply.code(502).send({ status: 'provider_temporarily_unavailable' })
+    }
+  })
+
   app.post('/market-evidence', { config: { rateLimit: { max: 16, timeWindow: '1 minute' } } }, async (request, reply) => {
     const parsed = selection.safeParse(request.body)
     if (!parsed.success) return reply.code(422).send({ error: { code: 'invalid_market_evidence_request' } })

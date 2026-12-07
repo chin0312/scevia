@@ -3996,6 +3996,36 @@ it('stores routed Kalshi prices and history under the venue identity and gates u
 
 })
 
+it('tracks catalog-backed manual records and derives exact posted exit-fill research', async () => {
+  const app = await buildApp({ database, config: testConfig() })
+  openApps.push(app)
+  const headers = { authorization: `Bearer ${TOKEN}` }
+  const prefix = '/v1/portfolios/' + PORTFOLIO_ID
+  const post = (path: string, payload: object) => app.inject({ method: 'POST', url: prefix + path, headers, payload })
+  const [event] = await database.insert(events).values({ providerCode: 'kalshi', externalId: 'KX-MANUAL-TEST-E', name: 'Catalog fixture' }).returning()
+  const [market] = await database.insert(markets).values({ providerCode: 'kalshi', externalId: 'KX-MANUAL-TEST', eventId: event!.id,
+    title: 'Catalog fixture', settlementAssetCode: 'USD', lifecycle: 'open' }).returning()
+  const [instrument] = await database.insert(instruments).values({ marketId: market!.id, externalId: 'KX-MANUAL-TEST:yes',
+    outcomeName: 'YES', outcomeType: 'yes', settlementAssetCode: 'USD' }).returning()
+  const created = await post('/accounting/accounts', { venue: 'kalshi', label: 'Manual catalog fixture' })
+  const accountId = created.json().id
+  const record = (suffix: string, event: object, useInstrument = true) => post('/accounting/manual-records', {
+    accountId, clientId: '00000000-0000-4000-8000-000000000' + suffix,
+    ...(useInstrument ? { instrumentId: instrument!.id } : {}), event: { asset: 'USD', ...event },
+  })
+  expect((await record('701', { type: 'opening_position', timestamp: '2026-11-25T02:00:00Z', quantity: '6.86', amount: '4.664798' })).statusCode).toBe(200)
+  const tracking = await app.inject({ method: 'GET', url: prefix + '/tracking', headers })
+  expect(tracking.json().holdingsMarkets).toEqual(expect.arrayContaining([expect.objectContaining({ marketId: market!.id })]))
+  expect((await record('702', { type: 'sell', timestamp: '2026-11-25T03:00:00Z', quantity: '6.86',
+    price: '0.71', declaredNotional: '4.870123', fee: '0.2' })).statusCode).toBe(200)
+  const research = await app.inject({ method: 'GET', url: prefix + '/analytics/trade-research?' + new URLSearchParams({
+    asset: 'USD', accounts: accountId, from: '2026-11-25T00:00:00Z', asOf: '2026-11-25T06:00:00Z', groupBy: 'event', side: 'yes',
+  }), headers })
+  expect(research.statusCode, research.body).toBe(200)
+  expect(research.json()).toMatchObject({ sampleCount: 1, postedCount: 1, items: [{ executionNotional: '4.870123',
+    notionalBasis: 'user_declared', costBasis: '4.664798', realized: '0.005325' }] })
+})
+
 it('resumes a paginated Solana backfill inside the same finalized slot after restart and failure', async () => {
   const { solanaIngestionCheckpoints } = await import('../src/db/schema.js')
   const { SolanaWalletIngestion } = await import('../src/tracking/solana-ingestion.js')

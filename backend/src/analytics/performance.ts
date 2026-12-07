@@ -355,7 +355,7 @@ export function analyzePerformance(evidence: Evidence[], accounts: string[], ass
     .filter((row) => row.kind === kind && row.amount !== null && (negative ? decimal(row.amount).lt(0) : decimal(row.amount).gte(0)))
     .map((row) => decimal(row.amount!).abs().toFixed()))
   const notional = (trades: typeof eligibleTrades) =>
-    trades.reduce((total, event) => total.plus(decimal(event.quantity!).mul(event.price!)), decimal(0))
+    trades.reduce((total, event) => total.plus((event.verifiedNotional ?? event.declaredNotional) === undefined ? decimal(event.quantity!).mul(event.price!) : decimal((event.verifiedNotional ?? event.declaredNotional)!)), decimal(0))
   function feeSummary(rows: typeof postedFeeRows) {
     const charges = feeSum(rows, 'execution', false)
     const rebates = feeSum(rows, 'execution', true)

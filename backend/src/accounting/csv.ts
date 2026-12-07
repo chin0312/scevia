@@ -129,7 +129,7 @@ function normalize(cells: string[]): FinancialObservation {
 
 export function normalizeManualEvent(input: Record<string, unknown>): FinancialObservation {
   const names = ['venue', 'account', 'id', 'timestamp', 'sequence', 'type', 'instrument', 'asset', 'quantity', 'price', 'amount', 'fee', 'feeAsset']
-  if (Object.keys(input).some((key) => !names.includes(key))) throw new Error('unexpected_financial_field')
+  if (Object.keys(input).some((key) => key !== 'declaredNotional' && !names.includes(key))) throw new Error('unexpected_financial_field')
   const row = normalize(names.map((key) => {
     const value = input[key]
     if (value === undefined || value === null) return ''
@@ -137,6 +137,12 @@ export function normalizeManualEvent(input: Record<string, unknown>): FinancialO
     if (typeof value !== 'string' || value.length > 200) throw new Error('invalid_financial_field')
     return value
   }))
+  if (input.declaredNotional !== undefined && input.declaredNotional !== null) {
+    const value = input.declaredNotional
+    if (!['buy', 'sell'].includes(row.type) || typeof value !== 'string' || !decimal.test(value)
+      || !new Decimal(value).gt(0) || new Decimal(value).gt(row.quantity!)) throw new Error('invalid_execution_notional')
+    row.declaredNotional = new Decimal(value).toFixed()
+  }
   if (row.type === 'history_complete') throw new Error('declare_history_via_import')
   return row
 }

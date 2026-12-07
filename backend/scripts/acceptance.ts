@@ -13,6 +13,7 @@
  * figure in it is an explicit hypothetical assumption. A step passes only on actual financial results: an HTTP 200
  * that carries an unavailable value fails the step.
  */
+import { randomUUID } from 'node:crypto'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
@@ -21,6 +22,7 @@ import { config as loadEnv } from 'dotenv'
 
 loadEnv({ quiet: true })
 const { values: args } = parseArgs({ options: { plan: { type: 'string' }, spawn: { type: 'boolean', default: false },
+  'bundle-only': { type: 'boolean', default: false }, 'product-only': { type: 'boolean', default: false }, 'product-journeys': { type: 'boolean', default: false },
   report: { type: 'string' }, regression: { type: 'boolean', default: false } } })
 if (!args.plan) throw new Error('usage: acceptance --plan <plan.json> [--spawn] [--report out.json] [--regression]')
 const plan = JSON.parse(readFileSync(args.plan, 'utf8')) as Plan
@@ -41,6 +43,7 @@ type Plan = {
   portfolioScenario: { asset: string; venues: string[]; operations: Json[] }
   independentScenario: { baseline: Json; operations: Json[]; marks?: Json[] }
   replay: { research: Json; knowledge: Json; variant: Json; expectedReportingFlows: string }
+  marketLinks?: string[]
   jupiterAccount?: string
   jupiterPortfolio?: string
   upgrade?: { dump: string; scratchDatabaseUrl: string }
@@ -451,7 +454,149 @@ async function main() {
   })
 }
 
-try { await main() } finally {
+async function productJourneys() {
+  let manual: { root: string; accountId: string; asset: string; instrumentId: string } | undefined
+  await run(24, 'Resolve four venues through the shared catalog', async () => {
+    const catalog = await v1('GET', '/market-catalog')
+    check(catalog.pages.length === 4, 'catalog did not expose all four source pages')
+    const resolved = []
+    for (const provider of ['polymarket', 'kalshi', 'jupiter', 'hyperliquid']) {
+      const choice = plan.markets.find((row) => row.provider === provider)
+      check(choice, 'missing catalog input for ' + provider)
+      const data = await v1('POST', '/market-catalog/resolve', { provider, market: choice.market })
+      check(data.status === 'identified' && data.selectionRequired && data.outcomes.length >= 2, provider + ' did not resolve its exact market')
+      resolved.push({ provider, market: choice.market, marketId: data.marketId, quoteAvailability: data.quoteAvailability })
+    }
+    const links = []
+    for (const url of plan.marketLinks ?? []) {
+      const result = await v1('POST', '/market-catalog/resolve', { url })
+      check(['identified', 'event_choices'].includes(result.status) && result.selectionRequired, 'paste-link did not return explicit market choices')
+      links.push({ provider: result.provider, status: result.status, choices: result.choices?.length ?? null })
+    }
+    const rejected = await v1('POST', '/market-catalog/resolve', { url: 'https://127.0.0.1/private' })
+    check(rejected.status === 'unsupported_link', 'untrusted host was not rejected')
+    return { pages: catalog.pages.map((page: Json) => ({ provider: page.provider, status: page.status, count: page.items.length })),
+      resolved, links, linkFixtureProvided: Boolean(plan.marketLinks?.length) }
+  })
+  await run(25, 'Create and mark a manual tracked holding', async () => {
+    const choice = plan.markets.find((row) => row.provider === 'hyperliquid')
+    check(choice, 'missing manual-portfolio market')
+    const market = await v1('POST', '/market-catalog/resolve', { provider: choice.provider, market: choice.market })
+    check(market.status === 'identified' && market.quoteAvailability === 'observed', 'manual portfolio needs genuine marks')
+    const leg = market.outcomes[0]
+    const portfolio = await v1('POST', '/portfolios', { name: 'Isolated acceptance manual records' })
+    const root = '/portfolios/' + portfolio.id
+    const account = await v1('POST', root + '/accounting/accounts', { venue: choice.provider, label: 'Synthetic acceptance financial records' })
+    manual = { root, accountId: account.id, asset: leg.denomination, instrumentId: leg.id }
+    const record = { accountId: account.id, instrumentId: leg.id, clientId: randomUUID(),
+      event: { type: 'opening_position', timestamp: new Date(Date.now() - 60_000).toISOString(), asset: leg.denomination, quantity: '10', amount: '4' } }
+    const created = await v1('POST', root + '/accounting/manual-records', record)
+    check(same(created, await v1('POST', root + '/accounting/manual-records', record)), 'manual idempotency failed')
+    const tracking = await v1('GET', root + '/tracking')
+    check(tracking.holdingsMarkets.some((row: Json) => row.marketId === market.marketId), 'manual holding did not create tracking demand')
+    const accounting = await v1('GET', root + '/accounting?view=detail')
+    const holding = accounting.holdings.find((row: Json) => row.instrument === leg.id)
+    check(holding?.marketValue != null, 'manual holding was unpriced')
+    return { market: choice.market, asset: leg.denomination, mark: holding.mark, value: holding.marketValue, quantity: holding.quantity }
+  })
+  await run(26, 'Verify exact execution notional in trade research', async () => {
+    check(manual, 'manual workspace did not initialize')
+    await v1('POST', manual.root + '/accounting/manual-records', { accountId: manual.accountId, instrumentId: manual.instrumentId,
+      clientId: randomUUID(), event: { type: 'sell', timestamp: new Date().toISOString(), asset: manual.asset,
+        quantity: '10', price: '0.456', declaredNotional: '4.560001', fee: '0.1' } })
+    const research = await v1('GET', manual.root + '/analytics/trade-research?' + new URLSearchParams({
+      asset: manual.asset, accounts: manual.accountId, from: new Date(Date.now() - 120_000).toISOString(), asOf: new Date().toISOString(),
+    }))
+    const exit = research.items[0]
+    check(research.postedCount === 1 && exit?.executionNotional === '4.560001' && exit.realized === '0.460001', 'exit did not preserve the declared notional')
+    return { asset: manual.asset, executionNotional: exit.executionNotional, realized: exit.realized, methodology: research.methodology }
+  })
+  if (!plan.jupiterAccount || !plan.jupiterPortfolio) skip(27, 'Pause and resume an approved tracked account', 'approved account missing from plan')
+  else await run(27, 'Pause and resume an approved tracked account', async () => {
+    const path = '/portfolios/' + plan.jupiterPortfolio + '/tracking'
+    const account = path + '/accounts/' + plan.jupiterAccount
+    const initial = (await v1('GET', path)).accounts.find((row: Json) => row.accountId === plan.jupiterAccount)
+    check(initial?.active && initial.disabledAt === null, 'approved wallet was not active initially')
+    try {
+      await v1('PATCH', account, { paused: true })
+      const paused = (await v1('GET', path)).accounts.filter((row: Json) => row.accountId === plan.jupiterAccount)
+      check(paused.length && paused.every((row: Json) => !row.active && row.disabledAt), 'paused wallet remained scheduled')
+    } finally { await v1('PATCH', account, { paused: false }) }
+    const resumed = (await v1('GET', path)).accounts.find((row: Json) => row.accountId === plan.jupiterAccount)
+    check(resumed?.disabledAt === null, 'wallet resume did not persist')
+    return { paused: true, resumed: true, activeImmediately: resumed.active }
+  })
+}
+
+async function fourVenueScenarioBundles() {
+  for (const mode of ['actual', 'scratch'] as const) await run(mode === 'actual' ? 28 : 29,
+    'Evaluate and freeze the four-venue ' + mode + ' Scenario Lab bundle', async () => {
+      const venues = ['polymarket', 'kalshi', 'jupiter', 'hyperliquid']
+      const legs: Array<{ venue: string; asset: string; instrument: string; mark: string; quantity?: string; account?: string }> = []
+      let path: string
+      if (mode === 'actual') {
+        const demo = await v1('GET', '/demo')
+        check(demo.portfolioId, 'four-venue Demo unavailable')
+        path = '/portfolios/' + demo.portfolioId + '/scenarios'
+        const current = await v1('GET', '/portfolios/' + demo.portfolioId + '/accounting?view=detail')
+        for (const venue of venues) {
+          const holding = current.holdings.find((row: Json) => row.venue === venue && row.marketValue != null && new Decimal(row.quantity).gt(0))
+          check(holding, venue + ' holdings unavailable')
+          legs.push({ venue, asset: holding.asset, instrument: holding.instrument, mark: holding.mark,
+            quantity: holding.quantity, account: holding.account })
+        }
+      } else {
+        const collection = (await v1('GET', '/simulations')).collection?.id ?? (await v1('POST', '/simulations', {})).collection.id
+        path = '/simulations/' + collection + '/scenarios'
+        for (const venue of venues) {
+          const choice = plan.markets.find((row) => row.provider === venue)
+          check(choice, 'missing current scenario market for ' + venue)
+          const catalog = await v1('POST', '/market-catalog/resolve', { provider: venue, market: choice.market })
+          check(catalog.status === 'identified', 'unidentified scenario market for ' + venue)
+          const result = await v1('GET', '/market-references?instruments=' + catalog.outcomes.map((leg: Json) => leg.id).join(','))
+          const reference = result.references.find((row: Json) => row.price != null && row.availability === 'recent_reference')
+          check(reference, 'current reference unavailable for ' + venue)
+          legs.push({ venue, asset: reference.asset, instrument: reference.id, mark: reference.price })
+        }
+      }
+      const asOf = new Date().toISOString()
+      const components = []
+      for (const asset of [...new Set(legs.map((leg) => leg.asset))]) {
+        const slice = legs.filter((leg) => leg.asset === asset)
+        const source = mode === 'actual' ? { mode, asset, asOf, accounts: [...new Set(slice.map((leg) => leg.account))] }
+          : { mode, asset, asOf, catalog: slice.map((leg) => leg.instrument),
+            buckets: slice.map((leg) => ({ id: leg.venue, venue: leg.venue, account: leg.venue, cash: '100' })) }
+        const baseline = await v1('POST', path + '/baseline', source)
+        components.push({ baselineToken: baseline.baselineToken, input: { operations: slice.map((leg) => ({
+          bucket: mode === 'actual' ? JSON.stringify([leg.venue, leg.account]) : leg.venue,
+          instrument: baseline.instrumentAliases?.[leg.instrument] ?? leg.instrument,
+          kind: mode === 'actual' ? 'target_quantity' : 'buy',
+          amount: mode === 'actual' ? new Decimal(leg.quantity!).mul('0.9').toDecimalPlaces(6).toFixed() : '10',
+          price: leg.mark, fee: { mode: 'fixed', value: '0' },
+        })) } })
+      }
+      const payload = { components, reportingCurrency: plan.currency }
+      const preview = await v1('POST', path + '/evaluate-denominations', payload)
+      const ending = known(preview.reporting?.endingValue, 'four-venue consolidated ending value')
+      check(preview.components.every((row: Json) => row.status === 'calculated'), 'one native component was not calculated')
+      const saved = await v1('POST', path + '/denomination-scenarios', {
+        ...payload, name: 'Acceptance four-venue ' + mode, previewDigest: preview.previewDigest,
+      })
+      const readback = await v1('GET', path + '/denomination-scenarios/' + saved.id)
+      check(readback.result?.reporting?.endingValue === ending && same(readback.result.components, preview.components), 'saved bundle differs from preview')
+      return { venues, assets: preview.components.map((row: Json) => row.asset), reportingEnding: ending, reportingCurrency: plan.currency }
+    })
+}
+
+async function selectedJourneys() {
+  if (!args['product-only'] && !args['bundle-only']) await main()
+  else if (args.spawn) await startServer()
+  else await waitHealthy(5000)
+  if (args['product-only'] || args['product-journeys']) await productJourneys()
+  if (args['bundle-only'] || args['product-journeys']) await fourVenueScenarioBundles()
+}
+
+try { await selectedJourneys() } finally {
   if (args.spawn) await stopServer()
   const report = { base, startedAt: new Date().toISOString(), steps,
     passed: steps.filter((row) => row.status === 'pass').length, failed: steps.filter((row) => row.status === 'fail').length,

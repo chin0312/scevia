@@ -152,20 +152,23 @@ export function evaluateReplay(config: ReplayConfig & { currency: string }, data
       : winner !== undefined && identity.nativeOutcomes.includes(winner)
     const supported = verified && binaryIdentity ? verified : undefined
     const rows = quotes.get(position.instrumentId) ?? []
-    // Archived closes value positions; qualified last trades value only instruments that have no archived close.
     const archived = rows.filter((row) => row.method !== 'historical_execution')
-    const marks = archived.length ? archived : rows.filter((row) => isQualifiedLastTrade(row))
+    const marks = [...archived, ...rows.filter((row) => isQualifiedLastTrade(row))]
     const group = JSON.stringify([bucket.id, position.instrumentId])
     if (!scheduled.has(group)) {
       scheduled.add(group)
-      let latestObserved = Number.NEGATIVE_INFINITY
+      let latestSelection = ''
       for (const at of [...new Set(marks.map((row) => row.at))].sort()) {
         if (firstTerminal && at >= firstTerminal.at) break
-        const latest = marks.find((row) => row.at === at)!
-        const effective = latest.effectiveAt.getTime()
-        if (effective < latestObserved) continue
-        latestObserved = effective
-        for (const row of marks.filter((item) => item.effectiveAt.getTime() === effective && item.at <= at)) {
+        const eligibleArchive = archived.filter((row) => row.at <= at)
+        const candidates = eligibleArchive.length ? eligibleArchive : marks.filter((row) => isQualifiedLastTrade(row) && row.at <= at)
+        const latest = candidates[0]
+        if (!latest) continue
+        const selected = candidates.filter((row) => row.effectiveAt.getTime() === latest.effectiveAt.getTime())
+        const revision = digest(selected.map((row) => row.revision))
+        if (revision === latestSelection) continue
+        latestSelection = revision
+        for (const row of selected) {
           post(bucket, { id: 'mark:' + digest([group, at, row.revision]), type: 'mark', timestamp: at,
             instrument: position.instrumentId, price: new D(row.price).toFixed() }, quoteInfo(row))
         }

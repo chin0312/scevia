@@ -52,3 +52,14 @@ A step passes only on actual results. An HTTP 200 that carries an unavailable fi
 - Markets must be genuine native markets on their own venue. Jupiter JUPUSD markets are registered as Jupiter instruments and are never priced from upstream Polymarket observations.
 - Replay cash flows must not share an instant with another observation of the same replay. A market reference recorded at exactly the flow time has no defined order relative to the flow, so the engine reports TWR as unavailable at that point instead of dropping the move. Hourly archives close on the hour, so put flows off the hour (for example `12:30Z`).
 - The scratch database name must contain `scratch`, `upgrade` or `acceptance`. Step 22 runs `pg_restore --clean` against it.
+
+### Product capability journeys
+
+Pass `--product-journeys` to add shared-catalog resolution, manual holding valuation,
+ledger-derived trade research, pause/resume and four-venue denomination bundles.
+Use `--product-only` for the catalog, manual and account checks in isolation or
+`--bundle-only` for the portfolio-based and independent bundles. Run on a disposable
+copy of the approved local database. The runner labels manually entered test
+transactions as synthetic and uses genuine catalog marks. Optional `marketLinks`
+in the plan provides the exact share URLs to validate. Without that field the
+runner reports native-ID coverage and does not claim live paste-link coverage.

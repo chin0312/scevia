@@ -7,6 +7,7 @@ import { accountTracking, automaticMarketWatches, instruments, markets, marketLi
 import { isLiveReferenceSource, liveReferenceExpired } from './freshness.js'
 
 const portfolioParam = z.object({ portfolioId: z.uuid() })
+const accountLifecycle = z.object({ paused: z.boolean() }).strict()
 const watchBody = z.object({ markets: z.array(z.uuid()).max(20) }).strict()
 
 export function registerTrackingRoutes(app: FastifyInstance, db: Database, reconcile: (portfolioId: string) => Promise<void>,
@@ -76,6 +77,28 @@ export function registerTrackingRoutes(app: FastifyInstance, db: Database, recon
       accounts: accounts.map((row) => ({ ...row, active: runtime.running && row.scope !== null
         && row.disabledAt === null && runtime.accountIds.includes(row.accountId) })), valuation: { mechanism: 'read_through_accounting' } }
   })
+  app.patch(path + '/accounts/:accountId', async (request, reply) => {
+    const params = portfolioParam.extend({ accountId: z.uuid() }).safeParse(request.params)
+    const body = accountLifecycle.safeParse(request.body)
+    if (!params.success || !body.success) return reply.code(422).send({ error: { code: 'invalid_tracking_scope' } })
+    const { portfolioId, accountId } = params.data
+    const changed = await db.transaction(async (tx) => {
+      const [portfolio] = await tx.select({ id: portfolios.id }).from(portfolios).where(owner(portfolioId, request.principalId!)).for('update')
+      if (!portfolio) return null
+      const [account] = await tx.select().from(providerAccounts).where(and(eq(providerAccounts.portfolioId, portfolioId),
+        eq(providerAccounts.id, accountId))).for('update')
+      if (!account) return null
+      if (!['public_wallet', 'authenticated_account'].includes(account.kind)) return 'unsupported'
+      const disabledAt = body.data.paused ? account.disabledAt ?? new Date() : null
+      await tx.update(providerAccounts).set({ disabledAt }).where(eq(providerAccounts.id, accountId))
+      if (!disabledAt) await tx.update(accountTracking).set({ nextAttemptAt: new Date() })
+        .where(and(eq(accountTracking.accountId, accountId), isNull(accountTracking.leaseToken)))
+      return { accountId, status: disabledAt ? 'paused' : 'enabled', disabledAt }
+    })
+    if (!changed) return reply.code(404).send({ error: { code: 'not_found' } })
+    if (changed === 'unsupported') return reply.code(422).send({ error: { code: 'account_tracking_unsupported' } })
+    return changed
+  })
   app.post(path + '/reconcile', async (request, reply) => {
     const params = portfolioParam.safeParse(request.params)
     if (!params.success) return reply.code(422).send({ error: { code: 'invalid_tracking_scope' } })
@@ -109,12 +132,14 @@ export function registerTrackingRoutes(app: FastifyInstance, db: Database, recon
   })
 }
 
-export async function initializeTrackedAccounts(db: Database, ownerId: string, ids: string[], polymarket: boolean, kalshiId?: string,
+export async function initializeTrackedAccounts(db: Database, ownerId: string, ids: string[] | undefined, polymarket: boolean, kalshiId?: string,
   outcomeWallets: readonly ('hyperliquid' | 'jupiter')[] = [], jupiterHistory = false) {
-  if (!ids.length) return []
+  if (ids?.length === 0) return []
   const rows = await db.select({ id: providerAccounts.id, provider: providerAccounts.providerCode, kind: providerAccounts.kind })
     .from(providerAccounts).innerJoin(portfolios, eq(portfolios.id, providerAccounts.portfolioId))
-    .where(and(eq(portfolios.ownerId, ownerId), isNull(portfolios.demo), isNull(providerAccounts.disabledAt), inArray(providerAccounts.id, ids)))
+    .where(and(eq(portfolios.ownerId, ownerId), eq(portfolios.simulationOnly, false), isNull(portfolios.demo),
+      isNull(providerAccounts.disabledAt), ids ? inArray(providerAccounts.id, ids) : undefined))
+    .orderBy(asc(providerAccounts.id))
   const authorized = rows.filter((row) => (row.provider === 'polymarket' && polymarket && row.kind === 'public_wallet')
     || (row.provider === 'kalshi' && row.id === kalshiId && row.kind === 'authenticated_account')
     || (row.kind === 'public_wallet' && outcomeWallets.some((provider) => row.provider === provider)))

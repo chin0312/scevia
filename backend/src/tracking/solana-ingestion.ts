@@ -141,8 +141,10 @@ export class SolanaWalletIngestion {
 
   /** Retries due failed signatures. */
   async retryFailures(signal: AbortSignal, now = new Date()) {
+    const scopes = (await this.wallets()).map((row) => scopeFor(row.address))
+    if (!scopes.length) return { due: 0, resolved: 0 }
     const due = await this.db.select().from(solanaIngestionFailures)
-      .where(and(isNull(solanaIngestionFailures.resolvedAt), lte(solanaIngestionFailures.nextAttemptAt, now))).limit(10)
+      .where(and(inArray(solanaIngestionFailures.scope, scopes), isNull(solanaIngestionFailures.resolvedAt), lte(solanaIngestionFailures.nextAttemptAt, now))).limit(10)
     let resolved = 0
     for (const row of due) {
       const outcome = await this.process(row.signature, row.scope, signal)
@@ -162,7 +164,7 @@ export class SolanaWalletIngestion {
     let attempt = 0
     while (!signal.aborted) {
       const wallets = await this.initialize(signal).catch(() => [])
-      if (!wallets.length) { await sleep(60_000, signal); continue }
+      if (!wallets.length) { await sleep(5_000, signal); continue }
       this.stream.status = attempt ? 'reconnecting' : 'connecting'
       const closed = await new Promise<string>((resolve) => {
         const socket = new WebSocket('wss://mainnet.helius-rpc.com/?' + new URLSearchParams({ 'api-key': key }))
@@ -179,6 +181,12 @@ export class SolanaWalletIngestion {
           })
           ping = setInterval(() => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'getHealth' })), 30_000)
         })
+        const roster = wallets.map((wallet) => wallet.address).sort().join(',')
+        const checkRoster = setInterval(() => {
+          void this.wallets().then((current) => {
+            if (current.map((wallet) => wallet.address).sort().join(',') !== roster) socket.close()
+          }).catch(() => log('solana_stream_roster_unavailable'))
+        }, 5_000)
         socket.addEventListener('message', (event) => {
           let message: { id?: number; result?: unknown; method?: string; params?: { subscription?: number; result?: { value?: { signature?: string; err?: unknown } } } }
           try { message = JSON.parse(String(event.data)) } catch { return }
@@ -192,13 +200,15 @@ export class SolanaWalletIngestion {
           const value = message.method === 'logsNotification' ? message.params?.result?.value : undefined
           const address = message.params?.subscription !== undefined ? subscriptions.get(message.params.subscription) : undefined
           if (!value?.signature || value.err || !address || !/^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(value.signature)) return
-          void this.process(value.signature, scopeFor(address), signal)
-            .then(async (outcome) => { if (outcome.jupiter && !outcome.duplicate) await this.markDue(address) })
+          void this.wallets().then((current) => current.some((wallet) => wallet.address === address)
+            ? this.process(value.signature!, scopeFor(address), signal) : null)
+            .then(async (outcome) => { if (outcome?.jupiter && !outcome.duplicate) await this.markDue(address) })
             .catch(() => log('solana_stream_processing_failed'))
         })
         socket.addEventListener('error', () => log('solana_stream_error'))
         socket.addEventListener('close', () => {
           clearInterval(ping)
+          clearInterval(checkRoster)
           signal.removeEventListener('abort', stop)
           this.stream.subscriptions = 0
           resolve('closed')
