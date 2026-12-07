@@ -1338,6 +1338,12 @@ describe('migrations and canonical persistence', () => {
       eq(positionSnapshots.isCurrent, true)))).toEqual([])
     const catalog = await app.inject({ method: 'POST', url: '/v1/market-catalog/kalshi/resolve', payload: { url: 'https://kalshi.com/events/KX-EVENT' } })
     expect(catalog.json()).toMatchObject({ items: [{ eventTicker: 'KX-EVENT', outcomes: [{ side: 'yes' }, { side: 'no' }] }] })
+    const explorer = await app.inject({ method: 'GET', url: '/v1/market-catalog?provider=kalshi&event=KX-EVENT&status=all', headers })
+    expect(explorer.statusCode, explorer.body).toBe(200)
+    expect(explorer.json()).toMatchObject({ pages: [{ source: 'kalshi_public_market_api',
+      items: [{ nativeMarket: 'KX-FIXTURE', nativeEvent: 'KX-EVENT', outcomes: [{ side: 'yes' }, { side: 'no' }] }],
+    }] })
+
     const [no] = await database.select().from(instruments).where(eq(instruments.externalId, 'KX-FIXTURE:no'))
     const [observedFill] = await database.select().from(fills).where(eq(fills.providerAccountId, account!.id))
     const mappedImport = await app.inject({ method: 'POST', url: prefix + '/imports/preview', headers, payload: {
@@ -3324,6 +3330,12 @@ describe('provider contracts and API security', () => {
         publicOutcomes: [{ url: 'http://127.0.0.1/private', assetIdType: 'clob_token_id', assetId: '101' }] } })
     expect(unsafeScenario.statusCode, unsafeScenario.body).toBe(422)
     expect(upstreamCalls).toBe(1)
+    const explorer = await publicApp.inject({ method: 'GET', url: '/v1/market-catalog?provider=polymarket&source=native&q=public%20event',
+      headers: { authorization: `Bearer ${TOKEN}` } })
+    expect(explorer.statusCode, explorer.body).toBe(200)
+    expect(explorer.json()).toMatchObject({ pages: [{ source: 'polymarket_gamma', status: 'observed', items: [], nextCursor: null }] })
+    expect(upstreamCalls).toBe(2)
+
     const disabledApp = await buildApp({ config: testConfig(), database })
     openApps.push(disabledApp)
     const disabledSearch = await disabledApp.inject({ method: 'GET', url: '/v1/market-data/search?q=public%20event' })

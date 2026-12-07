@@ -56,9 +56,9 @@ function acquisitionFailure(error: unknown) {
 }
 
 export function registerMarketEvidence(app: FastifyInstance, db: Database,
-  kalshi?: Pick<KalshiMarketDataService, 'lookup'> & Partial<Pick<KalshiMarketDataService, 'depth' | 'resolve'>>, polymarket?: Pick<PolymarketMarketDataService, 'discoverCondition' | 'trackingSnapshot'> & Partial<Pick<PolymarketMarketDataService, 'nativeBooks'>>, jupiter?: Pick<JupiterForecastService, 'list' | 'lookup'> & Partial<Pick<JupiterForecastService, 'search' | 'orderbook'>>, solana?: Pick<HeliusMintVerifier, 'verify'>, coingeckoKey?: string, manifold?: ManifoldMarketData, hyperliquid?: HyperliquidOutcomes, hyperliquidContextKey?: string, router?: MarketRouter,
+  kalshi?: Pick<KalshiMarketDataService, 'lookup'> & Partial<Pick<KalshiMarketDataService, 'depth' | 'resolve' | 'list'>>, polymarket?: Pick<PolymarketMarketDataService, 'discoverCondition' | 'trackingSnapshot'> & Partial<Pick<PolymarketMarketDataService, 'nativeBooks'>>, jupiter?: Pick<JupiterForecastService, 'list' | 'lookup'> & Partial<Pick<JupiterForecastService, 'search' | 'orderbook'>>, solana?: Pick<HeliusMintVerifier, 'verify'>, coingeckoKey?: string, manifold?: ManifoldMarketData, hyperliquid?: HyperliquidOutcomes, hyperliquidContextKey?: string, router?: MarketRouter,
   jupiterMarkets?: Pick<JupiterPredictionService, 'market' | 'book'> & Partial<Pick<JupiterPredictionService, 'discover' | 'search'>>,
-  polymarketGamma?: Pick<PolymarketMarketDataService, 'discoverGammaMarket'> & Partial<Pick<PolymarketMarketDataService, 'resolve'>>) {
+  polymarketGamma?: Pick<PolymarketMarketDataService, 'discoverGammaMarket'> & Partial<Pick<PolymarketMarketDataService, 'resolve' | 'search'>>) {
   const pending = new Map<string, { expires: number; value: ReturnType<typeof acquire> }>()
   type CoreChoice = Exclude<Choice, { provider: 'polymarket_gamma' }>
   async function acquire(choice: Choice, forceAggregator = false) {
@@ -537,9 +537,11 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
     const venues = ['polymarket', 'kalshi', 'jupiter', 'hyperliquid'] as const
     const query = z.object({ provider: z.enum(venues).optional(), q: z.string().trim().min(2).max(100).optional(),
       category: z.string().trim().min(1).max(80).optional(), status: z.enum(['active', 'closed', 'all', 'upcoming']).default('active'),
-      source: z.enum(['auto', 'predexon', 'prediction']).default('auto'),
+      event: z.string().regex(/^[A-Z0-9][A-Z0-9_.-]{0,127}$/).optional(),
+      source: z.enum(['auto', 'predexon', 'prediction', 'native']).default('auto'),
       cursor: z.string().min(1).max(1024).optional() }).strict().safeParse(request.query)
-    if (!query.success || query.data.cursor && !query.data.provider) {
+    if (!query.success || query.data.cursor && !query.data.provider || query.data.source === 'native' && !query.data.provider || query.data.event &&
+      (query.data.provider !== 'kalshi' || query.data.source !== 'auto' || query.data.q || query.data.category)) {
       return reply.code(422).send({ error: { code: 'invalid_market_catalog_scope' } })
     }
     const scope = query.data
@@ -549,6 +551,47 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
       try {
         if (provider === 'polymarket' || provider === 'kalshi') {
           if (scope.status === 'upcoming') return empty('filter_unsupported')
+          if (provider === 'kalshi' && scope.event) {
+            if (!kalshi?.list) return empty('provider_disabled')
+            const native = await kalshi.list(scope.event, scope.cursor, signal,
+              scope.status === 'active' ? 'open' : undefined)
+            const selected = scope.status === 'closed'
+              ? native.items.filter((row) => row.lifecycle === 'closed' || row.lifecycle === 'resolved') : native.items
+            return { provider, status: 'observed', source: 'kalshi_public_market_api', fallback: false,
+              partial: native.partial || selected.length !== native.items.length, nextCursor: native.nextCursor,
+              items: selected.map((row) => ({
+                nativeMarket: row.marketTicker, nativeEvent: row.eventTicker, title: row.title, lifecycle: row.lifecycle,
+                settlementAsset: row.settlementAsset, outcomes: row.outcomes, identityStatus: 'requires_exact_resolution',
+                currentReferenceStatus: 'requires_read',
+              })) }
+          }
+          if (scope.source === 'native') {
+            if (provider !== 'polymarket' || !scope.q || scope.category) return empty('filter_unsupported')
+            if (!polymarketGamma?.search) return empty('provider_disabled')
+            const page = scope.cursor ? Number(scope.cursor) : 1
+            if (scope.cursor && (!/^\d{1,3}$/.test(scope.cursor) || page < 1 || page > 100)) return empty('invalid_native_cursor')
+            const result = z.object({
+              items: z.array(z.object({ eventId: z.string().nullable(), eventTitle: z.string().nullable(), eventSlug: z.string().nullable(),
+                markets: z.array(z.object({ conditionId: z.string().nullable(), url: z.string().optional(), lifecycle: z.string().optional() }).passthrough()) })),
+              pagination: z.object({ nextPage: z.number().int().nullable(), truncated: z.boolean() }),
+              enrichment: z.object({ status: z.string() }),
+            }).parse(await polymarketGamma.search(scope.q, 5, page, signal))
+            const items = result.items.flatMap((event) => event.markets.flatMap((market) => {
+              if (!market.conditionId || (scope.status === 'active' && market.lifecycle !== 'open')
+                || (scope.status === 'closed' && !['closed', 'resolved'].includes(market.lifecycle ?? ''))) return []
+              const safeMarket = market.url ? parseCatalogLink(market.url) : null
+              const safeEvent = event.eventId && event.eventSlug ? parseCatalogLink('https://polymarket.com/event/' + event.eventSlug) : null
+              return [{ ...market, navigation: safeMarket?.status === 'supported' && safeMarket.provider === 'polymarket' && safeMarket.kind === 'market'
+                ? { kind: 'market', url: safeMarket.url } : null,
+                eventNavigation: safeEvent?.status === 'supported' && safeEvent.provider === 'polymarket' && safeEvent.kind === 'event'
+                  ? { kind: 'event', url: safeEvent.url } : null,
+                nativeMarket: market.conditionId, nativeEvent: event.eventId, eventTitle: event.eventTitle,
+                settlementAsset: null, identityStatus: 'requires_exact_resolution', currentReferenceStatus: 'requires_read' }]
+            }))
+            return { provider, status: 'observed', source: 'polymarket_gamma', fallback: false,
+              partial: result.pagination.truncated || result.enrichment.status !== 'complete',
+              nextCursor: result.pagination.nextPage?.toString() ?? null, items }
+          }
           if (!router?.enabled(provider, scope.source)) return empty('provider_disabled')
           if (scope.cursor && scope.source === 'auto') return empty('source_required_for_cursor')
           const result = z.object({ source: z.string(), fallback: z.boolean(), data: z.unknown() }).parse(
