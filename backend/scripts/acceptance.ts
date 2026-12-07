@@ -22,7 +22,7 @@ import { config as loadEnv } from 'dotenv'
 
 loadEnv({ quiet: true })
 const { values: args } = parseArgs({ options: { plan: { type: 'string' }, spawn: { type: 'boolean', default: false },
-  'bundle-only': { type: 'boolean', default: false }, 'product-only': { type: 'boolean', default: false }, 'product-journeys': { type: 'boolean', default: false },
+  'curated-sample-only': { type: 'boolean', default: false }, 'bundle-only': { type: 'boolean', default: false }, 'product-only': { type: 'boolean', default: false }, 'product-journeys': { type: 'boolean', default: false },
   report: { type: 'string' }, regression: { type: 'boolean', default: false } } })
 if (!args.plan) throw new Error('usage: acceptance --plan <plan.json> [--spawn] [--report out.json] [--regression]')
 const plan = JSON.parse(readFileSync(args.plan, 'utf8')) as Plan
@@ -37,6 +37,8 @@ type Plan = {
   /** Genuine native markets to register through POST /v1/market-evidence, at least two per mandatory venue. */
   markets: { provider: 'polymarket' | 'kalshi' | 'hyperliquid' | 'jupiter'; market: string; source?: 'native'; follow?: boolean }[]
   history: { from: string; through: string }
+  curatedSample?: { revision: string; marketCount: number; from: string; tradeExitCount: number;
+    cash: Array<{ venue: string; asset: string; balance: string }>; resolvedPayout: string }
   fallback?: { instrumentId: string; source: 'predexon' | 'prediction' }[]
   discovery: { polymarket: string; kalshi: string; jupiter: string }
   stress: Json
@@ -779,7 +781,49 @@ async function fourVenueScenarioBundles() {
     })
 }
 
+async function curatedSampleJourney() {
+  const expected = plan.curatedSample
+  check(expected, 'curated_sample_expectations_required')
+  if (args.spawn) await startServer()
+  else await waitHealthy(5000)
+  await run(35, 'Validate the curated Sample and research from genuine observations', async () => {
+    let sample = await v1('GET', '/sample')
+    if (sample.revision !== expected.revision) {
+      sample = await v1('POST', '/sample', sample.portfolioId ? { resetFromPortfolioId: sample.portfolioId } : {})
+    }
+    check(sample.revision === expected.revision && sample.markets.length === expected.marketCount, 'curated capture identity mismatch')
+    const demo = await v1('GET', '/demo')
+    check(demo.portfolioId === sample.portfolioId, 'Sample and Demo identities diverged')
+    const root = '/portfolios/' + sample.portfolioId
+    const accounting = await v1('GET', root + '/accounting?view=detail')
+    for (const bucket of expected.cash) {
+      const row = accounting.cash.find((item: Json) => item.venue === bucket.venue && item.asset === bucket.asset)
+      check(row?.balance != null && new Decimal(row.balance).eq(bucket.balance), bucket.venue + ' cash mismatch')
+    }
+    const asOf = new Date().toISOString()
+    const period = { from: expected.from, asOf }
+    const resolved = await v1('GET', root + '/analytics/resolved-positions?' + new URLSearchParams({ ...period, asset: 'USD' }))
+    const payout = resolved.items.reduce((total: Decimal, item: Json) => total.add(item.grossPayout ?? 0), new Decimal(0))
+    check(payout.eq(expected.resolvedPayout) && resolved.calibration.sampleCount > 0, 'resolved Sample payout or calibration mismatch')
+    const research = await v1('GET', root + '/analytics/trade-research?' + new URLSearchParams({ ...period, currency: 'USD' }))
+    check(research.sampleCount === expected.tradeExitCount && research.items.some((item: Json) => item.reporting?.netRealized != null),
+      'curated Sample exits or converted results unavailable')
+    const overlap = await v1('POST', root + '/analytics/overlap', {
+      currency: 'USD', asOf, dimension: 'byInstrument', basis: 'gross_acquisition_notional', left: {}, right: {},
+    })
+    check(overlap.ratio === '1', 'curated Sample self overlap did not reconcile')
+    const refreshed = await v1('POST', '/demo/refresh', { portfolioId: sample.portfolioId, revision: sample.revision })
+    const after = await v1('GET', root + '/accounting?view=detail')
+    const quantities = (value: Json) => value.holdings.map((row: Json) => [row.account, row.instrument, row.quantity])
+      .sort((left: string[], right: string[]) => JSON.stringify(left).localeCompare(JSON.stringify(right)))
+    check(same(quantities(accounting), quantities(after)), 'refreshed prices changed hypothetical quantities')
+    return { markets: expected.marketCount, exits: research.sampleCount, payout: payout.toFixed(), calibration: resolved.calibration.sampleCount,
+      overlap: overlap.ratio, refresh: refreshed.refreshCoverage }
+  })
+}
+
 async function selectedJourneys() {
+  if (args['curated-sample-only']) return curatedSampleJourney()
   if (!args['product-only'] && !args['bundle-only']) await main()
   else if (args.spawn) await startServer()
   else await waitHealthy(5000)

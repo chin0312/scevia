@@ -67,23 +67,26 @@ export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?
     if (runtimeMarkets.length && live) {
       const offset = Math.floor(Date.now() / 30_000) % runtimeMarkets.length
       const ordered = [...runtimeMarkets.slice(offset), ...runtimeMarkets.slice(0, offset)]
-      for (const market of ordered.slice(0, 4)) {
-        const provider = market.provider as 'hyperliquid' | 'manifold' | 'kalshi' | 'polymarket' | 'jupiter'
-        const identity = { provider, market: market.nativeMarket }
-        if (!live[provider]) {
-          refresh.push({ ...identity, status: 'provider_disabled' })
-          continue
-        }
-        if (market.lifecycle !== 'open' || market.tradingClosesAt && Date.parse(market.tradingClosesAt) <= Date.now()) {
-          refresh.push({ ...identity, status: 'closed' })
-          continue
-        }
-        try {
-          const result = await live.refresh(provider, market.nativeMarket)
-          refresh.push({ ...identity, status: result.status === 'identified' ? result.quoteAvailability : result.status })
-        } catch (error) {
-          refresh.push({ ...identity, status: error instanceof IdentityConflict ? 'identity_conflict' : 'acquisition_unavailable' })
-        }
+      // Acquisition is shared across requests. Keep waiting bounded without cancelling work another reader may need.
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const deadline = new Promise<'refresh_pending'>((resolve) => {
+        timer = setTimeout(() => resolve('refresh_pending'), 6_000)
+      })
+      try {
+        refresh.push(...await Promise.all(ordered.slice(0, 4).map(async (market) => {
+          const provider = market.provider as 'hyperliquid' | 'manifold' | 'kalshi' | 'polymarket' | 'jupiter'
+          const identity = { provider, market: market.nativeMarket }
+          if (!live[provider]) return { ...identity, status: 'provider_disabled' }
+          if (market.lifecycle !== 'open' || market.tradingClosesAt && Date.parse(market.tradingClosesAt) <= Date.now()) {
+            return { ...identity, status: 'closed' }
+          }
+          const acquisition = live.refresh(provider, market.nativeMarket)
+            .then((result) => result.status === 'identified' ? result.quoteAvailability : result.status)
+            .catch((error: unknown) => error instanceof IdentityConflict ? 'identity_conflict' : 'acquisition_unavailable')
+          return { ...identity, status: await Promise.race([deadline, acquisition]) }
+        })))
+      } finally {
+        clearTimeout(timer)
       }
       if (runtimeMarkets.length === selected.demo.dataset.markets.length
         && runtimeMarkets.every((market) => market.provider === 'hyperliquid' || market.provider === 'manifold')) return { ...await payload({ id: selected.id, demo: selected.demo }), refresh,
