@@ -1,3 +1,4 @@
+import { calibrateBinaryReferences } from '../analytics/calibration.js'
 import { paperResolutionEvidence } from '../accounting/paper-resolution.js'
 import { prepareHistoricalProjection } from '../accounting/historical-projection.js'
 import { weightedOverlap } from '../analytics/overlap.js'
@@ -1695,6 +1696,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     const { portfolioId } = request.params
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
     const parsed = analyticsQuery.extend({ from: z.iso.datetime({ offset: true }), side: z.enum(['yes', 'no']).optional(),
+      category: z.string().trim().min(1).max(128).optional(),
       offset: z.coerce.number().int().min(0).max(5000).default(0), limit: z.coerce.number().int().min(1).max(100).default(50),
     }).strict().safeParse(request.query)
     if (!parsed.success || Date.parse(parsed.data.from) >= Date.parse(parsed.data.asOf) || Date.parse(parsed.data.asOf) > Date.now()) {
@@ -1724,7 +1726,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const postings = new Map(state.ledger.filter((row) => row.asset === scope.asset).map((row) => [row.eventId, row]))
       const population = candidates.flatMap((entry) => {
         const identity = catalog.find((row) => row.instrument === entry.instrument && row.venue === entry.venue && row.asset === scope.asset)
-        if (scope.side && identity?.side !== scope.side) return []
+        if (scope.side && identity?.side !== scope.side || scope.category && identity?.category !== scope.category) return []
         const journalRow = identity ? verifiedBinaryResolution(journal.get(identity.market) ?? [], identity.venue, asOf) : null
         const winner = journalRow?.resolution?.winningInstrument
         const posted = postings.get(entry.economicId)
@@ -1732,19 +1734,46 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         const valid = identity && ['yes', 'no'].includes(identity.side) && winner && counterparts.some((row) =>
           row.market === identity.market && row.native === winner && row.asset === scope.asset) && quantity?.gt(0)
           && entry.price !== null && new AnalyticalDecimal(entry.price).eq(identity.native === winner ? 1 : 0)
+        const grossBasis = valid ? posted?.grossBasisReleased ?? null : null
+        const payout = valid ? quantity!.mul(entry.price!) : null
+        const weightedAcquisitionPrice = grossBasis !== null ? new AnalyticalDecimal(grossBasis).abs().div(quantity!) : null
+        const calibrationReference = weightedAcquisitionPrice?.gte(0) && weightedAcquisitionPrice.lte(1)
+          ? weightedAcquisitionPrice.toFixed() : null
         return [{ eventId: entry.economicId, venue: entry.venue, account: entry.account, instrument: entry.instrument,
           market: identity?.market ?? null, event: identity?.event ?? null, category: identity?.category ?? null, side: identity?.side ?? null,
           settlementAt: entry.timestamp, quantity: quantity?.toFixed() ?? null,
+          providerSettlementAt: valid ? journalRow?.resolution?.settlementTime ?? null : null,
+          resolutionKnownAt: valid ? journalRow?.resolution?.knownAt ?? null : null,
+          meanAcquisitionAgeMs: valid ? posted?.meanAcquisitionAgeMs ?? null : null,
           status: valid ? 'eligible_verified_settlement' : 'unverified_or_unposted_settlement',
           selectedOutcomeOccurred: valid ? identity.native === winner : null, verifiedResolutionRevision: valid ? journalRow!.revision : null,
-          grossPayout: valid ? quantity!.mul(entry.price!).toFixed() : null,
-          releasedAcquisitionNotional: valid ? posted?.grossBasisReleased ?? null : null,
+          grossPayout: payout?.toFixed() ?? null,
+          releasedAcquisitionNotional: grossBasis, weightedAcquisitionPrice: weightedAcquisitionPrice?.toFixed() ?? null,
+          calibrationReference, calibrationExclusion: calibrationReference !== null ? null : !valid ? 'unverified_outcome'
+            : grossBasis === null ? 'acquisition_notional_unavailable' : 'acquisition_reference_outside_binary_range',
+          grossRealized: valid ? posted?.grossRealized ?? null : null,
           releasedFeeInclusiveBasis: valid ? posted?.basisDelta == null ? null : new AnalyticalDecimal(posted.basisDelta).abs().toFixed() : null,
           netRealized: valid ? posted?.realized ?? null : null }]
       }).sort((a, b) => b.settlementAt.localeCompare(a.settlementAt) || a.eventId.localeCompare(b.eventId))
       const eligible = population.filter((row) => row.selectedOutcomeOccurred !== null)
       const wins = eligible.filter((row) => row.selectedOutcomeOccurred).length
-      return { context, from, population: 'posted_settlement_records_with_verified_binary_outcomes',
+      const samples = eligible.flatMap((row) => row.calibrationReference === null ? [] : [{
+        referencePrice: row.calibrationReference, selectedOutcomeOccurred: row.selectedOutcomeOccurred!,
+        side: row.side, market: row.market,
+      }])
+      const yes = samples.filter((row) => row.side === 'yes')
+      const no = samples.filter((row) => row.side === 'no')
+      const yesMarkets = new Set(yes.map((row) => row.market)), noMarkets = new Set(no.map((row) => row.market))
+      return { context, from, calibration: {
+        population: 'verified_settlements_with_known_released_gross_acquisition_basis',
+        referenceMethod: 'weighted_gross_acquisition_price', weighting: 'one_sample_per_settlement_record',
+        selection: 'positions_held_to_verified_settlement_in_selected_scope',
+        excludedCount: population.length - samples.length, ...calibrateBinaryReferences(samples),
+        yes: calibrateBinaryReferences(yes), no: calibrateBinaryReferences(no),
+        matchedMarkets: { methodology: 'both_sides_represented_within_selected_portfolio_scope',
+          yes: calibrateBinaryReferences(yes.filter((row) => noMarkets.has(row.market))),
+          no: calibrateBinaryReferences(no.filter((row) => yesMarkets.has(row.market))) },
+      }, population: 'posted_settlement_records_with_verified_binary_outcomes',
         sampleCount: population.length, eligibleCount: eligible.length, excludedCount: population.length - eligible.length, wins,
         resolutionWinRate: eligible.length ? new AnalyticalDecimal(wins).div(eligible.length).toFixed() : null,
         pagination: { total: population.length, offset: scope.offset, limit: scope.limit },

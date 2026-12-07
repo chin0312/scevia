@@ -4646,6 +4646,8 @@ it('projects verified Paper settlement exactly once and exposes explicit aligned
   expect(resolved.json()).toMatchObject({ sampleCount: 1, eligibleCount: 1, resolutionWinRate: '1', items: [
     { selectedOutcomeOccurred: true, grossPayout: '8', releasedAcquisitionNotional: '3.2', netRealized: '4.8' },
   ] })
+  expect(resolved.json().calibration).toMatchObject({ sampleCount: 1, brierScore: '0.36',
+    yes: { sampleCount: 1 }, no: { sampleCount: 0 }, matchedMarkets: { yes: { sampleCount: 0 }, no: { sampleCount: 0 } } })
   const hour = 3_600_000
   const start = Math.floor(clock / hour) * hour - 10 * hour
   await database.insert(sharedMarketObservations).values([yes!, no!].flatMap((leg, side) =>
