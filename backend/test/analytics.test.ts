@@ -1,7 +1,7 @@
 import { alignedCorrelation } from '../src/analytics/correlation.js'
 import { weightedOverlap } from '../src/analytics/overlap.js'
 import { describe, expect, it } from 'vitest'
-import { analyzePerformance, annualizedMoneyWeightedReturn, concentration, drawdowns, drawdownEpisodes, linkedReturn } from '../src/analytics/performance.js'
+import { analyzePerformance, annualizedMoneyWeightedReturn, concentration, drawdowns, drawdownEpisodes, linkedReturn, rollingIndexReturns } from '../src/analytics/performance.js'
 import type { Evidence, FinancialObservation } from '../src/accounting/model.js'
 import { analyzeExposure, analyzeReportedExposure } from '../src/analytics/exposure.js'
 import { replayAccounting } from '../src/accounting/ledger.js'
@@ -25,6 +25,13 @@ describe('independent analytics examples', () => {
     expect(weightedOverlap(a, b, 0, 1)).toMatchObject({ ratio: '0.5', coverage: 'comparable_known_subset',
       left: { markedDenominator: '100', unmatchedMappedWeight: '0.3' },
       right: { markedDenominator: '100', unmatchedMappedWeight: '0.5', unmarkedHoldings: 1 } })
+  })
+
+  it('uses exact eligible rolling windows and withholds windows containing a missing index', () => {
+    const series = ['100', '110', '121', null, '133.1'].map((index, i) => ({ index, asOf: new Date(Date.UTC(2026, 0, i + 1)).toISOString() }))
+    const rolling = rollingIndexReturns(series, [2])
+    expect(rolling[2]).toMatchObject([{ value: '0.21', coverage: 'eligible_exact_daily_window' }])
+    expect(rolling[4]).toMatchObject([{ value: null, coverage: 'eligible_exact_daily_window_unavailable' }])
   })
 
   it('reports recovered and ongoing episodes on the eligible flow-adjusted index', () => {

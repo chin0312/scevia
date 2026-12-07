@@ -68,6 +68,25 @@ export function drawdownEpisodes(points: Array<{ asOf: string; index: string }>,
   return episodes
 }
 
+export function rollingIndexReturns(points: Array<{ asOf: string; index: string | null }>, windows = [7, 30, 90, 365]) {
+  const days = 86_400_000
+  const lookup = new Map(points.map((point, index) => [Date.parse(point.asOf), index]))
+  const incomplete = [0], irregular = [0]
+  for (const [index, point] of points.entries()) {
+    incomplete.push(incomplete.at(-1)! + Number(point.index === null))
+    irregular.push(irregular.at(-1)! + Number(index > 0 && Date.parse(point.asOf) - Date.parse(points[index - 1]!.asOf) !== days))
+  }
+  return points.map((point, end) => windows.map((windowDays) => {
+    const start = lookup.get(Date.parse(point.asOf) - windowDays * days)
+    if (start === undefined || end - start !== windowDays ||
+      incomplete[end + 1] !== incomplete[start] || irregular[end + 1] !== irregular[start + 1] || !decimal(points[start]!.index!).gt(0)) {
+      return { windowDays, from: null, through: point.asOf, value: null, coverage: 'eligible_exact_daily_window_unavailable' }
+    }
+    return { windowDays, from: points[start]!.asOf, through: point.asOf,
+      value: decimal(point.index!).div(points[start]!.index!).minus(1).toFixed(), coverage: 'eligible_exact_daily_window' }
+  }))
+}
+
 export function concentration(values: string[]) {
   const total = sum(values)
   if (total.lte(0) || values.some((value) => decimal(value).lt(0))) return null
@@ -345,6 +364,7 @@ export function analyzePerformance(evidence: Evidence[], accounts: string[], ass
     })
   }
   const indices = points.map((point) => returnTo(point)?.plus(1).mul(100).toFixed() ?? null)
+  const rollingReturns = rollingIndexReturns(points.map(({ asOf }, index) => ({ asOf, index: indices[index] ?? null })))
   const dailyReturns = points.map((point, index) => {
     const prior = points[index - 1]
     const previous = indices[index - 1]
@@ -485,10 +505,11 @@ export function analyzePerformance(evidence: Evidence[], accounts: string[], ass
       drawdownEpisode: risk?.episode ? { peak: points[risk.episode.peakIndex]!.asOf, trough: points[risk.episode.troughIndex]!.asOf,
         recovery: risk.episode.recoveryIndex === null ? null : points[risk.episode.recoveryIndex]!.asOf } : null,
       twrValuationBasis: 'reconstructed_selected_values_and_eligible_reference_marks' },
+    trailingReturns: rollingReturns.at(-1) ?? [],
     periodicReturns: { daily: periodicSeries('daily'), weekly: periodicSeries('weekly'), monthly: periodicSeries('monthly') },
     history: points.map((point, index) => {
       const knownFlows = periodFlows(opening, point)
-      return { ...point, returnIndex: indices[index], dailyReturn: dailyReturns[index], drawdown: risk?.series[index] ?? null,
+      return { ...point, rollingReturns: rollingReturns[index], returnIndex: indices[index], dailyReturn: dailyReturns[index], drawdown: risk?.series[index] ?? null,
         indexQuality: indices[index] === null ? 'unavailable' : qualityFor(opening, point, true),
         knownCumulativeNetContributions: knownFlows.toFixed(),
         knownIntervalExternalFlows: index === 0 ? null : periodFlows(points[index - 1]!, point).toFixed(),

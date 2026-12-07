@@ -4593,6 +4593,12 @@ it('projects verified Paper settlement exactly once and exposes explicit aligned
     { marketId: market!.id, revision: 'paper-supported', retrievedAt: new Date(at(5000)), lifecycle: 'resolved',
       resolution: { knownAt: at(4000), winningInstrument: yes!.externalId, unitPayout: '1', source: 'kalshi_trade_api' } },
   ])
+  const periods = await get(root + '/analytics/performance?' + new URLSearchParams({
+    asset: 'USD', from: at(400), asOf: at(800), compareFrom: at(0), compareThrough: at(400),
+  }))
+  expect(periods.statusCode, periods.body).toBe(200)
+  expect(periods.json().periodComparison).toMatchObject({ comparable: true, twrDifference: '0',
+    current: { twr: { value: '0' } }, comparison: { twr: { value: '0' } } })
   const consolidated = await post(root + '/analytics/overlap', { currency: 'USD', asOf: at(2500), dimension: 'byEvent',
     basis: 'gross_acquisition_notional', left: {}, right: {} })
   expect(consolidated.statusCode, consolidated.body).toBe(200)

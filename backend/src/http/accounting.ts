@@ -768,7 +768,8 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     accounts: z.string().max(4000).optional(), venue: z.string().min(1).max(160).optional(),
   })
   const performanceQuery = analyticsQuery.extend({ currency: reportingCurrency.optional(), evidenceMode: fxEvidenceMode.default('retrospective'), from: z.iso.datetime({ offset: true }),
-    sampling: z.enum(['daily', 'weekly', 'monthly']).optional() })
+    sampling: z.enum(['daily', 'weekly', 'monthly']).optional(),
+    compareFrom: z.iso.datetime({ offset: true }).optional(), compareThrough: z.iso.datetime({ offset: true }).optional() })
   function selectAccounts(input: Awaited<ReturnType<typeof loadEvidence>>, requested?: string, venue?: string) {
     const available = new Set([...input.accounts.filter((account) => !venue || account.venue === venue).map((account) => account.account),
       ...input.records.filter((record) => !venue || record.adjusted.venue === venue).map((record) => record.adjusted.account)])
@@ -928,8 +929,17 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     const asOf = new Date(query.data.asOf).toISOString()
     const from = new Date(query.data.from).toISOString()
     if (from >= asOf) return reply.code(422).send({ error: { code: 'invalid_analytics_range' } })
+    const { compareFrom, compareThrough } = query.data
+    const comparison = compareFrom && compareThrough ? {
+      from: new Date(compareFrom).toISOString(), through: new Date(compareThrough).toISOString(),
+    } : null
+    if (Boolean(compareFrom) !== Boolean(compareThrough) || comparison
+      && (comparison.from >= comparison.through || comparison.through > asOf || Date.parse(asOf) - Date.parse(comparison.from) > 366 * 86_400_000)) {
+      return reply.code(422).send({ error: { code: 'invalid_comparison_period' } })
+    }
+    const firstCutoff = comparison && comparison.from < from ? comparison.from : from
     return database.transaction(async (tx) => {
-      const input = await loadEvidence(portfolioId, asOf, undefined, tx, undefined, query.data.accounts?.split(','), from, query.data.evidenceMode === 'retrospective')
+      const input = await loadEvidence(portfolioId, asOf, undefined, tx, undefined, query.data.accounts?.split(','), firstCutoff, query.data.evidenceMode === 'retrospective')
       if (input.tracking.truncated) return reply.code(422).send({ error: { code: 'analytics_replay_limit' } })
       if (input.truncated) return reply.code(422).send({ error: { code: 'provider_evidence_limit' } })
       const accounts = selectAccounts(input, query.data.accounts, query.data.venue)
@@ -939,14 +949,23 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         const relevant = input.rawEvidence.filter(({ observation }) => accounts.includes(observation.account)
           && (!query.data.venue || observation.venue === query.data.venue)
           && (observation.asset === query.data.asset || observation.feeAsset === query.data.asset))
-        const knowledge = await financialKnowledge(tx, portfolioId, relevant, from)
-        if (knowledge.some(({ effective, known }) => effective <= asOf && known > (effective > from ? effective : from))) {
+        const knowledge = await financialKnowledge(tx, portfolioId, relevant, firstCutoff)
+        if (knowledge.some(({ effective, known }) => effective <= asOf && known > (effective > firstCutoff ? effective : firstCutoff))) {
           return reply.code(422).send({ error: { code: 'financial_knowledge_time_unavailable',
             reason: 'current_evidence_or_revisions_unavailable_at_historical_cutoff' } })
         }
       }
       try {
         const data = analyzePerformance(evidence, accounts, query.data.asset, from, asOf, context.accountIdentities)
+        const prior = comparison ? analyzePerformance(evidence, accounts, query.data.asset, comparison.from, comparison.through, context.accountIdentities) : null
+        const duration = (start: string, end: string) => Date.parse(end) - Date.parse(start)
+        const comparable = Boolean(prior && comparison && duration(from, asOf) === duration(comparison.from, comparison.through)
+          && prior.returns.twr.value !== null && data.returns.twr.value !== null)
+        const periodComparison = prior && comparison ? { scope: 'selected_native_flow_adjusted_periods', asset: query.data.asset,
+          current: { from, through: asOf, twr: data.returns.twr, netInvestmentGain: data.bridge.netInvestmentGain },
+          comparison: { ...comparison, twr: prior.returns.twr, netInvestmentGain: prior.bridge.netInvestmentGain },
+          comparable, twrDifference: comparable ? new AnalyticalDecimal(data.returns.twr.value!).minus(prior.returns.twr.value!).toFixed() : null,
+          reason: comparable ? null : 'unequal_duration_or_return_unavailable' } : null
         const [preference] = query.data.currency ? await tx.select({ fiatSource: users.fiatReferenceSource, stablecoinSource: users.stablecoinReferenceSource })
           .from(users).where(eq(users.id, request.principalId!)).limit(1) : []
         const currency = query.data.currency
@@ -1018,13 +1037,13 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           byAccount: groupTracked((row) => JSON.stringify([row.venue, row.account])) }
         const catalogRevision = digest(metadata.sort((left, right) => left.instrument.localeCompare(right.instrument)))
         const sampling = query.data.sampling ?? 'daily'
-        if (sampling === 'daily') return { context, catalogRevision, from, sampling, ...data, ...(reporting ? { reporting } : {}), attribution, trackedAttribution }
+        if (sampling === 'daily') return { context, catalogRevision, from, sampling, ...data, ...(reporting ? { reporting } : {}), attribution, trackedAttribution, ...(periodComparison ? { periodComparison } : {}) }
         const history = data.history.filter((point, index, points) => {
           if (index === 0 || index === points.length - 1) return true
           const date = new Date(point.asOf)
           return sampling === 'weekly' ? date.getUTCDay() === 0 : new Date(date.getTime() + 1).getUTCDate() === 1
         })
-        return { context, catalogRevision, from, sampling, ...data, ...(reporting ? { reporting } : {}), attribution, trackedAttribution, history }
+        return { context, catalogRevision, from, sampling, ...data, ...(reporting ? { reporting } : {}), attribution, trackedAttribution, ...(periodComparison ? { periodComparison } : {}), history }
       }
       catch (error) {
         if (error instanceof Error && ['analytics_range_limit', 'analytics_replay_limit'].includes(error.message)) {

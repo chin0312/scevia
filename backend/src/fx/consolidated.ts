@@ -1,5 +1,5 @@
 import { Decimal } from 'decimal.js'
-import { analyzePerformance, drawdowns, linkedReturn } from '../analytics/performance.js'
+import { analyzePerformance, drawdowns, drawdownEpisodes, linkedReturn, rollingIndexReturns } from '../analytics/performance.js'
 import type { Evidence } from '../accounting/model.js'
 import { convertAmount, reportAmounts, type FxMode, type FxOptions, type loadFx } from './reference.js'
 
@@ -83,12 +83,16 @@ export function consolidatePerformance(evidence: Evidence[], rates: Rates, asset
     return { ...point, twr, index: twr === null ? null : new D(twr).plus(1).toFixed() }
   })
   const sampled = history.length && history.every((point) => point.index !== null) ? drawdowns(history.map((point) => point.index!)) : null
+  const rolling = replay ? null : rollingIndexReturns(history)
   const ending = history.at(-1)
   return { currency, evidenceMode: mode, ...(mode === 'knowledge' ? { financialKnowledge: 'conservative_current_evidence_only' } : {}), methodology: 'consolidated_cash_flow_boundary_twr', opening, ending: ending ?? null,
     twr: ending?.twr ?? null,
     twrUnavailableReason: ending?.twr != null ? null : !ending ? 'no_valuation_point' : opening.ineligibleReason ?? ending.ineligibleReason
       ?? (flows.some((flow) => !flow.valid) ? 'cash_flow_boundary_not_valued' : 'financial_knowledge_or_unclassified_flow'),
     maximumDrawdown: sampled?.maximum ?? null, cashFlowBoundaries: flows,
-    history: history.map((item, index) => ({ ...item, drawdown: sampled?.series[index] ?? null })),
+    ...(replay ? {} : { trailingReturns: rolling?.at(-1) ?? [],
+      drawdownEpisodes: sampled ? drawdownEpisodes(history.map(({ asOf, index }) => ({ asOf, index: index! })),
+        sampled.series, 'eligible_consolidated_reference_index') : null }),
+    history: history.map((item, index) => ({ ...item, ...(rolling ? { rollingReturns: rolling[index] } : {}), drawdown: sampled?.series[index] ?? null })),
     native: mode === 'knowledge' && !financialPeriodKnown(through) ? [] : native.map(({ asset, data }) => ({ asset, opening: data.opening, ending: data.ending, returns: data.returns })) }
 }
