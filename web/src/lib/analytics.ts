@@ -115,7 +115,8 @@ export interface Cohort {
   /** Entry-price cohorts only: the average entry price of resolved trades (the market's price, not a forecast). */
   impliedWinRate: number | null
 }
-const ENTRY: [number, number, string][] = [[0, 0.2, 'Under 0.20'], [0.2, 0.4, '0.20 to under 0.40'], [0.4, 0.6, '0.40 to under 0.60'], [0.6, 0.8, '0.60 to under 0.80'], [0.8, Infinity, '0.80 and above']]
+/** Entry-price bands (lower bound inclusive, upper exclusive): finer at the extremes, where longshots and favourites sit. */
+export const ENTRY: [number, number, string][] = [[0, 0.1, 'Under 0.10'], [0.1, 0.2, '0.10 to under 0.20'], [0.2, 0.4, '0.20 to under 0.40'], [0.4, 0.6, '0.40 to under 0.60'], [0.6, 0.8, '0.60 to under 0.80'], [0.8, 0.9, '0.80 to under 0.90'], [0.9, Infinity, '0.90 and above']]
 const HOLD: [number, number, string][] = [[0, 7, 'Under 7 days'], [7, 31, '7 to 30 days'], [31, 91, '31 to 90 days'], [91, Infinity, 'Over 90 days']]
 /** Entry notional in each trade's own settlement asset (USD, USDC or pUSD), not converted. */
 const SIZE: [number, number, string][] = [[0, 250, 'Under 250'], [250, 1000, '250 to under 1,000'], [1000, 5000, '1,000 to under 5,000'], [5000, Infinity, '5,000 and above']]
@@ -161,6 +162,78 @@ export function cohorts(trades: ClosedTrade[], d: CohortDim): Cohort[] {
   })
   const order = new Map([...groups.entries()].map(([k, g]) => [k, g.order]))
   return d === 'Category' ? out.sort((a, b) => b.net - a.net) : out.sort((a, b) => order.get(a.key)! - order.get(b.key)!)
+}
+
+/* ───────────── Calibration (resolved trades only) ───────────── */
+export interface CalibrationBin { key: string; label: string; lo: number; hi: number; side: 'YES' | 'NO' | 'All'
+  /** Resolved trades in the bin; exits before resolution are a separate population and never enter. */
+  n: number; wins: number
+  /** Average entry price of those trades: the market's price when you entered, not a probability Scevia estimates. */
+  avgEntry: number | null
+  /** Observed share settled in your favour. Null without resolved trades. */
+  observed: number | null
+  /** observed − avgEntry, in probability points. Null when either is unavailable. */
+  gap: number | null
+  limited: boolean }
+/** Under this many resolved trades a bin is flagged as a limited sample. */
+export const CALIBRATION_MIN = 30
+/** Reliability table of your own resolved trades: in each entry-price band, the average price paid against how often
+ *  the outcome you bought settled in your favour. With `bySide`, YES and NO purchases are kept in matched bins. */
+export function calibration(trades: ClosedTrade[], bySide = false): CalibrationBin[] {
+  const rs = trades.filter((t) => isResolved(t) && Number.isFinite(t.entry))
+  const sides: ('YES' | 'NO' | 'All')[] = bySide ? ['YES', 'NO'] : ['All']
+  return sides.flatMap((side) => ENTRY.map(([lo, hi, label], i) => {
+    const ts = rs.filter((t) => (side === 'All' || t.side === side) && t.entry >= lo && t.entry < hi)
+    const wins = ts.filter((t) => t.outcome === 'Won').length
+    const avgEntry = ts.length ? sum(ts, (t) => t.entry) / ts.length : null, observed = ts.length ? wins / ts.length : null
+    return { key: `${side}:${i}`, label, lo, hi, side, n: ts.length, wins, avgEntry, observed, gap: avgEntry == null || observed == null ? null : observed - avgEntry, limited: ts.length < CALIBRATION_MIN }
+  }))
+}
+
+/* ───────────── Composition and overlap ───────────── */
+export interface CompositionInput { key: string; label: string; amount: number | null; ids: string[] }
+export interface CompositionRow extends CompositionInput { weight: number | null }
+export interface Composition { rows: CompositionRow[]; denominator: number | null; missing: number; complete: boolean; concentration: Concentration | null }
+/** Groups items into rows of known amounts and weights over the known total. An item without an amount is counted,
+ *  never summed; a row with no known amount has no weight (unavailable), unlike a confirmed zero. Largest first. */
+export function composition(items: CompositionInput[]): Composition {
+  const groups = new Map<string, { label: string; values: (number | null)[]; ids: string[] }>()
+  for (const it of items) { const g = groups.get(it.key) ?? { label: it.label, values: [], ids: [] }; g.values.push(it.amount); g.ids.push(...it.ids); groups.set(it.key, g) }
+  const rows = [...groups.entries()].map(([key, g]) => { const k = knownSubtotal(g.values); return { key, label: g.label, ids: g.ids, amount: k.missing === g.values.length ? null : k.value, missing: k.missing } })
+  const conc = concentration(rows.map((r) => ({ value: r.amount })))
+  const missing = sum(rows, (r) => r.missing)
+  const denominator = conc?.denominator ?? null
+  return { rows: rows.map(({ missing: _m, ...r }) => ({ ...r, weight: r.amount != null && denominator ? r.amount / denominator : null })).sort((a, b) => (b.amount ?? -1) - (a.amount ?? -1)),
+    denominator, missing, complete: missing === 0, concentration: conc }
+}
+/** Weight overlap of two compositions on the same dimension and basis: O(A, B) = Σ min(wA, wB) over every key, from 0
+ *  (nothing in common) to 1 (identical weights). Unavailable when either side lacks a complete positive denominator. */
+export function weightOverlap(a: Composition, b: Composition): { value: number; shared: { key: string; label: string; a: number; b: number; overlap: number }[] } | null {
+  if (!a.complete || !b.complete || !a.denominator || !b.denominator) return null
+  const wb = new Map(b.rows.map((r) => [r.key, r.weight ?? 0]))
+  const shared = a.rows.flatMap((r) => { const x = r.weight ?? 0, y = wb.get(r.key) ?? 0; return x > 0 && y > 0 ? [{ key: r.key, label: r.label, a: x, b: y, overlap: Math.min(x, y) }] : [] })
+  return { value: sum(shared, (r) => r.overlap), shared: shared.sort((p, q) => q.overlap - p.overlap) }
+}
+
+/* ───────────── Trailing and rolling returns (sampled index) ───────────── */
+export const TRAILING = [['1M', 30], ['3M', 91], ['6M', 182], ['1Y', 365]] as const
+export interface TrailingReturn { window: string; days: number; from: string | null; value: number | null; reason: string | null }
+/** Return over the last N days on the flow-adjusted index: the sampled point on or before the window start to the last
+ *  point. Unavailable when the history doesn't reach the window start or either point is broken; never annualized. */
+export function trailingReturns(index: IndexPoint[]): TrailingReturn[] {
+  const last = index.at(-1)
+  return TRAILING.map(([window, days]) => {
+    if (!last || last.index == null) return { window, days, from: null, value: null, reason: 'No valuation at the end of the period' }
+    const start = new Date(Date.parse(`${last.date}T00:00:00Z`) - days * 86400000).toISOString().slice(0, 10)
+    const base = [...index].reverse().find((p) => p.date <= start)
+    if (!base) return { window, days, from: null, value: null, reason: 'History doesn’t reach the window start' }
+    if (base.index == null) return { window, days, from: base.date, value: null, reason: 'The return chain is broken in this window' }
+    return { window, days, from: base.date, value: last.index / base.index - 1, reason: null }
+  })
+}
+/** Rolling return over `steps` sampled intervals at each point that has a full window behind it. */
+export function rollingReturns(index: IndexPoint[], steps: number): { date: string; value: number | null }[] {
+  return index.slice(steps).map((p, i) => { const b = index[i]; return { date: p.date, value: p.index == null || b.index == null ? null : p.index / b.index - 1 } })
 }
 
 /* ───────────── Trade analysis ───────────── */

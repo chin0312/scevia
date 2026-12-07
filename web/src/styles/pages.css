@@ -342,3 +342,22 @@
   .ladder-body .ministat { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .ladder-body .ministat > .ms-wide { grid-column: span 2; }
 }
+/* Composition explorer (components/Composition.tsx) */
+.conc-btn { width: 100%; border: 0; border-bottom: 1px solid var(--color-border-subtle); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.conc-btn:hover { background: var(--color-bg-hover); }
+.conc-btn:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; }
+.conc-btn:disabled { cursor: default; opacity: .6; }
+.comp-denom { margin: 0 0 var(--space-3); }
+.comp-controls { flex-wrap: wrap; justify-content: flex-end; }
+/* Calibration (pages/analytics/research.tsx) */
+.calib { display: grid; grid-template-columns: minmax(200px, 280px) 1fr; gap: var(--space-4); align-items: start; margin-bottom: var(--space-3); }
+.calib-plot { width: 100%; height: auto; }
+.calib-diag { stroke: var(--color-border-strong); stroke-dasharray: 4 3; }
+.calib-axis { stroke: var(--color-border-subtle); }
+.calib-t { fill: var(--color-text-tertiary); font-size: var(--font-size-xs); }
+.calib-pt { fill: var(--color-data-1); fill-opacity: .8; }
+.calib-pt.no { fill: var(--color-data-2); }
+.calib-pt.limited { fill-opacity: .35; }
+@media (max-width: 767px) { .calib { grid-template-columns: 1fr; } }
+.overlap .report-sec + .report-sec { margin-top: var(--space-5); padding-top: var(--space-4); border-top: 1px solid var(--color-border-subtle); }
+.overlap .report-h { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }

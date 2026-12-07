@@ -70,4 +70,27 @@ describe('typed read models', () => {
     expect(revisionConflicts(p, readExposure({ ...fx.exposure, catalogRevision: 'k2' }), fx.AS_OF)).toEqual(['catalog_revision'])
     expect(revisionConflicts(p, e, '2026-12-06T11:00:00.000Z')).toEqual(['performance_cutoff', 'exposure_cutoff'])
   })
+  it('keeps every allocation dimension and basis the backend sends, and qualified payoffs after basis', () => {
+    const e = readExposure(fx.exposure)
+    expect(Object.keys(e.allocations).sort()).toEqual(['byAccount', 'byCategory', 'byEvent', 'byInstrument', 'byMarket', 'byVenue'])
+    expect(e.allocations.byVenue?.rows[0]).toMatchObject({ id: 'hyperliquid', knownValue: '7.866875' })
+    expect(e.bases.cashInclusive).toMatchObject({ availability: 'unavailable', reason: 'reporting_conversion_required', denominator: null })
+    expect(e.bases.acquisition?.rows).toHaveLength(2)
+    expect(e.settlementAfterBasis).toEqual({ gross: null, feeInclusive: null })
+    const withPayoff = readExposure({ ...fx.exposure, settlement: { ...fx.exposure.settlement, grossPayoff: { basis: '8', worst: '-8', best: '9' }, feeInclusivePayoff: null } })
+    expect(withPayoff.settlementAfterBasis.gross).toEqual({ basis: '8', worst: '-8', best: '9' })
+    // A dimension the backend didn't send stays absent, not empty.
+    const { byVenue: _v, ...rest } = fx.exposure.allocation
+    expect(readExposure({ ...fx.exposure, allocation: rest }).allocations.byVenue).toBeUndefined()
+  })
+  it('reads tracked totals and per-holding tracked attribution; a missing change is null, not zero', () => {
+    const tp = (u: string | null) => ({ availability: u == null ? 'mark_unavailable' : 'available', grossUnrealized: u, netUnrealized: null, grossRealized: '0', netRealized: null })
+    const p = readPerformance({ ...fx.performance,
+      ending: { ...fx.performance.ending, trackedHoldings: { scope: 'selected_tracked_inventory', markedValue: { knownSubtotal: '110', eligiblePositions: 1, unavailablePositions: 0 }, grossUnrealized: { knownSubtotal: '30', eligiblePositions: 1, unavailablePositions: 1 } } },
+      trackedAttribution: { scope: 'selected_tracked_inventory', instruments: [{ venue: 'kalshi', account: 'a', instrument: 'i', opening: tp(null), ending: tp('30'), changes: { grossUnrealized: null, netUnrealized: null, grossRealized: '0', netRealized: null } }] } })
+    expect(p.trackedHoldings?.grossUnrealized).toEqual({ knownSubtotal: '30', eligiblePositions: 1, unavailablePositions: 1 })
+    expect(p.trackedHoldings?.netRealized).toEqual({ knownSubtotal: null, eligiblePositions: 0, unavailablePositions: 0 })
+    expect(p.trackedAttribution[0].changes).toEqual({ grossUnrealized: null, netUnrealized: null, grossRealized: '0', netRealized: null })
+    expect(readPerformance(fx.performance).trackedAttribution).toEqual([])
+  })
 })

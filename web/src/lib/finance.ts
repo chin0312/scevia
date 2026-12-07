@@ -18,6 +18,7 @@
 import { DEFAULT_FEES, estimateFee, type FeeAssumption, type FeeSchedule, type FeeStatus } from './fees'
 import type { Denomination, PortfolioData, AccountRef, Category, ClosedTrade, DataSource, OpenPosition, Platform, RelClass, Relation, RiskEvent, Side } from '../data/types'
 import { orderVenues, venueName, venuesOf } from '../data/venues'
+import { composition, knownSubtotal as knownSubtotalOf, weightOverlap } from './analytics'
 export type { RelClass, Relation }
 export type { RelProvenance } from '../data/types'
 
@@ -422,6 +423,9 @@ export function groupPnl(sim: Simulation, eventIds: string[], o: Record<string, 
 
 /* ───────────── Allocation of any holdings (actual or hypothetical) ───────────── */
 export type AllocationBy = 'category' | 'platform' | 'event'
+export const COMPOSITION_BY = ['event', 'market', 'category', 'platform', 'account', 'position'] as const
+export type CompositionBy = (typeof COMPOSITION_BY)[number]
+export type CompositionBasis = 'value' | 'cost' | 'cashInclusive'
 export interface HoldingsAllocation {
   /** Open-position market value (cash excluded); null when a held instrument has no reference price. */
   total: number | null
@@ -758,6 +762,43 @@ export function createFinance(P: PortfolioData) {
     return { before: before - added, added, execution, fees: sim.fees, after, feesUnavailable: sim.feesUnavailable.length }
   }
 
-  return { PORTFOLIO, TODAY, HISTORY_START, LAST_VISIT, CASH_FLOWS, OPEN_POSITIONS, CLOSED_TRADES, EVENTS, sourceOf, coverage, ACCOUNTS, accountOf, accountsOn, derivePosition, POSITIONS, POS_BY_ID, positionsFor, tradesIn, account, markAt, netPnlAt, depositsAt, series, periodAvailable, periodRange, customRangeIssue, periodStats, sourceRelations, baseHoldings, exposures, settlementRangeFor, instrumentOfPosition, holdingsOfInstrument, positionFor, startingValue, startingPoint, simulate, allocation, eventRelations, valueBridge }
+  /** Composition of open positions in scope by one dimension on one basis (`composition()` in lib/analytics):
+   *  market value (shares × mark), cost basis (capital committed incl. purchase fees), or market value with cash as
+   *  its own row. Positions are the items, so drill-down lists exactly the positions in a group. */
+  function compositionOf(f: PlatformFilter, by: CompositionBy, basis: CompositionBasis) {
+    const ps = positionsFor(f)
+    const keyOf = (p: Position): [string, string] => by === 'event' ? [p.eventId, eventName(p.eventId)] : by === 'market' ? [`${p.platform}:${p.marketId}`, p.market]
+      : by === 'category' ? [p.category, p.category] : by === 'platform' ? [p.platform, venueName(p.platform)] : by === 'account' ? [p.accountId, accountOf(p.accountId)?.label ?? 'Account']
+      : [p.id, `${p.market} · ${p.side}`]
+    const items = ps.map((p) => { const [key, label] = keyOf(p); return { key, label, amount: basis === 'cost' ? p.cost : Number.isFinite(p.value) ? p.value : null, ids: [p.id] } })
+    if (basis === 'cashInclusive') items.push({ key: 'cash', label: 'Cash', amount: account(f).cash, ids: [] })
+    return composition(items)
+  }
+
+  /** Overlap of open positions in scope at separate levels that are never added together:
+   *  exact instrument (the same contract and side in two or more accounts), event (two or more positions on one event,
+   *  noting opposing sides), verified relationship (two held events linked by a source fact) and thematic (category).
+   *  Venue comparison gives O(A, B) = Σ min(wA, wB) of two venues' event compositions by market value. */
+  function overlapOf(f: PlatformFilter) {
+    const ps = positionsFor(f)
+    const byInstrument = new Map<string, Position[]>()
+    for (const p of ps) { const k = `${p.platform}:${p.marketId}:${p.side}`; byInstrument.set(k, [...(byInstrument.get(k) ?? []), p]) }
+    const exact = [...byInstrument.values()].filter((g) => new Set(g.map((p) => p.accountId)).size > 1)
+      .map((g) => ({ key: `${g[0].platform}:${g[0].marketId}:${g[0].side}`, label: `${g[0].market} · ${g[0].side}`, ids: g.map((p) => p.id), accounts: new Set(g.map((p) => p.accountId)).size, value: knownSubtotalOf(g.map((p) => p.value)) }))
+    const byEvent = new Map<string, Position[]>()
+    for (const p of ps) byEvent.set(p.eventId, [...(byEvent.get(p.eventId) ?? []), p])
+    const event = [...byEvent.entries()].filter(([, g]) => g.length > 1)
+      .map(([id, g]) => ({ key: id, label: eventName(id), ids: g.map((p) => p.id), markets: new Set(g.map((p) => `${p.platform}:${p.marketId}`)).size, venues: new Set(g.map((p) => p.platform)).size, opposing: new Set(g.map((p) => p.side)).size > 1, value: knownSubtotalOf(g.map((p) => p.value)) }))
+      .sort((a, b) => b.ids.length - a.ids.length)
+    const held = new Set(ps.map((p) => p.eventId))
+    const verified = sourceRelations().filter((r) => r.provenance === 'verified' && held.has(r.a) && held.has(r.b))
+      .map((r) => ({ a: r.a, b: r.b, aLabel: eventName(r.a), bLabel: eventName(r.b), cls: r.cls, note: r.note ?? null, ids: ps.filter((p) => p.eventId === r.a || p.eventId === r.b).map((p) => p.id) }))
+    const venues = orderVenues([...new Set(ps.map((p) => p.platform))])
+    const comps = new Map(venues.map((v) => [v, compositionOf(v, 'event', 'value')]))
+    const pairs = venues.flatMap((a, i) => venues.slice(i + 1).map((b) => ({ a, b, overlap: weightOverlap(comps.get(a)!, comps.get(b)!) })))
+    return { exact, event, verified, thematic: compositionOf(f, 'category', 'value'), pairs }
+  }
+
+  return { compositionOf, overlapOf, PORTFOLIO, TODAY, HISTORY_START, LAST_VISIT, CASH_FLOWS, OPEN_POSITIONS, CLOSED_TRADES, EVENTS, sourceOf, coverage, ACCOUNTS, accountOf, accountsOn, derivePosition, POSITIONS, POS_BY_ID, positionsFor, tradesIn, account, markAt, netPnlAt, depositsAt, series, periodAvailable, periodRange, customRangeIssue, periodStats, sourceRelations, baseHoldings, exposures, settlementRangeFor, instrumentOfPosition, holdingsOfInstrument, positionFor, startingValue, startingPoint, simulate, allocation, eventRelations, valueBridge }
 }
 export type Finance = ReturnType<typeof createFinance>

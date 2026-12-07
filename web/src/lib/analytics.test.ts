@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activityByMonth, byMarket, cohorts, concentration, feeBurden, holdingDays, knownSubtotal, pathContributions, pathSummary, performanceFromSeries, resolutionBuckets, returnDistribution } from './analytics'
+import { activityByMonth, byMarket, calibration, cohorts, composition, rollingReturns, trailingReturns, weightOverlap, concentration, feeBurden, holdingDays, knownSubtotal, pathContributions, pathSummary, performanceFromSeries, resolutionBuckets, returnDistribution } from './analytics'
 import { createFinance, settlementRange, type SeriesPoint } from './finance'
 import { SAMPLE_PORTFOLIO } from '../data/sample'
 import type { ClosedTrade } from '../data/types'
@@ -52,7 +52,8 @@ describe('trade cohorts', () => {
   const ts = [trade({ entry: 0.1, outcome: 'Lost', exit: 0 }), trade({ entry: 0.15, outcome: 'Won' }), trade({ entry: 0.7, outcome: 'Closed early', exit: 0.8 }), trade({ entry: 0.7, side: 'NO', outcome: 'Won', platform: 'ks' })]
   it('keeps resolved win rates separate from exits before resolution', () => {
     const c = cohorts(ts, 'Entry price')
-    expect(c.map((x) => x.label)).toEqual(['Under 0.20', '0.60 to under 0.80'])
+    // Lower bound inclusive: 0.10 belongs to the 0.10–0.20 band.
+    expect(c.map((x) => x.label)).toEqual(['0.10 to under 0.20', '0.60 to under 0.80'])
     expect(c[1]).toMatchObject({ n: 2, resolved: 1, wins: 1, winRate: 1 })
     expect(c[0].impliedWinRate).toBeCloseTo(0.125)
     const exit = cohorts(ts, 'Exit type')
@@ -172,5 +173,40 @@ describe('missing versus zero, partial coverage and identity', () => {
     expect(holdingDays(trade({ opened: '2026-02-01', closed: '2026-01-10' }))).toBeNull()
     expect(cohorts([t], 'Holding period')[0].label).toBe('Unknown dates')
     expect(holdingDays(trade({ opened: '2026-01-10', closed: '2026-01-10' }))).toBe(0)
+  })
+})
+
+describe('calibration, composition, overlap and trailing returns', () => {
+  it('bins resolved trades only, with matched YES/NO bins and limited-sample flags', () => {
+    const ts = [trade({ entry: 0.05, outcome: 'Lost', exit: 0 }), trade({ entry: 0.07, outcome: 'Won' }), trade({ entry: 0.95, side: 'NO', outcome: 'Won' }), trade({ entry: 0.5, outcome: 'Closed early', exit: 0.6 })]
+    const all = calibration(ts)
+    expect(all).toHaveLength(7)
+    expect(all[0]).toMatchObject({ n: 2, wins: 1, observed: 0.5, limited: true })
+    expect(all[0].avgEntry).toBeCloseTo(0.06); expect(all[0].gap).toBeCloseTo(0.44)
+    expect(all[3]).toMatchObject({ n: 0, observed: null, gap: null }) // the early exit never enters
+    const sided = calibration(ts, true)
+    expect(sided).toHaveLength(14)
+    expect(sided.find((b) => b.side === 'NO' && b.n > 0)).toMatchObject({ label: '0.90 and above', wins: 1 })
+  })
+  it('weights known amounts only; a missing amount is counted, not zero', () => {
+    const c = composition([{ key: 'a', label: 'A', amount: 60, ids: ['1'] }, { key: 'b', label: 'B', amount: 40, ids: ['2'] }, { key: 'b', label: 'B', amount: null, ids: ['3'] }, { key: 'c', label: 'C', amount: null, ids: ['4'] }])
+    expect(c.denominator).toBe(100); expect(c.missing).toBe(2); expect(c.complete).toBe(false)
+    expect(c.rows.map((r) => [r.key, r.weight])).toEqual([['a', 0.6], ['b', 0.4], ['c', null]])
+    expect(c.rows[1].ids).toEqual(['2', '3'])
+  })
+  it('overlap is Σ min of weights, 1 for identical and unavailable for an incomplete side', () => {
+    const A = composition([{ key: 'x', label: 'X', amount: 50, ids: [] }, { key: 'y', label: 'Y', amount: 50, ids: [] }])
+    const B = composition([{ key: 'x', label: 'X', amount: 20, ids: [] }, { key: 'z', label: 'Z', amount: 80, ids: [] }])
+    expect(weightOverlap(A, A)?.value).toBeCloseTo(1)
+    expect(weightOverlap(A, B)?.value).toBeCloseTo(0.2)
+    expect(weightOverlap(A, composition([{ key: 'x', label: 'X', amount: null, ids: [] }]))).toBeNull()
+  })
+  it('trailing returns need history reaching the window start; rolling uses full windows only', () => {
+    const idx = [{ date: '2026-01-01', index: 1, drawdown: 0 }, { date: '2026-02-01', index: 1.1, drawdown: 0 }, { date: '2026-03-03', index: 1.21, drawdown: 0 }]
+    const t = trailingReturns(idx)
+    expect(t[0]).toMatchObject({ window: '1M', from: '2026-02-01' }); expect(t[0].value).toBeCloseTo(0.1)
+    expect(t[3]).toMatchObject({ window: '1Y', value: null })
+    expect(rollingReturns(idx, 2)).toHaveLength(1)
+    expect(rollingReturns(idx, 2)[0].value).toBeCloseTo(0.21)
   })
 })

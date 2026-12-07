@@ -10,11 +10,14 @@ import { fmtRatio } from '../../lib/format'
 import { count } from '../../lib/text'
 import type { RatioMetric } from '../../data/live/contracts'
 import { TradeResearchCard, ReportingPerformanceCard } from './Research'
+import { LiveComposition, TrackedAttributionCard } from './Composition'
 import { useReporting } from '../../lib/reporting'
 import { LiveNotices, QUALITY, QualityChip, Unavailable, instant, native, num, reasonText, useAsset, useLive , day, axis } from './common'
 
 const RAIL: RailSection[] = [
   { id: 'performance', label: 'Performance', icon: 'trend', children: [{ id: 'value', label: 'Value' }, { id: 'drawdown', label: 'Drawdown' }] },
+  { id: 'composition', label: 'Portfolio composition', icon: 'grid' },
+  { id: 'attribution', label: 'Attribution', icon: 'bars' },
   { id: 'costs', label: 'Trading costs', icon: 'table' },
   { id: 'research', label: 'Trade results', icon: 'bars' },
   { id: 'reporting', label: 'All assets', icon: 'grid' },
@@ -22,7 +25,8 @@ const RAIL: RailSection[] = [
 ]
 /** Research views and the evidence each needs before it can be shown for a backend portfolio. */
 export const GATED_RESEARCH: { view: string; needs: string }[] = [
-  { view: 'Attribution by category, platform and event', needs: 'per-position realized and unrealized results from the backend replay, by event and category' },
+  { view: 'Attribution grouped by category, venue and event', needs: 'grouped tracked results from the backend; per-position attribution is above' },
+  { view: 'Calibration and Maker/Taker research', needs: 'resolved-outcome records and each fill’s liquidity role from the backend' },
   { view: 'Trading patterns and cohorts', needs: 'closed-trade records with entry, exit, holding period and fees' },
   { view: 'Period comparison', needs: 'performance for two eligible periods at the same cutoff and revisions' },
 ]
@@ -55,7 +59,7 @@ export default function LiveAnalytics() {
     <div className="shell">
       <SectionRail title="Analytics" sections={RAIL} />
       <main>
-        <PageHead title="Where your results come from" caption={perf ? `${asset}, ${day(perf.from, { month: 'short', day: 'numeric', year: 'numeric' })} to ${day(perf.asOf, { month: 'short', day: 'numeric', year: 'numeric' })}` : asset} actions={control} />
+        <PageHead title="Portfolio performance" caption={perf ? `${asset}, ${day(perf.from, { month: 'short', day: 'numeric', year: 'numeric' })} to ${day(perf.asOf, { month: 'short', day: 'numeric', year: 'numeric' })}` : asset} actions={control} />
         <LiveNotices live={live} scope={scope} />
         {period && period.from !== null && period.bounded && <p className="t3">The period is limited to the latest 365 days the backend analyses at once.</p>}
 
@@ -86,6 +90,9 @@ export default function LiveAnalytics() {
             </div>
           </Card>
         </div>
+
+        <LiveComposition exp={scope?.exposure.ok ? scope.exposure.value : null} asset={asset} />
+        <TrackedAttributionCard perf={perf} exp={scope?.exposure.ok ? scope.exposure.value : null} asset={asset} />
 
         <Card id="costs">
           <CardHeader title="Trading costs" sub="Execution fees against traded notional" />

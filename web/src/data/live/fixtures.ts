@@ -88,7 +88,10 @@ export const exposure = {
     instruments: [instrument(BTC, '10', '2.8793', '0.31991', '3.1991'), instrument(HYPE, '7', '5.76639', '0.666825', '4.667775')],
     byEvent: [{ event: BTC.event, knownValue: '3.1991', unavailableMarks: 0 }, { event: HYPE.event, knownValue: '4.667775', unavailableMarks: 0 }],
   },
-  allocation: { byInstrument: byEvent, byMarket: byEvent, byEvent, byCategory: allocation([{ id: 'Crypto', knownValue: '7.866875', weight: '1' }]), unmarkedPositions: 0 },
+  allocation: { byInstrument: allocation([{ id: HYPE.instrument, knownValue: '4.667775', weight: '0.593343' }, { id: BTC.instrument, knownValue: '3.1991', weight: '0.406657' }]),
+    byMarket: allocation([{ id: HYPE.market, knownValue: '4.667775', weight: '0.593343' }, { id: BTC.market, knownValue: '3.1991', weight: '0.406657' }]), byEvent,
+    byCategory: allocation([{ id: 'Crypto', knownValue: '7.866875', weight: '1' }]), byVenue: allocation([{ id: 'hyperliquid', knownValue: '7.866875', weight: '1' }]),
+    byAccount: allocation([{ id: JSON.stringify(['hyperliquid', ACCOUNT]), knownValue: '7.866875', weight: '1' }]), unmarkedPositions: 0 },
   liquidity: { methodology: 'visible_top_of_book', measuredInstruments: 2, openInstruments: 2, rows: [
     { instrument: BTC.instrument, source: 'hyperliquid_book', revision: 'b1', observedAt: '2026-12-06T10:46:52.000Z', retrievedAt: '2026-12-06T10:46:53.000Z',
       bestBid: '0.31848', bestAsk: '0.32134', bidQuantity: '120', askQuantity: '95', absoluteSpread: '0.00286', relativeSpread: '0.008940', quantity: '10',
@@ -98,7 +101,9 @@ export const exposure = {
       visibleBidQuantity: '4', visibleBidValue: '2.6524', unpricedBeyondTopBid: '3' },
   ] },
   allocationBases: { cashInclusive: { scope: 'selected', denominator: null, availability: 'unavailable', reason: 'reporting_conversion_required', rows: [] },
-    acquisitionBasis: { scope: 'selected', denominator: '8.64569', unavailable: 0, rows: [] } },
+    acquisitionBasis: { scope: 'selected', denominator: '8.64569', unavailable: 0, rows: [
+      { account: ACCOUNT, venue: 'hyperliquid', instrument: BTC.instrument, basis: '2.8793', weight: '0.333032' },
+      { account: ACCOUNT, venue: 'hyperliquid', instrument: HYPE.instrument, basis: '5.76639', weight: '0.666968' }] } },
   pendingEntitlements: [],
   settlement: { scope: 'supported_subset', evidenceTier: 'reviewed', unsupported: [BTC.market, HYPE.market], cashInclusive: null,
     result: { status: 'unavailable', reason: 'verified_payout_unavailable', components: [], supportedSubset: null } },

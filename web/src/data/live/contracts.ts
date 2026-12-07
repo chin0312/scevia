@@ -156,6 +156,28 @@ export interface Performance {
   opening: ValuePoint; ending: ValuePoint; history: ValuePoint[]
   twr: RatioMetric; annualizedMwr: RatioMetric; annualizedVolatility: RatioMetric; maximumDrawdown: RatioMetric
   grossNotional: Dec; feeToNotional: RatioMetric; netExecutionFees: Dec; unknownFeeEffects: number
+  /** Selected tracked inventory at the ending cutoff: known subtotals with eligible and unavailable position counts. */
+  trackedHoldings: TrackedTotals | null
+  /** Per holding (account + instrument) tracked results at the opening and ending, and the change between them. */
+  trackedAttribution: TrackedAttributionRow[]
+}
+export interface TrackedSubtotal { knownSubtotal: Dec | null; eligiblePositions: number; unavailablePositions: number }
+export interface TrackedTotals { markedValue: TrackedSubtotal; grossUnrealized: TrackedSubtotal; netUnrealized: TrackedSubtotal; grossRealized: TrackedSubtotal; netRealized: TrackedSubtotal }
+export const TRACKED_METRICS = ['grossUnrealized', 'netUnrealized', 'grossRealized', 'netRealized'] as const
+export type TrackedMetric = (typeof TRACKED_METRICS)[number]
+export interface TrackedAttributionRow { venue: string; account: string; instrument: string; opening: TrackedPerformance | null; ending: TrackedPerformance | null; changes: Record<TrackedMetric, Dec | null> }
+function trackedTotals(v: unknown): TrackedTotals | null {
+  if (!isObj(v)) return null
+  const sub = (k: string): TrackedSubtotal => { const o = isObj(v[k]) ? v[k] as Obj : {}
+    return { knownSubtotal: optDec(o.knownSubtotal, 'trackedHoldings.' + k), eligiblePositions: typeof o.eligiblePositions === 'number' ? o.eligiblePositions : 0, unavailablePositions: typeof o.unavailablePositions === 'number' ? o.unavailablePositions : 0 } }
+  return { markedValue: sub('markedValue'), grossUnrealized: sub('grossUnrealized'), netUnrealized: sub('netUnrealized'), grossRealized: sub('grossRealized'), netRealized: sub('netRealized') }
+}
+function trackedAttribution(v: unknown): TrackedAttributionRow[] {
+  if (!isObj(v) || !Array.isArray(v.instruments)) return []
+  return v.instruments.filter(isObj).map((r, i) => { const ch = isObj(r.changes) ? r.changes : {}
+    return { venue: str(r.venue, `trackedAttribution[${i}].venue`), account: str(r.account, `trackedAttribution[${i}].account`), instrument: str(r.instrument, `trackedAttribution[${i}].instrument`),
+      opening: readTracked(r.opening), ending: readTracked(r.ending),
+      changes: Object.fromEntries(TRACKED_METRICS.map((m) => [m, optDec(ch[m], `trackedAttribution[${i}].changes.${m}`)])) as Record<TrackedMetric, Dec | null> } })
 }
 function valuePoint(v: unknown, field: string): ValuePoint {
   const o = obj(v, field)
@@ -177,6 +199,7 @@ export function readPerformance(raw: unknown): Performance {
     grossNotional: typeof trading.grossNotional === 'string' ? trading.grossNotional : '0',
     feeToNotional: isObj(trading.netExecutionFeeToNotional) ? ratioMetric(trading.netExecutionFeeToNotional, 'trading.netExecutionFeeToNotional') : { value: null, reason: 'unavailable', quality: null },
     netExecutionFees: typeof fees.netExecutionFees === 'string' ? fees.netExecutionFees : '0', unknownFeeEffects: typeof fees.unknownEffects === 'number' ? fees.unknownEffects : 0,
+    trackedHoldings: trackedTotals(isObj(v.ending) ? v.ending.trackedHoldings : null), trackedAttribution: trackedAttribution(v.trackedAttribution),
   }
 }
 
@@ -185,7 +208,17 @@ export interface InstrumentRow {
   account: string; venue: string; instrument: string; market: string | null; event: string | null; outcome: string | null
   category: string | null; title: string | null; lifecycle: string; quantity: Dec; quantityStatus: string; basis: Dec | null
   mark: Dec | null; markAt: string | null; markStatus: string; knownMarketValue: Dec | null; resolvesAt: string | null
+  tracked: TrackedPerformance | null
 }
+/** Allocation dimensions the backend computes over known marked open positions (cash excluded). */
+export const ALLOCATION_DIMENSIONS = ['byEvent', 'byMarket', 'byCategory', 'byVenue', 'byAccount', 'byInstrument'] as const
+export type AllocationDimension = (typeof ALLOCATION_DIMENSIONS)[number]
+/** Cash-inclusive basis: open positions by event, cash and pending entitlements over one denominator. */
+export interface CashInclusiveBasis { availability: 'calculated' | 'unavailable'; reason: string | null; denominator: Dec | null; rows: { kind: string; id: string; value: Dec | null; weight: Ratio | null }[] }
+/** Acquisition-basis weights: known open-position cost basis per holding. */
+export interface AcquisitionBasis { denominator: Dec | null; unavailable: number; rows: { account: string; venue: string; instrument: string; basis: Dec; weight: Ratio | null }[] }
+/** Contractual payout range after the selected tracked basis (gross = acquisition notional, fee-inclusive). */
+export interface PayoffAfterBasis { basis: Dec; worst: Dec; best: Dec }
 export interface Allocation {
   availability: 'unavailable' | 'known_subset' | 'known_marked_scope'; denominator: Dec | null
   coverage: { identifiedHoldings: number; unmappedHoldings: number; unmappedKnownValue: Dec; identifiedKnownValue: Dec }
@@ -201,8 +234,13 @@ export type SettlementView =
 export interface Exposure {
   asset: string; asOf: string; evidenceRevision: string; coverageRevision: string; catalogRevision: string; settlementEvidenceRevision: string
   instruments: InstrumentRow[]; byEvent: Allocation; byCategory: Allocation; unmarkedPositions: number
+  /** Every dimension the response carries; a dimension the backend didn't send is absent, never empty. */
+  allocations: Partial<Record<AllocationDimension, Allocation>>
+  bases: { cashInclusive: CashInclusiveBasis | null; acquisition: AcquisitionBasis | null }
   liquidity: { measured: number; open: number; rows: LiquidityRow[] }
   settlement: SettlementView
+  /** Payout range minus the tracked basis; null when the range, any position or any basis is unavailable. */
+  settlementAfterBasis: { gross: PayoffAfterBasis | null; feeInclusive: PayoffAfterBasis | null }
   /** Schedule hints from the event catalog, not verified market timing. */
   timeline: { undated: number; buckets: { bucket: Bucket; knownValue: Dec; positions: number; instrumentIds: string[]; unavailableMarks: number }[] }
   pendingEntitlements: number
@@ -226,6 +264,19 @@ function settlementView(v: unknown): SettlementView {
   if (r.status === 'exact') return { status: 'exact', ...payouts(r), downside: optDec(r.downside, 'downside'), feasibleCount: str(r.feasibleCountExact, 'feasibleCountExact'), scope, unsupported }
   return { status: 'unavailable', reason: str(r.reason, 'settlement.reason'), scope, unsupported, subset: isObj(r.supportedSubset) && r.supportedSubset.status === 'exact' ? payouts(r.supportedSubset) : null }
 }
+function payoff(v: unknown): PayoffAfterBasis | null {
+  return isObj(v) ? { basis: dec(v.basis, 'payoff.basis'), worst: dec(v.worst, 'payoff.worst'), best: dec(v.best, 'payoff.best') } : null
+}
+function readBases(v: unknown): Exposure['bases'] {
+  if (!isObj(v)) return { cashInclusive: null, acquisition: null }
+  const c = isObj(v.cashInclusive) ? v.cashInclusive : null, a = isObj(v.acquisitionBasis) ? v.acquisitionBasis : null
+  return {
+    cashInclusive: c && { availability: oneOf(c.availability, ['calculated', 'unavailable'] as const, 'cashInclusive.availability'), reason: optStr(c.reason), denominator: optDec(c.denominator, 'cashInclusive.denominator'),
+      rows: arr(c.rows, 'cashInclusive.rows').filter(isObj).map((r, i) => ({ kind: str(r.kind, `cashInclusive.rows[${i}].kind`), id: optStr(r.id) ?? 'unmapped', value: optDec(r.value, `cashInclusive.rows[${i}].value`), weight: ratio(r.weight) })) },
+    acquisition: a && { denominator: optDec(a.denominator, 'acquisitionBasis.denominator'), unavailable: typeof a.unavailable === 'number' ? a.unavailable : 0,
+      rows: arr(a.rows, 'acquisitionBasis.rows').filter(isObj).map((r, i) => ({ account: str(r.account, `acquisitionBasis.rows[${i}].account`), venue: str(r.venue, `acquisitionBasis.rows[${i}].venue`), instrument: str(r.instrument, `acquisitionBasis.rows[${i}].instrument`), basis: dec(r.basis, `acquisitionBasis.rows[${i}].basis`), weight: ratio(r.weight) })) },
+  }
+}
 export function readExposure(raw: unknown): Exposure {
   const v = obj(raw, 'exposure'), ctx = obj(v.context, 'context'), ex = obj(v.exposure, 'exposure.exposure'), al = obj(v.allocation, 'allocation')
   const liq = isObj(v.liquidity) ? v.liquidity : { rows: [] }, res = isObj(v.resolutionExposure) ? v.resolutionExposure : { buckets: [] }
@@ -239,9 +290,12 @@ export function readExposure(raw: unknown): Exposure {
         market: optStr(o.market), event: optStr(o.event), outcome: optStr(o.outcome), category: optStr(o.category), title: optStr(o.title),
         lifecycle: optStr(o.lifecycle) ?? 'unknown', quantity: dec(o.quantity, f + '.quantity'), quantityStatus: optStr(o.quantityStatus) ?? 'unknown',
         basis: optDec(o.basis, f + '.basis'), mark: optDec(o.mark, f + '.mark'), markAt: optStr(o.markAt), markStatus: optStr(o.markStatus) ?? 'unavailable',
-        knownMarketValue: optDec(o.knownMarketValue, f + '.knownMarketValue'), resolvesAt: optStr(o.resolvesAt) }
+        knownMarketValue: optDec(o.knownMarketValue, f + '.knownMarketValue'), resolvesAt: optStr(o.resolvesAt), tracked: readTracked(o.trackedPerformance) }
     }),
     byEvent: allocation(al.byEvent, 'allocation.byEvent'), byCategory: allocation(al.byCategory, 'allocation.byCategory'),
+    allocations: Object.fromEntries(ALLOCATION_DIMENSIONS.flatMap((d) => (isObj(al[d]) ? [[d, allocation(al[d], 'allocation.' + d)]] : []))),
+    bases: readBases(v.allocationBases),
+    settlementAfterBasis: { gross: payoff(isObj(v.settlement) ? v.settlement.grossPayoff : null), feeInclusive: payoff(isObj(v.settlement) ? v.settlement.feeInclusivePayoff : null) },
     unmarkedPositions: typeof al.unmarkedPositions === 'number' ? al.unmarkedPositions : 0,
     liquidity: { measured: typeof liq.measuredInstruments === 'number' ? liq.measuredInstruments : 0, open: typeof liq.openInstruments === 'number' ? liq.openInstruments : 0,
       rows: (Array.isArray(liq.rows) ? liq.rows : []).map((x, i) => { const o = obj(x, `liquidity[${i}]`), f = `liquidity[${i}]`

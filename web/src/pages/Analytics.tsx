@@ -16,16 +16,21 @@ import { useFinance } from '../lib/financeContext'
 import { DataIssues } from '../components/Workspace'
 import { count } from '../lib/text'
 import { VenueFilter, useVenueFilter } from '../components/VenueFilter'
+import { CompositionExplorer } from '../components/Composition'
+import { COMPOSITION_BY, type CompositionBasis, type CompositionBy } from '../lib/finance'
 
 const RAIL: RailSection[] = [
   { id: 'performance', label: 'Performance', icon: 'trend', children: [{ id: 'highlights', label: 'Summary' }, { id: 'returns', label: 'P&L, value and return' }, { id: 'drawdowns', label: 'Monthly and drawdowns' }, { id: 'metrics', label: 'Statistics' }] },
+  { id: 'composition', label: 'Portfolio composition', icon: 'grid' },
   { id: 'attribution', label: 'Attribution', icon: 'bars' },
   { id: 'research', label: 'Trading research', icon: 'spark', children: [{ id: 'patterns', label: 'Patterns' }, { id: 'results', label: 'Trade results' }] },
 ]
 const monthLabel = (m: string) => fmtDate(`${m}-01`, { month: 'short' })
 
 export default function Analytics() {
-  const { ACCOUNTS, CASH_FLOWS, HISTORY_START, periodAvailable, periodRange, periodStats, series } = useFinance()
+  const { ACCOUNTS, CASH_FLOWS, HISTORY_START, periodAvailable, periodRange, periodStats, series, compositionOf, TODAY } = useFinance()
+  const [compBy, setCompBy] = useState<CompositionBy>('event')
+  const [compBasis, setCompBasis] = useState<CompositionBasis>('value')
   useHashScroll()
   const vf = useVenueFilter(ACCOUNTS)
   const plat = vf.label
@@ -109,6 +114,10 @@ export default function Analytics() {
           </table></div>} />
         </section>
 
+        <section className="anchor" aria-label="Portfolio composition">
+          <SampleComposition f={vf.f} by={compBy} basis={compBasis} setBy={setCompBy} setBasis={setCompBasis} compositionOf={compositionOf} asOf={TODAY} scope={f === 'all' ? 'all platforms' : plat} />
+        </section>
+
         <AttributionCard stats={stats} open={openTrades} initial={useSettings().settings.defaultGrouping === 'platform' ? 'Platform' : 'Category'} />
         <section className="anchor section-stack" id="research" aria-label="Trading research">
           <TradingResearch trades={stats.trades} open={openTrades} openOne={openOne} scope={f === 'all' ? range.label : `${range.label}, ${scope}`} />
@@ -118,4 +127,24 @@ export default function Analytics() {
 
     </div>
   )
+}
+
+const COMP_DIM: Record<CompositionBy, string> = { event: 'Event', market: 'Market', category: 'Category', platform: 'Platform', account: 'Account', position: 'Position' }
+const COMP_BASIS: { id: CompositionBasis; label: string; denom: string }[] = [
+  { id: 'value', label: 'Market value', denom: 'Market value of open positions (shares × latest mark), cash excluded' },
+  { id: 'cost', label: 'Cost basis', denom: 'Capital committed to open positions, including purchase fees' },
+  { id: 'cashInclusive', label: 'Market value with cash', denom: 'Market value of open positions plus cash' },
+]
+function SampleComposition({ f, by, basis, setBy, setBasis, compositionOf, asOf, scope }: { f: Parameters<ReturnType<typeof useFinance>['compositionOf']>[0]; by: CompositionBy; basis: CompositionBasis; setBy: (b: CompositionBy) => void; setBasis: (b: CompositionBasis) => void; compositionOf: ReturnType<typeof useFinance>['compositionOf']; asOf: string; scope: string }) {
+  const details = useDetails()
+  const c = useMemo(() => compositionOf(f, by, basis), [compositionOf, f, by, basis])
+  const b = COMP_BASIS.find((x) => x.id === basis)!
+  return <CompositionExplorer sub={`Open positions on ${fmtDate(asOf, { month: 'short', day: 'numeric', year: 'numeric' })}, ${scope}`}
+    dims={COMPOSITION_BY.map((d) => ({ id: d, label: COMP_DIM[d] }))} dim={by} onDim={(d) => setBy(d as CompositionBy)}
+    bases={COMP_BASIS} basis={basis} onBasis={(x) => setBasis(x as CompositionBasis)}
+    rows={c.rows.map((r) => ({ key: r.key, label: r.label, amount: r.amount == null ? null : fmt(r.amount), weight: r.weight, count: r.ids.length, openable: r.ids.length > 0, sub: r.key === 'cash' ? undefined : `${count(r.ids.length, 'position')}` }))}
+    denominator={c.denominator == null ? null : `${b.denom}: ${fmt(c.denominator)}${c.complete ? '' : ' (known values only)'}`}
+    concentration={c.concentration && { largest: c.concentration.top[0]?.weight ?? null, hhi: c.concentration.hhi, effective: c.concentration.effective }}
+    note={c.missing ? `${count(c.missing, 'position')} without a value excluded.` : undefined}
+    onOpen={(key) => { const r = c.rows.find((x) => x.key === key); if (r && r.ids.length) details.open({ kind: 'group', title: r.label, sub: `${COMP_DIM[by]} · ${b.label} · ${scope}`, ids: r.ids }) }} />
 }

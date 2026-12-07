@@ -2,15 +2,17 @@
    the backend's exposure result. Only verified relationships count; there is no hypothetical binary settlement here.
    The visible top bid is indicative depth, not liquidation proceeds, and each instrument's book is shown once. */
 import { SectionRail, useHashScroll, type RailSection } from '../../components/shell'
-import { Callout, Card, CardHeader, PageHead, PlatformBadge, Tile } from '../../components/ui'
+import { Callout, Card, CardHeader, Chip, PageHead, PlatformBadge, Tile } from '../../components/ui'
 import { fmtRatio } from '../../lib/format'
 import { count } from '../../lib/text'
-import { BUCKETS, type LiquidityRow } from '../../data/live/contracts'
+import { BUCKETS, type Exposure, type InstrumentRow, type LiquidityRow } from '../../data/live/contracts'
+import { OverlapCard, type OverlapLevel } from '../risk/overlap'
 import { BUCKET_LABEL, LiveNotices, Unavailable, contract, instant, native, pricePlaces, reasonText, useAsset, useEventNames, useLive, venueName } from './common'
 
 const RAIL: RailSection[] = [
   { id: 'summary', label: 'Exposure summary', icon: 'home' },
   { id: 'exposure', label: 'Concentration', icon: 'bars' },
+  { id: 'overlap', label: 'Overlap and relationships', icon: 'compare' },
   { id: 'settlement', label: 'Settlement outcomes', icon: 'table' },
   { id: 'liquidity', label: 'Visible liquidity', icon: 'trend' },
   { id: 'calendar', label: 'Resolution schedule', icon: 'cal' },
@@ -39,7 +41,7 @@ export default function LiveRisk() {
     <div className="shell">
       <SectionRail title="Risk" sections={RAIL} />
       <main>
-        <PageHead title="What could go wrong" caption={control ? asset : undefined} actions={control} />
+        <PageHead title="Portfolio risk" caption={control ? asset : undefined} actions={control} />
         <LiveNotices live={live} scope={scope} />
         <div className="tiles anchor" id="summary">
           <Tile label="Largest single event" info="The backend’s largest event share of known marked value." value={top1 ? fmtRatio(top1.weight) : 'Unavailable'} foot={top1 && largest ? names.get(largest.id) ?? 'Unmapped event' : undefined} />
@@ -70,6 +72,9 @@ export default function LiveRisk() {
           </div>
         </Card>
 
+        <OverlapCard sub={`Open positions, ${asset}, by the backend’s known marked value`} levels={exp ? liveOverlap(exp, asset) : [
+          { id: 'exact', title: 'Same instrument in several accounts', help: '', empty: '', rows: [], unavailable: 'Needs the backend’s exposure result.' }]} />
+
         <Card id="settlement">
           <CardHeader title="Settlement outcomes" info="Payouts across every jointly possible outcome, using verified settlement rules only. Hypothetical relationships belong to scenarios and never change this view." />
           <div className="card-b">
@@ -84,6 +89,10 @@ export default function LiveRisk() {
               <p className="unavailable" role="status">Verified settlement range unavailable. {reasonText(s.reason)}</p>
               {s.subset && <p className="t2">For the {s.unsupported ? 'supported holdings only' : 'supported subset'}: worst {native(s.subset.worstPayout, asset)}, best {native(s.subset.bestPayout, asset)}.</p>}
             </>))}
+            {s?.status === 'exact' && exp && <dl className="conc-stats settle-stats" aria-label="Settlement after cost basis">
+              {([['gross', 'Before fees (execution cost)'], ['feeInclusive', 'After fees (fee-inclusive basis)']] as const).map(([k, l]) => { const b = exp.settlementAfterBasis[k]
+                return <div key={k}><dt>{l}</dt><dd>{b ? <>{native(b.worst, asset)} to {native(b.best, asset)}<small className="t3" style={{ display: 'block' }}>basis {native(b.basis, asset)}</small></> : <span className="t3">Unavailable</span>}</dd></div> })}
+            </dl>}
             {s && s.unsupported > 0 && <p className="unavailable">{count(s.unsupported, 'market')} without a verified settlement rule.</p>}
           </div>
         </Card>
@@ -129,4 +138,29 @@ export default function LiveRisk() {
       </main>
     </div>
   )
+}
+
+/** The same overlap levels as the Sample portfolio, from the backend's instruments. Each holding's backend value is
+ *  listed as is; no level is summed here, and none is added to another. Relationships the backend hasn't reviewed
+ *  and venue comparison by event weight aren't returned yet, so those levels say what they need. */
+function liveOverlap(exp: Exposure, asset: string): OverlapLevel[] {
+  const name = (i: InstrumentRow) => `${i.title ?? 'Unnamed instrument'}${i.outcome ? ` · ${i.outcome.toUpperCase()}` : ''}`
+  const vals = (g: InstrumentRow[]) => g.map((i) => native(i.knownMarketValue, asset)).join(' · ')
+  const byInst = new Map<string, InstrumentRow[]>(), byEvent = new Map<string, InstrumentRow[]>()
+  for (const i of exp.instruments) {
+    byInst.set(i.instrument, [...(byInst.get(i.instrument) ?? []), i])
+    if (i.event) byEvent.set(i.event, [...(byEvent.get(i.event) ?? []), i])
+  }
+  const exact = [...byInst.values()].filter((g) => new Set(g.map((i) => `${i.venue}|${i.account}`)).size > 1)
+  const events = [...byEvent.entries()].filter(([, g]) => new Set(g.map((i) => i.instrument)).size > 1)
+  return [
+    { id: 'exact', title: 'Same instrument in several accounts', help: 'The same canonical instrument held in two or more accounts. Identity is account + instrument.', empty: 'No instrument is held in more than one account.',
+      rows: exact.map((g) => ({ key: g[0].instrument, label: name(g[0]), detail: `${count(g.length, 'account')}: ${vals(g)}` })) },
+    { id: 'event', title: 'Several positions on one event', help: 'Two or more instruments that settle on the same event.', empty: 'Every event has a single position.',
+      rows: events.map(([id, g]) => ({ key: id, label: g[0].title ?? 'Event', detail: <>{count(new Set(g.map((i) => i.instrument)).size, 'instrument')}{new Set(g.map((i) => i.outcome)).size > 1 && <> · <Chip tone="warn">opposing outcomes</Chip></>} · {vals(g)}</> })) },
+    { id: 'verified', title: 'Verified relationships', help: 'Settlement rules reviewed independently by the backend.', empty: '', rows: [],
+      unavailable: exp.settlement.status === 'exact' ? null : `No verified settlement rule covers these holdings (${count(exp.settlement.unsupported, 'market')} unsupported).` },
+    { id: 'thematic', title: 'Thematic (category)', help: 'Share of known marked value by category, from the backend. A shared theme isn’t a settlement link.', empty: 'No category metadata.',
+      rows: (exp.allocations.byCategory?.rows ?? []).map((r) => ({ key: r.id, label: r.id, detail: native(r.knownValue, asset), amount: r.weight ? `${(r.weight.value * 100).toFixed(1)}%` : 'Unavailable' })) },
+  ]
 }

@@ -368,3 +368,26 @@ describe('joint-outcome enumeration bounds', () => {
     expect(outcomeRange(ids.slice(0, 3), [], () => 1)?.feasible).toBe(8)
   })
 })
+
+describe('composition and overlap (Sample)', () => {
+  it('composition rows reconcile to the denominator on every dimension, and cash is its own row', async () => {
+    const { FIXTURE } = await import('./fixtureFinance')
+    for (const by of ['event', 'market', 'category', 'platform', 'account', 'position'] as const) {
+      const c = FIXTURE.compositionOf('all', by, 'value')
+      expect(c.rows.reduce((a, r) => a + (r.amount ?? 0), 0)).toBeCloseTo(c.denominator ?? 0, 6)
+      expect(c.rows.reduce((a, r) => a + r.ids.length, 0)).toBe(positionsFor('all').length)
+    }
+    const cost = FIXTURE.compositionOf('all', 'event', 'cost')
+    expect(cost.denominator).toBeCloseTo(positionsFor('all').reduce((a, p) => a + p.cost, 0), 6)
+    const withCash = FIXTURE.compositionOf('all', 'platform', 'cashInclusive')
+    expect(withCash.rows.find((r) => r.key === 'cash')?.amount).toBeCloseTo(account('all').cash, 6)
+  })
+  it('overlap levels: exact instruments span accounts, venue overlap is bounded 0–1', async () => {
+    const { FIXTURE } = await import('./fixtureFinance')
+    const ov = FIXTURE.overlapOf('all')
+    for (const x of ov.exact) expect(x.accounts).toBeGreaterThan(1)
+    for (const x of ov.event) expect(x.ids.length).toBeGreaterThan(1)
+    for (const p of ov.pairs) if (p.overlap) { expect(p.overlap.value).toBeGreaterThanOrEqual(0); expect(p.overlap.value).toBeLessThanOrEqual(1 + 1e-9) }
+    for (const v of ov.verified) expect(sourceRelations().some((r) => r.provenance === 'verified' && r.a === v.a && r.b === v.b)).toBe(true)
+  })
+})

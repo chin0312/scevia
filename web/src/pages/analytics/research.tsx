@@ -13,7 +13,7 @@ import { venueName } from '../../data/venues'
 import { useWidth } from '../../components/charts'
 import { Card, CardHeader, Chip, Seg, Tabs, cx } from '../../components/ui'
 import type { ClosedTrade } from '../../data/types'
-import { cohorts, holdingDays, notionalOf, type Cohort, type CohortDim } from '../../lib/analytics'
+import { CALIBRATION_MIN, calibration, cohorts, holdingDays, notionalOf, type Cohort, type CohortDim } from '../../lib/analytics'
 import { fmtDate, tradeNet } from '../../lib/finance'
 import { fmt, pct, sfmt } from '../../lib/format'
 import { HELP } from '../../lib/help'
@@ -23,7 +23,7 @@ import { PatternExplorer } from './sections'
 
 type Open = (title: string, trades: ClosedTrade[]) => void
 const spct = (v: number, d = 0) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${pct(Math.abs(v) * 100, d)}`
-const VIEWS = ['Cohorts', 'Trade scatter', 'Cohort matrix'] as const
+const VIEWS = ['Cohorts', 'Trade scatter', 'Cohort matrix', 'Calibration'] as const
 type View = (typeof VIEWS)[number]
 const price = (v: number) => v.toFixed(2)
 
@@ -57,6 +57,7 @@ export function TradingResearch({ trades, open, openOne, scope }: { trades: Clos
       {view === 'Cohorts' && <PatternExplorer trades={filtered} open={open} scope={scope} filterLabel={fLabel} lead={lead} />}
       {view === 'Trade scatter' && <TradeScatter trades={filtered} openOne={openOne} open={openF} lead={lead} />}
       {view === 'Cohort matrix' && <CohortMatrix trades={filtered} open={openF} lead={lead} />}
+      {view === 'Calibration' && <Calibration trades={filtered} open={openF} lead={lead} />}
     </Card>
   )
 }
@@ -168,3 +169,35 @@ function CohortMatrix({ trades, open, lead }: { trades: ClosedTrade[]; open: Ope
   )
 }
 const sparse = (rows: { cells: Map<string, Cohort> }[], m: MatrixMetric) => rows.some(({ cells }) => [...cells.values()].some((c) => sampleOf(c, m) < MIN_CELL))
+
+/** Reliability of your own resolved trades: in each entry-price band, the average price you paid against how often the
+ *  outcome you bought settled in your favour. Exits before resolution are a separate population and never enter. The
+ *  market price is a price, not a probability Scevia estimates; a gap describes the past, not an edge. */
+function Calibration({ trades, open, lead }: { trades: ClosedTrade[]; open: Open; lead?: ReactNode }) {
+  const [bySide, setBySide] = useState<'Both sides' | 'YES and NO'>('Both sides')
+  const bins = useMemo(() => calibration(trades, bySide === 'YES and NO'), [trades, bySide])
+  const resolved = bins.reduce((a, b) => a + b.n, 0)
+  const pts = bins.filter((b) => b.n > 0 && b.avgEntry != null && b.observed != null)
+  const W = 260, P = 28
+  const sx = (v: number) => P + v * (W - 2 * P), sy = (v: number) => W - P - v * (W - 2 * P)
+  return (
+    <div className="research-view">
+      <div className="res-tools">{lead}<span className="tool">Bins<Seg label="Sides" options={['Both sides', 'YES and NO'] as const} value={bySide} onChange={setBySide} /></span></div>
+      {resolved === 0 ? <p className="unavailable">No resolved trades in scope. Calibration uses trades held to settlement only.</p> : <div className="calib">
+        <svg viewBox={`0 0 ${W} ${W}`} role="img" aria-label={`Average entry price against share settled in your favour, ${count(resolved, 'resolved trade')}`} className="calib-plot">
+          <line x1={sx(0)} y1={sy(0)} x2={sx(1)} y2={sy(1)} className="calib-diag" />
+          <line x1={sx(0)} y1={sy(0)} x2={sx(1)} y2={sy(0)} className="calib-axis" /><line x1={sx(0)} y1={sy(0)} x2={sx(0)} y2={sy(1)} className="calib-axis" />
+          {[0, 0.5, 1].map((v) => <g key={v}><text x={sx(v)} y={W - 8} textAnchor="middle" className="calib-t">{v.toFixed(1)}</text><text x={8} y={sy(v) + 3} className="calib-t">{v.toFixed(1)}</text></g>)}
+          {pts.map((b) => <circle key={b.key} cx={sx(b.avgEntry!)} cy={sy(b.observed!)} r={Math.max(3, Math.min(10, Math.sqrt(b.n) * 2))} className={cx('calib-pt', b.side === 'NO' && 'no', b.limited && 'limited')}><title>{`${b.side === 'All' ? '' : b.side + ' '}${b.label}: avg. entry ${b.avgEntry!.toFixed(2)}, settled in your favour ${pct(b.observed! * 100, 0)}, ${count(b.n, 'trade')}`}</title></circle>)}
+        </svg>
+        <div className="dt-wrap"><table className="dt compact" aria-label="Calibration by entry price"><thead><tr>{bySide !== 'Both sides' && <th scope="col">Side</th>}<th scope="col">Entry price</th><th scope="col" className="r">Resolved</th><th scope="col" className="r">Avg. entry</th><th scope="col" className="r">In your favour</th><th scope="col" className="r">Gap</th></tr></thead>
+          <tbody>{bins.map((b) => <tr key={b.key} className={b.n ? 'clickable' : undefined} tabIndex={b.n ? 0 : undefined} onClick={b.n ? () => open(`Resolved trades entered ${b.label}${b.side === 'All' ? '' : `, ${b.side}`}`, trades.filter((t) => t.outcome !== 'Closed early' && (b.side === 'All' || t.side === b.side) && t.entry >= b.lo && t.entry < b.hi)) : undefined}
+            onKeyDown={b.n ? (e) => { if (e.key === 'Enter') (e.currentTarget as HTMLElement).click() } : undefined}>
+            {bySide !== 'Both sides' && <td>{b.side}</td>}<td>{b.label}</td><td className="r tnum">{b.n}{b.n > 0 && b.limited && <> <Chip>limited</Chip></>}</td>
+            <td className="r tnum">{b.avgEntry == null ? '—' : price(b.avgEntry)}</td><td className="r tnum">{b.observed == null ? '—' : pct(b.observed * 100, 0)}</td>
+            <td className="r tnum">{b.gap == null ? '—' : `${b.gap >= 0 ? '+' : '−'}${Math.abs(b.gap * 100).toFixed(0)} pts`}</td></tr>)}</tbody></table></div>
+      </div>}
+      <p className="t3">Resolved trades only ({count(resolved, 'trade')}); exits before resolution are excluded. Bands under {CALIBRATION_MIN} trades are a limited sample. The entry price is the market’s price when you traded, not a forecast, and a past gap isn’t an edge.</p>
+    </div>
+  )
+}
