@@ -1,16 +1,22 @@
-/* Add transaction: one user-declared financial record, entered once and reviewed before it is saved. Reached from
-   Portfolio › Transactions, the Overview sidebar (Add transaction, Add by market link) and a holding's actions.
+/* Add holding / Record transaction: one user-declared financial record, entered once and reviewed before it is saved.
+   Both intents write to the same authoritative record system (never a separate holdings store):
+   - Add holding: "I hold this now". Market and outcome, quantity, and the total cost if known; saved as the backend's
+     opening-position record (known basis or unknown basis). No purchase, date or cost is invented.
+   - Record transaction: a specific event (buy, sell, deposit, withdrawal, fee) at its actual time.
 
-   1. Market (trades): the shared market discovery — search, or a market link or id — to one exact outcome.
-   2. Account: an account on that market's venue. On a backend portfolio only imported/manual accounts take manual
-      records; a connected account is corrected through review in Transactions, never by adding a copy of its trade.
-   3. Details: quantity, the price actually paid (never prefilled: the current reference is shown as context only),
-      time, and the fee, which is either entered (0 included) or explicitly unknown.
-   4. Review, then save: to the backend's manual-record route with a stable operation id (a retry or a second click
-      can't post twice), or, on the Sample, to its labelled record-management sample.
+   Account: an imported/manual account on the market's venue. With none, a default manual account is created on save
+   (named, shown in the review). With several, the user chooses; a choice is never silently replaced: if it stops being
+   eligible (another venue, account gone) the form asks again. Connected accounts are corrected through review.
 
-   Resolving a market link proves nothing about ownership or execution: nothing is recorded until the user saves.
-   Demo records are curated, and paper transactions need the paper ledger, so neither is offered here. */
+   Prices and amounts: typed decimal strings, kept exactly (up to 20 integer and 18 fractional digits). A buy or sell is
+   entered by price, or by the actual amount paid/received (sent as the declared execution amount, so a price that
+   doesn't terminate never changes it). The current reference is context only, never the price paid. A fee is entered
+   (0 included), in the market's asset or another eligible asset, or marked unknown.
+
+   Saving is bound to what was reviewed: the portfolio, account, instrument, asset and payload. A retry of the same
+   reviewed payload reuses its operation id (the backend returns the same record); an edit gets a new one. An account
+   created for an attempt is reused only for the same portfolio, venue and name, and after an unclear failure the
+   accounts are read back before another is created. Switching portfolio blocks the draft rather than redirecting it. */
 import { useEffect, useRef, useState } from 'react'
 import { Modal, useToast } from './overlays'
 import { Button, Callout, Chip, PlatformBadge, Seg, SideChip, Tabs } from './ui'
@@ -18,29 +24,24 @@ import { MarketLink, MarketSearch, type Pick } from './MarketPicker'
 import type { InstrumentRef } from '../lib/finance'
 import { fmtDate } from '../lib/finance'
 import { assetLabel } from '../lib/fx'
-import { qty, sfmt } from '../lib/format'
+import { sfmt } from '../lib/format'
 import * as R from '../lib/records'
+import * as D from '../lib/decimal'
 import { useWorkspace, type Workspace } from '../lib/useWorkspace'
 import { useActiveWorkspace } from '../lib/workspaceContext'
 import { knownVenues, venueInfo, venueName } from '../data/venues'
 import type { FinRecord, Outcome, RecordType } from '../data/sampleRecords'
-import { addManualRecord, createManualAccount, listAccounts, operationId, type FinancialAccount } from '../data/live/records'
+import { addManualRecord, createManualAccount, listAccounts, operationId, type FinancialAccount, type ManualEvent } from '../data/live/records'
 import { providerCode, VENUE_OF } from '../data/live/marketCatalog'
-import { FAILURE_TEXT, failureKind } from '../data/liveWorkspace'
+import { BackendError, FAILURE_TEXT, failureKind } from '../data/liveWorkspace'
 
 export type TxType = 'buy' | 'sell' | 'deposit' | 'withdrawal' | 'fee'
-export interface TxPreset { type?: TxType; accountId?: string; instrument?: InstrumentRef | null; find?: 'Search markets' | 'Paste link' }
+export type Intent = 'holding' | 'transaction'
+export interface TxPreset { intent?: Intent; type?: TxType; accountId?: string; instrument?: InstrumentRef | null; find?: 'Search markets' | 'Paste link' }
 const TYPES: TxType[] = ['buy', 'sell', 'deposit', 'withdrawal', 'fee']
 const LABEL: Record<TxType, string> = { buy: 'Buy', sell: 'Sell', deposit: 'Deposit', withdrawal: 'Withdrawal', fee: 'Fee' }
 export const RECORDS_CHANGED = 'scevia-records-changed'
-
-/** A typed decimal: digits with an optional fraction of at most `dp` places, kept as the exact string. */
-function decimal(text: string, dp: number): { ok: true; text: string; value: number } | { ok: false; empty: boolean } {
-  const t = text.trim().replace(/,(?=\d{3}(\D|$))/g, '')
-  if (!t) return { ok: false, empty: true }
-  if (!new RegExp(`^\\d+(\\.\\d{1,${dp}})?$`).test(t)) return { ok: false, empty: false }
-  return { ok: true, text: t.replace(/^0+(?=\d)/, ''), value: Number(t) }
-}
+const DEC_ERR = { 'too-precise': 'has too many decimal places', 'too-large': 'is too large', format: 'isn’t a number' } as const
 
 /** Whether transactions can be added to the selected portfolio, and why not. */
 export function useTransactionEntry(): { ok: true } | { ok: false; reason: string } {
@@ -51,114 +52,234 @@ export function useTransactionEntry(): { ok: true } | { ok: false; reason: strin
   if (snapshot.live && m !== 'actual') return { ok: false, reason: 'Not available for this portfolio' }
   return { ok: true }
 }
+/** Whether a current holding can be added (backend actual portfolios: an opening-position record). */
+export function useHoldingEntry(): { ok: true } | { ok: false; reason: string } {
+  const tx = useTransactionEntry()
+  const { snapshot } = useActiveWorkspace()
+  if (!tx.ok) return tx
+  if (!snapshot.live) return { ok: false, reason: 'The Sample’s records are a fixed transaction history' }
+  return { ok: true }
+}
+
+/** A local date-time input value (no zone) for an instant, in this browser's time zone. */
+const localInput = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+const ZONE = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone } catch { return 'local time' } })()
+
+type Account = { id: string; venue: string; label: string; manual: boolean }
+type Reviewed = { portfolioId: string | null; account: { id: string } | { create: { venue: string; label: string } }; instrumentId: string | null; event: ManualEvent; digest: string; summary: string }
 
 export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxPreset; onClose: () => void; onSaved?: (label: string) => void }) {
   const { snapshot, refresh } = useActiveWorkspace()
   const live = snapshot.live && snapshot.summary.mode === 'actual' ? snapshot.live : null
+  // The draft belongs to the portfolio it was opened in; a later switch blocks it instead of redirecting it.
+  const [bound] = useState(() => ({ id: snapshot.summary.id, name: snapshot.summary.name, portfolioId: live?.portfolioId ?? null }))
+  const moved = snapshot.summary.id !== bound.id
   const [ws, setWs] = useWorkspace()
   const toast = useToast()
+  const holdingOk = useHoldingEntry().ok
+  const [intent, setIntent] = useState<Intent>(preset.intent === 'holding' && holdingOk ? 'holding' : 'transaction')
   const [type, setType] = useState<TxType>(preset.type ?? 'buy')
-  const trade = type === 'buy' || type === 'sell'
+  const holding = intent === 'holding'
+  const trade = holding || type === 'buy' || type === 'sell'
   const [pick, setPick] = useState<InstrumentRef | null>(preset.instrument ?? null)
   const [find, setFind] = useState<'Search markets' | 'Paste link'>(preset.find ?? 'Search markets')
-  const venue = pick?.provider ?? null
+  const venue = trade ? pick?.provider ?? null : null
 
-  // Accounts: the Sample's record accounts, or the backend portfolio's financial accounts.
+  // Accounts: the Sample's record accounts, or the backend portfolio's financial accounts (loaded for this draft's portfolio).
   const [remote, setRemote] = useState<{ accounts: FinancialAccount[] } | { error: string } | null>(null)
+  const [reload, setReload] = useState(0)
   useEffect(() => {
-    if (!live) return
+    if (!bound.portfolioId) return
     let on = true
-    listAccounts(live.portfolioId).then((accounts) => on && setRemote({ accounts }), (e) => on && setRemote({ error: FAILURE_TEXT[failureKind(e)] }))
+    listAccounts(bound.portfolioId).then((accounts) => on && setRemote({ accounts }), (e) => on && setRemote({ error: FAILURE_TEXT[failureKind(e)] }))
     return () => { on = false }
-  }, [live])
-  const accounts = live
+  }, [bound.portfolioId, reload])
+  const accounts: Account[] = bound.portfolioId
     ? (remote && 'accounts' in remote ? remote.accounts.map((a) => ({ id: a.id, venue: VENUE_OF[a.venue] ?? a.venue, label: a.label, manual: a.manual })) : [])
     : ws.accounts.map((a) => ({ id: a.id, venue: a.venue, label: a.label, manual: true }))
-  const eligible = accounts.filter((a) => a.manual && (!venue || a.venue === venue))
-  const connectedOnVenue = live ? accounts.filter((a) => !a.manual && (!venue || a.venue === venue)) : []
-  const [acct, setAcct] = useState<string>(preset.accountId ?? '')
-  const chosen = eligible.find((a) => a.id === acct) ? acct : eligible[0]?.id ?? 'new'
-  const [newLabel, setNewLabel] = useState('Manual records')
   const venues = knownVenues().filter((v) => v.accountMethods.some((m) => m.kind === 'manual' && m.status === 'available') && !v.fixture)
   const [cashVenue, setCashVenue] = useState<string>(venues[0]?.id ?? 'pm')
-  const accountVenue = venue ?? (chosen === 'new' ? cashVenue : accounts.find((a) => a.id === chosen)?.venue ?? cashVenue)
+  const scopeVenue = venue ?? (trade ? null : cashVenue)
+  const eligible = accounts.filter((a) => a.manual && (!scopeVenue || a.venue === scopeVenue))
+  const connectedOnVenue = bound.portfolioId ? accounts.filter((a) => !a.manual && scopeVenue && a.venue === scopeVenue) : []
+  // '' = not chosen yet. One eligible account (or none: a new default one) is used by default; several need a choice.
+  // An explicit choice (an account, or "new") stays as chosen; if it stops being eligible the form asks again.
+  const [acct, setAcct] = useState<string>(preset.accountId ?? '')
+  const loading = !!bound.portfolioId && remote == null
+  const choice: { kind: 'account'; a: Account } | { kind: 'new' } | { kind: 'choose' } | { kind: 'invalid' } =
+    acct === 'new' ? { kind: 'new' }
+    : acct ? (eligible.find((a) => a.id === acct) ? { kind: 'account', a: eligible.find((a) => a.id === acct)! } : { kind: 'invalid' })
+    : eligible.length === 1 ? { kind: 'account', a: eligible[0] } : eligible.length === 0 ? { kind: 'new' } : { kind: 'choose' }
+  const accountVenue = scopeVenue ?? (choice.kind === 'account' ? choice.a.venue : cashVenue)
+  const [newLabel, setNewLabel] = useState('')
+  const label = newLabel.trim() || `Manual ${venueName(accountVenue)}`
   const assets = venueInfo(accountVenue).settlementAssets
   const [cashAsset, setCashAsset] = useState('')
   const asset = trade ? pick?.denomination ?? null : (assets.includes(cashAsset) ? cashAsset : assets[0] ?? null)
 
+  const [by, setBy] = useState<'price' | 'amount'>('price')
+  const [basis, setBasis] = useState<'unknown' | 'total' | 'price'>('total')
   const [q, setQ] = useState(''), [p, setP] = useState(''), [amt, setAmt] = useState(''), [fee, setFee] = useState(''), [feeUnknown, setFeeUnknown] = useState(false)
-  const [opened] = useState(() => new Date().toISOString())
-  const [when, setWhen] = useState(() => opened.slice(0, 16))
-  const dp = live ? 6 : 2
-  const pq = decimal(q, dp), pp = decimal(p, live ? 6 : 3), pa = decimal(amt, live ? 6 : 2), pf = decimal(fee, live ? 6 : 2)
-  const at = when && !Number.isNaN(Date.parse(`${when}:00Z`)) ? new Date(`${when}:00Z`).toISOString() : null
+  const [feeAsset, setFeeAsset] = useState('')
+  const [when, setWhen] = useState(() => localInput(new Date()))
+  // "Now" for validation moves with the clock (a time entered after opening the form is still valid); the review
+  // checks again against the actual time.
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30_000); return () => clearInterval(t) }, [])
+  const dp = bound.portfolioId ? D.MAX_DP : 6
+  const pq = D.parseDecimal(q, dp), pp = D.parseDecimal(p, dp), pa = D.parseDecimal(amt, dp), pf = D.parseDecimal(fee, dp)
+  const at = when && !Number.isNaN(new Date(when).getTime()) ? new Date(when).toISOString() : null
+  const feeAssets = [...new Set([asset, ...assets].filter((x): x is string => !!x))]
+  const fAsset = feeAssets.includes(feeAsset) ? feeAsset : asset
+
+  // Derived values for the payload, from exact strings.
+  const usesAmount = trade && !holding && by === 'amount'
+  const price = !trade ? null : holding ? null : usesAmount ? (pq.ok && pa.ok && !D.isZero(pq.text) ? D.div(pa.text, pq.text) : null) : pp.ok ? pp.text : null
+  const holdingBasis = holding && basis !== 'unknown' ? (basis === 'total' ? (pa.ok ? pa.text : null) : pq.ok && pp.ok ? D.mul(pq.text, pp.text) : null) : null
+  const bad = (x: D.Parsed, what: string) => (!x.ok && !x.empty && x.reason ? `The ${what} ${DEC_ERR[x.reason]}` : '')
   const errs = [
-    !at ? 'Enter a date and time' : at > opened ? 'The time can’t be in the future' : '',
+    moved ? 'The selected portfolio changed' : '',
+    !at ? 'Enter a date and time' : '',
     trade && !pick ? 'Choose a market and outcome' : '',
-    trade && pick && live && !pick.canonicalOutcomeId ? 'This market isn’t identified yet' : '',
-    trade && pick && live && !pick.denomination ? 'This market’s settlement asset isn’t established' : '',
+    trade && pick && bound.portfolioId && !pick.canonicalOutcomeId ? 'This market isn’t identified yet' : '',
+    trade && pick && bound.portfolioId && !pick.denomination ? 'This market’s settlement asset isn’t established' : '',
     !asset ? 'Choose the asset' : '',
-    chosen === 'new' && !newLabel.trim() ? 'Name the new account' : '',
-    trade && !pq.ok ? 'Enter the quantity' : trade && pq.ok && pq.value <= 0 ? 'Enter a quantity above 0' : '',
-    trade && !pp.ok ? 'Enter the price you paid' : trade && pp.ok && (pp.value <= 0 || pp.value >= 1) ? 'Enter a price between 0 and 1' : '',
-    !trade && (!pa.ok || pa.value <= 0) ? 'Enter the amount' : '',
-    trade && !feeUnknown && !pf.ok ? 'Enter the fee, or mark it unknown' : '',
-    live && remote && 'error' in remote ? 'Accounts couldn’t be loaded' : '',
+    loading ? 'Loading accounts…' : '',
+    choice.kind === 'choose' ? 'Choose an account' : choice.kind === 'invalid' ? `Choose an account on ${venueName(accountVenue)}` : '',
+    bad(pq, 'quantity'), bad(pp, 'price'), bad(pa, holding ? 'cost' : 'amount'), bad(pf, 'fee'),
+    trade && (!pq.ok || (D.isZero(pq.text) && !holding)) ? 'Enter the quantity' : '',
+    trade && !holding && by === 'price' && (!pp.ok || D.isZero(pp.text) || D.cmp(pp.text, '1') > 0) ? 'Enter the price paid, between 0 and 1' : '',
+    usesAmount && (!pa.ok || D.isZero(pa.text)) ? `Enter the amount ${type === 'sell' ? 'received' : 'paid'}` : '',
+    usesAmount && pa.ok && pq.ok && D.cmp(pa.text, pq.text) > 0 ? 'The amount can’t exceed 1 per contract' : '',
+    holding && basis === 'total' && !pa.ok ? 'Enter the total cost, or choose Unknown' : '',
+    holding && basis === 'price' && (!pp.ok || D.cmp(pp.text, '1') > 0) ? 'Enter the average price, or choose Unknown' : '',
+    !trade && (!pa.ok || D.isZero(pa.text)) ? 'Enter the amount' : '',
+    trade && !holding && !feeUnknown && !pf.ok ? 'Enter the fee (0 if none), or mark it unknown' : '',
+    bound.portfolioId && remote && 'error' in remote ? 'Accounts couldn’t be loaded' : '',
   ].filter(Boolean)
   const [step, setStep] = useState<'edit' | 'review'>('edit')
-  // One operation id per entry, reused on every retry; an account created for it is reused too.
-  const op = useRef({ record: operationId(), account: null as string | null }).current
-  const [saving, setSaving] = useState<'idle' | 'saving' | { error: string }>('idle')
-  const accountLabel = chosen === 'new' ? `${newLabel.trim()} (new) on ${venueName(accountVenue)}` : `${accounts.find((a) => a.id === chosen)?.label} on ${venueName(accountVenue)}`
-  const summary = trade ? `${LABEL[type]} ${pq.ok ? qty(pq.value) : ''} ${pick?.outcome ?? ''} in ${pick?.marketTitle ?? ''}` : `${LABEL[type]} ${pa.ok ? pa.text : ''} ${asset ? assetLabel(asset) : ''}`
 
-  const saveSample = () => {
-    const id = `manual-${op.record.slice(0, 8)}`, accId = chosen === 'new' ? `acc-${op.record.slice(9, 13)}` : chosen
-    const accs: Workspace['accounts'] = chosen === 'new' ? [...ws.accounts, { id: accId, venue: accountVenue, label: newLabel.trim(), kind: 'manual', sources: ['manual'], openingDeclared: false, inAnalytics: false, lastObserved: null }]
-      : ws.accounts.map((a) => (a.id === chosen && !a.sources.includes('manual') ? { ...a, sources: [...a.sources, 'manual' as const] } : a))
-    if (ws.records.some((r) => r.key === id)) return // already saved (repeated click)
-    const rec: FinRecord = { key: id, accountId: accId, source: 'manual', batchId: null, sourceRef: id, time: at!, type: type as RecordType,
+  // Operation identity: one client id per reviewed payload (a retry of the same payload reuses it); accounts created
+  // for this draft, keyed by portfolio, venue and name; and whether the last attempt ended unclearly.
+  const ops = useRef({ ids: new Map<string, string>(), accounts: new Map<string, string>(), unclear: false, inFlight: false, known: null as Set<string> | null })
+  const [reviewed, setReviewed] = useState<Reviewed | null>(null)
+  const [saving, setSaving] = useState<'idle' | 'saving' | { error: string; conflict?: boolean }>('idle')
+
+  const accountText = choice.kind === 'account' ? `${choice.a.label} on ${venueName(choice.a.venue)}` : `${label} on ${venueName(accountVenue)} (new manual account)`
+  const toReview = (): Reviewed | null => {
+    if (!at || errs.length) return null
+    const now = new Date().toISOString()
+    if (at > now) return null
+    const event: ManualEvent = holding
+      ? { type: 'opening_position', timestamp: at, asset: asset!, quantity: pq.ok ? pq.text : undefined, ...(holdingBasis ? { amount: holdingBasis } : {}) }
+      : trade
+        ? { type: type as 'buy' | 'sell', timestamp: at, asset: asset!, quantity: pq.ok ? pq.text : undefined, price: price ?? undefined, ...(usesAmount && pa.ok ? { declaredNotional: pa.text } : {}),
+          ...(feeUnknown || !pf.ok ? {} : { fee: pf.text, feeAsset: fAsset ?? asset! }) }
+        : { type: type as 'deposit' | 'withdrawal' | 'fee', timestamp: at, asset: asset!, amount: pa.ok ? pa.text : undefined }
+    const account = choice.kind === 'account' ? { id: choice.a.id } : { create: { venue: accountVenue, label } }
+    const instrumentId = trade ? pick?.canonicalOutcomeId ?? null : null
+    const digest = JSON.stringify([bound.portfolioId, account, instrumentId, event])
+    const summary = holding ? `Holding ${pq.ok ? pq.text : ''} ${pick?.outcome ?? ''} in ${pick?.marketTitle ?? ''}` : trade ? `${LABEL[type]} ${pq.ok ? pq.text : ''} ${pick?.outcome ?? ''} in ${pick?.marketTitle ?? ''}` : `${LABEL[type]} ${pa.ok ? pa.text : ''} ${asset ? assetLabel(asset) : ''}`
+    return { portfolioId: bound.portfolioId, account, instrumentId, event, digest, summary }
+  }
+  const future = !!at && at > new Date(now).toISOString()
+  const review = () => { setNow(Date.now()); const r = toReview(); if (r) { setReviewed(r); setSaving('idle'); setStep('review') } }
+
+  const saveSample = (r: Reviewed) => {
+    const opId = ops.current.ids.get(r.digest) ?? operationId()
+    ops.current.ids.set(r.digest, opId)
+    const id = `manual-${opId.slice(0, 8)}`, accId = 'id' in r.account ? r.account.id : `acc-${opId.slice(9, 13)}`
+    if (ws.records.some((x) => x.key === id)) return // already saved (repeated click)
+    const accs: Workspace['accounts'] = 'create' in r.account ? [...ws.accounts, { id: accId, venue: r.account.create.venue, label: r.account.create.label, kind: 'manual', sources: ['manual'], openingDeclared: false, inAnalytics: false, lastObserved: null }]
+      : ws.accounts.map((a) => (a.id === accId && !a.sources.includes('manual') ? { ...a, sources: [...a.sources, 'manual' as const] } : a))
+    const e = r.event
+    const rec: FinRecord = { key: id, accountId: accId, source: 'manual', batchId: null, sourceRef: id, time: e.timestamp, type: e.type as RecordType,
       instrument: trade ? pick!.marketTitle : null, marketId: trade ? pick!.marketId : null, side: trade ? (pick!.outcome as Outcome) : null,
-      quantity: trade && pq.ok ? pq.value : null, price: trade && pp.ok ? pp.value : null, amount: !trade && pa.ok ? pa.value : null,
-      fee: trade ? (feeUnknown || !pf.ok ? null : pf.value) : null }
+      quantity: e.quantity ? Number(e.quantity) : null, price: e.price ? Number(e.price) : null, amount: e.amount ? Number(e.amount) : null,
+      fee: trade ? (e.fee == null ? null : Number(e.fee)) : null }
     setWs({ ...ws, accounts: accs, records: [...ws.records, ...R.fromRecords([rec])] })
-    const label = `Added a ${LABEL[type].toLowerCase()} to ${chosen === 'new' ? newLabel.trim() : accounts.find((a) => a.id === chosen)?.label}`
-    toast(label); onSaved?.(label); onClose()
+    const msg = `Added a ${LABEL[type].toLowerCase()} to ${'create' in r.account ? r.account.create.label : accounts.find((a) => a.id === accId)?.label}`
+    toast(msg); onSaved?.(msg); onClose()
   }
-  const saveLive = async () => {
-    if (!live || saving === 'saving') return
-    setSaving('saving')
+  const saveLive = async (r: Reviewed) => {
+    const o = ops.current
+    if (!r.portfolioId || o.inFlight || moved) return
+    o.inFlight = true; setSaving('saving')
+    let stage: 'account' | 'record' = 'account'
     try {
-      let accountId = chosen
-      if (chosen === 'new') {
-        op.account ??= (await createManualAccount(live.portfolioId, providerCode(accountVenue), newLabel.trim())).id
-        accountId = op.account
+      let accountId: string
+      if ('id' in r.account) accountId = r.account.id
+      else {
+        const create = r.account.create
+        const key = JSON.stringify([r.portfolioId, create.venue, create.label])
+        let id = o.accounts.get(key)
+        if (!id && o.unclear) {
+          // The last attempt ended unclearly: an account may have been created. Read back before creating another.
+          const now = await listAccounts(r.portfolioId)
+          id = now.find((a) => a.manual && (VENUE_OF[a.venue] ?? a.venue) === create.venue && a.label === create.label && !o.known?.has(a.id))?.id
+        }
+        if (!id) {
+          o.known ??= new Set(accounts.map((a) => a.id))
+          id = (await createManualAccount(r.portfolioId, providerCode(create.venue), create.label)).id
+        }
+        o.accounts.set(key, id); accountId = id
       }
-      await addManualRecord(live.portfolioId, { accountId, clientId: op.record, ...(trade ? { instrumentId: pick!.canonicalOutcomeId! } : {}), event: {
-        type, timestamp: at!, asset: asset!,
-        ...(trade ? { quantity: pq.ok ? pq.text : undefined, price: pp.ok ? pp.text : undefined, ...(feeUnknown || !pf.ok ? {} : { fee: pf.text, feeAsset: asset! }) } : { amount: pa.ok ? pa.text : undefined }),
-      } })
-      window.dispatchEvent(new Event(RECORDS_CHANGED))
-      void refresh()
-      toast(`Saved: ${summary}`); onSaved?.(`Saved: ${summary}`); onClose()
+      stage = 'record'
+      const clientId = o.ids.get(r.digest) ?? operationId()
+      o.ids.set(r.digest, clientId)
+      await addManualRecord(r.portfolioId, { accountId, clientId, ...(r.instrumentId ? { instrumentId: r.instrumentId } : {}), event: r.event })
+      o.unclear = false
     } catch (e) {
-      const k = failureKind(e)
-      setSaving({ error: k === 'unavailable_evidence' ? 'The backend didn’t accept this record. Check the values, or the record may conflict with an existing one.' : FAILURE_TEXT[k] })
+      o.inFlight = false
+      const conflict = e instanceof BackendError && e.status === 409
+      const unclear = !(e instanceof BackendError) || e.kind === 'network' || e.kind === 'backend' || (e.status ?? 0) >= 500
+      o.unclear = unclear
+      setSaving({ conflict,
+        error: conflict ? 'The backend already has a different record with this operation, or the portfolio reached its manual-record limit. Nothing new was saved.'
+          : e instanceof BackendError && e.status === 422 ? (stage === 'record' ? 'The backend didn’t accept these values for this market and account.' : 'The backend didn’t accept this account.')
+          : unclear ? `${FAILURE_TEXT[failureKind(e)]} It may or may not have been saved. Trying again with the same details won’t add it twice.`
+          : FAILURE_TEXT[failureKind(e)] })
+      if (stage === 'record') setReload((x) => x + 1) // a newly created account appears in the list for any edit
+      return
     }
+    o.inFlight = false
+    // The write succeeded. Read models refresh separately; a failed refresh is not a failed save.
+    window.dispatchEvent(new Event(RECORDS_CHANGED))
+    void refresh().catch(() => undefined)
+    toast(`Saved: ${r.summary}`); onSaved?.(`Saved: ${r.summary}`); onClose()
   }
-  const ref = pick && pick.refPrice != null ? `${pick.refPrice} ${pick.denomination ? assetLabel(pick.denomination) : ''}`.trim() : null
+  const save = () => {
+    if (!reviewed) return
+    if (bound.portfolioId) void saveLive(reviewed)
+    else saveSample(reviewed)
+  }
+
+  const ref = pick && pick.refPrice != null ? String(pick.refPrice) : null
+  const unit = asset ? assetLabel(asset) : ''
+  const preview = (() => {
+    if (!trade || !pq.ok) return null
+    const cost = holding ? holdingBasis : usesAmount ? (pa.ok ? pa.text : null) : pp.ok ? D.mul(pq.text, pp.text) : null
+    const marked = ref ? D.mul(pq.text, ref) : null
+    return { cost, marked }
+  })()
+  const title = holding ? 'Add holding' : 'Record transaction'
   const footer = step === 'edit'
-    ? <><small className="t3" style={{ marginRight: 'auto' }} role="status">{errs[0] ?? ''}</small><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" disabled={errs.length > 0} onClick={() => setStep('review')}>Review</Button></>
-    : <><small className="t3" style={{ marginRight: 'auto' }}>Records a transaction you made. Nothing is traded.</small><Button variant="ghost" disabled={saving === 'saving'} onClick={() => setStep('edit')}>Back</Button>
-      <Button variant="primary" disabled={saving === 'saving'} onClick={() => (live ? void saveLive() : saveSample())}>{saving === 'saving' ? 'Saving…' : typeof saving === 'object' ? 'Try again' : 'Save transaction'}</Button></>
+    ? <><small className="t3" style={{ marginRight: 'auto' }} role="status">{future ? 'The time can’t be in the future' : errs[0] ?? ''}</small><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" disabled={errs.length > 0 || future} onClick={review}>Review</Button></>
+    : <><small className="t3" style={{ marginRight: 'auto' }}>Records what you hold or did. Nothing is traded.</small><Button variant="ghost" disabled={saving === 'saving'} onClick={() => setStep('edit')}>Back</Button>
+      <Button variant="primary" disabled={saving === 'saving' || moved || (typeof saving === 'object' && saving.conflict)} onClick={save}>{saving === 'saving' ? 'Saving…' : typeof saving === 'object' && !saving.conflict ? 'Try again' : holding ? 'Save holding' : 'Save transaction'}</Button></>
   return (
-    <Modal title={step === 'edit' ? 'Add transaction' : 'Review transaction'} sub={snapshot.summary.name} onClose={onClose} width={720} footer={footer}>
+    <Modal title={step === 'edit' ? title : `Review ${holding ? 'holding' : 'transaction'}`} sub={bound.name} onClose={onClose} width={720} footer={footer}>
+      {moved && <Callout tone="warn" icon="alert">This draft belongs to {bound.name}. Switch back to save it there; it won’t be saved to another portfolio.</Callout>}
       {step === 'edit' ? <>
-        <Seg label="Transaction type" options={TYPES.map((t) => LABEL[t])} value={LABEL[type]} onChange={(v) => setType(TYPES.find((t) => LABEL[t] === v)!)} />
+        <div className="row tx-head">
+          <Seg label="What to add" options={['Holding', 'Transaction'] as const} value={holding ? 'Holding' : 'Transaction'} onChange={(v) => setIntent(v === 'Holding' ? 'holding' : 'transaction')}
+            disabled={(o) => (o === 'Holding' && !holdingOk ? 'Adding a current holding needs a backend portfolio' : null)} />
+          {!holding && <Seg label="Transaction type" options={TYPES.map((t) => LABEL[t])} value={LABEL[type]} onChange={(v) => setType(TYPES.find((t) => LABEL[t] === v)!)} />}
+        </div>
         {trade && (pick ? (
           <div className="tx-pick" role="group" aria-label="Chosen market">
             <PlatformBadge p={pick.provider} size={18} /><span className="tx-pick-t"><b>{pick.marketTitle}</b>
-              <small className="t3"><SideChip side={pick.outcome} /> {venueName(pick.provider)}{pick.denomination ? `, settles in ${assetLabel(pick.denomination)}` : ''}{ref ? `. Current reference ${ref}${pick.refAsOf ? ` (${fmtDate(pick.refAsOf.slice(0, 10))})` : ''}` : ''}</small></span>
+              <small className="t3"><SideChip side={pick.outcome} /> {venueName(pick.provider)}{pick.denomination ? `, settles in ${assetLabel(pick.denomination)}` : ''}{ref ? `. Current reference ${ref}${pick.refAsOf ? ` (${fmtDate(pick.refAsOf.slice(0, 10))})` : ''}` : '. No current reference'}</small></span>
             <Button size="sm" variant="ghost" onClick={() => setPick(null)}>Change</Button>
           </div>
         ) : <div className="tx-find">
@@ -168,41 +289,59 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
           </div>
         </div>)}
         <div className="row tx-fields">
-          <label className="add-field"><span className="l">Account</span>
-            <select className="select" value={chosen} onChange={(e) => setAcct(e.target.value)} aria-label="Account" disabled={live != null && remote == null}>
-              {eligible.map((a) => <option key={a.id} value={a.id}>{a.label} on {venueName(a.venue)}</option>)}
-              <option value="new">New manual account{venue ? ` on ${venueName(venue)}` : ''}…</option>
-            </select></label>
-          {chosen === 'new' && <label className="add-field"><span className="l">Account name</span><input className="text-input" value={newLabel} maxLength={60} onChange={(e) => setNewLabel(e.target.value)} aria-label="New account name" /></label>}
-          {chosen === 'new' && !trade && <label className="add-field"><span className="l">Venue</span><select className="select" value={cashVenue} onChange={(e) => setCashVenue(e.target.value)} aria-label="Venue">{venues.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label>}
-          {!trade && assets.length > 1 && <label className="add-field"><span className="l">Asset</span><select className="select" value={asset ?? ''} onChange={(e) => setCashAsset(e.target.value)} aria-label="Asset">{assets.map((a) => <option key={a} value={a}>{assetLabel(a)}</option>)}</select></label>}
+          {trade ? <>
+            <label className="add-field"><span className="l">Quantity (contracts)</span><input className="num-input" inputMode="decimal" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Quantity" aria-invalid={!pq.ok && !pq.empty} /></label>
+            {holding ? <>
+              <label className="add-field"><span className="l">Cost basis</span><select className="select" aria-label="Cost basis" value={basis} onChange={(e) => setBasis(e.target.value as typeof basis)}><option value="total">Total cost</option><option value="price">Average price</option><option value="unknown">Unknown</option></select></label>
+              {basis === 'total' && <label className="add-field"><span className="l">Total cost{unit ? ` (${unit})` : ''}</span><input className="num-input" inputMode="decimal" value={amt} onChange={(e) => setAmt(e.target.value)} aria-label="Total cost" aria-invalid={!pa.ok && !pa.empty} /></label>}
+              {basis === 'price' && <label className="add-field"><span className="l">Average price</span><input className="num-input" inputMode="decimal" value={p} onChange={(e) => setP(e.target.value)} aria-label="Average price" aria-invalid={!pp.ok && !pp.empty} /></label>}
+            </> : <>
+              <label className="add-field"><span className="l">Entered by</span><select className="select" aria-label="Entered by" value={by} onChange={(e) => setBy(e.target.value as typeof by)}><option value="price">Price per contract</option><option value="amount">Total amount</option></select></label>
+              {by === 'price'
+                ? <label className="add-field"><span className="l">Price {type === 'sell' ? 'received' : 'paid'}</span><input className="num-input" inputMode="decimal" value={p} placeholder="0.00" onChange={(e) => setP(e.target.value)} aria-label="Execution price" aria-invalid={!pp.ok && !pp.empty} /></label>
+                : <label className="add-field"><span className="l">Amount {type === 'sell' ? 'received' : 'paid'}{unit ? ` (${unit})` : ''}</span><input className="num-input" inputMode="decimal" value={amt} onChange={(e) => setAmt(e.target.value)} aria-label="Execution amount" aria-invalid={!pa.ok && !pa.empty} /></label>}
+            </>}
+          </> : <>
+            {choice.kind === 'new' || choice.kind === 'choose' || choice.kind === 'invalid' ? <label className="add-field"><span className="l">Venue</span><select className="select" value={cashVenue} onChange={(e) => setCashVenue(e.target.value)} aria-label="Venue">{venues.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label> : null}
+            {assets.length > 1 && <label className="add-field"><span className="l">Asset</span><select className="select" value={asset ?? ''} onChange={(e) => setCashAsset(e.target.value)} aria-label="Asset">{assets.map((a) => <option key={a} value={a}>{assetLabel(a)}</option>)}</select></label>}
+            <label className="add-field"><span className="l">Amount{unit ? ` (${unit})` : ''}</span><input className="num-input" inputMode="decimal" value={amt} onChange={(e) => setAmt(e.target.value)} aria-label="Amount" aria-invalid={!pa.ok && !pa.empty} /></label>
+          </>}
+          <label className="add-field"><span className="l">{holding ? 'Held as of' : 'Date and time'}</span><input className="text-input" type="datetime-local" value={when} max={localInput(new Date(now))} onChange={(e) => setWhen(e.target.value)} aria-label="Date and time" /></label>
         </div>
-        {connectedOnVenue.length > 0 && <small className="t3 note">Connected accounts ({connectedOnVenue.map((a) => a.label).join(', ')}) get their records from the venue. To fix one of them, review it in Transactions.</small>}
-        {live && remote && 'error' in remote && <Callout tone="warn" icon="alert">Accounts couldn’t be loaded. {remote.error}</Callout>}
+        {trade && !holding && <div className="row tx-fields">
+          <label className="add-field"><span className="l">Fee</span><input className="num-input" inputMode="decimal" value={feeUnknown ? '' : fee} placeholder={feeUnknown ? 'Unknown' : '0'} disabled={feeUnknown} onChange={(e) => setFee(e.target.value)} aria-label="Fee" aria-invalid={!feeUnknown && !pf.ok && !pf.empty} /></label>
+          {feeAssets.length > 1 && <label className="add-field"><span className="l">Fee asset</span><select className="select" aria-label="Fee asset" value={fAsset ?? ''} disabled={feeUnknown} onChange={(e) => setFeeAsset(e.target.value)}>{feeAssets.map((a) => <option key={a} value={a}>{assetLabel(a)}</option>)}</select></label>}
+          <label className="check"><input type="checkbox" checked={feeUnknown} onChange={(e) => setFeeUnknown(e.target.checked)} />Fee unknown</label>
+        </div>}
         <div className="row tx-fields">
-          {trade ? <>
-            <label className="add-field"><span className="l">Quantity</span><input className="num-input" inputMode="decimal" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Quantity" aria-invalid={!pq.ok && !pq.empty} /></label>
-            <label className="add-field"><span className="l">Price paid</span><input className="num-input" inputMode="decimal" value={p} placeholder={ref ? undefined : '0.00'} onChange={(e) => setP(e.target.value)} aria-label="Execution price" aria-invalid={!pp.ok && !pp.empty} /></label>
-            <label className="add-field"><span className="l">Fee{asset ? ` (${assetLabel(asset)})` : ''}</span><input className="num-input" inputMode="decimal" value={feeUnknown ? '' : fee} disabled={feeUnknown} onChange={(e) => setFee(e.target.value)} aria-label="Fee" aria-invalid={!feeUnknown && !pf.ok && !pf.empty} /></label>
-          </> : <label className="add-field"><span className="l">Amount{asset ? ` (${assetLabel(asset)})` : ''}</span><input className="num-input" inputMode="decimal" value={amt} onChange={(e) => setAmt(e.target.value)} aria-label="Amount" aria-invalid={!pa.ok && !pa.empty} /></label>}
-          <label className="add-field"><span className="l">Date and time (UTC)</span><input className="text-input" type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} aria-label="Date and time" /></label>
+          <label className="add-field"><span className="l">Account</span>
+            <select className="select" value={choice.kind === 'account' ? choice.a.id : choice.kind === 'new' ? 'new' : ''} onChange={(e) => setAcct(e.target.value)} aria-label="Account" disabled={loading || (trade && !pick)}>
+              {(choice.kind === 'choose' || choice.kind === 'invalid') && <option value="" disabled>Choose an account…</option>}
+              {eligible.map((a) => <option key={a.id} value={a.id}>{a.label} on {venueName(a.venue)}</option>)}
+              <option value="new">New manual account on {venueName(accountVenue)}…</option>
+            </select></label>
+          {choice.kind === 'new' && <label className="add-field"><span className="l">New account name</span><input className="text-input" value={newLabel} placeholder={label} maxLength={60} onChange={(e) => setNewLabel(e.target.value)} aria-label="New account name" /></label>}
         </div>
-        {trade && <label className="check"><input type="checkbox" checked={feeUnknown} onChange={(e) => setFeeUnknown(e.target.checked)} />Fee unknown (kept as unknown, not 0)</label>}
-      </> : <>
+        {connectedOnVenue.length > 0 && <small className="t3 note">Connected accounts ({connectedOnVenue.map((a) => a.label).join(', ')}) get their records from the venue; correct them through review in Transactions.</small>}
+        {bound.portfolioId && remote && 'error' in remote && <Callout tone="warn" icon="alert">Accounts couldn’t be loaded. {remote.error} <button type="button" className="link" onClick={() => { setRemote(null); setReload((x) => x + 1) }}>Try again</button></Callout>}
+        <small className="t3">Times are in your time zone ({ZONE}).</small>
+      </> : reviewed && <>
         <dl className="kv">
-          <dt>Type</dt><dd>{LABEL[type]}</dd>
+          <dt>Adding</dt><dd>{holding ? 'A current holding' : LABEL[type]}</dd>
           {trade && pick && <><dt>Market</dt><dd><span className="row"><PlatformBadge p={pick.provider} size={16} />{pick.marketTitle} <SideChip side={pick.outcome} /></span></dd></>}
-          <dt>Account</dt><dd>{accountLabel}</dd>
-          {trade ? <>
-            <dt>Quantity</dt><dd>{pq.ok ? pq.text : '—'}</dd>
-            <dt>Price paid</dt><dd>{pp.ok ? `${pp.text} ${asset ? assetLabel(asset) : ''}` : '—'}{ref && <small className="t3">, current reference {ref}</small>}</dd>
-            <dt>Fee</dt><dd>{feeUnknown ? 'Unknown (kept as unknown, not 0)' : pf.ok ? `${pf.text} ${asset ? assetLabel(asset) : ''}` : '—'}</dd>
-          </> : <><dt>Amount</dt><dd>{pa.ok ? `${pa.text} ${asset ? assetLabel(asset) : ''}` : '—'}</dd></>}
-          <dt>Time</dt><dd>{at?.replace('T', ' ').slice(0, 16)} UTC</dd>
-          {!live && <><dt>Cash effect</dt><dd>{(() => { const c = R.cashEffect({ type: type as RecordType, quantity: pq.ok ? pq.value : null, price: pp.ok ? pp.value : null, amount: pa.ok ? pa.value : null, fee: trade ? (feeUnknown || !pf.ok ? null : pf.value) : null } as FinRecord); return c == null ? 'Unknown until the fee is known' : sfmt(c, 2) })()}</dd></>}
+          <dt>Account</dt><dd>{accountText}</dd>
+          {reviewed.event.quantity && <><dt>Quantity</dt><dd className="tnum">{reviewed.event.quantity}</dd></>}
+          {holding && <><dt>Cost basis</dt><dd>{reviewed.event.amount ? `${reviewed.event.amount} ${unit}` : 'Unknown'}</dd></>}
+          {!holding && trade && <><dt>{type === 'sell' ? 'Received' : 'Paid'}</dt><dd className="tnum">{reviewed.event.declaredNotional ? `${reviewed.event.declaredNotional} ${unit} (declared amount)` : `${reviewed.event.price} ${unit} per contract`}</dd></>}
+          {!holding && trade && <><dt>Fee</dt><dd>{reviewed.event.fee == null ? 'Unknown (not 0)' : `${reviewed.event.fee} ${assetLabel(reviewed.event.feeAsset ?? asset ?? '')}`}</dd></>}
+          {!trade && <><dt>Amount</dt><dd className="tnum">{reviewed.event.amount} {unit}</dd></>}
+          <dt>{holding ? 'Held as of' : 'Time'}</dt><dd>{new Date(reviewed.event.timestamp).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })} <small className="t3">({reviewed.event.timestamp.slice(0, 16).replace('T', ' ')} UTC)</small></dd>
+          {preview?.cost && <><dt>{holding ? 'Acquisition cost' : type === 'sell' ? 'Proceeds before fees' : 'Cost before fees'}</dt><dd className="tnum">{preview.cost} {unit}</dd></>}
+          {preview?.marked && <><dt>At the current reference</dt><dd className="tnum">{preview.marked} {unit} <small className="t3">({ref} per contract; the market’s price, not a forecast)</small></dd></>}
+          {!bound.portfolioId && <><dt>Cash effect</dt><dd>{(() => { const c = R.cashEffect({ type: type as RecordType, quantity: pq.ok ? Number(pq.text) : null, price: price ? Number(price) : null, amount: pa.ok ? Number(pa.text) : null, fee: trade ? (feeUnknown || !pf.ok ? null : Number(pf.text)) : null } as FinRecord); return c == null ? 'Unknown until the fee is known' : sfmt(c, 2) })()}</dd></>}
         </dl>
-        {!live && <Callout icon="shield">Saved to the Sample’s record-management sample. It doesn’t change Overview, Analytics or Risk.</Callout>}
-        {typeof saving === 'object' && <Callout tone="warn" icon="alert">Couldn’t save. {saving.error} Trying again won’t add it twice.</Callout>}
+        {!bound.portfolioId && <Callout icon="shield">Saved to the Sample’s record-management sample. It doesn’t change Overview, Analytics or Risk.</Callout>}
+        {typeof saving === 'object' && <Callout tone="warn" icon="alert">{saving.error}</Callout>}
         {trade && pick && pick.source === 'sample' && <Chip tone="warn">Sample market data</Chip>}
       </>}
     </Modal>

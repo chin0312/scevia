@@ -2,6 +2,7 @@
    leaves the test: a fake transport answers by route and records what was sent. */
 import { describe, expect, it } from 'vitest'
 import { backendMarketCatalog, idVenue } from './marketCatalog'
+import { clearInstrumentCache, describeInstruments } from './instruments'
 import { addManualRecord, listAccounts, listRecords, readRecord } from './records'
 import { liveWorkspaceService } from '../liveWorkspace'
 
@@ -89,6 +90,20 @@ describe('backend market catalog', () => {
     expect(m?.needsIdentification).toBe(true)
     expect(m?.outcomes.every((o) => o.refPrice == null)).toBe(true)
   })
+  it('continues one venue with its cursor and source; an unlisted lifecycle stays unknown', async () => {
+    const page = (cursor: string | null, items: unknown[]) => ({ body: { pages: [{ provider: 'polymarket', status: 'observed', source: 'predexon', nextCursor: cursor, items }], coverage: 'bounded_provider_pages' } })
+    const { transport, sent } = fake({ 'market-catalog': page('c-2', [{ nativeMarket: '0xabc', nativeEvent: 'e1', title: 'Rain in NYC', lifecycle: 'catalog_candidate' }]) })
+    const c = backendMarketCatalog(transport)
+    const first = await c.searchCoverage!('rain', { provider: 'pm' })
+    expect(first.venues[0]).toMatchObject({ provider: 'pm', nextCursor: 'c-2', source: 'predexon' })
+    expect(first.events[0].markets[0].status).toBe('unknown')
+    await c.searchCoverage!('rain', { provider: 'pm', cursor: 'c-2', source: 'predexon' })
+    const q = new URLSearchParams(sent[1].path.split('?')[1])
+    expect(Object.fromEntries(q)).toMatchObject({ q: 'rain', provider: 'polymarket', cursor: 'c-2', source: 'predexon' })
+    // `auto` can't continue a cursor, so it's never sent with one.
+    await c.searchCoverage!('rain', { provider: 'pm', cursor: 'c-3', source: 'auto' })
+    expect(new URLSearchParams(sent[2].path.split('?')[1]).has('source')).toBe(false)
+  })
 })
 
 const RECORD = {
@@ -135,5 +150,24 @@ describe('portfolio creation', () => {
     expect(ok.sent[0]).toMatchObject({ path: 'portfolios', method: 'POST', body: { name: 'Research' } })
     const bad = fake({ portfolios: { body: { id: 7 } } })
     await expect(liveWorkspaceService(bad.transport).create!('x')).rejects.toThrow()
+  })
+})
+
+describe('instrument descriptions', () => {
+  const A = '11111111-1111-4111-8111-111111111111', B = '22222222-2222-4222-8222-222222222222', C = '33333333-3333-4333-8333-333333333333'
+  it('names each outcome from its market, resolving each market once; an unknown one stays unnamed', async () => {
+    clearInstrumentCache()
+    const { transport, sent } = fake({
+      'market-references': { body: { references: [{ instrumentId: A, provider: 'kalshi', nativeMarket: 'KXFED', lifecycle: 'open' }, { instrumentId: B, provider: 'kalshi', nativeMarket: 'KXFED', lifecycle: 'open' }] } },
+      'market-catalog/resolve': { body: { status: 'identified', marketId: 'm', metadata: { title: 'Fed cuts in March' }, outcomes: [{ id: A, outcome: 'YES' }, { id: B, outcome: 'NO' }] } },
+    })
+    const got = await describeInstruments([A, B, C, 'not-a-uuid'], transport)
+    expect(got.get(A)).toMatchObject({ title: 'Fed cuts in March', outcome: 'YES', venue: 'kalshi' })
+    expect(got.get(B)).toMatchObject({ title: 'Fed cuts in March', outcome: 'NO' })
+    expect(got.get(C)).toMatchObject({ title: null, outcome: null })
+    expect(got.has('not-a-uuid')).toBe(false)
+    expect(sent.filter((x) => x.path === 'market-catalog/resolve')).toHaveLength(1)
+    await describeInstruments([A], transport)
+    expect(sent).toHaveLength(2) // cached
   })
 })

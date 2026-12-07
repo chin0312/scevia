@@ -81,7 +81,7 @@ export default function Portfolio() {
           <div><div className="caps"><span className="accent">Portfolio</span></div><h1>{title}</h1></div>
           <div className="actions">
             <Button icon="download" onClick={() => setImporting({})}>Import CSV…</Button>
-            <Button icon="plus" onClick={() => openManual('')}>Add transaction…</Button>
+            <Button icon="plus" onClick={() => openManual('')}>Record transaction…</Button>
           </div>
         </section>
         {!persisted && <Callout tone="warn" icon="alert"><b>Changes aren’t being saved.</b> This browser refused to keep them in this tab, so they’ll be lost when you reload or leave. Everything you change still applies until then.</Callout>}
@@ -99,7 +99,7 @@ export default function Portfolio() {
         pushLocalEvent({ id: `import:${batchId}`, batchId, at: new Date().toISOString(), category: 'imports', title: label, body: review ? `${review} row${review === 1 ? '' : 's'} need review before they count` : 'All rows included', to: review ? `/portfolio/transactions?status=review&batch=${encodeURIComponent(batchId)}` : '/portfolio/imports' })
         nav(review ? '/portfolio/transactions?status=review' : '/portfolio/imports')
       }} />}
-      {manual != null && <AddTransaction preset={{ accountId: manual || undefined }} onClose={() => setManual(null)}
+      {manual != null && <AddTransaction preset={{ intent: 'transaction', accountId: manual || undefined }} onClose={() => setManual(null)}
         onSaved={(label) => { if (before) setHistory((h) => [...h.slice(-9), { label, ws: before }]); nav('/portfolio/transactions') }} />}
     </div>
   )
@@ -133,7 +133,7 @@ function Accounts({ ws, onRename, onImport, onManual }: { ws: Workspace; onRenam
               <div className="row acct-actions">
                 <Button size="sm" onClick={() => nav(`/portfolio/transactions?account=${encodeURIComponent(a.id)}`)}>Transactions</Button>
                 <Button size="sm" variant="ghost" onClick={() => onImport(a.id)}>Import…</Button>
-                <Button size="sm" variant="ghost" onClick={() => onManual(a.id)}>Add transaction…</Button>
+                <Button size="sm" variant="ghost" onClick={() => onManual(a.id)}>Record transaction…</Button>
                 <Button size="sm" variant="ghost" icon="edit" aria-label={`Rename ${a.label}`} onClick={() => setRenaming(a)} />
               </div>
             </div>
@@ -173,7 +173,7 @@ function Sources({ ws, onImport, onManual }: { ws: Workspace; onImport: () => vo
           <Button size="sm" onClick={onImport}>Import…</Button></div>
         <div className="src-row"><span className="plat file" aria-hidden="true"><Icon name="edit" size={13} /></span>
           <div><b>Manual entry</b><small className="t3">{manual.length} manual record{manual.length === 1 ? '' : 's'}, can supplement any account</small></div>
-          <Button size="sm" onClick={onManual}>Add transaction…</Button></div>
+          <Button size="sm" onClick={onManual}>Record transaction…</Button></div>
       </div>
     </Card>
     <Card id="add-source" flush>

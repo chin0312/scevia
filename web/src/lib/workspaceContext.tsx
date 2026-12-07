@@ -19,6 +19,8 @@ interface Ctx {
   lastRefresh: { at: string; changed: boolean; failed?: boolean } | null
   /** Create an actual portfolio and open it; absent when the service can't create portfolios. */
   create?: (name: string) => Promise<void>
+  /** Rename an actual portfolio; absent when the service can't. */
+  rename?: (id: string, name: string) => Promise<void>
 }
 
 const placeholder = (s: WorkspaceSummary): WorkspaceSnapshot => ({
@@ -98,7 +100,12 @@ export function WorkspaceProvider({ children, service: given, autoRefreshMin = 0
     setSnapshot(placeholder(made))
     load(made.id)
   } : undefined), [service, load])
-  const value = useMemo(() => ({ list, snapshot, select, refresh, lastRefresh, create }), [list, snapshot, select, refresh, lastRefresh, create])
+  const rename = useMemo(() => (service.rename ? async (id: string, name: string) => {
+    const saved = await service.rename!(id, name)
+    setList((l) => l.map((x) => (x.id === id ? { ...x, name: saved } : x)))
+    setSnapshot((cur) => (cur.summary.id === id ? { ...cur, summary: { ...cur.summary, name: saved } } : cur))
+  } : undefined), [service])
+  const value = useMemo(() => ({ list, snapshot, select, refresh, lastRefresh, create, rename }), [list, snapshot, select, refresh, lastRefresh, create, rename])
   return <WorkspaceCtx.Provider value={value}>{children}</WorkspaceCtx.Provider>
 }
 

@@ -49,10 +49,46 @@ export interface CashBucket { venue: string; account: string; asset: string; bal
 /** One native amount converted by the backend's FX reference. `availability` is the reference state (identity, available,
     stale, missing, conflict, unsupported, work_limit); a missing rate leaves `reportingValue` null, never converted at 1. */
 export interface ReportingComponent { asset: string; value: Dec | null; reportingValue: Dec | null; rate: Dec | null; availability: string; rateAsOf: string | null; sources: string[]; fallback: boolean; qualification: string | null }
+/** Performance of the selected tracked inventory of one holding (account + instrument), independent of cash coverage.
+ *  `availability`: available, mark_unavailable, execution_notional_unavailable, fee_inclusive_basis_unavailable,
+ *  unresolved_evidence. Returns are ratios. Unknown fees leave the net figures null. */
+export interface TrackedPerformance {
+  availability: string; acquisitionNotional: Dec | null; acquisitionFees: Dec | null; feeInclusiveBasis: Dec | null
+  averageExecutionPrice: Dec | null; averageFeeInclusiveBasis: Dec | null; grossUnrealized: Dec | null; netUnrealized: Dec | null
+  grossReturn: Ratio | null; netReturn: Ratio | null; grossRealized: Dec | null; netRealized: Dec | null
+}
+/** One reconstructed holding of the valuation (state at the valuation's cutoff). */
+export interface ValuedHolding {
+  venue: string; account: string; asset: string; instrument: string; quantity: Dec; basis: Dec | null; mark: Dec | null; markAt: string | null
+  marketValue: Dec | null; referenceMarketValue: Dec | null; markStatus: string; valuationQualification: string; quantityStatus: string; basisAvailability: string
+  tracked: TrackedPerformance | null
+}
+export interface ReportingBlock { currency: string; completeValue: Dec | null; knownSubtotal: Dec | null; components: ReportingComponent[] }
 export interface Valuation {
   asOf: string; revision: string; financialRevision: string; marketRevision: string; fxRevision: string | null; status: string
   cash: CashBucket[]
-  reporting: { currency: string; completeValue: Dec | null; knownSubtotal: Dec | null; reconstructedKnownSubtotal: Dec | null; coverage: string; components: ReportingComponent[] }
+  holdings: ValuedHolding[]
+  reporting: { currency: string; completeValue: Dec | null; knownSubtotal: Dec | null; reconstructedKnownSubtotal: Dec | null; coverage: string; components: ReportingComponent[]
+    /** Eligible marked open holdings in the reporting currency. Its `completeValue` covers the selected tracked holdings only. */
+    trackedHoldings: ReportingBlock | null }
+}
+function readComponents(r: Record<string, unknown>): ReportingComponent[] {
+  return (Array.isArray(r.components) ? r.components : []).map((c, i) => {
+    const o = obj(c, `reporting.components[${i}]`), ref = isObj(o.reference) ? o.reference : {}
+    const legs = (Array.isArray(ref.legs) ? ref.legs : []).filter(isObj)
+    const observed = legs.flatMap((l) => optStr(l.observedAt) ?? []).sort()
+    return { asset: str(o.asset, `reporting.components[${i}].asset`), value: optDec(o.value, 'component.value'), reportingValue: optDec(o.reportingValue, 'component.reportingValue'),
+      rate: optDec(ref.rate, 'component.rate'), availability: optStr(ref.availability) ?? 'missing', rateAsOf: observed[0] ?? null,
+      sources: [...new Set(legs.flatMap((l) => optStr(l.source) ?? []))], fallback: ref.fallback === true, qualification: optStr(ref.qualification) }
+  })
+}
+function readTracked(v: unknown): TrackedPerformance | null {
+  if (!isObj(v)) return null
+  const d = (k: string) => optDec(v[k], 'trackedPerformance.' + k)
+  const rt = (k: string) => { const x = d(k); return x == null ? null : ratio(x) }
+  return { availability: optStr(v.availability) ?? 'unavailable', acquisitionNotional: d('acquisitionNotional'), acquisitionFees: d('acquisitionFees'), feeInclusiveBasis: d('feeInclusiveBasis'),
+    averageExecutionPrice: d('averageExecutionPrice'), averageFeeInclusiveBasis: d('averageFeeInclusiveBasis'), grossUnrealized: d('grossUnrealized'), netUnrealized: d('netUnrealized'),
+    grossReturn: rt('grossReturn'), netReturn: rt('netReturn'), grossRealized: d('grossRealized'), netRealized: d('netRealized') }
 }
 export function readValuation(raw: unknown): Valuation {
   const v = obj(raw, 'valuation')
@@ -69,15 +105,19 @@ export function readValuation(raw: unknown): Valuation {
       currency: str(r.currency, 'reporting.currency'), completeValue: optDec(r.completeValue, 'reporting.completeValue'),
       knownSubtotal: optDec(r.knownSubtotal, 'reporting.knownSubtotal'), reconstructedKnownSubtotal: optDec(r.reconstructedKnownSubtotal, 'reporting.reconstructedKnownSubtotal'),
       coverage: optStr(r.coverage) ?? 'partial_or_unavailable',
-      components: (Array.isArray(r.components) ? r.components : []).map((c, i) => {
-        const o = obj(c, `reporting.components[${i}]`), ref = isObj(o.reference) ? o.reference : {}
-        const legs = (Array.isArray(ref.legs) ? ref.legs : []).filter(isObj)
-        const observed = legs.flatMap((l) => optStr(l.observedAt) ?? []).sort()
-        return { asset: str(o.asset, `reporting.components[${i}].asset`), value: optDec(o.value, 'component.value'), reportingValue: optDec(o.reportingValue, 'component.reportingValue'),
-          rate: optDec(ref.rate, 'component.rate'), availability: optStr(ref.availability) ?? 'missing', rateAsOf: observed[0] ?? null,
-          sources: [...new Set(legs.flatMap((l) => optStr(l.source) ?? []))], fallback: ref.fallback === true, qualification: optStr(ref.qualification) }
-      }),
+      components: readComponents(r),
+      trackedHoldings: isObj(r.trackedHoldings) ? { currency: optStr(r.trackedHoldings.currency) ?? str(r.currency, 'reporting.currency'), completeValue: optDec(r.trackedHoldings.completeValue, 'trackedHoldings.completeValue'),
+        knownSubtotal: optDec(r.trackedHoldings.knownSubtotal, 'trackedHoldings.knownSubtotal'), components: readComponents(r.trackedHoldings) } : null,
     },
+    holdings: (Array.isArray(v.holdings) ? v.holdings : []).flatMap((h, i) => {
+      if (!isObj(h) || typeof h.instrument !== 'string') return []
+      const f = `holdings[${i}]`
+      return [{ venue: str(h.venue, f + '.venue'), account: str(h.account, f + '.account'), asset: str(h.asset, f + '.asset'), instrument: h.instrument,
+        quantity: optDec(h.quantity, f + '.quantity') ?? '0', basis: optDec(h.basis, f + '.basis'), mark: optDec(h.mark, f + '.mark'), markAt: optStr(h.markAt),
+        marketValue: optDec(h.marketValue, f + '.marketValue'), referenceMarketValue: optDec(h.referenceMarketValue, f + '.referenceMarketValue'),
+        markStatus: optStr(h.markStatus) ?? 'unavailable', valuationQualification: optStr(h.valuationQualification) ?? 'unavailable',
+        quantityStatus: optStr(h.quantityStatus) ?? 'unknown', basisAvailability: optStr(h.basisAvailability) ?? 'unavailable', tracked: readTracked(h.trackedPerformance) }]
+    }),
   }
 }
 

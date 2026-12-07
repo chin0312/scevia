@@ -27,8 +27,10 @@ export function valuation(currency = 'USD', marketRevision = 'm1') {
     asOf: AS_OF, financialRevision: 'f1', marketRevision, revision: 'v-' + marketRevision + '-' + currency, status: 'reconstructed',
     cash: [{ venue: 'hyperliquid', account: ACCOUNT, asset: 'USDC', balance: '91.35431', portfolioValue: '99.221185', openingInventoryAt: OPENED }],
     holdings: [
-      { venue: 'hyperliquid', account: ACCOUNT, asset: 'USDC', instrument: BTC.instrument, quantity: '10', marketValue: '3.1991' },
-      { venue: 'hyperliquid', account: ACCOUNT, asset: 'USDC', instrument: HYPE.instrument, quantity: '7', marketValue: '4.667775' },
+      { venue: 'hyperliquid', account: ACCOUNT, asset: 'USDC', instrument: BTC.instrument, quantity: '10', basis: '2.8793', mark: '0.31991', markAt: '2026-12-06T10:46:52.000Z', marketValue: '3.1991', referenceMarketValue: '3.1991', markStatus: 'observed', valuationQualification: 'reference_mark', quantityStatus: 'reconstructed', basisAvailability: 'available',
+        trackedPerformance: { availability: 'available', acquisitionNotional: '2.8793', acquisitionFees: null, feeInclusiveBasis: null, averageExecutionPrice: null, averageFeeInclusiveBasis: null, grossUnrealized: '0.3198', netUnrealized: null, grossReturn: '0.111069', netReturn: null, grossRealized: null, netRealized: null } },
+      { venue: 'hyperliquid', account: ACCOUNT, asset: 'USDC', instrument: HYPE.instrument, quantity: '7', basis: '5.76639', mark: '0.666825', markAt: '2026-12-06T10:46:52.000Z', marketValue: '4.667775', referenceMarketValue: '4.667775', markStatus: 'observed', valuationQualification: 'reference_mark', quantityStatus: 'reconstructed', basisAvailability: 'available',
+        trackedPerformance: { availability: 'available', acquisitionNotional: '5.76639', acquisitionFees: null, feeInclusiveBasis: null, averageExecutionPrice: null, averageFeeInclusiveBasis: null, grossUnrealized: '-1.098615', netUnrealized: null, grossReturn: '-0.190520', netReturn: null, grossRealized: null, netRealized: null } },
     ],
     reporting: {
       currency, methodology: 'point_in_time_reference', fundsTransferable: false,

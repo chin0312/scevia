@@ -10,7 +10,7 @@ import { useNavigate } from 'react-router-dom'
 import { Icon } from './Icon'
 import { Drawer, Menu } from './overlays'
 import { Button, Chip, PlatformBadge, cx } from './ui'
-import { AddTransaction, RECORDS_CHANGED, useTransactionEntry, type TxPreset } from './AddTransaction'
+import { AddTransaction, RECORDS_CHANGED, useHoldingEntry, useTransactionEntry, type TxPreset } from './AddTransaction'
 import { RecordDetail, acctName } from './RecordDetail'
 import { useActiveWorkspace } from '../lib/workspaceContext'
 import { useWorkspace } from '../lib/useWorkspace'
@@ -19,6 +19,7 @@ import { assetLabel } from '../lib/fx'
 import { day, num, qty } from '../lib/format'
 import { knownVenues, venueName } from '../data/venues'
 import { KIND_LABEL, listRecords, type BackendRecord } from '../data/live/records'
+import { describeInstruments, type InstrumentInfo } from '../data/live/instruments'
 import { VENUE_OF } from '../data/live/marketCatalog'
 import { FAILURE_TEXT, failureKind } from '../data/liveWorkspace'
 
@@ -36,13 +37,16 @@ export function DataSourcesCard({ children }: { children: ReactNode }) {
   const venues = knownVenues().filter((v) => !v.fixture)
   const method = (kind: 'public-wallet' | 'read-only-account') => venues.flatMap((v) => v.accountMethods.filter((m) => m.kind === kind && m.status === 'available').map(() => v.name))
   const wallets = method('public-wallet'), accounts = method('read-only-account')
-  const csv = !snapshot.live && !hypothetical
+  const csv = !hypothetical
+  const holdingEntry = useHoldingEntry()
+  const connect = [...new Set([...wallets, ...accounts])]
+  // Only methods that work here are offered; connections are one line, with the venues that support them.
   const items: { label: string; sub: string; icon: Parameters<typeof Icon>[0]['name']; on: boolean; run: () => void }[] = [
-    { label: 'Connect wallet', sub: wallets.length ? wallets.join(', ') : 'not enabled', icon: 'link', on: wallets.length > 0 && !hypothetical, run: () => nav('/portfolio/sources') },
-    { label: 'Connect account', sub: accounts.length ? accounts.join(', ') : 'not enabled', icon: 'shield', on: accounts.length > 0 && !hypothetical, run: () => nav('/portfolio/sources') },
+    ...(holdingEntry.ok ? [{ label: 'Add holding', sub: 'a position you hold now', icon: 'plus' as const, on: true, run: () => setAdding({ intent: 'holding' }) }] : []),
+    { label: 'Record transaction', sub: entry.ok ? 'buy, sell, deposit…' : 'not available here', icon: 'edit', on: entry.ok, run: () => setAdding({ intent: 'transaction' }) },
+    { label: 'Add by market link', sub: entry.ok ? 'paste a link or market id' : 'not available here', icon: 'link', on: entry.ok, run: () => setAdding({ intent: holdingEntry.ok ? 'holding' : 'transaction', find: 'Paste link' }) },
     { label: 'Import CSV', sub: csv ? 'preview before confirming' : 'not available here', icon: 'download', on: csv, run: () => nav('/portfolio/imports?action=import') },
-    { label: 'Add by market link', sub: entry.ok ? 'record a trade you made' : 'not available here', icon: 'link', on: entry.ok, run: () => setAdding({ type: 'buy', find: 'Paste link' }) },
-    { label: 'Manual entry', sub: entry.ok ? 'any transaction' : 'not available here', icon: 'edit', on: entry.ok, run: () => setAdding({}) },
+    { label: 'Connect wallet or account', sub: connect.length && !hypothetical ? connect.join(', ') : 'not enabled', icon: 'shield', on: connect.length > 0 && !hypothetical, run: () => nav('/portfolio/sources') },
   ]
   return (
     <div className="rail-card side-card" aria-label="Data sources">
@@ -76,8 +80,8 @@ export function TransactionHistory({ className }: { className?: string }) {
   const assetOf = (accountId: string) => snapshot.accounts.find((a) => a.id === accountId)?.denomination ?? snapshot.data?.accounts.find((a) => a.id === accountId)?.denomination ?? null
   const titles = useMemo(() => new Map((live?.scopes ?? []).flatMap((s) => (s.exposure.ok ? s.exposure.value.instruments : [])).map((i) => [i.instrument, { title: i.title, outcome: i.outcome }])), [live])
   const rows: Row[] | null = live
-    ? backend.state === 'ready' ? backend.items.filter((r) => TRANSACTION_TYPES.has(r.values.type)).slice(0, RECENT).map((r) => {
-      const v = r.values, t = v.instrument ? titles.get(v.instrument) : null
+    ? backend.state === 'ready' ? backend.items.map((r) => {
+      const v = r.values, t = v.instrument ? backend.titles.get(v.instrument) ?? titles.get(v.instrument) : null
       const trade = v.type === 'buy' || v.type === 'sell' || v.type === 'settlement' || v.type === 'opening_position'
       return { key: r.key, type: KIND_LABEL[v.type] ?? v.type, title: t?.title ?? (v.instrument ? 'Unmapped instrument' : venueName(VENUE_OF[v.venue] ?? v.venue)), side: v.type === 'buy' || v.type === 'sell' ? t?.outcome ?? null : null,
         venue: VENUE_OF[v.venue] ?? v.venue, amount: trade ? (v.quantity == null ? null : `${num(v.quantity)} sh`) : v.amount == null ? null : `${v.type === 'withdrawal' || v.type === 'fee' ? '−' : '+'}${num(v.amount)}`,
@@ -91,7 +95,7 @@ export function TransactionHistory({ className }: { className?: string }) {
         amount: trade ? (e.quantity == null ? null : `${qty(e.quantity)} sh`) : c == null ? null : `${c < 0 ? '−' : '+'}${num(Math.abs(c))}`,
         asset: trade ? null : assetOf(r.accountId), time: e.time, status: st === 'included' ? null : R.STATUS_LABEL[st], tone: st === 'review' ? 'warn' : null }
     })
-  const total = live ? (backend.state === 'ready' ? backend.total : null) : ws.records.length
+  const total = live ? (backend.state === 'ready' ? backend.count : null) : ws.records.length
   const hypothetical = snapshot.summary.mode === 'demo' || snapshot.summary.mode === 'paper'
   const detail = open ? (live ? backend.state === 'ready' ? backend.items.find((r) => r.key === open) ?? null : null : ws.records.find((r) => r.key === open) ?? null) : null
   return (
@@ -112,19 +116,21 @@ export function TransactionHistory({ className }: { className?: string }) {
             <span className="tx-m" title={r.title}><PlatformBadge p={r.venue} size={14} /><span>{r.title}</span></span><small className="tx-d t3">{day(r.time)}</small>
             {r.status && <span className="tx-s"><Chip tone={r.tone ?? undefined}>{r.status}</Chip></span>}
           </button></li>))}</ul>}
-      {live && backend.state === 'ready' && backend.items.length > 0 && backend.items.length < backend.total && <small className="t3">Latest {Math.min(RECENT, rows?.length ?? 0)} of {backend.total} records</small>}
-      <button type="button" className="link" style={{ textAlign: 'left' }} onClick={() => nav('/portfolio/transactions')}>View all transactions{total != null && total > RECENT ? ` (${total})` : ''}</button>
+            <button type="button" className="link" style={{ textAlign: 'left' }} onClick={() => nav('/portfolio/transactions')}>View all transactions{total != null && total > RECENT ? ` (${total})` : ''}</button>
       {adding && <AddTransaction onClose={() => setAdding(false)} />}
-      {detail && 'values' in detail && <BackendRecordDetail r={detail} title={titles.get(detail.values.instrument ?? '')?.title ?? null} onClose={() => setOpen(null)} />}
+      {detail && 'values' in detail && <BackendRecordDetail r={detail} title={(backend.state === 'ready' ? backend.titles.get(detail.values.instrument ?? '')?.title : null) ?? titles.get(detail.values.instrument ?? '')?.title ?? null} onClose={() => setOpen(null)} />}
       {detail && !('values' in detail) && <RecordDetail r={detail} ws={ws} dups={R.duplicateCandidates(ws.records)[detail.key] ?? []} onClose={() => setOpen(null)} onChange={(_, records) => setWs({ ...ws, records })} />}
     </div>
   )
 }
 
-type Backend = { state: 'idle' | 'loading'; reload: () => void } | { state: 'error'; error: string; reload: () => void } | { state: 'ready'; items: BackendRecord[]; total: number; reload: () => void }
-/** The backend portfolio's latest records (one bounded page), reloaded when a record is added. */
-export function useBackendRecords(portfolioId: string | null, limit = 25): Backend {
-  const [s, setS] = useState<{ id: string | null; v: { items: BackendRecord[]; total: number } | { error: string } | null }>({ id: null, v: null })
+type Backend = { state: 'idle' | 'loading'; reload: () => void } | { state: 'error'; error: string; reload: () => void }
+  | { state: 'ready'; items: BackendRecord[]; exhausted: boolean; count: number | null; titles: Map<string, InstrumentInfo>; reload: () => void }
+/** The backend portfolio's latest transactions (economic time, newest first). Records are read page by page (50) until
+ *  `limit` transactions are found or 4 pages were read, so market marks and support records can't hide the latest
+ *  transactions. `count` is the number of transactions when every record was read, else null. */
+export function useBackendRecords(portfolioId: string | null, limit = RECENT): Backend {
+  const [s, setS] = useState<{ id: string | null; v: { items: BackendRecord[]; exhausted: boolean; count: number | null; titles: Map<string, InstrumentInfo> } | { error: string } | null }>({ id: null, v: null })
   const [tick, setTick] = useState(0)
   const reload = useCallback(() => setTick((t) => t + 1), [])
   useEffect(() => {
@@ -135,7 +141,20 @@ export function useBackendRecords(portfolioId: string | null, limit = 25): Backe
   useEffect(() => {
     if (!portfolioId) return
     let alive = true
-    listRecords(portfolioId, { limit }).then((p) => alive && setS({ id: portfolioId, v: { items: p.items, total: p.total } }), (e) => alive && setS({ id: portfolioId, v: { error: FAILURE_TEXT[failureKind(e)] } }))
+    ;(async () => {
+      const found: BackendRecord[] = []
+      let offset = 0, total = Infinity, pages = 0
+      while (found.length < limit && offset < total && pages < 4) {
+        const p = await listRecords(portfolioId, { offset, limit: 50 })
+        total = p.total; offset += p.items.length; pages++
+        found.push(...p.items.filter((r) => TRANSACTION_TYPES.has(r.values.type)))
+        if (!p.items.length) break
+      }
+      const exhausted = offset >= total
+      const items = found.slice(0, limit)
+      const titles = await describeInstruments(items.flatMap((r) => (r.values.instrument ? [r.values.instrument] : []))).catch(() => new Map<string, InstrumentInfo>())
+      return { items, exhausted, count: exhausted ? found.length : null, titles }
+    })().then((v) => alive && setS({ id: portfolioId, v }), (e) => alive && setS({ id: portfolioId, v: { error: FAILURE_TEXT[failureKind(e)] } }))
     return () => { alive = false }
   }, [portfolioId, limit, tick])
   // Results of another portfolio are never shown.

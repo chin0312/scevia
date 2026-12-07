@@ -24,7 +24,9 @@ export class BackendError extends Error {
   readonly kind: FailureKind
   readonly code: string
   readonly status: number | null
-  constructor(kind: FailureKind, code: string, status: number | null = null) { super(code); this.kind = kind; this.code = code; this.status = status }
+  /** The response body of a refused request, for the few routes that explain a refusal in it (e.g. import row issues). */
+  readonly body: unknown
+  constructor(kind: FailureKind, code: string, status: number | null = null, body: unknown = null) { super(code); this.kind = kind; this.code = code; this.status = status; this.body = body }
 }
 export function classify(status: number, code: string): FailureKind {
   if (status === 401 || status === 403) return 'authorization'
@@ -41,11 +43,12 @@ const toFailure = (e: unknown): { ok: false; kind: FailureKind; code: string } =
 export const failureKind = (e: unknown) => toFailure(e).kind
 async function settle<T>(p: Promise<T>): Promise<Outcome<T>> { try { return { ok: true, value: await p } } catch (e) { return toFailure(e) } }
 
-export async function backendRequest(path: string, body?: object, transport: typeof fetch = fetch): Promise<unknown> {
+/** A backend read (no body) or write (POST, or PATCH for the few reviewed update routes). */
+export async function backendRequest(path: string, body?: object, transport: typeof fetch = fetch, method?: 'PATCH'): Promise<unknown> {
   let response: Response
   try {
     response = await transport('/scevia-local/v1/' + path, {
-      method: body === undefined ? 'GET' : 'POST',
+      method: body === undefined ? 'GET' : method ?? 'POST',
       ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(20_000), cache: 'no-store',
     })
@@ -57,7 +60,7 @@ export async function backendRequest(path: string, body?: object, transport: typ
   if (!response.ok) {
     const err = payload && typeof payload === 'object' ? (payload as { error?: { code?: unknown } }).error : null
     const code = typeof err?.code === 'string' ? err.code : 'http_' + response.status
-    throw new BackendError(classify(response.status, code), code, response.status)
+    throw new BackendError(classify(response.status, code), code, response.status, payload)
   }
   return payload
 }
@@ -159,6 +162,11 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
       const r = await request('portfolios', { name }) as { id?: unknown; name?: unknown }
       if (typeof r?.id !== 'string' || typeof r.name !== 'string') throw new BackendError('invalid_response', 'invalid_portfolio')
       return { id: r.id, name: r.name, mode: 'actual', blurb: 'No accounts yet', accountCount: 0 }
+    },
+    async rename(id, name) {
+      const r = await backendRequest('portfolios/' + encodeURIComponent(id), { name }, transport, 'PATCH') as { name?: unknown }
+      if (typeof r?.name !== 'string') throw new BackendError('invalid_response', 'invalid_portfolio')
+      return r.name
     },
     async refresh(current) {
       const snapshot = await load(current.summary.id, true)

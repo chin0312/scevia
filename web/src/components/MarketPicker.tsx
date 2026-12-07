@@ -11,7 +11,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMarketCatalog } from '../lib/marketContext'
 import { assetLabel } from '../lib/fx'
-import { evidenceOf, instrumentFrom, type CatalogEvent, type CatalogMarket, type CatalogOutcome, type LinkResolution } from '../lib/markets'
+import { evidenceOf, instrumentFrom, type CatalogEvent, type CatalogMarket, type CatalogOutcome, type LinkResolution, type VenuePage } from '../lib/markets'
 import { Button, Callout, Chip, PlatformBadge, Seg, cx } from './ui'
 import { CATEGORIES } from '../data/labels'
 import type { Platform } from '../data/types'
@@ -45,9 +45,10 @@ export function MarketSearch({ autoFocus = true, ...pick }: PickProps & { autoFo
   const [cat, setCat] = useState<string>('All categories')
   const [openOnly, setOpenOnly] = useState(!pick.allowClosed)
   // Results are keyed by the request that produced them; only results for the current query and venue are shown.
-  type Result = { q: string; prov: string; events: CatalogEvent[]; venues: { provider: Platform; status: string }[] } | { q: string; prov: string; error: true }
+  type Result = { q: string; prov: string; events: CatalogEvent[]; venues: VenuePage[]; pages: Partial<Record<Platform, number>> } | { q: string; prov: string; error: true }
   const [state, setState] = useState<Result | null>(null)
   const [loading, setLoading] = useState(false)
+  const [more, setMore] = useState<{ provider: Platform; q: string; prov: string; failed?: boolean } | null>(null)
   const [retry, setRetry] = useState(0)
   const seq = useRef(0)
   useEffect(() => {
@@ -56,7 +57,7 @@ export function MarketSearch({ autoFocus = true, ...pick }: PickProps & { autoFo
     // Only the latest request may update the list (stale responses are dropped); a failure is shown, never an empty list.
     const t = window.setTimeout(() => {
       const run = catalog.searchCoverage ? catalog.searchCoverage(q, { provider }) : catalog.search(q, { provider }).then((events) => ({ events, venues: [] }))
-      run.then((r) => { if (n === seq.current) { setState({ q, prov, ...r }); setLoading(false) } })
+      run.then((r) => { if (n === seq.current) { setState({ q, prov, ...r, events: mergeEvents([], r.events), pages: {} }); setLoading(false) } })
         .catch(() => { if (n === seq.current) { setState({ q, prov, error: true }); setLoading(false) } })
     }, catalog.live ? 350 : 150)
     return () => window.clearTimeout(t)
@@ -64,8 +65,22 @@ export function MarketSearch({ autoFocus = true, ...pick }: PickProps & { autoFo
   // A closed dialog (or another service) can't receive an obsolete response.
   useEffect(() => () => { seq.current++ }, [])
   const current = !!state && state.q === q && state.prov === prov
+  // More from one venue: same query, that venue's cursor and source, appended without duplicates. Bounded per venue
+  // (the service limits catalog reads); a response for an older query or venue is dropped.
+  const loadMore = (v: VenuePage) => {
+    if (!state || !('events' in state) || !v.nextCursor || !catalog.searchCoverage) return
+    const n = seq.current, base = state
+    setMore({ provider: v.provider, q: base.q, prov: base.prov })
+    catalog.searchCoverage(base.q, { provider: v.provider, cursor: v.nextCursor, source: v.source ?? undefined }).then((r) => {
+      if (n !== seq.current) return
+      const page = r.venues.find((x) => x.provider === v.provider)
+      setState({ ...base, events: mergeEvents(base.events, r.events), pages: { ...base.pages, [v.provider]: (base.pages[v.provider] ?? 0) + 1 },
+        venues: base.venues.map((x) => (x.provider === v.provider ? { ...x, nextCursor: page?.nextCursor ?? null, source: page?.source ?? x.source } : x)) })
+      setMore(null)
+    }, () => { if (n === seq.current) setMore({ provider: v.provider, q: base.q, prov: base.prov, failed: true }) })
+  }
   const result = current && state && 'events' in state ? state : null
-  const events = result ? result.events.map((ev) => ({ ...ev, markets: ev.markets.filter((m) => (cat === 'All categories' || categoryLabel(m.category) === cat) && (!openOnly || m.status === 'open')) })).filter((ev) => ev.markets.length) : []
+  const events = result ? result.events.map((ev) => ({ ...ev, markets: ev.markets.filter((m) => (cat === 'All categories' || categoryLabel(m.category) === cat) && (!openOnly || m.status === 'open' || m.status === 'unknown')) })).filter((ev) => ev.markets.length) : []
   const quiet = result?.venues.filter((v) => v.status !== 'observed' && v.status !== 'supported_families_only') ?? []
   return (<>
     <div className="row" style={{ flexWrap: 'wrap' }}>
@@ -84,8 +99,31 @@ export function MarketSearch({ autoFocus = true, ...pick }: PickProps & { autoFo
       {quiet.length > 0 && <small className="t3 note">{joinList(quiet.map((v) => `${venueName(v.provider)} ${STATUS_TEXT[v.status] ?? 'unavailable'}`))}.</small>}
       {result && events.length === 0 && <div className="empty"><p>No markets match{result.q ? ` “${result.q}”` : ''} with these filters.</p></div>}
       {events.map((ev) => <MarketEventCard key={`${ev.provider}:${ev.eventId}`} ev={ev} {...pick} />)}
+      {result && result.venues.filter((v) => v.nextCursor).map((v) => {
+        const mine = more && more.provider === v.provider && more.q === result.q && more.prov === result.prov ? more : null
+        const capped = (result.pages[v.provider] ?? 0) >= MAX_MORE, busy = !!mine && !mine.failed
+        return (
+          <div className="row" key={v.provider}>
+            {capped ? <small className="t3">More {venueName(v.provider)} markets exist. Narrow the search to see them.</small>
+              : <Button size="sm" variant="ghost" disabled={busy || loading} onClick={() => loadMore(v)}>{busy ? 'Loading…' : `More from ${venueName(v.provider)}`}</Button>}
+            {mine?.failed && <small className="t3 warn-t" role="status">Couldn’t load more. The list above is unchanged.</small>}
+          </div>
+        )
+      })}
     </div>
   </>)
+}
+
+const MAX_MORE = 5
+/** Events from several pages: one card per venue + native event, each market once (by venue + native market id). */
+function mergeEvents(into: CatalogEvent[], add: CatalogEvent[]): CatalogEvent[] {
+  const out = new Map(into.map((ev) => [`${ev.provider}:${ev.eventId}`, { ...ev, markets: [...ev.markets] }]))
+  for (const ev of add) {
+    const k = `${ev.provider}:${ev.eventId}`, have = out.get(k)
+    if (!have) { out.set(k, { ...ev, markets: ev.markets.filter((m, i, a) => a.findIndex((x) => x.marketId === m.marketId) === i) }); continue }
+    for (const m of ev.markets) if (!have.markets.some((x) => x.marketId === m.marketId)) have.markets.push(m)
+  }
+  return [...out.values()]
 }
 
 const isLink = (t: string) => /^https?:\/\//i.test(t.trim()) || /\.[a-z]{2,}\//i.test(t)
@@ -172,18 +210,18 @@ export function MarketEventCard({ ev, isPicked, blocked, toggle, allowClosed }: 
           <div className="addpos-market" key={raw.marketId}>
             <div className="addpos-t"><span className="addpos-title">{m.marketTitle}</span>
               <small className="t3">{venueName(m.provider)}{m.upstream ? ` (on a ${venueName(m.upstream)} market)` : ''}{m.denomination ? `, settles in ${assetLabel(m.denomination)}` : m.needsIdentification ? '' : ', settlement asset not established'}.
-                {closes ? ` ${m.status === 'open' ? 'Closes' : 'Closed'} ${closes}.` : ''} {m.status === 'open' ? (m.needsIdentification ? '' : m.refAsOf ? `Prices as of ${day(m.refAsOf)}` : 'No current price') : m.status === 'closed' ? 'Trading closed' : 'Resolved'}</small>
+                {closes ? ` ${m.status === 'open' || m.status === 'unknown' ? 'Closes' : 'Closed'} ${closes}.` : ''} {m.status === 'open' ? (m.needsIdentification ? '' : m.refAsOf ? `Prices as of ${day(m.refAsOf)}` : 'No current price') : m.status === 'unknown' ? (m.needsIdentification ? 'Status checked when chosen' : 'Status unknown') : m.status === 'closed' ? 'Trading closed' : 'Resolved'}</small>
               <EvidenceBadges m={m} />
               {failed && <small className="t3 warn-t" role="status"><ResolutionText r={failed} /></small>}</div>
             <div className="addpos-outcomes">
               {m.outcomes.map((o) => {
                 const pk = pickOf(ev, m, o, catalog.live)
-                const why = blocked?.(pk) ?? null, on = isPicked(pk), closed = m.status !== 'open' && !allowClosed
+                const why = blocked?.(pk) ?? null, on = isPicked(pk), closed = m.status !== 'open' && !(m.status === 'unknown' && m.needsIdentification) && !allowClosed
                 const px = price(o.refPrice), last = price(o.lastKnownPrice)
                 return (
                   <button type="button" key={o.outcome} className={cx('outcome-btn', o.outcome === 'YES' ? 'yes' : 'no', on && 'on')} disabled={closed || !!why || busy} aria-pressed={on}
                     aria-label={`${on ? 'Deselect' : 'Select'} ${m.marketTitle} ${o.outcome}${px ? ` at reference ${px}` : ''}`} onClick={() => void choose(m, o)}
-                    title={closed ? `This market is ${m.status}` : why ?? undefined}>
+                    title={closed ? (m.status === 'unknown' ? 'This market’s status isn’t known' : `This market is ${m.status}`) : why ?? undefined}>
                     <b>{o.outcome}</b><span>{busy ? 'identifying…' : why ? why : on ? 'selected' : px ?? (last ? `last ${last}` : m.needsIdentification ? 'choose' : 'no price')}</span>
                     {(o.bestBid != null || o.bestAsk != null) && !on && <small className="t3">{price(o.bestBid) ?? '–'} / {price(o.bestAsk) ?? '–'}</small>}
                   </button>

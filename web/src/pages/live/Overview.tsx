@@ -2,7 +2,9 @@
    summary, tiles, allocation, upcoming resolutions, holdings) bound to the backend's valuation, performance and
    exposure. Amounts stay in their own asset; the reporting currency uses the backend's FX reference only. */
 import { DataSourcesCard, TransactionHistory } from '../../components/PortfolioSidebar'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { LiveHoldingActions } from '../../components/HoldingActions'
+import { listAccounts } from '../../data/live/records'
 import { Link } from 'react-router-dom'
 import { Donut } from '../../components/charts'
 import { TimeChart } from '../../components/TimeChart'
@@ -34,6 +36,17 @@ export default function LiveOverview() {
   const [hot, setHot] = useState<string | null>(null)
   const cash = v.cash.filter((c) => c.asset === asset)
   const total = rep.valuation?.reporting.completeValue ?? null
+  // Without a supported complete value, the eligible marked holdings are still a known value: shown as such, never as
+  // the portfolio's value, and cash is never assumed to be zero.
+  const tracked = rep.valuation?.reporting.trackedHoldings ?? null
+  const trackedValue = total == null ? tracked?.completeValue ?? tracked?.knownSubtotal ?? null : null
+  const heroTitle = total != null ? 'Portfolio value' : trackedValue != null ? (tracked?.completeValue != null ? 'Tracked holdings value' : 'Known holdings value') : 'Portfolio value'
+  const cashUnknown = v.cash.some((c) => c.balance == null)
+  // Holdings: the valuation's reconstructed holdings (they exist even when exposure can't be computed), described by
+  // the exposure rows when available. Identity is account + canonical instrument.
+  const described = new Map((exp?.instruments ?? []).map((i) => [i.account + '|' + i.instrument, i]))
+  const held = v.holdings.filter((h) => h.asset === asset && (num(h.quantity) ?? 0) > 0).map((h) => ({ h, d: described.get(h.account + '|' + h.instrument) ?? null }))
+  const manualAccounts = useManualAccounts(live.portfolioId)
   const component = rep.valuation?.reporting.components.find((c) => c.asset === asset)
   const nativeTotal = cash.length === 1 ? cash[0].portfolioValue : null
   const open = exp?.instruments.filter((i) => i.lifecycle === 'open') ?? []
@@ -60,19 +73,21 @@ export default function LiveOverview() {
 
         <div className="grid g-21 ov-hero anchor" id="summary">
           <div className="card hero-card">
-            <div className="card-h"><h3>Portfolio value</h3></div>
+            <div className="card-h"><h3>{heroTitle}</h3></div>
             <div className="card-b">
               <div className="hero-top">
                 <div>
                   <div className="caps">In {rep.currency}</div>
                   <div style={{ marginTop: 'var(--space-2)' }}>
                     {total != null ? <HeroFigure value={num(total)!} currency={rep.currency} exact />
+                      : trackedValue != null ? <HeroFigure value={num(trackedValue)!} currency={rep.currency} exact />
                       : <div className="hero-fig t3" role="status">{rep.loading ? '…' : 'Unavailable'}</div>}
                   </div>
                   <div className="hero-sub">
                     <span>{nativeTotal ? <>{native(nativeTotal, asset)} in {asset}. </> : null}Valued {instant(v.asOf)}. Not transferable at this value.</span>
                   </div>
-                  {total == null && !rep.loading && <p className="stale" role="status">{rep.failed ? `The ${rep.currency} valuation couldn’t be read.` : `No ${rep.currency} reference for ${component?.asset ?? asset} (${component?.availability ?? 'missing'}). Amounts are shown in ${asset}.`}</p>}
+                  {total == null && trackedValue != null && <p className="t3" role="status">Holdings with a current reference{tracked?.completeValue == null ? ' (some holdings have none and aren’t included)' : ''}. {cashUnknown ? 'Cash isn’t known yet, so this isn’t the whole account’s value.' : 'Cash isn’t included.'}</p>}
+                  {total == null && trackedValue == null && !rep.loading && <p className="stale" role="status">{rep.failed ? `The ${rep.currency} valuation couldn’t be read.` : `No ${rep.currency} reference for ${component?.asset ?? asset} (${component?.availability ?? 'missing'}). Amounts are shown in ${asset}.`}</p>}
                   {component?.rate && <p className="t3 hero-ref">1 {component.asset} = {component.rate} {rep.currency}{component.sources.length ? `, ${component.sources.join(', ').replaceAll('_', ' ')}` : ''}{component.rateAsOf ? `, observed ${instant(component.rateAsOf)}` : ''}{component.fallback ? ' (fallback source)' : ''}</p>}
                   {rep.moved && <p className="stale" role="status">The backend’s figures changed since this page loaded. Refresh to read them together.</p>}
                 </div>
@@ -107,7 +122,7 @@ export default function LiveOverview() {
         </div>
 
         <div className="tiles">
-          <Tile label="Cash" info="Cash per account from the backend’s accounting replay." value={cash.length === 1 ? native(cash[0].balance, asset) : count(cash.length, 'account')} foot={cash.map((c) => `${venueName(c.venue)}`).join(', ') || 'No account'} />
+          <Tile label="Cash" info="Cash per account from the backend’s accounting replay. Without an opening balance it stays unknown, never 0." value={cash.length === 1 ? (cash[0].balance == null ? 'Unknown' : native(cash[0].balance, asset)) : count(cash.length, 'account')} foot={cash.map((c) => `${venueName(c.venue)}`).join(', ') || 'No account'} />
           <Tile label="Marked exposure" info="Open positions at their latest mark (the backend’s known marked value). Unmarked positions are excluded and counted." value={exp ? native(exp.byEvent.denominator, asset) : 'Unavailable'} foot={exp ? (exp.unmarkedPositions ? `${count(exp.unmarkedPositions, 'position')} without a mark` : 'Every open position has a mark') : undefined} />
           <Tile label="Open positions" info="Instruments with a non-zero quantity in this asset." value={exp ? String(open.length) : 'Unavailable'} foot={exp?.pendingEntitlements ? `${count(exp.pendingEntitlements, 'pending entitlement')}` : 'No pending entitlements'} />
           <Tile label="Maximum drawdown" info="Largest fall from a previous peak of the portfolio value in the period, from the backend." value={perf ? fmtRatio(perf.maximumDrawdown.value) : 'Unavailable'} tone={(perf?.maximumDrawdown.value?.value ?? 0) < 0 ? 'loss' : undefined} foot={perf ? (perf.maximumDrawdown.value ? <>{perf.maximumDrawdown.quality === 'carry_forward_reference_estimate' ? 'Estimate, ' : ''}since {day(perf.from)}</> : reasonText(perf.maximumDrawdown.reason)) : undefined} />
@@ -152,24 +167,27 @@ export default function LiveOverview() {
         </div>
 
         <Card id="holdings" flush>
-          <CardHeader title={`Open positions (${open.length})`} sub={`${asset}, valued ${instant(v.asOf)}`} />
-          {!exp ? <div className="card-b">{scope && <Unavailable r={scope.exposure} what="Holdings" />}</div> : (
+          <CardHeader title={`Open positions (${held.length})`} sub={`${asset}, valued ${instant(v.asOf)}`} info="Cost basis includes known buy fees. Unrealized P&L and return compare the marked value with the basis of the tracked holding; they don’t need cash history. Without a known fee they’re shown before fees." />
+          {held.length === 0 ? <div className="card-b"><div className="empty"><p>No open positions in {asset}.</p></div></div> : (
             <div className="dt-wrap"><table className="dt">
-              <thead><tr><th scope="col">Market</th><th scope="col">Outcome</th><th scope="col" className="r">Quantity</th><th scope="col" className="r">Cost basis</th><th scope="col" className="r" title="The latest reference price of one contract. It’s the market’s price, not a forecast by Scevia.">Mark</th><th scope="col" className="r">Value</th><th scope="col" className="r">Weight</th><th scope="col">Resolves</th></tr></thead>
+              <thead><tr><th scope="col">Market</th><th scope="col">Outcome</th><th scope="col" className="r">Quantity</th><th scope="col" className="r">Cost basis</th><th scope="col" className="r" title="The latest reference price of one contract. It’s the market’s price, not a forecast by Scevia.">Mark</th><th scope="col" className="r">Value</th><th scope="col" className="r">Unrealized</th><th scope="col" className="r">Weight</th><th scope="col">Resolves</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
               <tbody>
-                {open.length === 0 && <tr><td colSpan={8}><div className="empty"><p>No open positions in {asset}.</p></div></td></tr>}
-                {open.map((i) => {
-                  const w = exp.byEvent.rows.find((r) => r.id === i.event)
+                {held.map(({ h, d }) => {
+                  const w = d && exp ? exp.byEvent.rows.find((r) => r.id === d.event) : null
+                  const t = h.tracked, net = t?.netUnrealized != null, pnl = net ? t!.netUnrealized : t?.grossUnrealized ?? null, ret = net ? t!.netReturn : t?.grossReturn ?? null
+                  const basis = t?.feeInclusiveBasis ?? h.basis ?? t?.acquisitionNotional ?? null
                   return (
-                    <tr key={i.account + i.instrument}>
-                      <td className="mkt"><div className="mk"><PlatformBadge p={i.venue} /><div><b>{i.title ?? 'Unmapped instrument'}</b><small>{venueName(i.venue)}{i.category ? `, ${i.category}` : ''}{i.market ? <>, <span className="mono">#{i.market}</span></> : null}</small></div></div></td>
-                      <td>{i.outcome ? <Chip>{i.outcome}</Chip> : <span className="t3">Unavailable</span>}</td>
-                      <td className="r">{i.quantity}{i.quantityStatus !== 'reconstructed' && i.quantityStatus !== 'observed' && <small className="stale" style={{ display: 'block' }}>{i.quantityStatus.replaceAll('_', ' ')}</small>}</td>
-                      <td className="r t2">{native(i.basis, asset)}</td>
-                      <td className="r">{contract(i.mark, pricePlaces(i.mark), asset)}{i.markStatus !== 'observed' && <small className="stale" style={{ display: 'block' }}>{i.markStatus === 'stale' ? `Stale, ${instant(i.markAt)}` : i.markStatus.replaceAll('_', ' ')}</small>}</td>
-                      <td className="r">{native(i.knownMarketValue, asset)}</td>
+                    <tr key={h.account + h.instrument}>
+                      <td className="mkt"><div className="mk"><PlatformBadge p={h.venue} /><div><b>{d?.title ?? 'Unmapped instrument'}</b><small>{venueName(h.venue)}{d?.category ? `, ${d.category}` : ''}</small></div></div></td>
+                      <td>{d?.outcome ? <Chip>{d.outcome}</Chip> : <span className="t3">Unavailable</span>}</td>
+                      <td className="r">{h.quantity}</td>
+                      <td className="r t2">{basis == null ? <span className="t3">Unknown</span> : native(basis, asset)}{basis != null && t?.feeInclusiveBasis == null && <small className="t3" style={{ display: 'block' }}>before fees</small>}</td>
+                      <td className="r">{contract(h.mark, pricePlaces(h.mark), asset)}{h.markStatus !== 'estimated' && h.mark != null && <small className="stale" style={{ display: 'block' }}>{h.markStatus === 'stale' ? `Stale, ${instant(h.markAt)}` : h.valuationQualification.replaceAll('_', ' ')}</small>}</td>
+                      <td className="r">{native(h.marketValue, asset)}</td>
+                      <td className={cx('r', (num(pnl) ?? 0) < 0 ? 'loss' : (num(pnl) ?? 0) > 0 ? 'gain' : undefined)}>{pnl == null ? <span className="t3">{h.mark == null ? 'No mark' : 'Unknown basis'}</span> : <>{(num(pnl) ?? 0) > 0 ? '+' : ''}{native(pnl, asset)}{ret && <small style={{ display: 'block' }}>{fmtRatio(ret)}{net ? '' : ' before fees'}</small>}</>}</td>
                       <td className="r t2" title="This position’s event share of known marked value">{w ? fmtRatio(w.weight) : '—'}</td>
-                      <td className="t2">{i.resolvesAt ? day(i.resolvesAt, { month: 'short', day: 'numeric', year: 'numeric' }) : 'No date'}</td>
+                      <td className="t2">{d?.resolvesAt ? day(d.resolvesAt, { month: 'short', day: 'numeric', year: 'numeric' }) : 'No date'}</td>
+                      <td className="r"><LiveHoldingActions manual={manualAccounts.has(h.account)} h={{ account: h.account, instrument: h.instrument, venue: h.venue, asset: h.asset, title: d?.title ?? null, market: d?.market ?? null, event: d?.event ?? null, outcome: d?.outcome ?? null, resolvesAt: d?.resolvesAt ?? null }} /></td>
                     </tr>
                   )
                 })}
@@ -202,3 +220,15 @@ export default function LiveOverview() {
     </div>
   )
 }
+
+/** The portfolio's imported/manual account ids (manual records are allowed there; connected ones are reviewed). */
+function useManualAccounts(portfolioId: string): Set<string> {
+  const [ids, setIds] = useState<{ id: string; set: Set<string> } | null>(null)
+  useEffect(() => {
+    let on = true
+    listAccounts(portfolioId).then((a) => on && setIds({ id: portfolioId, set: new Set(a.filter((x) => x.manual).map((x) => x.id)) }), () => undefined)
+    return () => { on = false }
+  }, [portfolioId])
+  return ids?.id === portfolioId ? ids.set : EMPTY
+}
+const EMPTY = new Set<string>()

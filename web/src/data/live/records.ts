@@ -10,7 +10,7 @@
    A manual record carries a client-generated `clientId` that is kept across retries, so a repeated click or a retried
    request can never post the record twice (the backend answers a repeat with the same record). Manual records go to
    imported/manual accounts only: a connected account's records are corrected through reviewed adjustments. */
-import { backendRequest } from '../liveWorkspace'
+import { BackendError, backendRequest } from '../liveWorkspace'
 import { ContractError } from './contracts'
 import { readDecimal } from '../workspace'
 
@@ -66,19 +66,25 @@ export function readRecordPage(raw: unknown): RecordPage {
 }
 const base = (portfolioId: string) => 'portfolios/' + encodeURIComponent(portfolioId)
 /** One bounded page of records, newest first. Market marks aren't transactions, so they're filtered out by the caller. */
-export interface RecordQuery { offset?: number; limit?: number; search?: string; type?: string; source?: 'provider' | 'import' | 'manual'; inclusion?: 'included' | 'unresolved' | 'excluded' }
+export interface RecordQuery { offset?: number; limit?: number; search?: string; type?: string; source?: 'provider' | 'import' | 'manual'; inclusion?: 'included' | 'unresolved' | 'excluded'
+  /** Exact account and canonical instrument (never a title match). */
+  account?: string; instrument?: string }
 export async function listRecords(portfolioId: string, opts: RecordQuery = {}, transport: typeof fetch = fetch): Promise<RecordPage> {
   const q = new URLSearchParams({ offset: String(opts.offset ?? 0), limit: String(Math.min(100, opts.limit ?? 25)) })
   if (opts.search?.trim()) q.set('search', opts.search.trim().slice(0, 100))
-  for (const k of ['type', 'source', 'inclusion'] as const) if (opts[k]) q.set(k, opts[k]!)
+  for (const k of ['type', 'source', 'inclusion', 'account', 'instrument'] as const) if (opts[k]) q.set(k, opts[k]!)
   return readRecordPage(await backendRequest(`${base(portfolioId)}/accounting/records?${q}`, undefined, transport))
 }
 
-export interface FinancialAccount { id: string; venue: string; label: string; kind: string; manual: boolean }
+export interface FinancialAccount { id: string; venue: string; label: string; kind: string; manual: boolean
+  /** When tracking was paused; null while tracked. Only connected accounts and public wallets can be paused. */
+  pausedAt?: string | null }
+/** Only connected accounts and public wallets are tracked, so only they can be paused. */
+export const pausable = (a: FinancialAccount) => a.kind === 'public_wallet' || a.kind === 'authenticated_account'
 export async function listAccounts(portfolioId: string, transport: typeof fetch = fetch): Promise<FinancialAccount[]> {
   const raw = await backendRequest(`${base(portfolioId)}/sources?limit=100&offset=0`, undefined, transport)
   if (!isObj(raw) || !Array.isArray(raw.items)) throw new ContractError('sources')
-  return raw.items.filter(isObj).flatMap((a) => (s(a.id) && s(a.providerCode) ? [{ id: s(a.id)!, venue: s(a.providerCode)!, label: s(a.label) ?? s(a.providerCode)!, kind: s(a.kind) ?? 'unknown', manual: a.kind === 'file_import' }] : []))
+  return raw.items.filter(isObj).flatMap((a) => (s(a.id) && s(a.providerCode) ? [{ id: s(a.id)!, venue: s(a.providerCode)!, label: s(a.label) ?? s(a.providerCode)!, kind: s(a.kind) ?? 'unknown', manual: a.kind === 'file_import', pausedAt: s(a.disabledAt) }] : []))
 }
 export async function createManualAccount(portfolioId: string, venue: string, label: string, transport: typeof fetch = fetch): Promise<FinancialAccount> {
   const r = await backendRequest(`${base(portfolioId)}/accounting/accounts`, { venue, label }, transport)
@@ -88,7 +94,13 @@ export async function createManualAccount(portfolioId: string, venue: string, la
 
 /** A user-declared record, in the backend's normalized event fields (decimal strings; venue and account come from the
  *  chosen account). `fee` is omitted when unknown, which the backend keeps as unknown. */
-export interface ManualEvent { type: 'buy' | 'sell' | 'deposit' | 'withdrawal' | 'fee'; timestamp: string; asset: string; quantity?: string; price?: string; amount?: string; fee?: string; feeAsset?: string }
+export interface ManualEvent {
+  /** `opening_position`: a holding declared at a time (quantity, and total basis as `amount` when known). */
+  type: 'buy' | 'sell' | 'deposit' | 'withdrawal' | 'fee' | 'opening_position'; timestamp: string; asset: string
+  quantity?: string; price?: string; amount?: string; fee?: string; feeAsset?: string
+  /** The actual execution amount of a buy or sell (> 0, at most the quantity), kept instead of quantity × price. */
+  declaredNotional?: string
+}
 export interface ManualRecordRequest { accountId: string; clientId: string; instrumentId?: string; event: ManualEvent }
 export async function addManualRecord(portfolioId: string, req: ManualRecordRequest, transport: typeof fetch = fetch): Promise<{ key: string; batchId: string }> {
   const r = await backendRequest(`${base(portfolioId)}/accounting/manual-records`, req, transport)
@@ -97,3 +109,76 @@ export async function addManualRecord(portfolioId: string, req: ManualRecordRequ
 }
 /** A stable operation id for one record entry: created once per form and reused on every retry. */
 export const operationId = () => (globalThis.crypto?.randomUUID?.() ?? 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, () => Math.floor(Math.random() * 16).toString(16)))
+
+/* ── Portfolio and account controls ── */
+export async function renamePortfolio(portfolioId: string, name: string, transport: typeof fetch = fetch): Promise<string> {
+  const r = await backendRequest(base(portfolioId), { name }, transport, 'PATCH')
+  if (!isObj(r) || !s(r.name)) throw new ContractError('portfolio')
+  return s(r.name)!
+}
+export async function renameAccount(portfolioId: string, accountId: string, label: string, transport: typeof fetch = fetch): Promise<string> {
+  const r = await backendRequest(`${base(portfolioId)}/accounts/${encodeURIComponent(accountId)}`, { label }, transport, 'PATCH')
+  if (!isObj(r) || !s(r.label)) throw new ContractError('account')
+  return s(r.label)!
+}
+export async function setAccountPaused(portfolioId: string, accountId: string, paused: boolean, transport: typeof fetch = fetch): Promise<'paused' | 'enabled'> {
+  const r = await backendRequest(`${base(portfolioId)}/tracking/accounts/${encodeURIComponent(accountId)}`, { paused }, transport, 'PATCH')
+  if (!isObj(r) || (r.status !== 'paused' && r.status !== 'enabled')) throw new ContractError('tracking')
+  return r.status
+}
+
+/* ── CSV imports: preview (an expiring batch with a review revision), then confirm that exact revision ── */
+export interface ImportBatch { batchId: string; createdAt: string | null; status: 'active' | 'superseded' | 'expired' | 'preview' | string; accountId: string | null; supersededBy: string | null }
+export async function listImports(portfolioId: string, offset = 0, transport: typeof fetch = fetch): Promise<ImportBatch[]> {
+  const r = await backendRequest(`${base(portfolioId)}/imports?offset=${offset}`, undefined, transport)
+  if (!isObj(r) || !Array.isArray(r.items)) throw new ContractError('imports')
+  return r.items.filter(isObj).flatMap((b) => (s(b.batchId) ? [{ batchId: s(b.batchId)!, createdAt: s(b.createdAt), status: s(b.status) ?? 'unknown', accountId: s(b.associatedAccountId), supersededBy: s(b.supersededBy) }] : []))
+}
+export interface ImportIssue { row: number | null; field: string | null; code: string }
+export type ImportPreview =
+  | { ok: true; batchId: string; reviewRevision: string; rows: number; unresolvedRows: number; matchedEvents: number | null; discrepancies: number | null; status: string | null; expiresAt: string | null; confirmedAt: string | null }
+  | { ok: false; issues: ImportIssue[]; code: string | null }
+export async function previewImport(portfolioId: string, input: { csv: string; accountId?: string; replaces?: string }, transport: typeof fetch = fetch): Promise<ImportPreview> {
+  const body: Record<string, unknown> = { csv: input.csv }
+  if (input.accountId) body.providerAccountId = input.accountId
+  if (input.replaces) body.replaces = input.replaces
+  let r: unknown
+  try { r = await backendRequest(`${base(portfolioId)}/imports/preview`, body, transport) } catch (e) {
+    // An invalid row rejects the whole file; the reason is a code, never a guessed fix.
+    if (e instanceof BackendError && e.status === 422) {
+      const b = isObj(e.body) ? e.body : {}
+      const issues = (Array.isArray(b.issues) ? b.issues : []).filter(isObj).map((i) => ({ row: typeof i.row === 'number' ? i.row : null, field: s(i.field), code: s(i.code) ?? 'invalid_row' }))
+      return { ok: false, issues, code: issues.length ? null : e.code }
+    }
+    throw e
+  }
+  if (!isObj(r)) throw new ContractError('import')
+  if (!s(r.batchId) || !s(r.reviewRevision)) throw new ContractError('import')
+  const sum = isObj(r.previewSummary) ? r.previewSummary : null
+  return { ok: true, batchId: s(r.batchId)!, reviewRevision: s(r.reviewRevision)!, rows: Array.isArray(r.rows) ? r.rows.length : 0,
+    unresolvedRows: typeof r.unresolvedRows === 'number' ? r.unresolvedRows : 0, matchedEvents: typeof sum?.matchedEvents === 'number' ? sum.matchedEvents : null,
+    discrepancies: Array.isArray(sum?.discrepancies) ? sum.discrepancies.length : null, status: s(sum?.status), expiresAt: s(r.expiresAt), confirmedAt: s(r.confirmedAt) }
+}
+/** Confirm exactly the reviewed preview. 409: the preview is out of date (or the replaced import changed) — preview again. */
+export async function confirmImport(portfolioId: string, batchId: string, reviewRevision: string, replaces?: string, transport: typeof fetch = fetch): Promise<{ confirmedAt: string | null }> {
+  const q = new URLSearchParams({ reviewRevision })
+  if (replaces) q.set('replaces', replaces)
+  const r = await backendRequest(`${base(portfolioId)}/imports/${encodeURIComponent(batchId)}/confirm?${q}`, {}, transport)
+  return { confirmedAt: isObj(r) ? s(r.confirmedAt) : null }
+}
+
+/* ── Record adjustments: preview (frozen revision, before/after), then confirm the same request with that revision ── */
+export type AdjustAction = 'include' | 'exclude' | 'restore' | 'reset_correction' | 'reset_all'
+export interface AdjustRequest { changes: { key: string; action: AdjustAction }[] }
+export interface AdjustPreview { revision: string; affected: number; beforeDiscrepancies: number | null; afterDiscrepancies: number | null; beforeHoldings: number | null; afterHoldings: number | null }
+export async function previewAdjustment(portfolioId: string, req: AdjustRequest, transport: typeof fetch = fetch): Promise<AdjustPreview> {
+  const r = await backendRequest(`${base(portfolioId)}/accounting/adjustments/preview`, req, transport)
+  if (!isObj(r) || !s(r.revision)) throw new ContractError('adjustment')
+  const n = (v: unknown) => (typeof v === 'number' ? v : null)
+  return { revision: s(r.revision)!, affected: n(r.affected) ?? 0, beforeDiscrepancies: n(r.beforeDiscrepancyCount), afterDiscrepancies: n(r.afterDiscrepancyCount),
+    beforeHoldings: Array.isArray(r.beforeHoldings) ? r.beforeHoldings.length : null, afterHoldings: Array.isArray(r.afterHoldings) ? r.afterHoldings.length : null }
+}
+export async function confirmAdjustment(portfolioId: string, req: AdjustRequest, revision: string, transport: typeof fetch = fetch): Promise<number> {
+  const r = await backendRequest(`${base(portfolioId)}/accounting/adjustments/confirm`, { ...req, revision }, transport)
+  return isObj(r) && typeof r.applied === 'number' ? r.applied : 0
+}

@@ -9,7 +9,8 @@ import type { InstrumentRef, Outcome } from './finance'
 import type { FeeSchedule } from './fees'
 import { venueForHost } from '../data/venues'
 
-export type MarketStatus = 'open' | 'closed' | 'resolved'
+/** `unknown`: the provider listing doesn't establish the lifecycle (identification does, or it stays unknown). */
+export type MarketStatus = 'open' | 'closed' | 'resolved' | 'unknown'
 /** One outcome of a binary market. `nativeId` is the provider's own outcome/instrument id (a Polymarket token id, a
  *  Kalshi ticker side) when the market service supplies it; null for the fictional sample (never invented). */
 export interface CatalogOutcome {
@@ -143,6 +144,10 @@ export type LinkResolution =
   /** The service found conflicting identities for this market and won't pick one. */
   | { status: 'identity-conflict'; provider?: Platform }
 
+/** One venue's page of a search: its status and, when the venue has more, the cursor (and the source that issued it)
+ *  to continue the same query. */
+export interface VenuePage { provider: Platform; status: string; nextCursor?: string | null; source?: string | null }
+
 export interface MarketCatalog {
   /** Shown wherever results appear, e.g. "Sample market data". */
   readonly label: string
@@ -156,7 +161,7 @@ export interface MarketCatalog {
    *  whose results are already identified don't need it. */
   identify?(market: CatalogMarket, event: CatalogEvent): Promise<LinkResolution>
   /** Search with each venue's own coverage status (disabled, unavailable, filter unsupported), when the service reports it. */
-  searchCoverage?(query: string, opts?: { provider?: Platform }): Promise<{ events: CatalogEvent[]; venues: { provider: Platform; status: string }[] }>
+  searchCoverage?(query: string, opts?: { provider?: Platform; cursor?: string; source?: string }): Promise<{ events: CatalogEvent[]; venues: VenuePage[] }>
   /** Venues whose bare market ids can be resolved, for the venue choice next to a pasted id. */
   readonly idVenues?: Platform[]
 }

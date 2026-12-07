@@ -38,7 +38,8 @@ export const LIVE_VENUES: VenueInfo[] = [
 ]
 
 const side = (v: unknown): CatalogOutcome['outcome'] | null => { const t = s(v); return t && /^yes$/i.test(t) ? 'YES' : t && /^no$/i.test(t) ? 'NO' : null }
-const lifecycle = (v: unknown): MarketStatus => { const t = s(v) ?? ''; return /resolved|settled|finalized/.test(t) ? 'resolved' : /closed|expired/.test(t) ? 'closed' : 'open' }
+/** Only an explicit lifecycle is trusted; anything else (a catalog candidate, a missing field) stays unknown. */
+const lifecycle = (v: unknown): MarketStatus => { const t = (s(v) ?? '').toLowerCase(); return /^(resolved|settled|finalized)$/.test(t) ? 'resolved' : /^(closed|expired)$/.test(t) ? 'closed' : /^(open|active|live)$/.test(t) ? 'open' : 'unknown' }
 const time = (v: unknown) => (typeof v === 'number' ? new Date(v).toISOString() : s(v))
 /** Outcomes as listed by discovery: binary sides with the native id when given, never a price (discovery prices are
  *  provider listings, not current references). */
@@ -175,12 +176,15 @@ export function backendMarketCatalog(transport: typeof fetch = fetch): MarketCat
     const m = await identified(raw, { ...(base ?? {}), provider: venue, marketId: market, acquiredVia: base?.acquiredVia ?? [providerCode(venue)] }, transport)
     return { status: 'resolved', event: { provider: venue, eventId: event?.eventId ?? market, eventTitle: event?.eventTitle ?? m.marketTitle, url: event?.url ?? '', markets: [m], available: true } }
   }
-  const coverage = async (q: string, opts?: { provider?: Platform }) => {
+  // A continuation names one venue, its cursor unchanged and the source that issued it (the service refuses `auto` with
+  // a cursor), with the same query.
+  const coverage = async (q: string, opts?: { provider?: Platform; cursor?: string; source?: string }) => {
     const params = new URLSearchParams({ status: 'all' })
     if (q.trim().length >= 2) params.set('q', q.trim())
     if (opts?.provider) params.set('provider', providerCode(opts.provider))
+    if (opts?.cursor && opts.provider) { params.set('cursor', opts.cursor); if (opts.source && ['predexon', 'prediction'].includes(opts.source)) params.set('source', opts.source) }
     const pages = readCatalogPages(await backendRequest('market-catalog?' + params, undefined, transport))
-    return { events: pages.flatMap((p) => p.events), venues: pages.map((p) => ({ provider: p.provider, status: p.status })) }
+    return { events: pages.flatMap((p) => p.events), venues: pages.map((p) => ({ provider: p.provider, status: p.status, nextCursor: p.nextCursor, source: p.source })) }
   }
   return {
     label: 'Market data', live: true, idVenues: ['pm', 'ks', 'hyperliquid', 'jupiter'],

@@ -5,11 +5,16 @@ import { defineConfig } from 'vitest/config'
 
 const designSystem = fileURLToPath(new URL('../design-system', import.meta.url))
 const prefix = '/scevia-local/v1'
-// Only the routes the integrated pages use. Query strings are validated by the backend; the path must match exactly.
-const readRoutes = /^\/(?:portfolios|demo|providers|market-references|market-catalog|market-evidence\/hyperliquid|portfolios\/[0-9a-f-]+\/(?:tracking\/valuation|sources|accounting\/records|analytics\/(?:exposure|performance|scope|denominations)))$/
+// Only the routes the integrated pages use, each with its method. Query strings are validated by the backend; the path
+// must match exactly (ids are UUIDs).
+const id = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+const readRoutes = new RegExp(`^/(?:portfolios|demo|providers|market-references|market-catalog|market-evidence/hyperliquid|portfolios/${id}/(?:tracking/valuation|sources|imports|accounting/records|analytics/(?:exposure|performance|scope|denominations)))$`)
 // Writes: Demo initialization and refresh, market identification (shared market data, no financial effect), and the
-// owner's own portfolio and record declarations: creating a portfolio, a manual account and a user-declared record.
-const writeRoutes = /^\/(?:demo|demo\/refresh|market-evidence|market-catalog\/resolve|portfolios|portfolios\/[0-9a-f-]+\/accounting\/(?:accounts|manual-records))$/
+// owner's own portfolio and record declarations: creating a portfolio, a manual account and a user-declared record,
+// previewing and confirming a CSV import, and previewing and confirming record adjustments.
+const writeRoutes = new RegExp(`^/(?:demo|demo/refresh|market-evidence|market-catalog/resolve|portfolios|portfolios/${id}/(?:accounting/(?:accounts|manual-records|adjustments/preview|adjustments/confirm)|imports/preview|imports/${id}/confirm))$`)
+// Updates: a portfolio's name, an account's label, and pausing or resuming tracking of a connected account.
+const updateRoutes = new RegExp(`^/portfolios/${id}(?:/accounts/${id}|/tracking/accounts/${id})?$`)
 
 export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
@@ -29,7 +34,8 @@ export default defineConfig(({ command, mode }) => {
           const eligible = connect && loopback && request.headers['sec-fetch-site'] !== 'cross-site'
             && (!origin || origin === 'http://' + request.headers.host)
             && (request.method === 'GET' && readRoutes.test(route)
-              || request.method === 'POST' && request.headers['content-type'] === 'application/json' && writeRoutes.test(route))
+              || request.headers['content-type'] === 'application/json' && (request.method === 'POST' && writeRoutes.test(route)
+                || request.method === 'PATCH' && updateRoutes.test(route)))
           if (eligible) return next()
           response.writeHead(403, { 'content-type': 'application/json' }).end('{"error":{"code":"local_proxy_scope"}}')
         })

@@ -84,6 +84,8 @@ export interface WorkspaceService {
   refresh(current: WorkspaceSnapshot): Promise<RefreshResult>
   /** Create an actual portfolio, when the service can (a backend owner's own portfolio). */
   create?(name: string): Promise<WorkspaceSummary>
+  /** Rename an owner's actual portfolio (never a Demo or hypothetical one); returns the saved name. */
+  rename?(id: string, name: string): Promise<string>
 }
 
 /* ───────────── Backend contract readers (PR #8) ─────────────

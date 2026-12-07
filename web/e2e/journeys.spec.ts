@@ -931,8 +931,8 @@ test('imports: the same file into two accounts keeps both; importing it again in
 
 test('manual records: explicit outcome, any account (including a connected one), unknown fee stays unknown', async ({ page }) => {
   await fresh(page, '/portfolio/transactions')
-  await page.getByRole('button', { name: 'Add transaction…' }).click()
-  const dlg = page.getByRole('dialog', { name: 'Add transaction' })
+  await page.getByRole('button', { name: 'Record transaction…' }).click()
+  const dlg = page.getByRole('dialog', { name: 'Record transaction' })
   await dlg.getByLabel('Search markets').fill('Fed cuts rates at Dec 2026')
   await dlg.getByRole('button', { name: /Select Fed cuts rates at Dec 2026 FOMC NO/ }).first().click()
   await expect(dlg.getByRole('group', { name: 'Chosen market' })).toContainText('Fed cuts rates at Dec 2026 FOMC')

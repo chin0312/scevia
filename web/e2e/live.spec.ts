@@ -187,3 +187,90 @@ test('records: a failed records request is named with a retry, never an empty li
   await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible()
   await expect(page.locator('main')).not.toContainText('No records yet')
 })
+
+const MINE = '0f0e0d0c-0b0a-4988-8776-655443322110'
+const WALLET = { id: 'aaaaaaaa-1111-4222-8333-444444444444', providerCode: 'polymarket', label: 'Main wallet', kind: 'public_wallet', createdAt: '2026-11-01T00:00:00Z', disabledAt: null }
+const MANUAL = { id: 'bbbbbbbb-1111-4222-8333-444444444444', providerCode: 'kalshi', label: 'Manual Kalshi', kind: 'file_import', createdAt: '2026-11-02T00:00:00Z', disabledAt: null }
+async function openMine(page: Page, path: string) {
+  await page.addInitScript((id) => { sessionStorage.setItem('scevia-workspace', JSON.stringify(id)) }, MINE)
+  await page.goto(path)
+  await page.locator('main h1').first().waitFor()
+}
+
+test('management: rename the portfolio and an account, pause tracking of a wallet; a manual account can’t be paused', async ({ page }) => {
+  let name = 'My book', wallet = { ...WALLET }
+  const sent: { method: string; path: string; body: unknown }[] = []
+  page.on('request', (r) => { if (r.url().includes('/scevia-local/v1/') && r.method() === 'PATCH') sent.push({ method: 'PATCH', path: new URL(r.url()).pathname, body: r.postDataJSON() }) })
+  await backend(page, (path, _q, method) => {
+    if (path === 'portfolios' && method === 'GET') return { body: { items: [{ id: MINE, name, mode: 'actual', providerAccountCount: 2 }] } }
+    if (path === `portfolios/${MINE}` && method === 'PATCH') { name = 'Long-term book'; return { body: { id: MINE, name } } }
+    if (path === `portfolios/${MINE}/accounts/${WALLET.id}` && method === 'PATCH') { wallet = { ...wallet, label: 'Cold wallet' }; return { body: { id: WALLET.id, label: wallet.label } } }
+    if (path === `portfolios/${MINE}/tracking/accounts/${WALLET.id}` && method === 'PATCH') { wallet = { ...wallet, disabledAt: '2026-12-07T09:00:00Z' as never }; return { body: { accountId: WALLET.id, status: 'paused', disabledAt: wallet.disabledAt } } }
+    if (path.endsWith('/sources')) return { body: { items: [wallet, MANUAL], pagination: {} } }
+    return undefined
+  })
+  await openMine(page, '/portfolio/accounts')
+  await page.getByRole('button', { name: 'Rename portfolio…' }).click()
+  const dlg = page.getByRole('dialog', { name: 'Rename portfolio' })
+  await dlg.getByLabel('Portfolio name').fill('Long-term book')
+  await dlg.getByRole('button', { name: 'Save name' }).click()
+  await expect(page.locator('.page-head')).toContainText('Long-term book')
+  const row = page.locator('tr', { hasText: 'Main wallet' })
+  await row.getByRole('button', { name: 'Rename' }).click()
+  await page.getByRole('dialog', { name: 'Rename account' }).getByLabel('Account name').fill('Cold wallet')
+  await page.getByRole('dialog', { name: 'Rename account' }).getByRole('button', { name: 'Save name' }).click()
+  const cold = page.locator('tr', { hasText: 'Cold wallet' })
+  await expect(cold).toContainText('Tracking')
+  await cold.getByRole('button', { name: 'Pause' }).click()
+  await expect(cold).toContainText('Paused')
+  await expect(cold.getByRole('button', { name: 'Resume' })).toBeVisible()
+  await expect(page.locator('tr', { hasText: 'Manual Kalshi' })).toContainText('Not tracked')
+  await expect(page.locator('tr', { hasText: 'Manual Kalshi' }).getByRole('button', { name: /Pause|Resume/ })).toHaveCount(0)
+  expect(sent.map((x) => x.body)).toEqual([{ name: 'Long-term book' }, { label: 'Cold wallet' }, { paused: true }])
+})
+
+test('adjustments: preview before confirming; a stale preview saves nothing and is previewed again', async ({ page }) => {
+  let confirms = 0
+  const bodies: unknown[] = []
+  await backend(page, (path, _q, method) => {
+    if (path === 'portfolios' && method === 'GET') return { body: { items: [{ id: MINE, name: 'My book', mode: 'actual', providerAccountCount: 1 }] } }
+    if (path.endsWith('/sources')) return { body: { items: [MANUAL], pagination: {} } }
+    if (path.endsWith('/accounting/records')) return { body: { offset: 0, limit: 25, total: 1, items: [RECORDS[0]] } }
+    if (path.endsWith('/adjustments/preview')) return { body: { revision: 'a'.repeat(64), affected: 1, before: [], after: [], beforeHoldings: [1, 2], afterHoldings: [1], beforeDiscrepancyCount: 0, afterDiscrepancyCount: 0 } }
+    if (path.endsWith('/adjustments/confirm')) { confirms++; return confirms === 1 ? { status: 409, body: { error: { code: 'adjustment_preview_stale' } } } : { body: { applied: 1 } } }
+    return undefined
+  })
+  page.on('request', (r) => { if (r.url().includes('/adjustments/confirm')) bodies.push(r.postDataJSON()) })
+  await openMine(page, '/portfolio/transactions')
+  await page.locator('.rec-table tbody tr').first().getByRole('button', { name: 'Exclude' }).click()
+  const dlg = page.getByRole('dialog', { name: 'Exclude this record' })
+  await expect(dlg).toContainText('2 → 1')
+  await dlg.getByRole('button', { name: 'Confirm change' }).click()
+  await expect(dlg).toContainText('nothing was saved')
+  await dlg.getByRole('button', { name: 'Preview again' }).click()
+  await dlg.getByRole('button', { name: 'Confirm change' }).click()
+  await expect(dlg).toBeHidden()
+  expect(bodies[0]).toMatchObject({ changes: [{ key: RECORDS[0].key, action: 'exclude' }], revision: 'a'.repeat(64) })
+})
+
+test('imports: a rejected file names its rows; an accepted one is confirmed with its review revision', async ({ page }) => {
+  let n = 0
+  const confirmed: string[] = []
+  await backend(page, (path, q, method) => {
+    if (path === 'portfolios' && method === 'GET') return { body: { items: [{ id: MINE, name: 'My book', mode: 'actual', providerAccountCount: 1 }] } }
+    if (path.endsWith('/sources')) return { body: { items: [WALLET], pagination: {} } }
+    if (path.endsWith('/imports')) return { body: { items: [], offset: 0 } }
+    if (path.endsWith('/imports/preview')) return ++n === 1 ? { status: 422, body: { rows: [], issues: [{ row: 3, code: 'invalid_quantity' }], unresolvedRows: 0, batchId: null } }
+      : { body: { batchId: 'cccccccc-1111-4222-8333-444444444444', reviewRevision: 'r1', rows: [{}, {}], unresolvedRows: 1, previewSummary: { status: 'reconstructed', discrepancies: [], matchedEvents: 2 }, expiresAt: '2026-12-07T12:00:00Z', confirmedAt: null } }
+    if (path.includes('/imports/') && path.endsWith('/confirm')) { confirmed.push(q.get('reviewRevision') ?? ''); return { body: { batchId: 'x', confirmedAt: '2026-12-07T11:00:00Z' } } }
+    return undefined
+  })
+  await openMine(page, '/portfolio/imports')
+  await page.getByLabel('CSV file').setInputFiles({ name: 'trades.csv', mimeType: 'text/csv', buffer: Buffer.from('id,type\n1,buy\n') })
+  await page.getByRole('button', { name: 'Preview import' }).click()
+  await expect(page.locator('main')).toContainText('Row 3: invalid quantity')
+  await page.getByRole('button', { name: 'Preview import' }).click()
+  await expect(page.locator('#import')).toContainText('Matched events')
+  await page.getByRole('button', { name: 'Confirm import' }).click()
+  await expect.poll(() => confirmed).toEqual(['r1'])
+})
