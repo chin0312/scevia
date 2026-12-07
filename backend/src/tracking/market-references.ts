@@ -1,3 +1,4 @@
+import { convertAmount, fxAnchors, loadFx, reportingCurrency, selectRate } from '../fx/reference.js'
 import { calibrateBinaryReferences } from '../analytics/calibration.js'
 import { lifecycleAt, verifiedBinaryResolution } from './lifecycle.js'
 import { Decimal } from 'decimal.js'
@@ -10,7 +11,7 @@ import { and, desc, eq, gte, inArray, lt, lte, notLike, or, sql } from 'drizzle-
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { Database } from '../db/client.js'
-import { instruments, marketLifecycleEvidence, marketHistoryWindows, marketInstrumentMappings, markets, marketTracking, sharedMarketObservations } from '../db/schema.js'
+import { instruments, marketLifecycleEvidence, marketHistoryWindows, marketInstrumentMappings, markets, marketTracking, reviewedBinaryRules, sharedMarketObservations } from '../db/schema.js'
 import type { PolymarketMarketDataService } from '../providers/polymarket/market-data.js'
 import type { KalshiMarketDataService } from '../providers/kalshi/market-data.js'
 import { digest } from '../accounting/decisions.js'
@@ -76,6 +77,7 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
     const query = z.object({ instruments: z.array(z.uuid()).min(2).max(8), from: iso, through: iso,
       frequency: z.enum(['hourly', 'daily']), evidenceMode: z.enum(['retrospective', 'knowledge']).default('retrospective'),
       method: z.enum(['historical_close', 'historical_sample']), source: z.string().regex(/^[a-z0-9_]{1,80}$/).optional(),
+      comparisonBasis: z.enum(['native', 'normalized_binary', 'reporting_currency']).default('native'), currency: reportingCurrency.optional(),
       transformation: z.enum(['price_change', 'percentage_return']).default('price_change'),
       offset: z.number().int().min(0).max(366).default(0), limit: z.number().int().min(1).max(60).default(30),
     }).strict().safeParse(request.body)
@@ -84,12 +86,12 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
     const ids = [...new Set(scope.instruments)]
     const period = scope.frequency === 'hourly' ? 3_600_000 : 86_400_000
     const from = Date.parse(scope.from), through = Date.parse(scope.through)
-    if (ids.length !== scope.instruments.length || from >= through || through > Date.now() ||
+    if ((scope.comparisonBasis === 'reporting_currency') !== Boolean(scope.currency) || ids.length !== scope.instruments.length || from >= through || through > Date.now() ||
       from % period || through % period || (through - from) / period > 366) {
       return reply.code(422).send({ error: { code: 'invalid_aligned_history_grid' } })
     }
     return db.transaction(async (tx) => {
-      const catalog = await tx.select({ id: instruments.id, asset: instruments.settlementAssetCode }).from(instruments)
+      const catalog = await tx.select({ id: instruments.id, asset: instruments.settlementAssetCode, market: markets.id }).from(instruments)
         .innerJoin(markets, eq(markets.id, instruments.marketId))
         .where(and(inArray(instruments.id, ids), notLike(markets.externalId, 'simulation:%')))
       if (catalog.length !== ids.length) return reply.code(404).send({ error: { code: 'aligned_history_instrument_unavailable' } })
@@ -110,11 +112,34 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
       const index = new Map(observations.map((row) => [row.instrumentId + ':' + Number(row.cutoffMs), row]))
       const grid = clocks.map((clock) => ({ asOf: new Date(clock).toISOString(),
         references: ids.map((id) => ({ instrumentId: id, observation: index.get(id + ':' + clock) ?? null })) }))
+      const rules = scope.comparisonBasis === 'normalized_binary' ? await tx.select().from(reviewedBinaryRules)
+        .where(and(inArray(reviewedBinaryRules.marketId, [...new Set(catalog.map((row) => row.market))]),
+          lte(reviewedBinaryRules.reviewedAt, new Date(through)))) : []
+      const assets = [...new Set(catalog.flatMap((row) => row.asset ? [row.asset] : []))]
+      const rates = scope.currency ? await loadFx(tx, scope.from, scope.through, { assets, currency: scope.currency,
+        mode: scope.evidenceMode, cutoffs: fxAnchors(grid.map((point) => point.asOf)) }) : []
+      const valued = ids.map((id, index) => {
+        const identity = catalog.find((row) => row.id === id)!
+        const rule = rules.find((row) => row.marketId === identity.market && row.assetCode === identity.asset
+          && [row.yesInstrumentId, row.noInstrumentId].includes(id))
+        return grid.map((sample) => {
+          const observation = sample.references[index]!.observation
+          if (!observation) return { price: null, fx: null }
+          if (scope.comparisonBasis === 'normalized_binary') {
+            const eligible = rule && (scope.evidenceMode === 'retrospective' || rule.reviewedAt.toISOString() <= sample.asOf)
+              && new Decimal(observation.price).gte(0) && new Decimal(observation.price).lte(1)
+            return { price: eligible ? observation.price : null, fx: null }
+          }
+          if (!scope.currency || !identity.asset) return { price: observation.price, fx: null }
+          const fx = selectRate(rates, identity.asset, scope.currency, sample.asOf, { mode: scope.evidenceMode })
+          return { price: convertAmount(observation.price, fx.rate), fx }
+        })
+      })
       const pairs = ids.flatMap((left, position) => ids.slice(position + 1).map((right, j) => {
         const rightIndex = position + j + 1
         const assets = [left, right].map((id) => catalog.find((row) => row.id === id)?.asset ?? null)
-        const values = (i: number) => grid.map((sample) => sample.references[i]!.observation?.price ?? null)
-        const comparable = assets[0] !== null && assets[0] === assets[1]
+        const values = (i: number) => valued[i]!.map((sample) => sample.price)
+        const comparable = scope.comparisonBasis !== 'native' || assets[0] !== null && assets[0] === assets[1]
         const result = comparable ? alignedCorrelation(values(position), values(rightIndex), scope.transformation)
           : { coefficient: null, eligible: 0, reason: 'incompatible_settlement_assets', firstIndex: null, lastIndex: null }
         return { left, right, coefficient: result.coefficient, pairedChanges: result.eligible, reason: result.reason,
@@ -124,8 +149,11 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
       }))
       return { from: scope.from, through: scope.through, frequency: scope.frequency, method: scope.method,
         evidenceMode: scope.evidenceMode, transformation: scope.transformation, alignment: 'last_actual_observation_within_period',
+        comparisonBasis: scope.comparisonBasis, reportingCurrency: scope.currency ?? null,
+        payoutUnit: scope.comparisonBasis === 'normalized_binary' ? 'reviewed_binary_one_native_unit' : null,
         source: scope.source ?? null, total: grid.length, offset: scope.offset, limit: scope.limit,
-        items: grid.slice(scope.offset, scope.offset + scope.limit), pairs }
+        items: grid.slice(scope.offset, scope.offset + scope.limit).map((sample, j) => ({ ...sample,
+          references: sample.references.map((row, i) => ({ ...row, comparison: valued[i]![scope.offset + j] })) })), pairs }
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
   })
   app.get('/market-references', async (request, reply) => {

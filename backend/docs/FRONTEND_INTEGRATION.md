@@ -162,8 +162,12 @@ Weighted overlap is available at `POST /v1/portfolios/:id/analytics/overlap` wit
 
 ## Verified settlement and historical research
 
-Paper settlements appear in `GET /v1/portfolios/:id/accounting/records?type=redemption` with a lifecycle evidence revision and `postedEffect`. Only verified standard binary evidence can credit virtual cash. An unresolved or conflicting outcome retains qualified holdings without a credit.
+Paper settlements appear in `GET /v1/portfolios/:id/accounting/records?type=redemption` with a lifecycle evidence revision and `postedEffect`. Only verified standard binary evidence can credit virtual cash. An unresolved or conflicting outcome before posting retains qualified holdings without a credit. Use the owner-scoped `POST /v1/portfolios/:id/accounting/paper-settlements` to post eligible paired records idempotently. The tracking worker and a subsequent hypothetical transaction also post eligible settlements. A contrary revision after posting produces `paper_posted_resolution_requires_review` while preserving the posted cash history.
 
 For fresh Scenario-to-Paper inception, include `refreshReferences: true` on preview. On confirmation send the preview's inception and digest, the same source revision and client ID, and the same refresh flag. Paper workspace metadata retains the source Scenario or bundle identity.
 
 Aligned historical observations use `POST /v1/market-references/aligned` with two to eight instruments, UTC grid bounds, an hourly or daily frequency and a historical reference method. Missing samples are null. Correlation uses adjacent paired changes and reports coverage. For selected-market calibration use `POST /v1/market-references/calibration` with exact instrument IDs, forecast cutoff, resolution cutoff and a historical reference method. Portfolio settlement research remains separately scoped under `/analytics/resolved-positions`.
+
+Use `currency` on historical allocation to convert rows at each sampled cutoff. `basis=cash_inclusive` requires eligible selected cash and includes pending entitlements separately. An unresolved conversion qualifies the remaining subtotal.
+
+Aligned references accept `comparisonBasis=native`, `normalized_binary` or `reporting_currency`. The binary basis requires reviewed one-unit payout rules. Provide `currency` for the reporting basis. Use each sample's FX evidence and the pair's coverage when presenting correlation.

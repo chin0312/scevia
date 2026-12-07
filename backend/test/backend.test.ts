@@ -4609,6 +4609,11 @@ it('projects verified Paper settlement exactly once and exposes explicit aligned
     asOf: at(2500), dimension: 'byEvent', basis: 'gross_acquisition_notional', sampling: 'daily' }))
   expect(history.statusCode, history.body).toBe(200)
   expect(history.json().items.at(-1)).toMatchObject({ denominator: '3.2', rows: [{ id: event!.id, knownValue: '3.2' }] })
+  const composition = await get(root + '/analytics/allocation-history?' + new URLSearchParams({ currency: 'USD',
+    from: at(0), asOf: at(800), dimension: 'byEvent', basis: 'cash_inclusive', sampling: 'daily' }))
+  expect(composition.statusCode, composition.body).toBe(200)
+  expect(composition.json().items.at(-1)).toMatchObject({ denominator: '100', missingConversions: 0,
+    rows: [{ id: 'cash', knownValue: '100' }] })
   const read = async (time: string) => (await get(root + '/accounting?view=detail&asOf=' + encodeURIComponent(time))).json()
   expect(await read(at(4500))).toMatchObject({ holdings: [{ quantity: '8', marketValue: null }], cash: [{ balance: '96.8' }] })
   for (let i = 0; i < 2; i++) expect(await read(at(6000))).toMatchObject({
@@ -4643,11 +4648,38 @@ it('projects verified Paper settlement exactly once and exposes explicit aligned
   expect(aligned.statusCode, aligned.body).toBe(200)
   expect(aligned.json()).toMatchObject({ total: 5, pairs: [{ coefficient: '1', pairedChanges: 3, coverage: 'missing_changes' }] })
   expect(aligned.json().items[4].references.every((row: { observation: unknown }) => row.observation === null)).toBe(true)
+  await database.insert(reviewedBinaryRules).values({ marketId: yes!.marketId, yesInstrumentId: yes!.id,
+    noInstrumentId: no!.id, assetCode: 'USD', evidence: 'Fixture binary contract pays one USD', reviewedAt: new Date(start) })
+  for (const basis of [{ comparisonBasis: 'normalized_binary' }, { comparisonBasis: 'reporting_currency', currency: 'USD' }]) {
+    const comparison = await post('/v1/market-references/aligned', { instruments: [yes!.id, no!.id],
+      from: new Date(start).toISOString(), through: new Date(start + 5 * hour).toISOString(),
+      frequency: 'hourly', method: 'historical_close', ...basis })
+    expect(comparison.statusCode, comparison.body).toBe(200)
+    expect(comparison.json()).toMatchObject({ comparisonBasis: basis.comparisonBasis,
+      pairs: [{ coefficient: '1', pairedChanges: 3, coverage: 'missing_changes' }] })
+  }
+  const postSettlement = () => post(root + '/accounting/paper-settlements', {})
+  const receipts = await Promise.all([postSettlement(), postSettlement()])
+  expect(receipts.every((response) => response.statusCode === 200)).toBe(true)
+  expect(receipts.map((response) => response.json().posted).sort()).toEqual([0, 1])
+  const [followup] = await database.insert(markets).values({ providerCode: 'kalshi', eventId: event!.id, externalId: 'KX-PAPER-FOLLOWUP',
+    title: 'Paper proceeds fixture', settlementAssetCode: 'USD', lifecycle: 'open' }).returning()
+  const [nextLeg] = await database.insert(instruments).values({ marketId: followup!.id, externalId: 'KX-PAPER-FOLLOWUP:yes',
+    outcomeName: 'YES', outcomeType: 'yes', settlementAssetCode: 'USD' }).returning()
+  const spend = await post(root + '/accounting/manual-records', {
+    accountId: paper.json().funding[0].id, clientId: '00000000-0000-4000-8000-000000001911', instrumentId: nextLeg!.id,
+    event: { type: 'buy', asset: 'USD', timestamp: at(6500), quantity: '200', price: '0.5', fee: '0' },
+  })
+  expect(spend.statusCode, spend.body).toBe(200)
+  expect(await read(at(6900))).toMatchObject({ cash: [{ balance: '4.8' }] })
   await database.insert(marketLifecycleEvidence).values({ marketId: market!.id, revision: 'paper-invalidated',
     retrievedAt: new Date(at(7000)), lifecycle: 'resolved', conflict: true,
     resolution: { knownAt: at(7000), winningInstrument: no!.externalId, unitPayout: '1', source: 'kalshi_trade_api' } })
-  expect(await read(at(8000))).toMatchObject({ holdings: [{ quantity: '8', marketValue: null }],
-    discrepancies: [{ reason: 'simulated_resolution_payout_unverified' }] })
+  const disputed = await read(at(8000))
+  expect(disputed.discrepancies).toEqual(expect.arrayContaining([expect.objectContaining({ reason: 'paper_posted_resolution_requires_review' })]))
+  expect(disputed.holdings).toEqual(expect.arrayContaining([expect.objectContaining({ instrument: nextLeg!.id, quantity: '200' })]))
+  expect(disputed.ledger).toEqual(expect.arrayContaining([expect.objectContaining({ cashDelta: '8' })]))
+  expect((await postSettlement()).json().posted).toBe(0)
   expect(await read(at(6000))).toMatchObject({ cash: [{ balance: '104.8' }] })
 
 })

@@ -1,6 +1,6 @@
 # PR #1 backend coverage
 
-Frontend reference `3fa498095f1d1cc14a916f0abed5e2e079bca039`. This audit covers the existing module and workspace interactions. The backend owns financial calculation and market evidence; page layout, chart selection, Help and other display preferences remain client concerns.
+Initial frontend reference `3fa498095f1d1cc14a916f0abed5e2e079bca039`. Latest frontend head checked for this backend checkpoint is `d8ebcbadaa6c4b5bc4ecf97d43877e0f9b788807`. Full parity verification remains open. This audit covers the existing module and workspace interactions. The backend owns financial calculation and market evidence; page layout, chart selection, Help and other display preferences remain client concerns.
 
 | Frontend interaction | Backend contract | Coverage and remaining work |
 | --- | --- | --- |
@@ -74,6 +74,10 @@ Historical native allocation is available at `GET /v1/portfolios/:id/analytics/a
 | Verified held-to-settlement research | `GET /v1/portfolios/:id/analytics/resolved-positions` | Posted settlement records supported by independently verified binary evidence. Population stays separate from exit-fill research. Rows provide payout, released basis and realized result where eligible. |
 | Market-reference calibration | `POST /v1/market-references/calibration` | Explicit selected YES/NO references before verified closure, seven fixed bins, empirical selected-side frequency and Brier score. Market-reference research stays separate from account exit results. |
 
-Still open are advanced Paper corrections and nonstandard settlement, full Market Explorer parity, reviewed relationship authoring, cash-inclusive and converted historical composition, complete calibration populations, cross-venue Trading Research, and report-currency comparison parity. Reviewed provider proof and private-account reconciliation are separate evidence gates.
+Still open are advanced Paper corrections and nonstandard settlement, full Market Explorer parity, reviewed relationship authoring, full current and historical composition parity, complete calibration populations, cross-venue Trading Research, and report-currency comparison parity. Reviewed provider proof and private-account reconciliation are separate evidence gates.
 
 Native performance accepts `compareFrom` and `compareThrough` for a second flow-adjusted period in the same financial selection. Return differences require equal elapsed durations and eligible returns on both sides. Native and consolidated performance expose eligible 7-, 30-, 90- and 365-day rolling and trailing windows. Windows with missing or irregular daily index samples stay unavailable.
+
+The backend now persists verified Paper settlement and redemption as an atomic pair of virtual ledger records. A later contrary payout produces a review discrepancy while preserving already-posted effects and dependent trades. Reviewed correction of posted resolutions and independently supported Jupiter and Hyperliquid payout evidence remain open.
+
+Historical composition accepts a reporting denomination and a cash-inclusive basis with cash and pending entitlement rows. Missing conversions and financial gaps remain qualified. Aligned reference comparison supports native, reviewed one-unit binary and reporting-currency bases. Coverage claims for these additions are limited to deterministic contract checks until the corresponding genuine cross-platform journeys pass.

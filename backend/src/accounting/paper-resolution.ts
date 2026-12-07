@@ -2,7 +2,7 @@ import { and, eq, inArray } from 'drizzle-orm'
 import type { Database } from '../db/client.js'
 import { instruments, markets } from '../db/schema.js'
 import { canonicalInstrumentKeys, instrumentKey } from '../analytics/scope.js'
-import { verifiedBinaryResolution, lifecycleAt } from '../tracking/lifecycle.js'
+import { conflictingResolution, verifiedBinaryResolution, lifecycleAt } from '../tracking/lifecycle.js'
 import { digest } from './decisions.js'
 import type { Evidence, FinancialObservation } from './model.js'
 
@@ -23,6 +23,8 @@ export async function paperResolutionEvidence(db: Pick<Database, 'select'>, evid
   const lookup = new Map(catalog.map((row) => [row.instrument, row]))
   const journal = await lifecycleAt(db, [...new Set(catalog.map((row) => row.market))], cutoff)
   const result: Evidence[] = []
+  const posted = new Map(evidence.flatMap(({ observation }) => observation.type === 'settlement'
+    && observation.id?.startsWith('paper-resolution:') && observation.timestamp <= cutoff ? [[observation.id, observation] as const] : []))
   for (const [identity, position] of positions) {
     const leg = lookup.get(position.instrument!)
     if (!leg || leg.venue !== position.venue || leg.asset !== position.asset || leg.marketAsset !== position.asset) continue
@@ -37,6 +39,18 @@ export async function paperResolutionEvidence(db: Pick<Database, 'select'>, evid
     const id = 'paper-resolution:' + digest(identity)
     const common = { venue: position.venue, account: position.account, asset: position.asset, instrument: position.instrument,
       canonicalInstrumentId: position.instrument!, quantity: null, amount: null, fee: null, feeAsset: null }
+    const settled = posted.get(id)
+    if (settled) {
+      const original = rows.find((row) => row.revision === settled.resolutionEvidenceRevision)
+      const conflicting = rows.find((row) => row.retrievedAt.toISOString() >= settled.timestamp
+        && (row.conflict || conflictingResolution(original?.resolution, row.resolution)))
+      if (conflicting) result.push({ batchId: id + ':review', row: 1, acquisition: 'paper',
+        unresolvedReason: 'paper_posted_resolution_requires_review', observation: {
+          ...common, id: id + ':review', timestamp: conflicting.retrievedAt.toISOString(), type: 'unresolved_activity',
+          sequence: null, price: null, resolutionEvidenceRevision: conflicting.revision,
+        } })
+      continue
+    }
     if (proof?.resolution && winningLeg) {
       const timestamp = [proof.retrievedAt.toISOString(), proof.resolution.knownAt].sort().at(-1)!
       result.push({ batchId: id, row: 1, acquisition: 'paper', observation: { ...common, id, timestamp, sequence: 1,
