@@ -4798,6 +4798,27 @@ it('projects verified Paper settlement exactly once and exposes explicit aligned
   expect(disputed.ledger).toEqual(expect.arrayContaining([expect.objectContaining({ cashDelta: '8' })]))
   expect((await postSettlement()).json().posted).toBe(0)
   expect(await read(at(6000))).toMatchObject({ cash: [{ balance: '104.8' }] })
+  const reviews = root + '/accounting/paper-settlement-reviews'
+  const queue = await get(reviews)
+  expect(queue.statusCode, queue.body).toBe(200)
+  const pending = queue.json().pending[0]
+  expect(pending).toMatchObject({ instrument: yes!.id, conflictRevision: 'paper-invalidated' })
+  const reviewRequest = { settlementId: pending.settlementId, conflictRevision: pending.conflictRevision,
+    corroboratingRevision: 'paper-corroborated', note: 'Later verified result corroborates the original posting.' }
+  expect((await post(reviews, reviewRequest)).statusCode).toBe(409)
+  await database.insert(marketLifecycleEvidence).values({ marketId: market!.id, revision: 'paper-corroborated',
+    retrievedAt: new Date(at(8500)), lifecycle: 'resolved', resolution: { knownAt: at(8500),
+      winningInstrument: yes!.externalId, unitPayout: '1', source: 'kalshi_trade_api' } })
+  expect((await get(reviews)).json().pending).toEqual([expect.objectContaining({ corroboratingRevision: 'paper-corroborated' })])
+  const upheld = await post(reviews, reviewRequest)
+  expect(upheld.statusCode, upheld.body).toBe(200)
+  expect((await post(reviews, reviewRequest)).json()).toEqual(upheld.json())
+  expect((await get(reviews)).json()).toMatchObject({ pending: [], decisions: [expect.objectContaining(reviewRequest)] })
+  expect(await read(upheld.json().recordedAt)).toMatchObject({ cash: [{ balance: '4.8' }] })
+  expect((await read(at(8000))).discrepancies).toEqual(expect.arrayContaining([
+    expect.objectContaining({ reason: 'paper_posted_resolution_requires_review' }),
+  ]))
+
 
 })
 

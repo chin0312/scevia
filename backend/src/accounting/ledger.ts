@@ -126,6 +126,7 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
     const reject = (reason: string) => discrepancies.push({ reason, sources: event.sources, scope: scope(event) })
     if (affectsPosition(event) && positionKeys(event).some((key) => { const group = ordering.get(key)!; return group.count > 1 && !group.buysOnly })) { reject('position_event_order_ambiguous'); continue }
 
+    if (event.type === 'paper_resolution_review') continue
     if (event.simulatedResolution && event.instrument) {
       const holding = positionFor(event, event.instrument)
       if (event.simulatedResolution.effect !== 'payout') {

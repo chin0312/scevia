@@ -1,6 +1,6 @@
 import { readEventRelationships } from '../tracking/event-relationships.js'
 import { calibrateBinaryReferences } from '../analytics/calibration.js'
-import { paperResolutionEvidence } from '../accounting/paper-resolution.js'
+import { corroboratePaperSettlement, paperResolutionEvidence } from '../accounting/paper-resolution.js'
 import { prepareHistoricalProjection } from '../accounting/historical-projection.js'
 import { weightedOverlap } from '../analytics/overlap.js'
 import { paperBucketIdentity } from '../accounting/paper.js'
@@ -448,6 +448,67 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       return { posted: await persistPaperPostings(tx, portfolioId, input.evidence, replayAccounting(input.evidence, asOf), asOf) }
     })
     return result ?? reply.code(409).send({ error: { code: 'paper_posting_scope_unavailable' } })
+  })
+
+  const settlementReviews = prefix + '/accounting/paper-settlement-reviews'
+  app.get<{ Params: { portfolioId: string } }>(settlementReviews, {
+    config: { rateLimit: { max: 8, timeWindow: '1 minute' } },
+    schema: { ...auth, tags: ['accounting'], params: portfolioParams },
+  }, async (request, reply) => {
+    const { portfolioId } = request.params
+    if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
+    const input = await loadEvidence(portfolioId, new Date().toISOString())
+    if (!input.paper || input.truncated || input.tracking.truncated) return reply.code(409).send({ error: { code: 'paper_review_scope_unavailable' } })
+    const pending = input.resolutions.filter((row) => row.unresolvedReason === 'paper_posted_resolution_requires_review')
+    const settled = new Map(input.evidence.flatMap(({ observation }) => observation.type === 'settlement'
+      ? [[observation.id, observation] as const] : []))
+    const asOf = new Date().toISOString()
+    return { pendingCount: pending.length, pending: await Promise.all(pending.slice(0, 50).map(async ({ observation }) => {
+      const settlement = settled.get(observation.relatedEventId ?? null)
+      return { settlementId: observation.relatedEventId, conflictRevision: observation.resolutionEvidenceRevision,
+        corroboratingRevision: settlement ? await corroboratePaperSettlement(database, settlement, observation.timestamp, asOf) : null,
+        instrument: observation.instrument, account: observation.account, asset: observation.asset, observedAt: observation.timestamp }
+    })),
+    decisions: input.evidence.filter(({ observation }) => observation.type === 'paper_resolution_review').map(({ observation }) => ({
+      settlementId: observation.relatedEventId, account: observation.account, recordedAt: observation.timestamp, ...observation.paperResolutionReview,
+    })) }
+  })
+
+  app.post<{ Params: { portfolioId: string }; Body: unknown }>(settlementReviews, {
+    bodyLimit: 4096, schema: { ...auth, tags: ['accounting'], params: portfolioParams },
+  }, async (request, reply) => {
+    const { portfolioId } = request.params
+    if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
+    const body = z.object({ settlementId: z.string().regex(/^paper-resolution:[0-9a-f]{64}$/),
+      conflictRevision: z.string().min(1).max(256), corroboratingRevision: z.string().min(1).max(256),
+      note: z.string().trim().min(10).max(2000) }).strict().safeParse(request.body)
+    if (!body.success) return reply.code(422).send({ error: { code: 'invalid_paper_settlement_review' } })
+    const { settlementId, conflictRevision, corroboratingRevision, note } = body.data
+    const result = await database.transaction(async (tx) => {
+      const [workspace] = await tx.select({ paper: portfolios.paper, archivedAt: portfolios.archivedAt }).from(portfolios)
+        .where(eq(portfolios.id, portfolioId)).for('update')
+      if (!workspace?.paper || workspace.archivedAt) return null
+      const asOf = new Date().toISOString()
+      const input = await loadEvidence(portfolioId, asOf, undefined, tx)
+      if (input.truncated || input.tracking.truncated) return null
+      const id = 'paper-review:' + digest([settlementId, conflictRevision, corroboratingRevision, note])
+      const repeat = input.evidence.find(({ observation }) => observation.type === 'paper_resolution_review' && observation.id === id)
+      if (repeat) return { id, recordedAt: repeat.observation.timestamp }
+      const pending = input.resolutions.find(({ observation, unresolvedReason }) =>
+        unresolvedReason === 'paper_posted_resolution_requires_review' && observation.relatedEventId === settlementId
+        && observation.resolutionEvidenceRevision === conflictRevision)
+      const settlement = input.evidence.find(({ observation }) => observation.type === 'settlement' && observation.id === settlementId)?.observation
+      if (!pending || !settlement?.instrument) return null
+      if (await corroboratePaperSettlement(tx, settlement, pending.observation.timestamp, asOf) !== corroboratingRevision) return null
+      await tx.insert(batches).values({ portfolioId, contentHash: id, associatedAccountId: settlement.account,
+        observations: [{ venue: settlement.venue, account: settlement.account, asset: settlement.asset, instrument: settlement.instrument,
+          canonicalInstrumentId: settlement.instrument, id, type: 'paper_resolution_review', timestamp: asOf, sequence: null,
+          amount: null, price: null, quantity: null, fee: null, feeAsset: null, resolutionEvidenceRevision: corroboratingRevision,
+          relatedEventId: settlementId, paperResolutionReview: { conflictRevision, corroboratingRevision, note } }],
+        expiresAt: new Date(asOf), confirmedAt: new Date(asOf), manual: true })
+      return { id, recordedAt: asOf }
+    })
+    return result ?? reply.code(409).send({ error: { code: 'paper_settlement_not_corroborated_or_review_stale' } })
   })
 
   function replay(input: Awaited<ReturnType<typeof loadEvidence>>, asOf: string) {

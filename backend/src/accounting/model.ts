@@ -6,7 +6,7 @@ export interface FinancialObservation {
   id: string | null
   timestamp: string
   sequence: number | null
-  type: typeof financialEventTypes[number] | 'unresolved_activity'
+  type: typeof financialEventTypes[number] | 'unresolved_activity' | 'paper_resolution_review'
   instrument: string | null
   canonicalInstrumentId?: string
   asset: string
@@ -22,6 +22,7 @@ export interface FinancialObservation {
   terminalMarketReference?: true
   paperInceptionReference?: { price: string; revision: string; asOf: string; source: string }
   resolutionEvidenceRevision?: string
+  paperResolutionReview?: { conflictRevision: string; corroboratingRevision: string; note: string }
   simulatedResolution?: { effect: 'entitlement' | 'payout' | 'unverified_resolution'; timing: 'at_resolution_evidence' | 'declared_simulated_time' }
   coveredThrough?: string
   entitlementId?: string
