@@ -46,7 +46,7 @@ export function LiveComposition({ exp, asset }: { exp: Exposure | null; asset: s
       return { rows: al.rows.map((r) => ({ key: r.id, label: labelOf(exp, dim, r.id), amount: native(r.knownValue, asset), value: num(r.knownValue), weight: r.weight?.value ?? null, count: members(exp, dim, r.id).length, sub: count(members(exp, dim, r.id).length, 'position') })),
         denominator: `Known marked value of open positions, cash excluded: ${native(al.denominator, asset)}${al.availability === 'known_subset' ? ' (known values only)' : ''}`,
         conc: al.concentration && { largest: al.concentration.topShares.find((t) => t.count === 1)?.weight.value ?? null, hhi: al.concentration.hhi.value, effective: Number(al.concentration.effectiveExposures) },
-        note: [exp.unmarkedPositions ? `${count(exp.unmarkedPositions, 'position')} without a mark excluded.` : '', al.coverage.unmappedHoldings ? `${count(al.coverage.unmappedHoldings, 'holding')} without ${DIM_LABEL[dim].toLowerCase()} metadata (${native(al.coverage.unmappedKnownValue, asset)}).` : ''].filter(Boolean).join(' ') || null, unavailable: null }
+        note: [exp.unmarkedPositions == null ? 'Unmarked position count unavailable.' : exp.unmarkedPositions ? `${count(exp.unmarkedPositions, 'position')} without a mark excluded.` : '', al.coverage.unmappedHoldings ? `${count(al.coverage.unmappedHoldings, 'holding')} without ${DIM_LABEL[dim].toLowerCase()} metadata (${native(al.coverage.unmappedKnownValue, asset)}).` : ''].filter(Boolean).join(' ') || null, unavailable: null }
     }
     if (basis === 'cashInclusive') {
       const c = exp.bases.cashInclusive

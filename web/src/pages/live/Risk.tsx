@@ -30,10 +30,10 @@ export default function LiveRisk() {
   const conc = byEvent?.concentration
   const top1 = conc?.topShares.find((t) => t.count === 1)
   const largest = byEvent ? [...byEvent.rows].sort((a, b) => (b.weight?.value ?? 0) - (a.weight?.value ?? 0))[0] : undefined
-  const soon = exp?.timeline.buckets.find((b) => b.bucket === 'within30Days')
+  const soon = exp?.timeline?.buckets.find((b) => b.bucket === 'within30Days')
   // One book per instrument: the backend reports a row per holding; the depth is shared.
   const books = new Map<string, LiquidityRow[]>()
-  for (const r of exp?.liquidity.rows ?? []) books.set(r.instrument, [...(books.get(r.instrument) ?? []), r])
+  for (const r of exp?.liquidity?.rows ?? []) books.set(r.instrument, [...(books.get(r.instrument) ?? []), r])
   const inst = new Map((exp?.instruments ?? []).map((i) => [i.instrument, i]))
   const s = exp?.settlement
   const none = scope && !exp ? <Unavailable r={scope.exposure} what="Exposure" /> : null
@@ -47,7 +47,7 @@ export default function LiveRisk() {
         <div className="tiles anchor" id="summary">
           <Tile label="Largest single event" info="The backend’s largest event share of known marked value." value={top1 ? fmtRatio(top1.weight) : 'Unavailable'} foot={top1 && largest ? names.get(largest.id) ?? 'Unmapped event' : undefined} />
           <Tile label="Effective events" info="1 ÷ HHI of event weights: how many equally sized events the exposure behaves like." value={conc ? Number(conc.effectiveExposures).toFixed(1) : 'Unavailable'} foot={conc ? `HHI ${fmtRatio(conc.hhi, 1)}` : undefined} />
-          <Tile label="Marked exposure" info="Known marked value of open positions in this asset." value={exp ? native(byEvent!.denominator, asset) : 'Unavailable'} foot={exp?.unmarkedPositions ? `${count(exp.unmarkedPositions, 'position')} without a mark` : undefined} />
+          <Tile label="Marked exposure" info="Known marked value of open positions in this asset." value={exp ? native(byEvent!.denominator, asset) : 'Unavailable'} foot={exp?.unmarkedPositions == null ? (exp ? 'Unmarked count unavailable' : undefined) : exp.unmarkedPositions ? `${count(exp.unmarkedPositions, 'position')} without a mark` : undefined} />
           <Tile label="Scheduled within 30 days" info="Known marked value of positions whose catalog date falls within 30 days. A schedule hint, not a verified resolution time." value={soon ? native(soon.knownValue, asset) : 'Unavailable'} foot={soon ? count(soon.positions, 'position') : undefined} />
         </div>
 
@@ -99,7 +99,7 @@ export default function LiveRisk() {
 
         <Card id="liquidity" flush>
           <CardHeader title="Visible liquidity" sub="Top of the order book for each held instrument" info="The visible top bid × the quantity it covers. It’s indicative depth at that moment, not what selling would return: deeper levels, fees and price impact aren’t included." />
-          {none ? <div className="card-b">{none}</div> : !books.size ? <div className="card-b"><p className="unavailable">No order books observed for {asset} holdings.</p></div> : <>
+          {none ? <div className="card-b">{none}</div> : exp && !exp.liquidity ? <div className="card-b"><p className="unavailable">The backend didn’t return liquidity for this asset.</p></div> : !books.size ? <div className="card-b"><p className="unavailable">No order books observed for {asset} holdings.</p></div> : <>
             <div className="dt-wrap"><table className="dt">
               <thead><tr><th scope="col">Instrument</th><th scope="col" className="r">Best bid</th><th scope="col" className="r">Best ask</th><th scope="col" className="r">Spread</th><th scope="col" className="r">Held</th><th scope="col" className="r">Covered at top bid</th><th scope="col" className="r">Indicative top-bid value</th><th scope="col">Observed</th></tr></thead>
               <tbody>{[...books].map(([id, rows]) => {
@@ -118,21 +118,22 @@ export default function LiveRisk() {
                 )
               })}</tbody>
             </table></div>
-            <div className="foot"><span>{exp && `${exp.liquidity.measured} of ${count(exp.liquidity.open, 'open instrument')} with an observed book`}</span><span>Indicative, not liquidation proceeds</span></div>
+            <div className="foot"><span>{exp && (!exp.liquidity ? 'The backend didn’t return liquidity for this asset.' : exp.liquidity.measured == null || exp.liquidity.open == null ? 'Instrument coverage unavailable' : `${exp.liquidity.measured} of ${count(exp.liquidity.open, 'open instrument')} with an observed book`)}</span><span>Indicative, not liquidation proceeds</span></div>
           </>}
         </Card>
 
         <Card id="calendar">
           <CardHeader title="Resolution schedule" sub="Known marked value by scheduled date" info="Dates come from the event catalog. They’re schedule hints, not verified resolution times." />
           <div className="card-b">
-            {none ?? (exp && <>
-              {BUCKETS.map((k) => exp.timeline.buckets.find((b) => b.bucket === k)).filter((b) => b && b.positions > 0).map((b) => (
+            {none ?? (exp && !exp.timeline && <p className="unavailable">The backend didn’t return the resolution schedule for this asset.</p>)}
+            {!none && exp?.timeline && (() => { const tl = exp.timeline; return <>
+              {BUCKETS.map((k) => tl.buckets.find((b) => b.bucket === k)).filter((b) => b && b.positions > 0).map((b) => (
                 <div className="list-row" key={b!.bucket}><span>{BUCKET_LABEL[b!.bucket]}</span><span className="t3">{count(b!.positions, 'position')}{b!.unavailableMarks ? `, ${b!.unavailableMarks} unmarked` : ''}</span><span className="r">{native(b!.knownValue, asset)}</span></div>
               ))}
-              {!exp.timeline.buckets.some((b) => b.positions > 0) && <p className="unavailable">No open positions with a scheduled date.</p>}
-              {exp.timeline.undated > 0 && <p className="t3">{count(exp.timeline.undated, 'position')} without a scheduled date.</p>}
-              {exp.pendingEntitlements > 0 && <Callout>{count(exp.pendingEntitlements, 'resolved position')} awaiting payout.</Callout>}
-            </>)}
+              {!tl.buckets.some((b) => b.positions > 0) && <p className="unavailable">No open positions with a scheduled date.</p>}
+              {tl.undated == null ? <p className="t3">Count of positions without a scheduled date unavailable.</p> : tl.undated > 0 && <p className="t3">{count(tl.undated, 'position')} without a scheduled date.</p>}
+              {exp.pendingEntitlements == null ? <p className="t3">Pending payouts unavailable.</p> : exp.pendingEntitlements > 0 && <Callout>{count(exp.pendingEntitlements, 'resolved position')} awaiting payout.</Callout>}
+            </> })()}
           </div>
         </Card>
       </main>

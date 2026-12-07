@@ -49,7 +49,7 @@ export default function LivePortfolio({ section }: { section: 'Overview' | 'Anal
     {section === 'Risk' && scopes.map(({ asset, exposure }) => <Card key={asset}><CardHeader title={`Exposure · ${asset}`} />
       {exposure.ok ? <>
         <DataTable headings={['Instrument', 'Best bid', 'Best ask', 'Visible bid value (indicative)']}
-          values={exposure.value.liquidity.rows.map((row) => { const p = pricePlaces(row.bestBid, row.bestAsk)
+          values={(exposure.value.liquidity?.rows ?? []).map((row) => { const p = pricePlaces(row.bestBid, row.bestAsk)
             return [exposure.value.instruments.find((i) => i.instrument === row.instrument)?.title ?? 'Unmapped instrument', contract(row.bestBid, p, asset), contract(row.bestAsk, p, asset), native(row.visibleBidValue, asset)] })} />
         {exposure.value.settlement.status === 'exact' ? <p>Gross payout range {native(exposure.value.settlement.worstPayout, asset)} – {native(exposure.value.settlement.bestPayout, asset)}</p>
           : <p className="t3">Verified settlement range unavailable.</p>}

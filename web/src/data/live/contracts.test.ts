@@ -47,7 +47,7 @@ describe('typed read models', () => {
   it('reads exposure with canonical instruments, contract prices, indicative depth and unavailable settlement', () => {
     const e = readExposure(fx.exposure)
     expect(e.instruments.map((i) => i.instrument)).toEqual([fx.BTC.instrument, fx.HYPE.instrument])
-    const [btc, hype] = e.liquidity.rows
+    const [btc, hype] = e.liquidity!.rows
     // Bid and ask keep their own precision and stay distinct.
     const places = pricePlaces(btc.bestBid, btc.bestAsk)
     expect(fmtContractPrice(Number(btc.bestBid), places, 'USDC')).toBe('0.31848 USDC')
@@ -57,7 +57,18 @@ describe('typed read models', () => {
     expect(e.byEvent.rows.map((r) => fmtRatio(r.weight))).toEqual(['59.3%', '40.7%'])
     expect(fmtRatio(e.byEvent.concentration!.hhi, 2)).toBe('51.74%')
     expect(e.settlement).toMatchObject({ status: 'unavailable', reason: 'verified_payout_unavailable', subset: null })
-    expect(e.timeline.buckets.find((b) => b.bucket === 'within30Days')).toMatchObject({ knownValue: '7.866875', positions: 2 })
+    expect(e.timeline!.buckets.find((b) => b.bucket === 'within30Days')).toMatchObject({ knownValue: '7.866875', positions: 2 })
+  })
+  it('keeps exposure counts and blocks the backend didn’t send as unavailable, never zero or empty', () => {
+    const { liquidity: _l, resolutionExposure: _r, pendingEntitlements: _p, undatedPositions: _u, ...rest } = fx.exposure as Record<string, unknown>
+    const { unmarkedPositions: _m, ...al } = fx.exposure.allocation as Record<string, unknown>
+    const e = readExposure({ ...rest, allocation: al })
+    expect(e.liquidity).toBeNull()
+    expect(e.timeline).toBeNull()
+    expect(e.pendingEntitlements).toBeNull()
+    expect(e.unmarkedPositions).toBeNull()
+    expect(readExposure(fx.exposure).unmarkedPositions).toBe(0)
+    expect(() => readExposure({ ...fx.exposure, liquidity: { ...fx.exposure.liquidity, measuredInstruments: -1 } })).toThrow(ContractError)
   })
   it('rejects malformed responses as invalid, never as empty', () => {
     expect(() => readValuation({ ...fx.valuation(), asOf: 3 })).toThrow(ContractError)

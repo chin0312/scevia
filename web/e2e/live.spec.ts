@@ -183,6 +183,15 @@ test('Risk: distinct bid and ask, indicative depth per instrument, verified sett
   await expect(page.locator('.tile', { hasText: 'Effective events' }).locator('.v')).toHaveText('1.9')
 })
 
+test('Risk: a response without liquidity or schedule blocks shows them as unavailable, not empty', async ({ page }) => {
+  const { liquidity: _l, resolutionExposure: _r, pendingEntitlements: _p, undatedPositions: _u, ...rest } = fx.exposure as Record<string, unknown>
+  await backend(page, (path) => (path.endsWith('/analytics/exposure') ? { body: rest } : undefined))
+  await openDemo(page, '/risk')
+  await expect(page.locator('#liquidity')).toContainText('The backend didn’t return liquidity for this asset.')
+  await expect(page.locator('#calendar')).toContainText('The backend didn’t return the resolution schedule for this asset.')
+  await expect(page.locator('#calendar')).not.toContainText('No open positions with a scheduled date.')
+})
+
 test('failures: each result fails on its own, named, and never falls back to Sample', async ({ page }) => {
   await backend(page, (path) => (path.endsWith('/analytics/exposure') ? { status: 500, body: { error: { code: 'internal' } } }
     : path.endsWith('/analytics/performance') ? { status: 422, body: { error: { code: 'analytics_range_limit' } } } : undefined))

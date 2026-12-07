@@ -269,17 +269,20 @@ export type SettlementView =
   | { status: 'unavailable'; reason: string; scope: string; unsupported: number; subset: { worstPayout: Dec; bestPayout: Dec } | null }
 export interface Exposure {
   asset: string; asOf: string; evidenceRevision: string; coverageRevision: string; catalogRevision: string; settlementEvidenceRevision: string
-  instruments: InstrumentRow[]; byEvent: Allocation; byCategory: Allocation; unmarkedPositions: number
+  instruments: InstrumentRow[]; byEvent: Allocation; byCategory: Allocation
+  /** Counts the backend didn't send are null (unavailable), never zero. */
+  unmarkedPositions: number | null
   /** Every dimension the response carries; a dimension the backend didn't send is absent, never empty. */
   allocations: Partial<Record<AllocationDimension, Allocation>>
   bases: { cashInclusive: CashInclusiveBasis | null; acquisition: AcquisitionBasis | null }
-  liquidity: { measured: number; open: number; rows: LiquidityRow[] }
+  /** Null when the response has no liquidity block: unavailable, not an empty book. */
+  liquidity: { measured: number | null; open: number | null; rows: LiquidityRow[] } | null
   settlement: SettlementView
   /** Payout range minus the tracked basis; null when the range, any position or any basis is unavailable. */
   settlementAfterBasis: { gross: PayoffAfterBasis | null; feeInclusive: PayoffAfterBasis | null }
   /** Schedule hints from the event catalog, not verified market timing. */
-  timeline: { undated: number; buckets: { bucket: Bucket; knownValue: Dec; positions: number; instrumentIds: string[]; unavailableMarks: number }[] }
-  pendingEntitlements: number
+  timeline: { undated: number | null; buckets: { bucket: Bucket; knownValue: Dec; positions: number; instrumentIds: string[]; unavailableMarks: number }[] } | null
+  pendingEntitlements: number | null
 }
 function allocation(v: unknown, field: string): Allocation {
   const o = obj(v, field), mc = obj(o.mappingCoverage, field + '.mappingCoverage'), c = o.concentration
@@ -290,7 +293,7 @@ function allocation(v: unknown, field: string): Allocation {
       unmappedKnownValue: dec(mc.unmappedKnownValue, field + '.unmappedKnownValue'), identifiedKnownValue: dec(mc.identifiedKnownValue, field + '.identifiedKnownValue') },
     rows: arr(o.rows, field + '.rows').map((r, i) => { const x = obj(r, `${field}.rows[${i}]`); return { id: str(x.id, `${field}.rows[${i}].id`), knownValue: dec(x.knownValue, `${field}.rows[${i}].knownValue`), weight: ratio(x.weight) } }),
     concentration: isObj(c) ? { hhi: ratio(c.hhi) ?? (() => { throw new ContractError(field + '.hhi') })(), effectiveExposures: dec(c.effectiveExposures, field + '.effectiveExposures'),
-      topShares: arr(c.topShares, field + '.topShares').map((t, i) => { const x = obj(t, `topShares[${i}]`); return { count: nat(x.count, 'topShares.count'), weight: ratio(x.weight) ?? { unit: 'ratio', value: 0 } } }) } : null,
+      topShares: arr(c.topShares, field + '.topShares').map((t, i) => { const x = obj(t, `topShares[${i}]`); const w = ratio(x.weight); if (!w) throw new ContractError(`topShares[${i}].weight`); return { count: nat(x.count, 'topShares.count'), weight: w } }) } : null,
   }
 }
 function settlementView(v: unknown): SettlementView {
@@ -315,7 +318,8 @@ function readBases(v: unknown): Exposure['bases'] {
 }
 export function readExposure(raw: unknown): Exposure {
   const v = obj(raw, 'exposure'), ctx = obj(v.context, 'context'), ex = obj(v.exposure, 'exposure.exposure'), al = obj(v.allocation, 'allocation')
-  const liq = isObj(v.liquidity) ? v.liquidity : { rows: [] }, res = isObj(v.resolutionExposure) ? v.resolutionExposure : { buckets: [] }
+  const liq = isObj(v.liquidity) ? v.liquidity : null, res = isObj(v.resolutionExposure) ? v.resolutionExposure : null
+  const optNat = (x: unknown, f: string) => (x == null ? null : nat(x, f))
   return {
     asset: str(v.asset, 'asset'), asOf: str(ctx.asOf, 'context.asOf'), evidenceRevision: str(ctx.evidenceRevision, 'context.evidenceRevision'),
     coverageRevision: str(ctx.coverageRevision, 'context.coverageRevision'), catalogRevision: str(v.catalogRevision, 'catalogRevision'),
@@ -332,20 +336,20 @@ export function readExposure(raw: unknown): Exposure {
     allocations: Object.fromEntries(ALLOCATION_DIMENSIONS.flatMap((d) => (isObj(al[d]) ? [[d, allocation(al[d], 'allocation.' + d)]] : []))),
     bases: readBases(v.allocationBases),
     settlementAfterBasis: { gross: payoff(isObj(v.settlement) ? v.settlement.grossPayoff : null), feeInclusive: payoff(isObj(v.settlement) ? v.settlement.feeInclusivePayoff : null) },
-    unmarkedPositions: typeof al.unmarkedPositions === 'number' ? al.unmarkedPositions : 0,
-    liquidity: { measured: typeof liq.measuredInstruments === 'number' ? liq.measuredInstruments : 0, open: typeof liq.openInstruments === 'number' ? liq.openInstruments : 0,
+    unmarkedPositions: optNat(al.unmarkedPositions, 'allocation.unmarkedPositions'),
+    liquidity: liq && { measured: optNat(liq.measuredInstruments, 'liquidity.measuredInstruments'), open: optNat(liq.openInstruments, 'liquidity.openInstruments'),
       rows: (Array.isArray(liq.rows) ? liq.rows : []).map((x, i) => { const o = obj(x, `liquidity[${i}]`), f = `liquidity[${i}]`
         return { instrument: str(o.instrument, f + '.instrument'), source: optStr(o.source), observedAt: optStr(o.observedAt), retrievedAt: optStr(o.retrievedAt),
           bestBid: dec(o.bestBid, f + '.bestBid'), bestAsk: optDec(o.bestAsk, f + '.bestAsk'), bidQuantity: dec(o.bidQuantity, f + '.bidQuantity'),
           quantity: dec(o.quantity, f + '.quantity'), visibleBidQuantity: dec(o.visibleBidQuantity, f + '.visibleBidQuantity'), visibleBidValue: dec(o.visibleBidValue, f + '.visibleBidValue'),
           unpricedBeyondTopBid: dec(o.unpricedBeyondTopBid, f + '.unpricedBeyondTopBid'), relativeSpread: ratio(o.relativeSpread), absoluteSpread: optDec(o.absoluteSpread, f + '.absoluteSpread') } }) },
     settlement: settlementView(v.settlement),
-    timeline: { undated: typeof v.undatedPositions === 'number' ? v.undatedPositions : 0,
+    timeline: res && { undated: optNat(v.undatedPositions, 'undatedPositions'),
       buckets: (Array.isArray(res.buckets) ? res.buckets : []).map((b, i) => { const o = obj(b, `resolutionExposure.buckets[${i}]`)
         return { bucket: oneOf(o.bucket, BUCKETS, `buckets[${i}].bucket`), knownValue: dec(o.knownMarkedExposure, `buckets[${i}].knownMarkedExposure`),
           positions: arr(o.holdings, `buckets[${i}].holdings`).length,
           instrumentIds: arr(o.holdings, `buckets[${i}].holdings`).flatMap((h) => (typeof h === 'string' ? [h] : isObj(h) && typeof h.instrument === 'string' ? [h.instrument] : [])), unavailableMarks: nat(o.unavailableMarks, `buckets[${i}].unavailableMarks`) } }) },
-    pendingEntitlements: Array.isArray(v.pendingEntitlements) ? v.pendingEntitlements.length : 0,
+    pendingEntitlements: Array.isArray(v.pendingEntitlements) ? v.pendingEntitlements.length : null,
   }
 }
 

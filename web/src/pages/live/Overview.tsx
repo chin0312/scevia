@@ -51,12 +51,12 @@ export default function LiveOverview() {
   const nativeTotal = cash.length === 1 ? cash[0].portfolioValue : null
   const open = exp?.instruments.filter((i) => i.lifecycle === 'open') ?? []
   const slices = (exp?.byEvent.rows ?? []).map((r, i) => ({ key: r.id, label: names.get(r.id) ?? 'Unmapped event', value: num(r.knownValue) ?? 0, weight: r.weight, raw: r.knownValue, color: COLORS[i % COLORS.length] }))
-  const soon = exp?.timeline.buckets.filter((b) => b.positions > 0 && b.bucket !== 'unknown') ?? []
+  const soon = exp?.timeline?.buckets.filter((b) => b.positions > 0 && b.bucket !== 'unknown') ?? []
   const history = (perf?.history ?? []).map((p) => ({ t: p.asOf, v: num(p.value) }))
   const marks = { observed: open.filter((i) => i.markStatus === 'observed').length, stale: open.filter((i) => i.markStatus === 'stale').length, none: open.filter((i) => i.mark == null).length }
   // Positions by scheduled date (catalog hints), soonest first; the bucket each falls in comes from the backend.
   const dated = open.filter((i) => i.resolvesAt).sort((a, b) => a.resolvesAt!.localeCompare(b.resolvesAt!))
-  const bucketOf = new Map((scope?.exposure.ok ? scope.exposure.value.timeline.buckets : []).flatMap((b) => b.instrumentIds.map((id) => [id, b.bucket] as const)))
+  const bucketOf = new Map((scope?.exposure.ok ? scope.exposure.value.timeline?.buckets ?? [] : []).flatMap((b) => b.instrumentIds.map((id) => [id, b.bucket] as const)))
   const estimated = perf?.history.some((p) => p.quality === 'carry_forward_reference_estimate')
 
   return (
@@ -123,8 +123,8 @@ export default function LiveOverview() {
 
         <div className="tiles">
           <Tile label="Cash" info="Cash per account from the backend’s accounting replay. Without an opening balance it stays unknown, never 0." value={cash.length === 1 ? (cash[0].balance == null ? 'Unknown' : native(cash[0].balance, asset)) : count(cash.length, 'account')} foot={cash.map((c) => `${venueName(c.venue)}`).join(', ') || 'No account'} />
-          <Tile label="Marked exposure" info="Open positions at their latest mark (the backend’s known marked value). Unmarked positions are excluded and counted." value={exp ? native(exp.byEvent.denominator, asset) : 'Unavailable'} foot={exp ? (exp.unmarkedPositions ? `${count(exp.unmarkedPositions, 'position')} without a mark` : 'Every open position has a mark') : undefined} />
-          <Tile label="Open positions" info="Instruments with a non-zero quantity in this asset." value={exp ? String(open.length) : 'Unavailable'} foot={exp?.pendingEntitlements ? `${count(exp.pendingEntitlements, 'pending entitlement')}` : 'No pending entitlements'} />
+          <Tile label="Marked exposure" info="Open positions at their latest mark (the backend’s known marked value). Unmarked positions are excluded and counted." value={exp ? native(exp.byEvent.denominator, asset) : 'Unavailable'} foot={exp ? (exp.unmarkedPositions == null ? 'Unmarked count unavailable' : exp.unmarkedPositions ? `${count(exp.unmarkedPositions, 'position')} without a mark` : 'Every open position has a mark') : undefined} />
+          <Tile label="Open positions" info="Instruments with a non-zero quantity in this asset." value={exp ? String(open.length) : 'Unavailable'} foot={exp == null ? undefined : exp.pendingEntitlements == null ? 'Pending entitlements unavailable' : exp.pendingEntitlements ? count(exp.pendingEntitlements, 'pending entitlement') : 'No pending entitlements'} />
           <Tile label="Maximum drawdown" info="Largest fall from a previous peak of the portfolio value in the period, from the backend." value={perf ? fmtRatio(perf.maximumDrawdown.value) : 'Unavailable'} tone={(perf?.maximumDrawdown.value?.value ?? 0) < 0 ? 'loss' : undefined} foot={perf ? (perf.maximumDrawdown.value ? <>{perf.maximumDrawdown.quality === 'carry_forward_reference_estimate' ? 'Estimate, ' : ''}since {day(perf.from)}</> : reasonText(perf.maximumDrawdown.reason)) : undefined} />
           <Tile label="Time-weighted return" info="Return that removes the effect of deposits and withdrawals, from the backend." value={perf ? fmtRatio(perf.twr.value) : 'Unavailable'} foot={perf ? (perf.twr.value ? `Since ${day(perf.from)}` : reasonText(perf.twr.reason)) : undefined} />
         </div>
@@ -161,7 +161,7 @@ export default function LiveOverview() {
                   </div>
                 ))}
               {dated.length > 4 && <p className="t3">{count(dated.length - 4, 'more position')} in the full schedule.</p>}
-              {exp && exp.timeline.undated > 0 && <p className="t3">{count(exp.timeline.undated, 'position')} without a scheduled date.</p>}
+              {exp?.timeline?.undated != null && exp.timeline.undated > 0 && <p className="t3">{count(exp.timeline.undated, 'position')} without a scheduled date.</p>}
             </div>
           </Card>
         </div>
