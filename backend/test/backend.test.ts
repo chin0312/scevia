@@ -4731,6 +4731,11 @@ it('projects verified Paper settlement exactly once and exposes explicit aligned
   ] })
   expect(resolved.json().calibration).toMatchObject({ sampleCount: 1, brierScore: '0.36',
     yes: { sampleCount: 1 }, no: { sampleCount: 0 }, matchedMarkets: { yes: { sampleCount: 0 }, no: { sampleCount: 0 } } })
+  const acrossAssets = await get(root + '/analytics/resolved-positions?' + new URLSearchParams({ from: at(0), asOf: at(6000) }))
+  expect(acrossAssets.statusCode, acrossAssets.body).toBe(200)
+  expect(acrossAssets.json()).toMatchObject({ denominationScope: null, calibration: { distinctForecasts: {
+    sampleCount: 1, repeatedPostingCount: 0, brierScore: '0.36',
+  } }, items: [{ asset: 'USD', grossPayout: '8' }] })
   const hour = 3_600_000
   const start = Math.floor(clock / hour) * hour - 10 * hour
   await database.insert(sharedMarketObservations).values([yes!, no!].flatMap((leg, side) =>

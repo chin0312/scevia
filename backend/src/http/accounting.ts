@@ -1773,7 +1773,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
   }, async (request, reply) => {
     const { portfolioId } = request.params
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
-    const parsed = analyticsQuery.extend({ from: z.iso.datetime({ offset: true }), side: z.enum(['yes', 'no']).optional(),
+    const parsed = analyticsQuery.extend({ asset: analyticsQuery.shape.asset.optional(), from: z.iso.datetime({ offset: true }), side: z.enum(['yes', 'no']).optional(),
       category: z.string().trim().min(1).max(128).optional(),
       offset: z.coerce.number().int().min(0).max(5000).default(0), limit: z.coerce.number().int().min(1).max(100).default(50),
     }).strict().safeParse(request.query)
@@ -1787,9 +1787,9 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const accounts = selectAccounts(input, scope.accounts, scope.venue)
       if (!accounts) return reply.code(422).send({ error: { code: 'invalid_analytics_accounts' } })
       if (input.truncated || input.tracking.truncated) return reply.code(422).send({ error: { code: 'analytics_replay_limit' } })
-      const { context, evidence } = analyticalContext(input, accounts, asOf, scope.asset, scope.venue)
+      const { context, evidence } = analyticalContext(input, accounts, asOf, scope.asset ?? '', scope.venue)
       const state = replayAccounting(evidence, asOf)
-      const candidates = state.events.filter((row) => row.type === 'settlement' && row.asset === scope.asset && row.timestamp >= from)
+      const candidates = state.events.filter((row) => row.type === 'settlement' && (!scope.asset || row.asset === scope.asset) && row.timestamp >= from)
       const keys = canonicalInstrumentKeys(evidence, asOf)
       const ids = [...new Set(candidates.flatMap((row) => row.instrument && z.uuid().safeParse(row.instrument).success
         && keys.has(instrumentKey(row, row.instrument)) ? [row.instrument] : []))]
@@ -1812,24 +1812,24 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const journal = await lifecycleAt(tx, marketsInScope, asOf)
       const counterparts = marketsInScope.length ? await tx.select({ market: instruments.marketId, native: instruments.externalId,
         asset: instruments.settlementAssetCode }).from(instruments).where(inArray(instruments.marketId, marketsInScope)) : []
-      const postings = new Map(state.ledger.filter((row) => row.asset === scope.asset).map((row) => [row.eventId, row]))
+      const postings = new Map(state.ledger.map((row) => [JSON.stringify([row.eventId, row.asset]), row]))
       const population = candidates.flatMap((entry) => {
-        const identity = catalog.find((row) => row.instrument === entry.instrument && row.venue === entry.venue && row.asset === scope.asset)
+        const identity = catalog.find((row) => row.instrument === entry.instrument && row.venue === entry.venue && row.asset === entry.asset)
         if (scope.side && identity?.side !== scope.side || scope.category && identity?.category !== scope.category) return []
         const proofKey = identity ? proofIdentity.get(identity.instrument) : undefined
         const journalRow = identity && proofKey ? verifiedBinaryResolution(journal.get(proofKey.market) ?? [], identity.venue, asOf) : null
         const winner = journalRow?.resolution?.winningInstrument
-        const posted = postings.get(entry.economicId)
+        const posted = postings.get(JSON.stringify([entry.economicId, entry.asset]))
         const quantity = posted ? new AnalyticalDecimal(posted.quantityDelta).abs() : null
         const valid = identity && proofKey && ['yes', 'no'].includes(identity.side) && winner && counterparts.some((row) =>
-          row.market === proofKey.market && row.native === winner && row.asset === scope.asset) && quantity?.gt(0)
+          row.market === proofKey.market && row.native === winner && row.asset === entry.asset) && quantity?.gt(0)
           && entry.price !== null && new AnalyticalDecimal(entry.price).eq(proofKey.native === winner ? 1 : 0)
         const grossBasis = valid ? posted?.grossBasisReleased ?? null : null
         const payout = valid ? quantity!.mul(entry.price!) : null
         const weightedAcquisitionPrice = grossBasis !== null ? new AnalyticalDecimal(grossBasis).abs().div(quantity!) : null
         const calibrationReference = weightedAcquisitionPrice?.gte(0) && weightedAcquisitionPrice.lte(1)
           ? weightedAcquisitionPrice.toFixed() : null
-        return [{ eventId: entry.economicId, venue: entry.venue, account: entry.account, instrument: entry.instrument,
+        return [{ eventId: entry.economicId, venue: entry.venue, account: entry.account, instrument: entry.instrument, asset: entry.asset, canonicalMarket: proofKey?.market ?? null,
           market: identity?.market ?? null, event: identity?.event ?? null, category: identity?.category ?? null, side: identity?.side ?? null,
           settlementAt: entry.timestamp, quantity: quantity?.toFixed() ?? null,
           providerSettlementAt: valid ? journalRow?.resolution?.settlementTime ?? null : null,
@@ -1849,14 +1849,29 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const wins = eligible.filter((row) => row.selectedOutcomeOccurred).length
       const samples = eligible.flatMap((row) => row.calibrationReference === null ? [] : [{
         referencePrice: row.calibrationReference, selectedOutcomeOccurred: row.selectedOutcomeOccurred!,
-        side: row.side, market: row.market,
+        side: row.side, market: row.canonicalMarket, quantity: row.quantity!,
       }])
       const yes = samples.filter((row) => row.side === 'yes')
       const no = samples.filter((row) => row.side === 'no')
       const yesMarkets = new Set(yes.map((row) => row.market)), noMarkets = new Set(no.map((row) => row.market))
-      return { context, from, calibration: {
+      const forecasts = new Map<string, { quantity: Decimal; notional: Decimal; selectedOutcomeOccurred: boolean }>()
+      for (const row of samples) {
+        const key = JSON.stringify([row.market, row.side])
+        const total = forecasts.get(key) ?? {
+          quantity: new AnalyticalDecimal(0), notional: new AnalyticalDecimal(0), selectedOutcomeOccurred: row.selectedOutcomeOccurred,
+        }
+        total.quantity = total.quantity.plus(row.quantity)
+        total.notional = total.notional.plus(new AnalyticalDecimal(row.referencePrice).mul(row.quantity))
+        forecasts.set(key, total)
+      }
+      const distinct = [...forecasts.values()].map((row) => ({
+        referencePrice: row.notional.div(row.quantity).toFixed(), selectedOutcomeOccurred: row.selectedOutcomeOccurred,
+      }))
+      return { context, from, denominationScope: scope.asset ?? null, calibration: {
         population: 'verified_settlements_with_known_released_gross_acquisition_basis',
         referenceMethod: 'weighted_gross_acquisition_price', weighting: 'one_sample_per_settlement_record',
+        distinctForecasts: { weighting: 'one_sample_per_canonical_market_outcome_quantity_weighted_within_sample',
+          repeatedPostingCount: samples.length - distinct.length, ...calibrateBinaryReferences(distinct) },
         selection: 'positions_held_to_verified_settlement_in_selected_scope',
         excludedCount: population.length - samples.length, ...calibrateBinaryReferences(samples),
         yes: calibrateBinaryReferences(yes), no: calibrateBinaryReferences(no),
