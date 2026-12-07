@@ -47,8 +47,10 @@ test('1 · view a position in Overview, then add it to a scenario only after cho
   await page.getByRole('row', { name: `${p.market}: open details` }).click()
   const drawer = page.getByRole('dialog', { name: p.market })
   await expect(drawer).toBeVisible()
-  await expect(drawer.getByText('Weighted average')).toBeVisible()
+  // Summary first; fills are one tab away.
   await expect(drawer.getByText(fmt(p.cost, 2)).first()).toBeVisible()
+  await drawer.getByRole('tab', { name: 'Transactions' }).click()
+  await expect(drawer.getByText('Weighted average')).toBeVisible()
   await drawer.getByRole('button', { name: 'Simulate in Scenario Lab' }).click()
   await expect(page).toHaveURL(/\/scenario-lab$/) // the request is consumed, so reload/Back can't re-add
   const add = page.getByRole('dialog', { name: 'Add to a scenario' })

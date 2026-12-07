@@ -1,0 +1,195 @@
+/* Shared research visuals: donut with legend, heatmap, two-set Venn, paired and diverging bars, stacked area.
+   Presentation only: every value is computed upstream (finance.ts for the Sample portfolio, the backend otherwise) and
+   passed in already labelled. A missing value is `null` and is drawn as unavailable, never as zero. */
+import { useRef, useState, type ReactNode } from 'react'
+import { Donut, useWidth } from '../charts'
+import { cx } from '../ui'
+import { colorAt } from './Treemap'
+
+const pct = (v: number) => `${(v * 100).toFixed(1)}%`
+
+/* ---------- Donut with legend ---------- */
+export interface LegendSlice { key: string; label: string; value: number; display: string; share: number | null; color?: string }
+/** Donut plus a legend list. Hover on either highlights the slice; selecting either calls `onSelect` (drill-down). */
+export function DonutLegend({ slices, center, onSelect, selected, label }: { slices: LegendSlice[]; center: ReactNode; onSelect?: (k: string) => void; selected?: string | null; label: string }) {
+  const [hot, setHot] = useState<string | null>(null)
+  const parts = slices.filter((s) => s.value > 0).map((s, i) => ({ key: s.key, value: s.value, color: s.color ?? colorAt(i) }))
+  const colorOf = new Map(parts.map((p) => [p.key, p.color]))
+  const active = hot ?? selected ?? null
+  return (
+    <div className="dl" role="group" aria-label={label}>
+      <div aria-hidden="true"><Donut parts={parts} size={168} thickness={22} center={center} active={active} onHover={setHot} onSelect={onSelect} /></div>
+      <ul className="dl-legend">
+        {slices.map((s) => (
+          <li key={s.key}>
+            <button type="button" className={cx('dl-item', active === s.key && 'hot')} aria-pressed={selected === s.key}
+              onPointerEnter={() => setHot(s.key)} onPointerLeave={() => setHot(null)} onFocus={() => setHot(s.key)} onBlur={() => setHot(null)} onClick={() => onSelect?.(s.key)}>
+              <i className="dl-sw" style={{ background: colorOf.get(s.key) ?? 'var(--color-border-strong)' }} />
+              <span className="dl-l">{s.label}</span>
+              <span className="tnum">{s.display}</span>
+              <span className="tnum t3 dl-p">{s.share == null ? '—' : pct(s.share)}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+/* ---------- Heatmap ---------- */
+export interface HeatCell { value: number | null; n: number; display: string; sub?: string }
+export interface HeatAxis { key: string; label: string }
+/** A genuine two-dimensional heatmap. Colour intensity is |value| / max |value| over qualified cells. Cells below `minN`
+ *  are drawn faded and excluded from the scale; empty cells (no observations) say so instead of showing zero. */
+export function Heatmap({ rows, cols, cell, scale, minN, onCell, label, rowHead, valueLabel, empty = 'No trades', unit = 'observations', compact }: {
+  rows: HeatAxis[]; cols: HeatAxis[]; cell: (r: string, c: string) => HeatCell | null; scale: 'diverging' | 'sequential'; minN: number; empty?: string; unit?: string; compact?: boolean
+  onCell?: (r: string, c: string) => void; label: string; rowHead: string; valueLabel: string
+}) {
+  const all = rows.flatMap((r) => cols.map((c) => cell(r.key, c.key))).filter((x): x is HeatCell => !!x && x.value != null && x.n >= minN)
+  const max = Math.max(0, ...all.map((x) => Math.abs(x.value!)))
+  const fill = (x: HeatCell) => {
+    if (x.value == null || !max) return undefined
+    const a = Math.round(15 + 70 * (Math.abs(x.value) / max))
+    const base = scale === 'sequential' ? 'var(--color-data-1)' : x.value >= 0 ? 'var(--color-gain-fg)' : 'var(--color-loss-fg)'
+    return `color-mix(in srgb, ${base} ${a}%, transparent)`
+  }
+  return (
+    <div className="hm">
+      <div className="dt-wrap"><table className={cx('matrix-t hm-t', compact && 'compact')} aria-label={label}>
+        <thead><tr><th scope="col">{rowHead}</th>{cols.map((c) => <th key={c.key} scope="col" className="r">{c.label}</th>)}</tr></thead>
+        <tbody>{rows.map((r) => (
+          <tr key={r.key}><th scope="row">{r.label}</th>
+            {cols.map((c) => {
+              const x = cell(r.key, c.key)
+              if (!x || x.n === 0) return <td key={c.key} className="mx-cell mx-empty r">{empty}</td>
+              const sparse = x.n < minN
+              return (
+                <td key={c.key} className={cx('mx-cell', sparse && 'sparse')}>
+                  <button type="button" className="mx-btn" onClick={() => onCell?.(r.key, c.key)}
+                    aria-label={`${r.label}, ${c.label}: ${valueLabel} ${x.display}, ${x.n} ${unit}${sparse ? ', below the minimum sample' : ''}. Open`}>
+                    {!sparse && <span className="mx-fill" style={{ background: fill(x) }} />}
+                    <b>{x.display}</b><small className="t3">{x.sub ?? `${x.n}`}</small>
+                  </button>
+                </td>
+              )
+            })}
+          </tr>
+        ))}</tbody>
+      </table></div>
+      <div className="hm-key t3" aria-hidden="true">
+        {scale === 'diverging' ? <><i className="hm-sw loss" /> Lower <i className="hm-sw gain" /> Higher</> : <><i className="hm-sw seq-lo" /> Lower <i className="hm-sw seq-hi" /> Higher</>}
+        <span>Faded cells have fewer than {minN} {unit} and are left out of the colour scale.</span>
+      </div>
+    </div>
+  )
+}
+
+/* ---------- Two-set Venn ---------- */
+export type VennRegion = 'a' | 'both' | 'b'
+/** Fixed geometry: two equal circles, so area never implies a value. Each region is a button; the figures are stated. */
+export function Venn({ a, b, values, selected, onSelect }: {
+  a: string; b: string; values: Record<VennRegion, { count: number; detail: string }>; selected?: VennRegion | null; onSelect: (r: VennRegion) => void
+}) {
+  const W = 360, H = 200, R = 82, ca = 140, cb = 220, cy = 100
+  const reg = (r: VennRegion, title: string) => ({
+    role: 'button', tabIndex: 0, 'aria-pressed': selected === r, 'aria-label': `${title}: ${values[r].count}, ${values[r].detail}`,
+    className: cx('venn-r', selected === r && 'on'), onClick: () => onSelect(r),
+    onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(r) } },
+  })
+  return (
+    <div className="venn">
+      <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ maxWidth: W }}>
+        <defs><clipPath id="venn-a"><circle cx={ca} cy={cy} r={R} /></clipPath></defs>
+        <circle cx={ca} cy={cy} r={R} {...reg('a', `Only in ${a}`)} style={{ fill: 'color-mix(in srgb, var(--color-data-1) 30%, transparent)' }} />
+        <circle cx={cb} cy={cy} r={R} {...reg('b', `Only in ${b}`)} style={{ fill: 'color-mix(in srgb, var(--color-data-2) 30%, transparent)' }} />
+        <circle cx={cb} cy={cy} r={R} clipPath="url(#venn-a)" {...reg('both', 'In both')} style={{ fill: 'color-mix(in srgb, var(--color-data-3) 45%, transparent)' }} />
+        <text x={ca - 36} y={cy} textAnchor="middle" className="venn-n">{values.a.count}</text>
+        <text x={(ca + cb) / 2} y={cy} textAnchor="middle" className="venn-n">{values.both.count}</text>
+        <text x={cb + 36} y={cy} textAnchor="middle" className="venn-n">{values.b.count}</text>
+        <text x={ca - 36} y={cy + 18} textAnchor="middle" className="venn-s">only A</text>
+        <text x={(ca + cb) / 2} y={cy + 18} textAnchor="middle" className="venn-s">both</text>
+        <text x={cb + 36} y={cy + 18} textAnchor="middle" className="venn-s">only B</text>
+      </svg>
+      <dl className="venn-legend">
+        <div><dt><i className="dl-sw" style={{ background: 'var(--color-data-1)' }} />A: {a}</dt><dd className="t3">{values.a.detail}</dd></div>
+        <div><dt><i className="dl-sw" style={{ background: 'var(--color-data-3)' }} />Both</dt><dd className="t3">{values.both.detail}</dd></div>
+        <div><dt><i className="dl-sw" style={{ background: 'var(--color-data-2)' }} />B: {b}</dt><dd className="t3">{values.b.detail}</dd></div>
+      </dl>
+    </div>
+  )
+}
+
+/* ---------- Paired and diverging bars ---------- */
+export interface PairRow { key: string; label: string; a: number | null; b: number | null }
+/** `paired`: A and B weights side by side on a shared 0..max axis. `diverging`: B − A around zero. Unavailable sides
+ *  are marked, and the difference is unavailable when either side is. */
+export function PairedBars({ rows, mode, a, b, onRow, fmt = pct }: { rows: PairRow[]; mode: 'paired' | 'diverging'; a: string; b: string; onRow?: (k: string) => void; fmt?: (v: number) => string }) {
+  const max = Math.max(1e-9, ...rows.flatMap((r) => mode === 'paired' ? [r.a ?? 0, r.b ?? 0] : [r.a != null && r.b != null ? Math.abs(r.b - r.a) : 0]))
+  return (
+    <div className="pb" role="list" aria-label={mode === 'paired' ? `${a} and ${b} side by side` : `Difference, ${b} minus ${a}`}>
+      {mode === 'paired' && <div className="pb-key t3" aria-hidden="true"><span><i className="dl-sw" style={{ background: 'var(--color-data-1)' }} />{a}</span><span><i className="dl-sw" style={{ background: 'var(--color-data-2)' }} />{b}</span></div>}
+      {rows.map((r) => {
+        const d = r.a != null && r.b != null ? r.b - r.a : null
+        const body = mode === 'paired' ? <>
+          <span className="pb-l">{r.label}</span>
+          <span className="pb-bars">
+            <span className="pb-bar"><i style={{ width: `${((r.a ?? 0) / max) * 100}%`, background: 'var(--color-data-1)' }} /><small className="tnum">{r.a == null ? 'Unavailable' : fmt(r.a)}</small></span>
+            <span className="pb-bar"><i style={{ width: `${((r.b ?? 0) / max) * 100}%`, background: 'var(--color-data-2)' }} /><small className="tnum">{r.b == null ? 'Unavailable' : fmt(r.b)}</small></span>
+          </span>
+        </> : <>
+          <span className="pb-l">{r.label}</span>
+          <span className="pb-div">
+            <span className="pb-half neg">{d != null && d < 0 && <i style={{ width: `${(-d / max) * 100}%` }} />}</span>
+            <span className="pb-half pos">{d != null && d > 0 && <i style={{ width: `${(d / max) * 100}%` }} />}</span>
+          </span>
+          <small className="tnum pb-v">{d == null ? 'Unavailable' : `${d > 0 ? '+' : d < 0 ? '−' : ''}${fmt(Math.abs(d)).replace(/^-/, '')}`}</small>
+        </>
+        return <div role="listitem" key={r.key}>{onRow ? <button type="button" className={cx('pb-row', mode)} onClick={() => onRow(r.key)}>{body}</button> : <div className={cx('pb-row', mode)}>{body}</div>}</div>
+      })}
+    </div>
+  )
+}
+
+/* ---------- Stacked area (allocation history) ---------- */
+export interface AreaSeries { key: string; label: string; values: (number | null)[]; color?: string }
+/** Stacked area over time. `percent` normalises each timestamp to its known total; a timestamp with no known total
+ *  is a gap. The selected timestamp is reported through `onPick` (click or arrow keys). */
+export function StackedArea({ dates, series, percent, picked, onPick, fmt, label }: {
+  dates: string[]; series: AreaSeries[]; percent: boolean; picked: number; onPick: (i: number) => void; fmt: (v: number) => string; label: string
+}) {
+  const [ref, w] = useWidth<HTMLDivElement>(720)
+  const svg = useRef<SVGSVGElement>(null)
+  const H = 240, P = { l: 52, r: 12, t: 10, b: 24 }, n = dates.length
+  const totals = dates.map((_, i) => { const v = series.map((s) => s.values[i]); return v.every((x) => x == null) ? null : v.reduce<number>((a, x) => a + (x ?? 0), 0) })
+  const val = (s: AreaSeries, i: number) => { const v = s.values[i] ?? 0, t = totals[i]; return t == null ? null : percent ? (t ? v / t : 0) : v }
+  const top = percent ? 1 : Math.max(1e-9, ...totals.map((t) => t ?? 0))
+  const x = (i: number) => P.l + (n <= 1 ? 0 : (i / (n - 1)) * (w - P.l - P.r))
+  const y = (v: number) => P.t + (1 - v / top) * (H - P.t - P.b)
+  const cum = dates.map((_, i) => { let acc = 0; return series.map((s) => { const v = val(s, i); if (v == null) return null; acc += v; return acc }) })
+  const area = (k: number) => {
+    const segs: string[] = []; let up: string[] = [], down: string[] = []
+    const flush = () => { if (up.length) segs.push(`M${up.join('L')}L${down.reverse().join('L')}Z`); up = []; down = [] }
+    for (let i = 0; i < n; i++) {
+      const hi = cum[i][k], lo = k ? cum[i][k - 1] : 0
+      if (hi == null || lo == null) { flush(); continue }
+      up.push(`${x(i).toFixed(1)},${y(hi).toFixed(1)}`); down.push(`${x(i).toFixed(1)},${y(lo).toFixed(1)}`)
+    }
+    flush(); return segs.join('')
+  }
+  const ticks = percent ? [0, 0.25, 0.5, 0.75, 1] : [0, top / 2, top]
+  const pickAt = (e: React.MouseEvent) => { const r = svg.current!.getBoundingClientRect(); const vx = ((e.clientX - r.left) / r.width) * w; onPick(Math.max(0, Math.min(n - 1, Math.round(((vx - P.l) / (w - P.l - P.r)) * (n - 1))))) }
+  const step = Math.max(1, Math.ceil(n / Math.max(2, Math.floor(w / 90))))
+  return (
+    <div className="sa" ref={ref}>
+      <svg ref={svg} viewBox={`0 0 ${w} ${H}`} width="100%" role="slider" tabIndex={0} aria-label={label} aria-valuemin={0} aria-valuemax={n - 1} aria-valuenow={picked} aria-valuetext={dates[picked]}
+        onClick={pickAt} onKeyDown={(e) => { if (e.key === 'ArrowLeft') onPick(Math.max(0, picked - 1)); else if (e.key === 'ArrowRight') onPick(Math.min(n - 1, picked + 1)); else return; e.preventDefault() }}>
+        <g className="axis">
+          {ticks.map((t) => <g key={t}><line className="grid-l" x1={P.l} x2={w - P.r} y1={y(t)} y2={y(t)} strokeDasharray="2 4" /><text x={P.l - 8} y={y(t) + 4} textAnchor="end">{percent ? `${Math.round(t * 100)}%` : fmt(t)}</text></g>)}
+          {dates.map((d, i) => (i % step === 0 || i === n - 1) && <text key={i} x={x(i)} y={H - 6} textAnchor="middle">{d}</text>)}
+        </g>
+        {series.map((s, k) => <path key={s.key} d={area(k)} style={{ fill: s.color ?? colorAt(k), fillOpacity: 0.75 }} />)}
+        <line x1={x(picked)} x2={x(picked)} y1={P.t} y2={H - P.b} style={{ stroke: 'var(--color-text-primary)' }} strokeWidth={1.5} />
+      </svg>
+    </div>
+  )
+}

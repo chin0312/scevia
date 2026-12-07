@@ -803,6 +803,7 @@ test('market reference and underlying context appear in position details, labell
   await devFresh(page, '/overview')
   await selectWorkspace(page, /Development fixture E/)
   await page.locator('#holdings tbody tr', { hasText: 'average global surface' }).click()
+  await page.getByRole('dialog').getByRole('tab', { name: 'Market and underlying' }).click()
   const ref = page.getByRole('dialog').getByRole('region', { name: 'Market reference' })
   await expect(ref).toContainText('Integration-test fixture')
   await expect(ref).toContainText('0.415 USDC')
@@ -823,5 +824,7 @@ test('market reference and underlying context appear in position details, labell
   await page.keyboard.press('Escape')
   // A holding without a canonical instrument id has no reference section (nothing is invented).
   await page.locator('#holdings tbody tr', { hasText: 'Government shutdown' }).first().click()
+  await page.getByRole('dialog').getByRole('tab', { name: 'Market and underlying' }).click()
+  await expect(page.getByRole('dialog')).toContainText('No market reference or underlying context is recorded')
   await expect(page.getByRole('dialog').getByRole('region', { name: 'Market reference' })).toHaveCount(0)
 })

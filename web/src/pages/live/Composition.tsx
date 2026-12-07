@@ -3,14 +3,18 @@
    Dimension × basis combinations the backend doesn't compute are unavailable, never derived here. */
 import { useMemo, useState } from 'react'
 import { CompositionExplorer, type CompositionViewRow } from '../../components/Composition'
-import { Card, CardHeader } from '../../components/ui'
+import { Card, CardHeader, Tabs } from '../../components/ui'
+import { Drawer } from '../../components/overlays'
+import type { TreeNode } from '../../components/research/Treemap'
 import { count } from '../../lib/text'
 import { ALLOCATION_DIMENSIONS, TRACKED_METRICS, type AllocationDimension, type Exposure, type InstrumentRow, type Performance, type TrackedMetric } from '../../data/live/contracts'
-import { native, reasonText, venueName } from './common'
+import { native, num, reasonText, venueName } from './common'
 
 const DIM_LABEL: Record<AllocationDimension, string> = { byEvent: 'Event', byMarket: 'Market', byCategory: 'Category', byVenue: 'Venue', byAccount: 'Account', byInstrument: 'Position' }
-type Basis = 'value' | 'cashInclusive' | 'acquisition'
-const BASIS_LABEL: Record<Basis, string> = { value: 'Marked value', cashInclusive: 'Marked value with cash', acquisition: 'Cost basis' }
+type Basis = 'value' | 'cashInclusive' | 'acquisition' | 'count'
+const BASIS_LABEL: Record<Basis, string> = { value: 'Marked value', cashInclusive: 'Marked value with cash', acquisition: 'Cost basis', count: 'Position count' }
+const HIERARCHIES = [{ id: 'event', label: 'Event, position' }, { id: 'category', label: 'Category, position' }, { id: 'venue', label: 'Venue, account, position' }]
+const key3 = (i: InstrumentRow) => `${i.venue}|${i.account}|${i.instrument}`
 
 const titleOf = (i: InstrumentRow) => `${i.title ?? 'Unnamed instrument'}${i.outcome ? ` (${i.outcome.toUpperCase()})` : ''}`
 /** Which instruments a group of a dimension contains, for drill-down. */
@@ -39,7 +43,7 @@ export function LiveComposition({ exp, asset }: { exp: Exposure | null; asset: s
     if (basis === 'value') {
       if (!al) return { ...none, unavailable: `The backend didn’t return a ${DIM_LABEL[dim].toLowerCase()} allocation.` }
       if (al.availability === 'unavailable') return { ...none, unavailable: 'No known marked value to allocate.' }
-      return { rows: al.rows.map((r) => ({ key: r.id, label: labelOf(exp, dim, r.id), amount: native(r.knownValue, asset), weight: r.weight?.value ?? null, count: members(exp, dim, r.id).length, sub: count(members(exp, dim, r.id).length, 'position') })),
+      return { rows: al.rows.map((r) => ({ key: r.id, label: labelOf(exp, dim, r.id), amount: native(r.knownValue, asset), value: num(r.knownValue), weight: r.weight?.value ?? null, count: members(exp, dim, r.id).length, sub: count(members(exp, dim, r.id).length, 'position') })),
         denominator: `Known marked value of open positions, cash excluded: ${native(al.denominator, asset)}${al.availability === 'known_subset' ? ' (known values only)' : ''}`,
         conc: al.concentration && { largest: al.concentration.topShares.find((t) => t.count === 1)?.weight.value ?? null, hhi: al.concentration.hhi.value, effective: Number(al.concentration.effectiveExposures) },
         note: [exp.unmarkedPositions ? `${count(exp.unmarkedPositions, 'position')} without a mark excluded.` : '', al.coverage.unmappedHoldings ? `${count(al.coverage.unmappedHoldings, 'holding')} without ${DIM_LABEL[dim].toLowerCase()} metadata (${native(al.coverage.unmappedKnownValue, asset)}).` : ''].filter(Boolean).join(' ') || null, unavailable: null }
@@ -48,15 +52,36 @@ export function LiveComposition({ exp, asset }: { exp: Exposure | null; asset: s
       const c = exp.bases.cashInclusive
       if (dim !== 'byEvent') return { ...none, unavailable: 'The backend computes the cash-inclusive basis by event only.' }
       if (!c || c.availability === 'unavailable') return { ...none, unavailable: reasonText(c?.reason ?? 'unavailable') }
-      return { rows: c.rows.map((r) => ({ key: `${r.kind}:${r.id}`, label: r.kind === 'cash' ? 'Cash' : r.kind === 'pending_entitlements' ? 'Pending settlements' : labelOf(exp, 'byEvent', r.id), amount: r.value == null ? null : native(r.value, asset), weight: r.weight?.value ?? null, openable: r.kind === 'open_positions' })),
+      return { rows: c.rows.map((r) => ({ key: `${r.kind}:${r.id}`, label: r.kind === 'cash' ? 'Cash' : r.kind === 'pending_entitlements' ? 'Pending settlements' : labelOf(exp, 'byEvent', r.id), amount: r.value == null ? null : native(r.value, asset), value: num(r.value), weight: r.weight?.value ?? null, openable: r.kind === 'open_positions' })),
         denominator: `Marked positions, cash and pending settlements: ${native(c.denominator, asset)}`, conc: null, note: null, unavailable: null }
     }
+    if (basis === 'count') return { ...none, unavailable: 'Position counts per group are shown in the Bars and Table views on marked value; the backend doesn’t return a count basis with weights.' }
     const a = exp.bases.acquisition
     if (dim !== 'byInstrument') return { ...none, unavailable: 'The backend computes cost-basis weights per position only.' }
     if (!a || !a.rows.length) return { ...none, unavailable: 'No open position has a known cost basis.' }
-    return { rows: a.rows.map((r) => { const m = exp.instruments.find((i) => i.instrument === r.instrument && i.account === r.account); return { key: r.instrument, label: m ? titleOf(m) : 'Unnamed instrument', sub: venueName(r.venue), amount: native(r.basis, asset), weight: r.weight?.value ?? null } }),
+    return { rows: a.rows.map((r) => { const m = exp.instruments.find((i) => i.instrument === r.instrument && i.account === r.account); return { key: r.instrument, label: m ? titleOf(m) : 'Unnamed instrument', sub: venueName(r.venue), amount: native(r.basis, asset), value: num(r.basis), weight: r.weight?.value ?? null } }),
       denominator: `Known cost basis of open positions: ${native(a.denominator, asset)}`, conc: null, note: a.unavailable ? `${count(a.unavailable, 'position')} without a known cost basis excluded.` : null, unavailable: null }
   }, [exp, al, dim, basis, asset])
+  const [hier, setHier] = useState('event')
+  const [deep, setDeep] = useState<string | null>(null)
+  // Treemap levels are the backend's own allocation rows; leaves are the backend's per-position marked values.
+  const root = useMemo((): TreeNode | null => {
+    if (!exp) return null
+    const leaf = (i: InstrumentRow): TreeNode => ({ key: key3(i), label: titleOf(i), value: num(i.knownMarketValue) ?? 0, leafId: key3(i), sub: i.knownMarketValue == null ? 'No known mark' : undefined })
+    const level = (dim: AllocationDimension, children: (id: string) => TreeNode[]): TreeNode[] | null => {
+      const a = exp.allocations[dim]; if (!a || a.availability === 'unavailable') return null
+      return a.rows.map((r) => ({ key: `${dim}:${r.id}`, label: labelOf(exp, dim, r.id), value: num(r.knownValue) ?? 0, children: children(r.id) }))
+    }
+    const kids = hier === 'event' ? level('byEvent', (id) => members(exp, 'byEvent', id).map(leaf))
+      : hier === 'category' ? level('byCategory', (id) => members(exp, 'byCategory', id).map(leaf))
+      : level('byVenue', (v) => (exp.allocations.byAccount?.rows ?? []).filter((r) => { try { return (JSON.parse(r.id) as string[])[0] === v } catch { return false } })
+          .map((r) => ({ key: `byAccount:${r.id}`, label: labelOf(exp, 'byAccount', r.id), value: num(r.knownValue) ?? 0, children: members(exp, 'byAccount', r.id).map(leaf) })))
+    const a = exp.allocations.byEvent
+    return kids && { key: 'root', label: 'All positions', value: num(a?.denominator) ?? 0, children: kids }
+  }, [exp, hier])
+  const denom = num(exp?.allocations.byInstrument?.denominator ?? exp?.allocations.byEvent?.denominator)
+  const weightOf = (i: InstrumentRow) => exp?.allocations.byInstrument?.rows.find((r) => r.id === i.instrument || r.id === JSON.stringify([i.venue, i.account, i.instrument]))?.weight?.value ?? null
+  const deepRow = exp?.instruments.find((i) => key3(i) === deep)
   const drill = exp && open ? (open.includes(':') && basis === 'cashInclusive' ? members(exp, 'byEvent', open.slice(open.indexOf(':') + 1)) : members(exp, dim, open)) : []
   return <>
     <CompositionExplorer sub={exp ? `Open positions, ${asset}` : undefined} loading={!exp}
@@ -64,7 +89,18 @@ export function LiveComposition({ exp, asset }: { exp: Exposure | null; asset: s
       bases={(['value', 'cashInclusive', 'acquisition'] as Basis[]).map((b) => ({ id: b, label: BASIS_LABEL[b] }))} basis={basis} onBasis={(b) => { setBasis(b as Basis); setOpen(null) }}
       rows={view.rows} denominator={view.denominator} concentration={view.conc} note={view.note}
       unavailable={view.unavailable ? <p className="unavailable">{view.unavailable}</p> : undefined}
-      onOpen={(k) => setOpen((o) => (o === k ? null : k))} />
+      onOpen={(k) => setOpen((o) => (o === k ? null : k))}
+      fmtAmount={(v) => native(String(v), asset)}
+      tree={{ hierarchies: HIERARCHIES, hierarchy: hier, onHierarchy: setHier, root, onLeaf: (n) => n.leafId && setDeep(n.leafId),
+        unavailable: exp && !root ? 'The backend didn’t return the allocation this hierarchy needs.' : null }}
+      positions={{ fmt: (v) => native(String(v), asset), onOpen: setDeep, unavailable: null,
+        rows: exp ? exp.instruments.filter((i) => i.lifecycle !== 'closed').map((i) => { const u = i.tracked?.netUnrealized ?? null
+          return { id: key3(i), label: titleOf(i), venue: venueName(i.venue), account: `${venueName(i.venue)} account`, event: i.event ? labelOf(exp, 'byEvent', i.event) : 'Unmapped event', category: i.category ?? 'Uncategorized', side: i.outcome?.toUpperCase() ?? '—',
+            quantity: i.quantity, cost: num(i.basis), value: num(i.knownMarketValue), unrealized: num(u), weight: weightOf(i), resolves: i.resolvesAt ? i.resolvesAt.slice(0, 10) : null,
+            costText: native(i.basis, asset), valueText: native(i.knownMarketValue, asset), unrealizedText: native(u, asset) } }) : null }}
+      history={{ dims: [{ id: 'byEvent', label: 'Event' }, { id: 'byCategory', label: 'Category' }, { id: 'byVenue', label: 'Venue' }], dim: 'byEvent', onDim: () => {}, fmt: (v) => native(String(v), asset), data: null,
+        unavailable: 'The backend doesn’t return allocation at past dates yet. It needs allocation rows at each performance history point (or an allocation-history route) on the same basis and cutoff.' }} />
+    {deepRow && exp && <LivePositionDrawer i={deepRow} exp={exp} asset={asset} weight={weightOf(deepRow)} denom={denom} onClose={() => setDeep(null)} />}
     {exp && open && <Card id="composition-positions" flush>
       <CardHeader title="Positions in this group" sub={`${count(drill.length, 'position')}, ${BASIS_LABEL[basis].toLowerCase()}`} right={<button type="button" className="link" onClick={() => setOpen(null)}>Close</button>} />
       <div className="dt-wrap"><table className="dt" aria-label="Positions in this group">
@@ -96,5 +132,39 @@ export function TrackedAttributionCard({ perf, exp, asset }: { perf: Performance
           </table></div>
         </>}
     </Card>
+  )
+}
+
+const DEEP_TABS = ['Summary', 'Performance', 'Market and underlying', 'Exposure and relationships', 'Liquidity and settlement'] as const
+/** Backend position detail. Every figure is the backend's; anything it doesn't return is stated as unavailable. */
+function LivePositionDrawer({ i, exp, asset, weight, onClose }: { i: InstrumentRow; exp: Exposure; asset: string; weight: number | null; denom: number | null; onClose: () => void }) {
+  const [tab, setTab] = useState<(typeof DEEP_TABS)[number]>('Summary')
+  const t = i.tracked
+  const same = i.event ? exp.instruments.filter((x) => x.event === i.event && key3(x) !== key3(i)) : []
+  const row = (l: string, v: string) => <div key={l}><span className="t3">{l}</span><b>{v}</b></div>
+  return (
+    <Drawer title={titleOf(i)} sub={`${venueName(i.venue)}${i.category ? `, ${i.category}` : ''}`} onClose={onClose}>
+      <Tabs label="Position details" options={DEEP_TABS} value={tab} onChange={setTab} />
+      {tab === 'Summary' && <div className="cov-grid" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>
+        {row('Quantity', i.quantity)}{row('Cost basis', native(i.basis, asset))}{row('Marked value', native(i.knownMarketValue, asset))}
+        {row('Weight of known marked value', weight == null ? 'Unavailable' : `${(weight * 100).toFixed(1)}%`)}
+      </div>}
+      {tab === 'Performance' && (!t ? <p className="unavailable">The backend didn’t return tracked performance for this position.</p> : <div className="cov-grid" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>
+        {row('Unrealized, before fees', native(t.grossUnrealized, asset))}{row('Unrealized, after fees', native(t.netUnrealized, asset))}
+        {row('Realized, before fees', native(t.grossRealized, asset))}{row('Realized, after fees', native(t.netRealized, asset))}
+        {row('Average execution price', t.averageExecutionPrice ?? 'Unavailable')}{row('Acquisition fees', native(t.acquisitionFees, asset))}
+      </div>)}
+      {tab === 'Market and underlying' && <div className="cov-grid" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>
+        {row('Mark', i.mark ?? 'Unavailable')}{row('Marked at', i.markAt ? i.markAt.replace('T', ' ').slice(0, 16) : 'Unavailable')}{row('Mark status', i.markStatus)}{row('Outcome', i.outcome?.toUpperCase() ?? 'Unavailable')}
+      </div>}
+      {tab === 'Exposure and relationships' && (same.length === 0 ? <p className="t3">No other position on this event.</p> : <>
+        <p className="t3">{count(same.length, 'other position')} on the same event:</p>
+        <ul className="plain-list">{same.map((x) => <li key={key3(x)}>{titleOf(x)}, {venueName(x.venue)}: {native(x.knownMarketValue, asset)}</li>)}</ul></>)}
+      {tab === 'Liquidity and settlement' && <div className="cov-grid" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>
+        {row('Resolves', i.resolvesAt ? i.resolvesAt.slice(0, 10) : 'Unavailable')}{row('Lifecycle', i.lifecycle)}
+      </div>}
+      {tab === 'Liquidity and settlement' && <p className="t3">Settlement payouts by outcome are in Portfolio risk, Settlement range. Order-book depth is in Portfolio risk, Liquidity.</p>}
+      <p className="t3">Transactions for this position are in Portfolio, Transactions.</p>
+    </Drawer>
   )
 }

@@ -1,12 +1,13 @@
 /* Risk for a backend portfolio: concentration, verified settlement, visible liquidity and the resolution schedule from
    the backend's exposure result. Only verified relationships count; there is no hypothetical binary settlement here.
    The visible top bid is indicative depth, not liquidation proceeds, and each instrument's book is shown once. */
+import { useState } from 'react'
 import { SectionRail, useHashScroll, type RailSection } from '../../components/shell'
 import { Callout, Card, CardHeader, Chip, PageHead, PlatformBadge, Tile } from '../../components/ui'
 import { fmtRatio } from '../../lib/format'
 import { count } from '../../lib/text'
 import { BUCKETS, type Exposure, type InstrumentRow, type LiquidityRow } from '../../data/live/contracts'
-import { OverlapCard, type OverlapLevel } from '../risk/overlap'
+import { AttributeTable, MultiPicker, OverlapExplorer, OverlapLevels, type OverlapLevel } from '../risk/overlap'
 import { BUCKET_LABEL, LiveNotices, Unavailable, contract, instant, native, pricePlaces, reasonText, useAsset, useEventNames, useLive, venueName } from './common'
 
 const RAIL: RailSection[] = [
@@ -72,8 +73,7 @@ export default function LiveRisk() {
           </div>
         </Card>
 
-        <OverlapCard sub={`Open positions, ${asset}, by the backend’s known marked value`} levels={exp ? liveOverlap(exp, asset) : [
-          { id: 'exact', title: 'Same instrument in several accounts', help: '', empty: '', rows: [], unavailable: 'Needs the backend’s exposure result.' }]} />
+        <LiveOverlap exp={exp} asset={asset} />
 
         <Card id="settlement">
           <CardHeader title="Settlement outcomes" info="Payouts across every jointly possible outcome, using verified settlement rules only. Hypothetical relationships belong to scenarios and never change this view." />
@@ -163,4 +163,38 @@ function liveOverlap(exp: Exposure, asset: string): OverlapLevel[] {
     { id: 'thematic', title: 'Thematic (category)', help: 'Share of known marked value by category, from the backend. A shared theme isn’t a settlement link.', empty: 'No category metadata.',
       rows: (exp.allocations.byCategory?.rows ?? []).map((r) => ({ key: r.id, label: r.id, detail: native(r.knownValue, asset), amount: r.weight ? `${(r.weight.value * 100).toFixed(1)}%` : 'Unavailable' })) },
   ]
+}
+
+/** Backend overlap explorer. Within-portfolio levels and event or market comparisons use the backend's instrument rows
+ *  and allocation values as they are; views that need data the backend doesn't return say what they need. */
+function LiveOverlap({ exp, asset }: { exp: Exposure | null; asset: string }) {
+  const [evs, setEvs] = useState<string[]>([])
+  const [mks, setMks] = useState<string[]>([])
+  if (!exp) return <OverlapExplorer sub={`Open positions, ${asset}`} render={() => <p className="unavailable">Needs the backend’s exposure result.</p>} />
+  const events = [...new Map(exp.instruments.filter((i) => i.event).map((i) => [i.event!, { key: i.event!, label: i.title ?? 'Event' }])).values()]
+  const markets = [...new Map(exp.instruments.filter((i) => i.market).map((i) => [i.market!, { key: i.market!, label: i.title ?? 'Market', sub: venueName(i.venue) }])).values()]
+  const rowOf = (dim: 'byEvent' | 'byMarket', id: string) => exp.allocations[dim]?.rows.find((r) => r.id === id)
+  const same = (xs: unknown[]) => xs.length > 1 && xs.every((x) => JSON.stringify(x) === JSON.stringify(xs[0]))
+  const attrs = (ids: string[], key: 'event' | 'market') => ids.map((id) => { const g = exp.instruments.filter((i) => i[key] === id)
+    return { id, label: g[0]?.title ?? 'Unnamed', category: g[0]?.category ?? null, resolves: g[0]?.resolvesAt?.slice(0, 10) ?? null, venues: [...new Set(g.map((i) => venueName(i.venue)))].sort(), outcomes: [...new Set(g.map((i) => i.outcome?.toUpperCase() ?? '—'))].sort(), n: g.length, event: g[0]?.event ?? null } })
+  const compare = (ids: string[], key: 'event' | 'market', dim: 'byEvent' | 'byMarket', what: string) => {
+    const a = attrs(ids, key)
+    return a.length < 2 ? <p className="unavailable">Choose at least two {what}.</p> : <AttributeTable label={`${what[0].toUpperCase()}${what.slice(1, -1)} comparison`} cols={a.map((r) => ({ key: r.id, label: r.label }))} rows={[
+      { label: 'Category', shared: same(a.map((r) => r.category)), values: a.map((r) => r.category ?? 'Unavailable') },
+      { label: 'Resolves', shared: same(a.map((r) => r.resolves)), values: a.map((r) => r.resolves ?? 'Unavailable') },
+      { label: 'Venues', shared: same(a.map((r) => r.venues)), values: a.map((r) => r.venues.join(', ')) },
+      ...(key === 'market' ? [{ label: 'Event', shared: same(a.map((r) => r.event)), values: a.map((r) => (r.event ? attrs([r.event], 'event')[0].label : 'Unmapped')) }] : []),
+      { label: 'Outcomes held', shared: same(a.map((r) => r.outcomes)), values: a.map((r) => r.outcomes.join(' and ')) },
+      { label: 'Positions', shared: false, values: a.map((r) => r.n) },
+      { label: 'Known marked value', shared: false, values: a.map((r) => native(rowOf(dim, r.id)?.knownValue ?? null, asset)) },
+      { label: 'Weight', shared: false, values: a.map((r) => { const w = rowOf(dim, r.id)?.weight; return w ? `${(w.value * 100).toFixed(1)}%` : 'Unavailable' }) },
+    ]} />
+  }
+  return <OverlapExplorer sub={`Open positions, ${asset}, by the backend’s known marked value`} render={(v) =>
+    v === 'Within portfolio' ? <OverlapLevels levels={liveOverlap(exp, asset)} />
+    : v === 'Compare events' ? <div className="ov-compare"><MultiPicker label="Events" items={events} chosen={evs} onChange={setEvs} /><div>{compare(evs, 'event', 'byEvent', 'events')}</div></div>
+    : v === 'Compare markets' ? <div className="ov-compare"><MultiPicker label="Markets" items={markets} chosen={mks} onChange={setMks} /><div>{compare(mks, 'market', 'byMarket', 'markets')}</div></div>
+    : v === 'Compare portfolios' ? <p className="unavailable">Comparing accounts, venues or portfolios needs event weights per account on one basis and cutoff. The backend returns allocation per account, but not each account’s event composition.</p>
+    : v === 'Relationships' ? <p className="unavailable">{exp.settlement.status === 'exact' ? 'The backend’s reviewed settlement rules cover these holdings; it doesn’t return the relationships between events as a list yet.' : `No verified settlement rule covers these holdings (${count(exp.settlement.unsupported, 'market')} unsupported). Relationships between events aren’t returned yet.`}</p>
+    : <p className="unavailable">Correlation needs per-instrument mark histories at common timestamps, with no carry-forward, and their coverage. The backend doesn’t return them yet.</p>} />
 }

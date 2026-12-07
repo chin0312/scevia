@@ -2,26 +2,122 @@ import { expect, test } from '@playwright/test'
 import { FIXTURE } from '../src/lib/fixtureFinance'
 import { fmt } from '../src/lib/format'
 
-test('Analytics composition: dimension and basis change the denominator; a row opens its positions', async ({ page }) => {
+test('Analytics composition: dimension tabs, basis, chart views and drill-down', async ({ page }) => {
   await page.goto('/analytics#composition')
   const card = page.locator('#composition')
   const value = FIXTURE.compositionOf('all', 'event', 'value')
   await expect(card).toContainText(fmt(value.denominator!))
-  await card.getByRole('combobox', { name: 'Basis' }).selectOption('cashInclusive')
+  // Dimension is a visible tab strip; the donut legend lists every group.
+  await expect(card.getByRole('tablist', { name: 'Group by' })).toBeVisible()
+  await card.getByRole('radiogroup', { name: 'Basis' }).getByRole('radio', { name: 'Market value with cash' }).click()
+  await card.getByRole('radiogroup', { name: 'Chart' }).getByRole('radio', { name: 'Bars' }).click()
   await expect(card.getByRole('listitem').filter({ hasText: 'Cash' })).toBeVisible()
-  await card.getByRole('combobox', { name: 'Group by' }).selectOption('platform')
+  await card.getByRole('tablist', { name: 'Group by' }).getByRole('tab', { name: 'Platform' }).click()
   await expect(card).toContainText('Kalshi')
-  await card.getByRole('combobox', { name: 'Basis' }).selectOption('value')
+  await card.getByRole('radiogroup', { name: 'Basis' }).getByRole('radio', { name: 'Market value', exact: true }).click()
   await card.getByRole('button', { name: /Kalshi/ }).click()
   await expect(page.getByRole('dialog')).toContainText('Platform, market value')
+  await page.keyboard.press('Escape')
+  // Count basis states a number of positions.
+  await card.getByRole('radiogroup', { name: 'Basis' }).getByRole('radio', { name: 'Position count' }).click()
+  await expect(card).toContainText(`Number of open positions: ${FIXTURE.positionsFor('all').length} positions`)
 })
 
-test('Risk overlap: levels shown separately with their own counts', async ({ page }) => {
+test('Composition treemap: zoom through the hierarchy with breadcrumbs; a leaf opens the position', async ({ page }) => {
+  await page.goto('/analytics#composition')
+  const card = page.locator('#composition')
+  await card.getByRole('radiogroup', { name: 'Chart' }).getByRole('radio', { name: 'Treemap' }).click()
+  const root = FIXTURE.hierarchyOf('all', ['category', 'event', 'position'], 'value')
+  const top = root.children![0], ev = top.children![0]
+  await card.getByRole('button', { name: new RegExp(`^${top.label}:.*Zoom in`) }).click()
+  await expect(card.getByRole('navigation', { name: 'Treemap level' })).toContainText(top.label)
+  await card.getByRole('button', { name: new RegExp(`^${ev.label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:`) }).click()
+  await card.getByRole('group', { name: /Composition treemap/ }).getByRole('button').first().click()
+  await expect(page.getByRole('dialog').getByRole('tablist', { name: 'Position details' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await card.getByRole('navigation', { name: 'Treemap level' }).getByRole('button', { name: 'All positions' }).click()
+  await expect(card.getByRole('button', { name: new RegExp(`^${top.label}:`) })).toBeVisible()
+})
+
+test('All positions: search, sort and grouping; a row opens the position detail with its tabs', async ({ page }) => {
+  await page.goto('/analytics#composition')
+  const card = page.locator('#composition')
+  await card.getByRole('tab', { name: 'All positions' }).click()
+  const table = card.getByRole('table', { name: 'All positions' })
+  const n = FIXTURE.positionsFor('all').length
+  await expect(table.locator('tbody tr')).toHaveCount(n)
+  const first = FIXTURE.positionsFor('all')[0]
+  await card.getByRole('searchbox', { name: 'Search positions' }).fill(first.market.slice(0, 12))
+  await expect(card).toContainText(/of \d+ positions/)
+  await card.getByRole('searchbox', { name: 'Search positions' }).fill('')
+  await card.getByRole('combobox', { name: 'Group positions by' }).selectOption('Venue')
+  await expect(table.getByRole('rowheader', { name: /Kalshi/ })).toBeVisible()
+  await table.getByRole('button', { name: 'Cost basis' }).click()
+  await expect(table.getByRole('columnheader', { name: /Cost basis/ })).toHaveAttribute('aria-sort', /ascending|descending/)
+  await table.getByRole('button', { name: first.market }).click()
+  const dialog = page.getByRole('dialog')
+  for (const t of ['Summary', 'Performance', 'Transactions', 'Market and underlying', 'Exposure and relationships', 'Liquidity and settlement']) await expect(dialog.getByRole('tab', { name: t })).toBeVisible()
+  await dialog.getByRole('tab', { name: 'Transactions' }).click()
+  await expect(dialog).toContainText('Weighted average')
+})
+
+test('Allocation history: stacked share, a selected date and drift to now', async ({ page }) => {
+  await page.goto('/analytics#composition')
+  const card = page.locator('#composition')
+  await card.getByRole('tab', { name: 'Allocation history' }).click()
+  const slider = card.getByRole('slider', { name: /Allocation history/ })
+  await expect(slider).toBeVisible()
+  const before = await slider.getAttribute('aria-valuetext')
+  await slider.focus(); await page.keyboard.press('ArrowLeft')
+  await expect(slider).not.toHaveAttribute('aria-valuetext', before!)
+  await expect(card).toContainText('Drift in share')
+  await expect(card).toContainText('Event and market history aren’t available')
+})
+
+test('Risk overlap: within-portfolio findings and levels follow the chosen scope', async ({ page }) => {
   await page.goto('/risk#overlap')
   const card = page.locator('#overlap')
+  for (const t of ['Within portfolio', 'Compare events', 'Compare markets', 'Compare portfolios', 'Relationships', 'Correlation']) await expect(card.getByRole('tab', { name: t })).toBeVisible()
   for (const h of ['Same instrument in several accounts', 'Several positions on one event', 'Verified relationships', 'Thematic (category)', 'Venue comparison']) await expect(card.getByRole('heading', { name: h })).toBeVisible()
-  const ov = FIXTURE.overlapOf('all')
-  if (ov.event[0]) await expect(card).toContainText(ov.event[0].label)
+  const all = FIXTURE.overlapOf('all')
+  if (all.event[0]) await expect(card).toContainText(all.event[0].label)
+  await expect(card.getByRole('list', { name: 'Repeated exposure' })).toContainText(all.event.length ? 'held through more than one position' : 'single position')
+  // Scope is respected: the thematic level lists only categories held on the chosen venue.
+  await card.getByRole('radiogroup', { name: 'Scope' }).getByRole('radio', { name: 'Kalshi' }).click()
+  const ks = FIXTURE.overlapOf('ks')
+  await expect(card.getByRole('region').or(card).getByRole('heading', { name: 'Thematic (category)' })).toBeVisible()
+  await expect(card).toContainText(`in Kalshi`)
+  expect(ks.positions).toBeLessThan(all.positions)
+})
+
+test('Overlap compare portfolios: Venn regions filter the rows; O(A,B) is stated; same source is refused', async ({ page }) => {
+  await page.goto('/risk#overlap')
+  const card = page.locator('#overlap')
+  await card.getByRole('tab', { name: 'Compare portfolios' }).click()
+  const c = FIXTURE.compareSources({ kind: 'venue', id: 'ks' }, { kind: 'venue', id: 'pm' }, 'event', 'value')
+  await card.getByRole('combobox', { name: 'Source A' }).selectOption('venue:ks')
+  await card.getByRole('combobox', { name: 'Source B' }).selectOption('venue:pm')
+  await expect(card).toContainText(`${(c.overlap!.value * 100).toFixed(1)}%`)
+  await card.getByRole('button', { name: /^In both:/ }).click()
+  await expect(card).toContainText(`In both (${c.regions.both.count})`)
+  await expect(card.getByRole('list', { name: /side by side/ }).getByRole('listitem')).toHaveCount(c.regions.both.count)
+  await card.getByRole('radiogroup', { name: 'Bars' }).getByRole('radio', { name: 'Difference' }).click()
+  await expect(card.getByRole('list', { name: /Difference/ })).toBeVisible()
+  await expect(card.getByRole('table', { name: /Event weight by venue/ })).toBeVisible()
+  await card.getByRole('combobox', { name: 'Source B' }).selectOption('venue:ks')
+  await expect(card).toContainText('A and B are the same source')
+})
+
+test('Overlap compare events: searchable picker and shared attributes', async ({ page }) => {
+  await page.goto('/risk#overlap')
+  const card = page.locator('#overlap')
+  await card.getByRole('tab', { name: 'Compare events' }).click()
+  await expect(card.getByRole('table', { name: 'Event comparison' })).toBeVisible()
+  await card.getByRole('searchbox', { name: 'Search events' }).fill('zzzz')
+  await expect(card).toContainText('Nothing matches.')
+  await card.getByRole('tab', { name: 'Correlation' }).click()
+  await expect(card.getByRole('table', { name: 'Mark-change correlation' })).toBeVisible()
+  await expect(card).toContainText('nothing is carried forward')
 })
 
 test('Trading research calibration: resolved trades only, YES and NO bins', async ({ page }) => {

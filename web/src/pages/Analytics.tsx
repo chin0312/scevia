@@ -17,7 +17,8 @@ import { DataIssues } from '../components/Workspace'
 import { count } from '../lib/text'
 import { VenueFilter, useVenueFilter } from '../components/VenueFilter'
 import { CompositionExplorer } from '../components/Composition'
-import { COMPOSITION_BY, type CompositionBasis, type CompositionBy } from '../lib/finance'
+import { COMPOSITION_BY, HISTORY_BY, type CompositionBasis, type CompositionBy, type CompositionNode, type HistoryBy, type PlatformFilter } from '../lib/finance'
+import type { TreeNode } from '../components/research/Treemap'
 
 const RAIL: RailSection[] = [
   { id: 'performance', label: 'Performance', icon: 'trend', children: [{ id: 'highlights', label: 'Summary' }, { id: 'returns', label: 'P&L, value and return' }, { id: 'drawdowns', label: 'Monthly and drawdowns' }, { id: 'metrics', label: 'Statistics' }] },
@@ -28,7 +29,7 @@ const RAIL: RailSection[] = [
 const monthLabel = (m: string) => fmtDate(`${m}-01`, { month: 'short' })
 
 export default function Analytics() {
-  const { ACCOUNTS, CASH_FLOWS, HISTORY_START, periodAvailable, periodRange, periodStats, series, compositionOf, TODAY } = useFinance()
+  const { ACCOUNTS, CASH_FLOWS, HISTORY_START, periodAvailable, periodRange, periodStats, series, TODAY } = useFinance()
   const [compBy, setCompBy] = useState<CompositionBy>('event')
   const [compBasis, setCompBasis] = useState<CompositionBasis>('value')
   useHashScroll()
@@ -115,7 +116,7 @@ export default function Analytics() {
         </section>
 
         <section className="anchor" aria-label="Portfolio composition">
-          <SampleComposition f={vf.f} by={compBy} basis={compBasis} setBy={setCompBy} setBasis={setCompBasis} compositionOf={compositionOf} asOf={TODAY} scope={f === 'all' ? 'all platforms' : plat} />
+          <SampleComposition f={vf.f} by={compBy} basis={compBasis} setBy={setCompBy} setBasis={setCompBasis} asOf={TODAY} scope={f === 'all' ? 'all platforms' : plat} />
         </section>
 
         <AttributionCard stats={stats} open={openTrades} initial={useSettings().settings.defaultGrouping === 'platform' ? 'Platform' : 'Category'} />
@@ -134,17 +135,46 @@ const COMP_BASIS: { id: CompositionBasis; label: string; denom: string }[] = [
   { id: 'value', label: 'Market value', denom: 'Market value of open positions (shares × latest mark), cash excluded' },
   { id: 'cost', label: 'Cost basis', denom: 'Capital committed to open positions, including purchase fees' },
   { id: 'cashInclusive', label: 'Market value with cash', denom: 'Market value of open positions plus cash' },
+  { id: 'count', label: 'Position count', denom: 'Number of open positions' },
 ]
-function SampleComposition({ f, by, basis, setBy, setBasis, compositionOf, asOf, scope }: { f: Parameters<ReturnType<typeof useFinance>['compositionOf']>[0]; by: CompositionBy; basis: CompositionBasis; setBy: (b: CompositionBy) => void; setBasis: (b: CompositionBasis) => void; compositionOf: ReturnType<typeof useFinance>['compositionOf']; asOf: string; scope: string }) {
+const HIERARCHIES: { id: string; label: string; levels: CompositionBy[] }[] = [
+  { id: 'cat', label: 'Category, event, position', levels: ['category', 'event', 'position'] },
+  { id: 'venue', label: 'Platform, account, event, position', levels: ['platform', 'account', 'event', 'position'] },
+  { id: 'event', label: 'Event, market, position', levels: ['event', 'market', 'position'] },
+]
+const HIST_DIM: Record<HistoryBy, string> = { category: 'Category', platform: 'Platform', account: 'Account' }
+const toTree = (n: CompositionNode): TreeNode => ({ key: n.key, label: n.label, value: n.value, leafId: n.children ? undefined : n.ids[0], sub: n.missing ? `${count(n.missing, 'position')} without a value excluded` : undefined, children: n.children?.map(toTree) })
+
+function SampleComposition({ f, by, basis, setBy, setBasis, asOf, scope }: { f: PlatformFilter; by: CompositionBy; basis: CompositionBasis; setBy: (b: CompositionBy) => void; setBasis: (b: CompositionBasis) => void; asOf: string; scope: string }) {
   const details = useDetails()
+  const { compositionOf, hierarchyOf, allocationHistory, positionsFor, EVENTS, accountOf } = useFinance()
+  const eventName = (id: string) => EVENTS.find((e) => e.id === id)?.name ?? 'Event'
+  const [hier, setHier] = useState('cat')
+  const [histBy, setHistBy] = useState<HistoryBy>('category')
   const c = useMemo(() => compositionOf(f, by, basis), [compositionOf, f, by, basis])
   const b = COMP_BASIS.find((x) => x.id === basis)!
+  const money = basis !== 'count'
+  const amt = (v: number) => (money ? fmt(v) : count(v, 'position'))
+  const treeBasis = basis === 'cashInclusive' ? 'value' : basis
+  const root = useMemo(() => toTree(hierarchyOf(f, HIERARCHIES.find((h) => h.id === hier)!.levels, treeBasis)), [hierarchyOf, f, hier, treeBasis])
+  const ps = useMemo(() => positionsFor(f), [positionsFor, f])
+  const total = ps.reduce((a, p) => a + p.value, 0)
+  const hist = useMemo(() => allocationHistory(f, histBy), [allocationHistory, f, histBy])
   return <CompositionExplorer sub={`Open positions on ${fmtDate(asOf, { month: 'short', day: 'numeric', year: 'numeric' })}, ${scope}`}
     dims={COMPOSITION_BY.map((d) => ({ id: d, label: COMP_DIM[d] }))} dim={by} onDim={(d) => setBy(d as CompositionBy)}
     bases={COMP_BASIS} basis={basis} onBasis={(x) => setBasis(x as CompositionBasis)}
-    rows={c.rows.map((r) => ({ key: r.key, label: r.label, amount: r.amount == null ? null : fmt(r.amount), weight: r.weight, count: r.ids.length, openable: r.ids.length > 0, sub: r.key === 'cash' ? undefined : `${count(r.ids.length, 'position')}` }))}
-    denominator={c.denominator == null ? null : `${b.denom}: ${fmt(c.denominator)}${c.complete ? '' : ' (known values only)'}`}
+    rows={c.rows.map((r) => ({ key: r.key, label: r.label, value: r.amount, amount: r.amount == null ? null : amt(r.amount), weight: r.weight, count: r.ids.length, openable: r.ids.length > 0, sub: r.key === 'cash' ? undefined : `${count(r.ids.length, 'position')}` }))}
+    denominator={c.denominator == null ? null : `${b.denom}: ${amt(c.denominator)}${c.complete ? '' : ' (known values only)'}`}
     concentration={c.concentration && { largest: c.concentration.top[0]?.weight ?? null, hhi: c.concentration.hhi, effective: c.concentration.effective }}
     note={c.missing ? `${count(c.missing, 'position')} without a value excluded.` : undefined}
-    onOpen={(key) => { const r = c.rows.find((x) => x.key === key); if (r && r.ids.length) details.open({ kind: 'group', title: r.label, sub: `${COMP_DIM[by]}, ${b.label.toLowerCase()}, ${scope}`, ids: r.ids }) }} />
+    fmtAmount={amt}
+    onOpen={(key) => { const r = c.rows.find((x) => x.key === key); if (r && r.ids.length) details.open({ kind: 'group', title: r.label, sub: `${COMP_DIM[by]}, ${b.label.toLowerCase()}, ${scope}`, ids: r.ids }) }}
+    tree={{ hierarchies: HIERARCHIES, hierarchy: hier, onHierarchy: setHier, root, onLeaf: (n) => n.leafId && details.open({ kind: 'position', id: n.leafId, scope: f }) }}
+    positions={{ fmt, onOpen: (id) => details.open({ kind: 'position', id, scope: f }),
+      rows: ps.map((p) => ({ id: p.id, label: p.market, venue: PLATFORM_NAME[p.platform], account: accountOf(p.accountId)?.label ?? 'Account', event: eventName(p.eventId), category: p.category, side: p.side,
+        quantity: String(p.shares), cost: p.cost, value: p.value, unrealized: p.upl, weight: total ? p.value / total : null, resolves: fmtDate(p.resolves, { month: 'short', day: 'numeric', year: 'numeric' }),
+        costText: fmt(p.cost, 2), valueText: fmt(p.value, 2), unrealizedText: sfmt(p.upl, 2) })) }}
+    history={{ dims: HISTORY_BY.map((d) => ({ id: d, label: HIST_DIM[d] })), dim: histBy, onDim: (d) => setHistBy(d as HistoryBy), fmt,
+      data: { dates: hist.dates, labels: hist.dates.map((d) => fmtDate(d, { month: 'short', day: 'numeric' })), series: hist.series },
+      note: 'Market value at each weekly mark, for positions held on that date (including ones since closed). Cash is excluded. Event and market history aren’t available because closed trades in the Sample portfolio don’t record an event.' }} />
 }

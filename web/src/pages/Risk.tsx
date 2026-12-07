@@ -19,8 +19,8 @@ import { concentration, knownSubtotal, pathContributions, pathSummary, resolutio
 import { accountName } from '../lib/useWorkspace'
 import { HELP } from '../lib/help'
 import { ConcentrationCurve, ScheduledCurve, SettlementRange } from './risk/visuals'
-import { OverlapCard } from './risk/overlap'
-import { categoryLabel, orderCategories, venueName, venuesOf } from '../data/venues'
+import { SampleOverlap } from './risk/overlap'
+import { categoryLabel, orderCategories, venuesOf } from '../data/venues'
 
 const RAIL: RailSection[] = [
   { id: 'summary', label: 'Exposure summary', icon: 'home' },
@@ -43,8 +43,7 @@ function busiestWeek(exps: EventExposure[], days = 90) {
 }
 
 export default function Risk() {
-  const { ACCOUNTS, TODAY, account, baseHoldings, exposures, positionsFor, settlementRangeFor, sourceRelations, overlapOf } = useFinance()
-  const ov = useMemo(() => overlapOf('all'), [overlapOf])
+  const { ACCOUNTS, TODAY, account, baseHoldings, exposures, positionsFor, settlementRangeFor, sourceRelations } = useFinance()
   useHashScroll()
   const nav = useNavigate()
   const toast = useToast()
@@ -204,18 +203,7 @@ export default function Risk() {
           </Card>
         </div>
 
-        <OverlapCard sub="Open positions, all platforms, by market value" levels={[
-          { id: 'exact', title: 'Same instrument in several accounts', help: 'The same contract and side held in two or more accounts. Identity is account + instrument, so these are separate holdings of one exposure.', empty: 'No instrument is held in more than one account.',
-            rows: ov.exact.map((x) => ({ key: x.key, label: x.label, detail: `${count(x.accounts, 'account')}, ${count(x.ids.length, 'position')}`, amount: x.value.complete ? fmt(x.value.value) : 'Unavailable', onOpen: () => details.open({ kind: 'group', title: x.label, sub: 'Same instrument in several accounts', ids: x.ids }) })) },
-          { id: 'event', title: 'Several positions on one event', help: 'Two or more positions that settle on the same event: different markets, venues or opposing sides.', empty: 'Every event has a single position.',
-            rows: ov.event.map((x) => ({ key: x.key, label: x.label, detail: <>{count(x.markets, 'market')} on {count(x.venues, 'venue')}{x.opposing && <>, <Chip tone="warn">opposing sides</Chip></>}</>, amount: x.value.complete ? fmt(x.value.value) : 'Unavailable', onOpen: () => openEvent(x.key) })) },
-          { id: 'verified', title: 'Verified relationships', help: 'Two held events linked by a source fact (settlement rules). Annotations and scenario assumptions aren’t included.', empty: 'No verified relationship between held events.',
-            rows: ov.verified.map((x) => ({ key: `${x.a}|${x.b}`, label: <>{x.aLabel} and {x.bLabel}</>, detail: `${x.cls === 'mutex' ? 'Mutually exclusive' : x.cls === 'equivalent' ? 'Equivalent' : 'Related'}${x.note ? `: ${x.note}` : ''}`, onOpen: () => details.open({ kind: 'group', title: `${x.aLabel} and ${x.bLabel}`, sub: 'Verified relationship', ids: x.ids }) })) },
-          { id: 'thematic', title: 'Thematic (category)', help: 'Share of market value by category. A shared theme isn’t a settlement link.', empty: 'No open positions.',
-            rows: ov.thematic.rows.map((r) => ({ key: r.key, label: r.label, detail: count(r.ids.length, 'position'), amount: r.weight == null ? 'Unavailable' : pct(r.weight * 100), onOpen: () => details.open({ kind: 'group', title: r.label, sub: 'Thematic group', ids: r.ids }) })) },
-          { id: 'venues', title: 'Venue comparison', help: 'Overlap of two venues’ event compositions by market value: Σ min(weight on A, weight on B). 0% means no event in common; 100% means identical weights.', empty: 'Needs open positions on two venues.',
-            rows: ov.pairs.map((x) => ({ key: `${x.a}|${x.b}`, label: <>{venueName(x.a)} and {venueName(x.b)}</>, detail: x.overlap ? `${count(x.overlap.shared.length, 'shared event')}${x.overlap.shared[0] ? `, largest ${x.overlap.shared[0].label}` : ''}` : 'Unavailable: a position on one venue has no value', amount: x.overlap ? pct(x.overlap.value * 100) : 'Unavailable' })) },
-        ]} />
+        <SampleOverlap />
 
         <section className="anchor section-stack" id="settlement-area" aria-label="Settlement analysis">
         <Card id="settlement" flush>

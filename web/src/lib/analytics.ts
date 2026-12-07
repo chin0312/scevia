@@ -360,3 +360,13 @@ export function attributionBridge(s: { realized: number; unrealizedChange: numbe
     { key: 'net', label: 'Net P&L', value: s.netPnl, total: true },
   ]
 }
+
+/** Pearson correlation of two equal-length samples. Null when either has no variance or fewer than two points. */
+export function pearson(xs: number[], ys: number[]): number | null {
+  const n = xs.length
+  if (n < 2 || ys.length !== n) return null
+  const mx = xs.reduce((a, x) => a + x, 0) / n, my = ys.reduce((a, y) => a + y, 0) / n
+  let sxy = 0, sxx = 0, syy = 0
+  for (let i = 0; i < n; i++) { const dx = xs[i] - mx, dy = ys[i] - my; sxy += dx * dy; sxx += dx * dx; syy += dy * dy }
+  return sxx > 0 && syy > 0 ? sxy / Math.sqrt(sxx * syy) : null
+}

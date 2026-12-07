@@ -210,3 +210,13 @@ describe('calibration, composition, overlap and trailing returns', () => {
     expect(rollingReturns(idx, 2)[0].value).toBeCloseTo(0.21)
   })
 })
+
+describe('pearson', () => {
+  it('is 1 for a perfect linear relation, −1 for an inverse one, and null without variance', async () => {
+    const { pearson } = await import('./analytics')
+    expect(pearson([1, 2, 3, 4], [2, 4, 6, 8])).toBeCloseTo(1, 12)
+    expect(pearson([1, 2, 3, 4], [8, 6, 4, 2])).toBeCloseTo(-1, 12)
+    expect(pearson([1, 1, 1], [1, 2, 3])).toBeNull()
+    expect(pearson([1], [1])).toBeNull()
+  })
+})

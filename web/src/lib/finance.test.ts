@@ -382,6 +382,54 @@ describe('composition and overlap (Sample)', () => {
     const withCash = FIXTURE.compositionOf('all', 'platform', 'cashInclusive')
     expect(withCash.rows.find((r) => r.key === 'cash')?.amount).toBeCloseTo(account('all').cash, 6)
   })
+  it('count basis counts positions; the hierarchy nests and reconciles at every level', async () => {
+    const { FIXTURE } = await import('./fixtureFinance')
+    const n = FIXTURE.compositionOf('all', 'category', 'count')
+    expect(n.denominator).toBe(positionsFor('all').length)
+    const root = FIXTURE.hierarchyOf('all', ['category', 'event', 'position'], 'value')
+    const check = (node: typeof root) => { if (!node.children) return; expect(node.children.reduce((a, c) => a + c.value, 0)).toBeCloseTo(node.value, 6); node.children.forEach(check) }
+    check(root)
+    expect(root.value).toBeCloseTo(positionsFor('all').reduce((a, p) => a + p.value, 0), 6)
+  })
+  it('allocation history: weights sum to 1 where held, gaps are null, and the last date matches current marks', async () => {
+    const { FIXTURE } = await import('./fixtureFinance')
+    const h = FIXTURE.allocationHistory('all', 'category')
+    h.dates.forEach((_, i) => {
+      const ws = h.series.map((s) => s.weights[i])
+      if (ws.every((w) => w == null)) return
+      expect(ws.reduce<number>((a, w) => a + (w ?? 0), 0)).toBeCloseTo(1, 6)
+    })
+    const last = h.series.reduce((a, s) => a + (s.values.at(-1) ?? 0), 0)
+    expect(last).toBeCloseTo(positionsFor('all').reduce((a, p) => a + p.value, 0), 2)
+  })
+  it('compare sources: O(A,B) matches Σ min, Venn regions partition the keys, same-source is flagged', async () => {
+    const { FIXTURE } = await import('./fixtureFinance')
+    const c = FIXTURE.compareSources({ kind: 'venue', id: 'ks' }, { kind: 'venue', id: 'pm' }, 'event', 'value')
+    expect(c.overlap!.value).toBeCloseTo(c.rows.reduce((a, r) => a + Math.min(r.a ?? 0, r.b ?? 0), 0), 9)
+    expect(c.regions.a.count + c.regions.both.count + c.regions.b.count).toBe(c.rows.length)
+    expect(FIXTURE.compareSources({ kind: 'all', id: 'all' }, { kind: 'all', id: 'all' }, 'event', 'value').sameSource).toBe(true)
+  })
+  it('exposure matrix: each column is its own denominator', async () => {
+    const { FIXTURE } = await import('./fixtureFinance')
+    const m = FIXTURE.exposureMatrix('category', 'venue', 'value')
+    for (const col of m.cols) expect(m.rows.reduce((a, r) => a + (m.cell(r.key, col.key)?.weight ?? 0), 0)).toBeCloseTo(1, 6)
+  })
+  it('mark correlation: symmetric, bounded, and unavailable below the minimum sample', async () => {
+    const { FIXTURE } = await import('./fixtureFinance')
+    const c = FIXTURE.markCorrelation('all')
+    for (let i = 0; i < c.items.length; i++) for (let j = 0; j < c.items.length; j++) {
+      const x = c.cell(i, j); if (!x) { expect(i).toBe(j); continue }
+      expect(x.value).toEqual(c.cell(j, i)!.value)
+      if (x.n < c.min) expect(x.value).toBeNull()
+      if (x.value != null) { expect(Math.abs(x.value)).toBeLessThanOrEqual(1 + 1e-9) }
+    }
+  })
+  it('overlap respects scope and basis', async () => {
+    const { FIXTURE } = await import('./fixtureFinance')
+    const ks = FIXTURE.overlapOf('ks', 'cost')
+    expect(ks.positions).toBe(positionsFor('ks').length)
+    expect(ks.thematic.denominator).toBeCloseTo(positionsFor('ks').reduce((a, p) => a + p.cost, 0), 6)
+  })
   it('overlap levels: exact instruments span accounts, venue overlap is bounded 0–1', async () => {
     const { FIXTURE } = await import('./fixtureFinance')
     const ov = FIXTURE.overlapOf('all')
