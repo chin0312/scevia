@@ -489,7 +489,8 @@ async function productJourneys() {
     const account = await v1('POST', root + '/accounting/accounts', { venue: choice.provider, label: 'Synthetic acceptance financial records' })
     manual = { root, accountId: account.id, asset: leg.denomination, instrumentId: leg.id }
     const record = { accountId: account.id, instrumentId: leg.id, clientId: randomUUID(),
-      event: { type: 'opening_position', timestamp: new Date(Date.now() - 60_000).toISOString(), asset: leg.denomination, quantity: '10', amount: '4' } }
+      event: { type: 'buy', timestamp: new Date(Date.now() - 60_000).toISOString(), asset: leg.denomination,
+        quantity: '200', price: '0.4', declaredNotional: '80', fee: '0' } }
     const created = await v1('POST', root + '/accounting/manual-records', record)
     check(same(created, await v1('POST', root + '/accounting/manual-records', record)), 'manual idempotency failed')
     const tracking = await v1('GET', root + '/tracking')
@@ -497,7 +498,16 @@ async function productJourneys() {
     const accounting = await v1('GET', root + '/accounting?view=detail')
     const holding = accounting.holdings.find((row: Json) => row.instrument === leg.id)
     check(holding?.marketValue != null, 'manual holding was unpriced')
-    return { market: choice.market, asset: leg.denomination, mark: holding.mark, value: holding.marketValue, quantity: holding.quantity }
+    const value = new Decimal(holding.mark).times(200)
+    const gross = value.minus(80)
+    check(new Decimal(holding.marketValue).eq(value) && holding.trackedPerformance?.acquisitionNotional === '80'
+      && new Decimal(holding.trackedPerformance.grossUnrealized).eq(gross)
+      && new Decimal(holding.trackedPerformance.grossReturn).eq(gross.div(80)), 'tracked position arithmetic differs')
+    const valuation = await v1('GET', root + '/tracking/valuation?currency=USD')
+    check(valuation.cash.length === 1 && valuation.cash[0].balance === null
+      && valuation.reporting.completeValue === null, 'missing opening cash was treated as known')
+    return { market: choice.market, asset: leg.denomination, mark: holding.mark, value: holding.marketValue,
+      quantity: holding.quantity, grossUnrealized: holding.trackedPerformance.grossUnrealized, completeValue: valuation.reporting.completeValue }
   })
   await run(26, 'Verify exact execution notional in trade research', async () => {
     check(manual, 'manual workspace did not initialize')
@@ -507,7 +517,7 @@ async function productJourneys() {
     const research = await v1('GET', manual.root + '/analytics/trade-research?' + new URLSearchParams({
       asset: manual.asset, accounts: manual.accountId, from: new Date(Date.now() - 120_000).toISOString(), asOf: new Date().toISOString(),
     }))
-    const exit = research.items[0]
+    const exit = research.items.find((row: Json) => row.executionNotional === '4.560001')
     check(research.postedCount === 1 && exit?.executionNotional === '4.560001' && exit.realized === '0.460001', 'exit did not preserve the declared notional')
     return { asset: manual.asset, executionNotional: exit.executionNotional, realized: exit.realized, methodology: research.methodology }
   })

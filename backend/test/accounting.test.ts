@@ -17,6 +17,42 @@ const evidence = (rows: string[], batchId = 'batch') => {
 }
 
 describe('weighted-average replay', () => {
+  it('values selected purchases independently of incomplete cash and opening inventory', () => {
+    const rows = evidence([
+      row('buy', 1, 'buy', { instrument: 'A', quantity: '200', price: '0.40' }),
+      row('mark', 2, 'mark', { instrument: 'A', price: '0.55' }),
+    ])
+    const result = replayAccounting(rows, time(2))
+    expect(result.holdings).toMatchObject([{
+      quantity: '200', marketValue: '110', unrealized: null,
+      trackedPerformance: {
+        acquisitionNotional: '80', averageExecutionPrice: '0.4', acquisitionFees: null,
+        grossUnrealized: '30', grossReturn: '0.375', netUnrealized: null, netReturn: null,
+      },
+    }])
+    expect(result.cash).toMatchObject([{ balance: null, portfolioValue: null }])
+  })
+
+  it('keeps tracked weighted-average exit gains separate from account-wide P&L', () => {
+    const rows = evidence([
+      row('buy-a', 1, 'buy', { instrument: 'A', quantity: '100', price: '0.4', fee: '1' }),
+      row('buy-b', 2, 'buy', { instrument: 'A', quantity: '100', price: '0.6', fee: '1' }),
+      row('sale', 3, 'sell', { instrument: 'A', quantity: '80', price: '0.75', fee: '0.2' }),
+      row('mark', 4, 'mark', { instrument: 'A', price: '0.55' }),
+      row('close', 5, 'sell', { instrument: 'A', quantity: '120', price: '0.55' }),
+    ])
+    const open = replayAccounting(rows, time(4))
+    expect(open.cash).toMatchObject([{ balance: null, portfolioValue: null, realized: null }])
+    expect(open.holdings).toMatchObject([{ quantity: '120', trackedPerformance: {
+      acquisitionNotional: '60', acquisitionFees: '1.2', feeInclusiveBasis: '61.2',
+      averageExecutionPrice: '0.5', averageFeeInclusiveBasis: '0.51',
+      grossRealized: '20', netRealized: '19', grossUnrealized: '6', netUnrealized: '4.8',
+    } }])
+    expect(replayAccounting(rows, time(5)).holdings).toMatchObject([{ quantity: '0', trackedPerformance: {
+      grossRealized: '26', netRealized: null, grossReturn: null, netReturn: null,
+    } }])
+  })
+
   it('posts exact verified buy and sell notionals despite rounded execution prices', () => {
     const rows = evidence([
       row('opening', 0, 'opening_cash', { amount: '100' }),

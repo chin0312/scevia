@@ -1,6 +1,6 @@
 # PR #1 backend coverage
 
-Frontend reference `ab3a819d2c340bc598349866a6a0be4c7e35a895`. This audit covers the existing module and workspace interactions. The backend owns financial calculation and market evidence; page layout, chart selection, Help and other display preferences remain client concerns.
+Frontend reference `026f10b03caea048e193432a9a79573ac7219f2c`. This audit covers the existing module and workspace interactions. The backend owns financial calculation and market evidence; page layout, chart selection, Help and other display preferences remain client concerns.
 
 | Frontend interaction | Backend contract | Coverage and remaining work |
 | --- | --- | --- |
@@ -18,3 +18,17 @@ Frontend reference `ab3a819d2c340bc598349866a6a0be4c7e35a895`. This audit covers
 | Reporting settings, FX provenance and data coverage | `/preferences/reporting`, `/providers`, `/tracking`, analytics coverage and FX reference objects | Reporting preference is authoritative; UI display and refresh preferences remain local. Server notification inbox, persisted read state and portfolio event notifications remain open. |
 
 The isolated normal-server rerun passed steps 1–27, including a genuine Kalshi link, native identifiers for all four venues, manual holdings and research using synthetic financial entries against a genuine Hyperliquid quote, and approved account pause/resume. A separate run passed both four-venue bundle journeys, with USD reporting of 2032.34726788 for the portfolio-based bundle and 399.9188 for the independent bundle. Both saved bundles matched their previews.
+
+## Holdings-first reads
+
+For every canonical holding in accounting detail and current tracking valuation, `trackedPerformance.scope` is `selected_tracked_inventory`. The block reports the remaining execution notional, acquisition fees where known, fee-inclusive basis, average execution price, and gross and net realized and unrealized metrics. Returns are ratios. This block describes the selected operations on that instrument and account. Use the existing cash, portfolio value and performance coverage fields for whole-portfolio cards. Missing cash history does not prevent holding valuation or gross position performance. Unknown fees leave net metrics unavailable, and an opening position's declared basis alone does not establish its gross execution notional.
+
+Current tracking valuation also includes `reporting.trackedHoldings`, a reporting-currency conversion of eligible marked open positions. Its `completeValue` is scoped to selected tracked holdings. Only the outer `reporting.completeValue` describes a supported complete portfolio value. Market observations retain their quote qualification.
+
+## Remaining integration work against the current frontend
+
+- Paper Portfolio creation, isolated virtual funding and management, and revision-bound Scenario-to-Paper preview and confirmation.
+- Jupiter and Hyperliquid share-link coverage, full event choice expansion, and uniform provider-backed discovery filters and continuation.
+- Manual transaction preview/confirm, remaining supported record families, source and portfolio lifecycle actions, and complete history read models.
+- Advanced research dimensions and holding-period methodology, reviewed event relationships, and richer Scenario and Replay interoperability.
+- Persisted notification and operational workflows, mode-by-mode parity, and integrated acceptance for the outstanding capabilities.

@@ -1694,16 +1694,20 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const known = reportAmounts(rates, state.cash.map((row) => ({ asset: row.asset, value: row.balance }))
         .concat(state.holdings.filter((row) => new Decimal(row.quantity).gt(0)).map((row) => ({ asset: row.asset, value: row.marketValue }))),
         currency, asOf, preference)
+      const trackedHoldings = state.holdings.filter((row) => new Decimal(row.quantity).gt(0))
+      const trackedHoldingsReporting = trackedHoldings.length ? reportAmounts(rates,
+        trackedHoldings.map((row) => ({ asset: row.asset, value: row.marketValue })), currency, asOf, preference) : null
       const independentlyObserved = exposure && query.data.asset ? reportAmounts(rates,
         [{ asset: query.data.asset, value: exposure.reportedExposure.knownCombinedSubtotal }], currency, asOf, preference) : null
       const result = { status: state.status, cash: state.cash, holdings: state.holdings,
         reporting: { ...qualified, reconstructedKnownSubtotal: known.knownSubtotal,
-          observedSelectedAssetSubtotal: independentlyObserved?.knownSubtotal ?? null },
+          observedSelectedAssetSubtotal: independentlyObserved?.knownSubtotal ?? null,
+          trackedHoldings: trackedHoldingsReporting },
         fxRevision: reporting.revision,
         ...(exposure ? { exposure, accountFreshness: input.coverage, demoMarketCoverage: input.demoCapture?.trackingCoverage ?? [] } : {}) }
       const exposureDigest = exposure ? { ...exposure, context: { ...exposure.context, asOf: null } } : null
       const revision = digest([financialRevision, marketRevision, state.status, state.cash, state.holdings,
-        qualified, known.revision, known.knownSubtotal, independentlyObserved, exposureDigest, exposure ? input.coverage : null, exposure ? input.demoCapture?.trackingCoverage : null])
+        qualified, known.revision, known.knownSubtotal, trackedHoldingsReporting, independentlyObserved, exposureDigest, exposure ? input.coverage : null, exposure ? input.demoCapture?.trackingCoverage : null])
       reply.header('etag', '"' + revision + '"').header('cache-control', 'private, no-cache')
       if (request.headers['if-none-match'] === '"' + revision + '"') return reply.code(304).send()
       return { asOf, financialRevision, marketRevision, revision, ...result }
