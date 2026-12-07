@@ -1,3 +1,4 @@
+import { prepareHistoricalProjection } from '../accounting/historical-projection.js'
 import { weightedOverlap } from '../analytics/overlap.js'
 import { paperBucketIdentity } from '../accounting/paper.js'
 import { consolidatePerformance } from '../fx/consolidated.js'
@@ -25,7 +26,7 @@ import { loadProviderEvidence } from '../accounting/provider-evidence.js'
 import type { Evidence, PortfolioDecision } from '../accounting/model.js'
 import { applyDecisions, compose, digest, potentialOverlaps, recordKey, replacementDecisions } from '../accounting/decisions.js'
 import { conditionalSettlementResponse, exposureResponse, performanceResponse } from '../analytics/contracts.js'
-import { analyzePerformance } from '../analytics/performance.js'
+import { concentration, analyzePerformance } from '../analytics/performance.js'
 import { analyzeExposure, analyzeReportedExposure } from '../analytics/exposure.js'
 import { settlementRisk } from '../analytics/settlement.js'
 import { prepareAccounting, replayAccounting } from '../accounting/ledger.js'
@@ -1485,6 +1486,77 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       if (error instanceof ScenarioError) return reply.code(422).send({ error: { code: error.message } })
       throw error
     }
+  })
+
+  app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/allocation-history', {
+    schema: { ...auth, tags: ['analytics'], params: portfolioParams },
+    config: { rateLimit: { max: 8, timeWindow: '1 minute' } },
+  }, async (request, reply) => {
+    const { portfolioId } = request.params
+    if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
+    const parsed = analyticsQuery.extend({ from: z.iso.datetime({ offset: true }),
+      dimension: z.enum(['byInstrument', 'byVenue', 'byAccount']),
+      sampling: z.enum(['daily', 'weekly', 'monthly']).default('weekly'),
+      evidenceMode: fxEvidenceMode.default('retrospective'),
+      offset: z.coerce.number().int().min(0).max(365).default(0), limit: z.coerce.number().int().min(1).max(31).default(16),
+    }).strict().safeParse(request.query)
+    if (!parsed.success) return reply.code(422).send({ error: { code: 'invalid_allocation_history_scope' } })
+    const scope = parsed.data
+    const start = Date.parse(scope.from)
+    const end = Date.parse(scope.asOf)
+    const day = 86_400_000
+    if (start > end || end > Date.now() || end - start > 366 * day) return reply.code(422).send({ error: { code: 'invalid_allocation_history_range' } })
+    const from = new Date(start).toISOString()
+    const asOf = new Date(end).toISOString()
+    const cutoffs = [from]
+    for (let date = Math.floor(start / day) * day + day - 1; date < end; date += day) {
+      if (date <= start) continue
+      const sample = new Date(date)
+      if (scope.sampling === 'daily' || (scope.sampling === 'weekly' ? sample.getUTCDay() === 0 : new Date(date + 1).getUTCDate() === 1)) {
+        cutoffs.push(sample.toISOString())
+      }
+    }
+    if (asOf !== from) cutoffs.push(asOf)
+    return database.transaction(async (tx) => {
+      const input = await loadEvidence(portfolioId, asOf, undefined, tx, undefined, scope.accounts?.split(','), from, scope.evidenceMode === 'retrospective')
+      const accounts = selectAccounts(input, scope.accounts, scope.venue)
+      if (!accounts) return reply.code(422).send({ error: { code: 'invalid_analytics_accounts' } })
+      const { evidence } = analyticalContext(input, accounts, asOf, scope.asset, scope.venue)
+      if (input.truncated || input.tracking.truncated || Math.min(scope.limit, cutoffs.length) * evidence.length > 100_000) {
+        return reply.code(422).send({ error: { code: 'allocation_history_work_limit' } })
+      }
+      if (scope.evidenceMode === 'knowledge') {
+        const known = await financialKnowledge(tx, portfolioId, input.rawEvidence.filter(({ observation }) =>
+          accounts.includes(observation.account) && (!scope.venue || observation.venue === scope.venue)
+          && (observation.asset === scope.asset || observation.feeAsset === scope.asset)), from)
+        if (known.some(({ effective, known }) => effective <= asOf && known > (effective > from ? effective : from))) {
+          return reply.code(422).send({ error: { code: 'financial_knowledge_time_unavailable' } })
+        }
+      }
+      const project = prepareHistoricalProjection(evidence)
+      const items = cutoffs.slice(scope.offset, scope.offset + scope.limit).map((at) => {
+        const state = project(at)
+        const keys = canonicalInstrumentKeys(evidence, at)
+        const rows = new Map<string, Decimal>()
+        let unmarkedPositions = 0
+        for (const holding of state.holdings) {
+          if (holding.asset !== scope.asset || !new Decimal(holding.quantity).gt(0)) continue
+          if (holding.marketValue === null || holding.quantityStatus === 'partial') { unmarkedPositions++; continue }
+          const id = scope.dimension === 'byVenue' ? holding.venue : scope.dimension === 'byAccount'
+            ? JSON.stringify([holding.venue, holding.account]) : keys.has(instrumentKey(holding, holding.instrument))
+              ? holding.instrument : JSON.stringify([holding.venue, holding.account, holding.instrument])
+          rows.set(id, (rows.get(id) ?? new AnalyticalDecimal(0)).plus(holding.marketValue))
+        }
+        const groups = [...rows].map(([id, value]) => ({ id, knownValue: value.toFixed() }))
+        const weights = concentration(groups.map((row) => row.knownValue))
+        return { asOf: at, unmarkedPositions, denominator: weights?.denominator ?? null, concentration: weights,
+          availability: weights === null ? 'unavailable' : unmarkedPositions ? 'known_subset' : 'known_marked_scope',
+          rows: groups.map((row, index) => ({ ...row, weight: weights?.weights[index] ?? null })) }
+      })
+      return { from, asOf, asset: scope.asset, dimension: scope.dimension, sampling: scope.sampling,
+        evidenceMode: scope.evidenceMode, basis: 'selected_tracked_open_positions_native_marked_value_excluding_cash',
+        total: cutoffs.length, offset: scope.offset, limit: scope.limit, items }
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
   })
 
   app.post<{ Params: { portfolioId: string }; Body: unknown }>(prefix + '/analytics/overlap', {

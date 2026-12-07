@@ -4047,6 +4047,12 @@ it('uses holdings-first values across manual entry, Analytics, and reviewed Risk
     grossUnrealized: { knownSubtotal: '30', eligiblePositions: 1, unavailablePositions: 0 },
     netUnrealized: { knownSubtotal: null, eligiblePositions: 0, unavailablePositions: 1 },
   }) }])
+  const historical = await get(root + '/analytics/allocation-history?' + new URLSearchParams({
+    ...Object.fromEntries(query), dimension: 'byInstrument', sampling: 'daily',
+  }))
+  expect(historical.statusCode, historical.body).toBe(200)
+  expect(historical.json().items[0]).toMatchObject({ asOf: from, denominator: null, rows: [] })
+  expect(historical.json().items.at(-1)).toMatchObject({ denominator: '110', rows: [{ id: yes.id, knownValue: '110', weight: '1' }] })
   const scenario = await post(root + '/scenarios/baseline', { mode: 'actual', asset: 'USDC',
     accounts: [account.json().id], asOf: query.get('asOf') })
   expect(scenario.statusCode, scenario.body).toBe(200)

@@ -51,7 +51,7 @@ Current tracking valuation also includes `reporting.trackedHoldings`, a reportin
 - Cross-venue reporting research and period-comparison contracts, durable event relationship review, and related catalog/Risk interoperability.
 - Expand operational coverage and acceptance beyond the current inbox event families. Preserve external data rights and independent private-account reconciliation as separate release gates.
 
-The latest frontend research handoff also identifies historical allocation, resolved-outcome cohorts and calibration, maker/taker evidence, aligned quote series, and comparable portfolio event weights. These remain open backend research contracts. The frontend uses its Sample calculations for their fixture demonstrations. Grouped canonical tracked attribution is now available on the native performance response, including event, market, category, venue and account with per-metric eligibility counts.
+The latest frontend research handoff also identifies historical market, event and category allocation, resolved-outcome cohorts and calibration, maker/taker evidence, aligned quote series, and comparable portfolio event weights. These remain open backend research contracts. The frontend uses its Sample calculations for their fixture demonstrations. Grouped canonical tracked attribution is now available on the native performance response, including event, market, category, venue and account with per-metric eligibility counts.
 
 ## Additional backend parity
 
@@ -59,3 +59,5 @@ The latest frontend research handoff also identifies historical allocation, reso
 - Native performance `returns.drawdownEpisodes` uses the eligible flow-adjusted sampled index and includes peak, trough, recovery, durations and quality. An incomplete index grid leaves the episode series unavailable.
 - Scenario input `weightBasis` distinguishes `complete_account`, `tracked_holdings` and `tracked_with_virtual_cash`. Tracked bases require tracked scope. The denominator is fixed before execution. Account cash and the account-wide valuation bridge retain their original eligibility rules.
 - `POST /v1/portfolios/:id/archive` and `/restore` preserve the financial journal and the saved work. Archive state appears on the portfolio list. Archived holdings and watches do not drive worker or stream acquisition. An overlapping active workspace or expiring research interest can still drive shared market acquisition. Accounting remains readable.
+
+Historical native allocation is available at `GET /v1/portfolios/:id/analytics/allocation-history` for instrument, account and venue. It samples canonical positions as of each cutoff with bounded UTC sampling and pagination. Current market classification is excluded from historical grouping.
