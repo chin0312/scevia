@@ -61,11 +61,14 @@ export async function captureSharedDemo(db: Pick<Database, 'select'>, input: unk
       const leg = legs.find((value) => sideFor(value.outcomeType) === trade.side.toLowerCase())!
       const through = new Date(trade.executionAt)
       const floor = new Date(+through - trade.maxAgeSeconds * 1000)
+      const publicExecutionReference = item.provider === 'jupiter' ? and(eq(table.method, 'historical_execution'),
+        eq(table.source, 'jupiter_trade_feed')) : undefined
+      const archivedReference = or(inArray(table.method, ['historical_close', 'historical_sample']), publicExecutionReference)
       const eligible = await db.select().from(table).where(and(eq(table.instrumentId, leg.id), eq(table.asset, market.asset),
-        inArray(table.method, ['historical_close', 'historical_sample', 'book_midpoint']), gte(table.effectiveAt, floor),
+        or(archivedReference, eq(table.method, 'book_midpoint')), gte(table.effectiveAt, floor),
         lte(table.effectiveAt, through), lte(table.retrievedAt, cutoff),
         // A live midpoint is eligible only once it was retrieved; an archival close at its own observation time.
-        or(inArray(table.method, ['historical_close', 'historical_sample']), lte(table.retrievedAt, through))))
+        or(archivedReference, lte(table.retrievedAt, through))))
         .orderBy(desc(table.effectiveAt), asc(table.revision)).limit(12)
       const row = eligible[0]
       if (!row || !row.observedAt && row.method !== 'book_midpoint' || eligible.length === 12 && eligible.at(-1)?.effectiveAt.getTime() === row.effectiveAt.getTime()

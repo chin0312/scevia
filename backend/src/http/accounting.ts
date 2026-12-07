@@ -7,7 +7,7 @@ import { consolidatePerformance } from '../fx/consolidated.js'
 import { reportingPerformance } from '../fx/performance.js'
 import { fxAnchors, fxEvidenceMode, loadFx, reportingCurrency, reportAmounts, selectRate, convertAmount } from '../fx/reference.js'
 import { lifecycleAt, verifiedBinaryResolution } from '../tracking/lifecycle.js'
-import { reconcileHoldingDemand, trackedDemoCapture } from '../tracking/demand.js'
+import { nativeDemoMarkets, reconcileHoldingDemand, trackedDemoCapture } from '../tracking/demand.js'
 import { sharedTrackingEvidence } from '../tracking/evidence.js'
 import { demoMarketAt } from '../demo/dataset.js'
 import { demoResolutionEvidence } from '../demo/resolutions.js'
@@ -1740,9 +1740,20 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         && keys.has(instrumentKey(row, row.instrument)) ? [row.instrument] : []))]
       const catalog = ids.length ? await tx.select({ instrument: instruments.id, native: instruments.externalId,
         side: instruments.outcomeType, asset: instruments.settlementAssetCode, venue: markets.providerCode,
-        market: markets.id, category: markets.category, event: markets.eventId }).from(instruments)
+        market: markets.id, nativeMarket: markets.externalId, category: markets.category, event: markets.eventId }).from(instruments)
         .innerJoin(markets, eq(markets.id, instruments.marketId)).where(inArray(instruments.id, ids)) : []
-      const marketsInScope = [...new Set(catalog.map((row) => row.market))]
+      const demo = input.demoCapture
+      const namespace = demo ? 'simulation:' + (demo.catalogRevision ?? demo.revision) + ':' : null
+      const liveMarkets = demo ? await nativeDemoMarkets(tx, demo) : []
+      const proofIdentity = new Map(catalog.flatMap((row) => {
+        if (!row.nativeMarket.startsWith('simulation:')) return [[row.instrument, { market: row.market, native: row.native }] as const]
+        if (!namespace || !row.native.startsWith(namespace)) return []
+        const native = row.native.slice(namespace.length)
+        const exact = liveMarkets.find(({ source }) => source.provider === row.venue && source.asset === row.asset
+          && namespace + source.nativeMarket === row.nativeMarket && source.outcomes.some((leg) => leg.instrument === native))
+        return exact ? [[row.instrument, { market: exact.id, native }] as const] : []
+      }))
+      const marketsInScope = [...new Set([...proofIdentity.values()].map((row) => row.market))]
       const journal = await lifecycleAt(tx, marketsInScope, asOf)
       const counterparts = marketsInScope.length ? await tx.select({ market: instruments.marketId, native: instruments.externalId,
         asset: instruments.settlementAssetCode }).from(instruments).where(inArray(instruments.marketId, marketsInScope)) : []
@@ -1750,13 +1761,14 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const population = candidates.flatMap((entry) => {
         const identity = catalog.find((row) => row.instrument === entry.instrument && row.venue === entry.venue && row.asset === scope.asset)
         if (scope.side && identity?.side !== scope.side || scope.category && identity?.category !== scope.category) return []
-        const journalRow = identity ? verifiedBinaryResolution(journal.get(identity.market) ?? [], identity.venue, asOf) : null
+        const proofKey = identity ? proofIdentity.get(identity.instrument) : undefined
+        const journalRow = identity && proofKey ? verifiedBinaryResolution(journal.get(proofKey.market) ?? [], identity.venue, asOf) : null
         const winner = journalRow?.resolution?.winningInstrument
         const posted = postings.get(entry.economicId)
         const quantity = posted ? new AnalyticalDecimal(posted.quantityDelta).abs() : null
-        const valid = identity && ['yes', 'no'].includes(identity.side) && winner && counterparts.some((row) =>
-          row.market === identity.market && row.native === winner && row.asset === scope.asset) && quantity?.gt(0)
-          && entry.price !== null && new AnalyticalDecimal(entry.price).eq(identity.native === winner ? 1 : 0)
+        const valid = identity && proofKey && ['yes', 'no'].includes(identity.side) && winner && counterparts.some((row) =>
+          row.market === proofKey.market && row.native === winner && row.asset === scope.asset) && quantity?.gt(0)
+          && entry.price !== null && new AnalyticalDecimal(entry.price).eq(proofKey.native === winner ? 1 : 0)
         const grossBasis = valid ? posted?.grossBasisReleased ?? null : null
         const payout = valid ? quantity!.mul(entry.price!) : null
         const weightedAcquisitionPrice = grossBasis !== null ? new AnalyticalDecimal(grossBasis).abs().div(quantity!) : null
@@ -1769,7 +1781,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           resolutionKnownAt: valid ? journalRow?.resolution?.knownAt ?? null : null,
           meanAcquisitionAgeMs: valid ? posted?.meanAcquisitionAgeMs ?? null : null,
           status: valid ? 'eligible_verified_settlement' : 'unverified_or_unposted_settlement',
-          selectedOutcomeOccurred: valid ? identity.native === winner : null, verifiedResolutionRevision: valid ? journalRow!.revision : null,
+          selectedOutcomeOccurred: valid ? proofKey.native === winner : null, verifiedResolutionRevision: valid ? journalRow!.revision : null,
           grossPayout: payout?.toFixed() ?? null,
           releasedAcquisitionNotional: grossBasis, weightedAcquisitionPrice: weightedAcquisitionPrice?.toFixed() ?? null,
           calibrationReference, calibrationExclusion: calibrationReference !== null ? null : !valid ? 'unverified_outcome'

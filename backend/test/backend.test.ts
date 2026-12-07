@@ -762,6 +762,10 @@ describe('migrations and canonical persistence', () => {
       expect((await state(verifiedAt)).cash[0]).toMatchObject({ balance: '104', realized: '6', historyCoverage: 'outside_declared_interval' })
       const journal = await database.select().from(marketLifecycleEvidence).where(eq(marketLifecycleEvidence.marketId, watched!.id))
       expect(journal).toHaveLength(3)
+      const calibration = await app.inject({ method: 'GET', headers, url: root + '/analytics/resolved-positions?'
+        + new URLSearchParams({ asset: 'USD', from: tradeAt, asOf: verifiedAt }) })
+      expect(calibration.json()).toMatchObject({ eligibleCount: 1, calibration: { sampleCount: 1, brierScore: '0.36' },
+        items: expect.arrayContaining([expect.objectContaining({ selectedOutcomeOccurred: true, grossPayout: '10' })]) })
       const demo = (await app.inject({ method: 'GET', url: '/v1/demo', headers })).json()
       expect(demo.trackingCoverage).toEqual(expect.arrayContaining([
         expect.objectContaining({ nativeMarket: 'FIXTURE-TRACK', lifecycleThrough: verifiedAt, resolutionObservedAt: verifiedAt }),
