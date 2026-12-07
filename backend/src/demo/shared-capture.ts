@@ -2,16 +2,17 @@ import { and, asc, desc, eq, gte, inArray, lte, or } from 'drizzle-orm'
 import { Decimal } from 'decimal.js'
 import { z } from 'zod'
 import type { Database } from '../db/client.js'
-import { events, instruments, marketLifecycleEvidence, markets, sharedMarketObservations } from '../db/schema.js'
+import { events, instruments, markets, sharedMarketObservations } from '../db/schema.js'
+import { lifecycleAt, verifiedBinaryResolution } from '../tracking/lifecycle.js'
 import { demoDatasetSchema, parseDemoDataset, type DemoDataset } from './dataset.js'
 
 const iso = z.iso.datetime({ offset: true }).transform((value) => new Date(value).toISOString())
 export const sharedDemoPlan = z.object({
   markets: z.array(z.object({ provider: z.enum(['kalshi', 'polymarket', 'hyperliquid', 'manifold', 'jupiter', 'dflow']),
-    nativeMarket: z.string().min(1).max(128), category: z.string().max(100).nullable().default(null) }).strict()).min(1).max(12),
+    nativeMarket: z.string().min(1).max(128), category: z.string().max(100).nullable().default(null) }).strict()).min(1).max(20),
   capital: demoDatasetSchema.shape.capital,
   trades: z.array(demoDatasetSchema.shape.trades.element.omit({ quoteIndex: true, executionAt: true }).extend({
-    marketIndex: z.number().int().min(0).max(11), side: z.enum(['YES', 'NO']), executionAt: iso,
+    marketIndex: z.number().int().min(0).max(19), side: z.enum(['YES', 'NO']), executionAt: iso,
     maxAgeSeconds: z.number().int().nonnegative().max(604_800).default(0),
   }).strict()).min(1).max(100),
 }).strict()
@@ -36,17 +37,24 @@ export async function captureSharedDemo(db: Pick<Database, 'select'>, input: unk
       || legs.some((leg) => !['yes', 'no'].includes(sideFor(leg.outcomeType) ?? '') || leg.settlementAssetCode !== entry.market.settlementAssetCode)) {
       throw new Error('demo_binary_instrument_required')
     }
-    const [window] = await db.select().from(marketLifecycleEvidence).where(and(eq(marketLifecycleEvidence.marketId, entry.market.id),
-      lte(marketLifecycleEvidence.retrievedAt, cutoff))).orderBy(desc(marketLifecycleEvidence.retrievedAt)).limit(1)
+    const journal = (await lifecycleAt(db, [entry.market.id], capturedAt, 501)).get(entry.market.id) ?? []
+    if (journal.length > 500) throw new Error('demo_lifecycle_evidence_limit')
+    const window = journal.at(-1)
+    const proof = verifiedBinaryResolution(journal, item.provider, capturedAt)
+    const resolved = proof?.resolution
+    const resolution = resolved && window?.lifecycle === 'resolved' && resolved.knownAt <= proof.retrievedAt.toISOString() && legs.some((leg) => leg.externalId === resolved.winningInstrument) ? {
+      knownAt: resolved.knownAt, winningInstrument: resolved.winningInstrument, unitPayout: resolved.unitPayout,
+      evidence: { source: 'reviewed_provider_evidence' as const, reference: proof.revision, verifiedAt: proof.retrievedAt.toISOString() },
+    } : undefined
     const lifecycle = window?.lifecycle ?? entry.market.lifecycle
     if (!['open', 'closed', 'resolved'].includes(lifecycle) || window?.conflict) throw new Error('demo_lifecycle_unverified')
     const scope = { provider: item.provider, nativeMarket: item.nativeMarket }
     const market = demoDatasetSchema.shape.markets.element.parse({ ...scope, nativeEvent: entry.event.externalId, asset: entry.market.settlementAssetCode,
-      title: entry.market.title, eventTitle: entry.event.name, category: item.category,
+      title: entry.market.title, eventTitle: entry.event.name, category: item.category ?? entry.market.category,
       lifecycle: lifecycle === 'open' && window?.tradingClosesAt && window.tradingClosesAt <= cutoff ? 'closed' : lifecycle,
       tradingOpensAt: window?.tradingOpensAt?.toISOString() ?? null, tradingClosesAt: window?.tradingClosesAt?.toISOString() ?? null,
       resolvesAt: window?.expectedResolutionAt?.toISOString() ?? null, retrievedAt: (window?.retrievedAt ?? entry.market.updatedAt).toISOString(),
-      source: 'authorized_capture', outcomes: legs.map((leg) => ({ instrument: leg.externalId, name: sideFor(leg.outcomeType)?.toUpperCase() })) })
+      source: 'authorized_capture', ...(resolution ? { resolution } : {}), outcomes: legs.map((leg) => ({ instrument: leg.externalId, name: sideFor(leg.outcomeType)?.toUpperCase() })) })
     selected.push(market)
     const table = sharedMarketObservations
     for (const trade of plan.trades.filter((value) => value.marketIndex === index)) {

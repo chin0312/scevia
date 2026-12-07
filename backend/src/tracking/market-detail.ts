@@ -1,8 +1,9 @@
-import { and, asc, eq, lte, or, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, lte, or, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { Database } from '../db/client.js'
 import { eventRelationships, events, instruments, markets, portfolios } from '../db/schema.js'
+import { parseCatalogLink } from './market-link.js'
 import { lifecycleAt, verifiedBinaryResolution } from './lifecycle.js'
 
 const detailId = z.object({ id: z.uuid() })
@@ -25,8 +26,13 @@ export function registerMarketDetail(app: FastifyInstance, db: Database) {
       if (!identity) return reply.code(404).send({ error: { code: 'not_found' } })
       const constituents = await tx.select().from(markets).where(eq(markets.eventId, id))
         .orderBy(asc(markets.id)).limit(limit + 1).offset(offset)
-      const relationships = await reviewedRelationships(tx, id, new Date())
-      return { event, identity, markets: constituents.slice(0, limit), limit, offset,
+      const canonical = await canonicalEvent(tx, event, identity)
+      const relationships = canonical ? await reviewedRelationships(tx, canonical, new Date()) : []
+      const link = identity.kind === 'sample_capture'
+        ? identity.capture.markets.filter((row) => row.provider === event.providerCode && row.nativeEvent === identity.nativeId)
+          .map((row) => verifiedLink(row.publicLink, event.providerCode, 'event')).find(Boolean)
+        : undefined
+      return { event, navigation: link ?? venueNavigation(event.providerCode), identity: { kind: identity.kind, nativeId: identity.nativeId }, canonicalEventId: canonical, markets: constituents.slice(0, limit), limit, offset,
         nextOffset: constituents.length > limit && offset + limit <= 10_000 ? offset + limit : null,
         relationships, context: 'current_catalog_metadata' }
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
@@ -52,12 +58,31 @@ export function registerMarketDetail(app: FastifyInstance, db: Database) {
         : [{ id: market.id }]
       const outcomes = await tx.select().from(instruments).where(eq(instruments.marketId, market.id))
         .orderBy(asc(instruments.id)).limit(101)
+      const nativeOutcome = (externalId: string) => nativeIdentity.kind === 'sample_capture'
+        ? externalId.startsWith(nativeIdentity.prefix) ? externalId.slice(nativeIdentity.prefix.length) : null
+        : externalId
+      const nativeOutcomes = outcomes.flatMap((outcome) => nativeOutcome(outcome.externalId) ?? [])
+      const canonicalOutcomes = nativeIdentity.kind === 'sample_capture' && canonical && nativeOutcomes.length
+        ? await tx.select().from(instruments).where(and(eq(instruments.marketId, canonical.id), inArray(instruments.externalId, nativeOutcomes)))
+        : outcomes
+      const eventAlias = await catalogIdentity(tx, request.principalId!, event.externalId)
+      const canonicalEventId = eventAlias ? await canonicalEvent(tx, event, eventAlias) : null
       const journal = (await lifecycleAt(tx, [market.id], cutoff, 501)).get(market.id) ?? []
       const complete = journal.length <= 500
       const latest = complete ? journal.at(-1) : undefined
       const verified = complete ? verifiedBinaryResolution(journal, market.providerCode, cutoff) : null
-      const relationships = await reviewedRelationships(tx, event.id, new Date())
-      return { ...identity, identity: nativeIdentity, canonicalMarketId: canonical?.id ?? null, outcomes: outcomes.slice(0, 100), outcomesTruncated: outcomes.length > 100, relationships, asOf: cutoff,
+      const relationships = canonicalEventId ? await reviewedRelationships(tx, canonicalEventId, new Date()) : []
+      const captureLink = nativeIdentity.kind === 'sample_capture'
+        ? nativeIdentity.capture.markets.find((row) => row.provider === market.providerCode && row.nativeMarket === nativeIdentity.nativeId)?.publicLink
+        : undefined
+      return { ...identity, navigation: verifiedLink(captureLink, market.providerCode, 'market') ?? venueNavigation(market.providerCode), identity: { kind: nativeIdentity.kind, nativeId: nativeIdentity.nativeId }, canonicalEventId,
+        canonicalMarketId: canonical?.id ?? null, outcomes: outcomes.slice(0, 100).map((outcome) => ({
+          ...outcome, canonicalInstrumentId: canonical ? canonicalOutcomes.find((row) =>
+            row.externalId === nativeOutcome(outcome.externalId) && row.settlementAssetCode === outcome.settlementAssetCode
+            && (row.outcomeType === outcome.outcomeType || market.providerCode === 'jupiter'
+              && ((row.outcomeType === 'up' && outcome.outcomeType === 'yes') ||
+                (row.outcomeType === 'down' && outcome.outcomeType === 'no'))))?.id ?? null : null,
+        })), outcomesTruncated: outcomes.length > 100, relationships, asOf: cutoff,
         metadataContext: 'current_catalog_metadata', lifecycleContext: 'locally_observed_by_cutoff',
         lifecycle: latest?.lifecycle ?? null,
         tradingWindow: {
@@ -90,8 +115,35 @@ async function catalogIdentity(db: Pick<Database, 'select'>, ownerId: string, ex
   const alias = /^simulation:([a-f0-9]{64}):(.+)$/.exec(externalId)
   const [, revision, nativeId] = alias ?? []
   if (!revision || !nativeId) return null
-  const [capture] = await db.select({ id: portfolios.id }).from(portfolios).where(and(
+  const [capture] = await db.select({ demo: portfolios.demo }).from(portfolios).where(and(
     eq(portfolios.ownerId, ownerId), sql`${portfolios.demo}->>'revision' = ${revision}`,
   )).limit(1)
-  return capture ? { kind: 'sample_capture' as const, nativeId } : null
+  return capture?.demo ? { kind: 'sample_capture' as const, nativeId, capture: capture.demo.dataset, prefix: 'simulation:' + revision + ':' } : null
+}
+
+async function canonicalEvent(db: Pick<Database, 'select'>, event: typeof events.$inferSelect,
+  identity: NonNullable<Awaited<ReturnType<typeof catalogIdentity>>>) {
+  if (identity.kind === 'canonical') return event.id
+  const [canonical] = await db.select({ id: events.id }).from(events).where(and(
+    eq(events.providerCode, event.providerCode), eq(events.externalId, identity.nativeId),
+  ))
+  return canonical?.id ?? null
+}
+
+function verifiedLink(url: string | undefined, provider: string, kind: 'market' | 'event') {
+  if (!url) return null
+  const parsed = parseCatalogLink(url)
+  return parsed.status === 'supported' && parsed.provider === provider && parsed.kind === kind
+    ? { kind, url: parsed.url } : null
+}
+
+function venueNavigation(provider: string) {
+  const urls = new Map([
+    ['polymarket', 'https://polymarket.com/'],
+    ['kalshi', 'https://kalshi.com/'],
+    ['jupiter', 'https://jup.ag/'],
+    ['hyperliquid', 'https://app.hyperliquid.xyz/'],
+  ])
+  const url = urls.get(provider)
+  return url ? { kind: 'venue', url } : null
 }

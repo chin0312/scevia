@@ -142,7 +142,16 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
         const comparable = scope.comparisonBasis !== 'native' || assets[0] !== null && assets[0] === assets[1]
         const result = comparable ? alignedCorrelation(values(position), values(rightIndex), scope.transformation)
           : { coefficient: null, eligible: 0, reason: 'incompatible_settlement_assets', firstIndex: null, lastIndex: null }
-        return { left, right, coefficient: result.coefficient, pairedChanges: result.eligible, reason: result.reason,
+        const pairedObservationTimes = { pairedSamples: 0, missingObservationClock: 0, maximumSkewMs: null as number | null }
+        if (comparable) grid.forEach((sample, index) => {
+          if (valued[position]![index]!.price === null || valued[rightIndex]![index]!.price === null) return
+          pairedObservationTimes.pairedSamples++
+          const a = sample.references[position]!.observation?.observedAt
+          const b = sample.references[rightIndex]!.observation?.observedAt
+          if (!a || !b) { pairedObservationTimes.missingObservationClock++; return }
+          pairedObservationTimes.maximumSkewMs = Math.max(pairedObservationTimes.maximumSkewMs ?? 0, Math.abs(a.getTime() - b.getTime()))
+        })
+        return { left, right, pairedObservationTimes, coefficient: result.coefficient, pairedChanges: result.eligible, reason: result.reason,
           coverage: result.eligible === clocks.length - 1 && result.eligible > 0 ? 'complete_grid' : 'missing_changes',
           firstPairedAt: result.firstIndex === null ? null : grid[result.firstIndex]!.asOf,
           lastPairedAt: result.lastIndex === null ? null : grid[result.lastIndex]!.asOf }

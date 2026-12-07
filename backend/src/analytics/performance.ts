@@ -68,7 +68,7 @@ export function drawdownEpisodes(points: Array<{ asOf: string; index: string }>,
   return episodes
 }
 
-export function rollingIndexReturns(points: Array<{ asOf: string; index: string | null }>, windows = [7, 30, 90, 365]) {
+export function rollingIndexReturns(points: Array<{ asOf: string; index: string | null }>, windows = [7, 30, 90, 182, 365]) {
   const days = 86_400_000
   const lookup = new Map(points.map((point, index) => [Date.parse(point.asOf), index]))
   const incomplete = [0], irregular = [0]

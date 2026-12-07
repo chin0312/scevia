@@ -1205,6 +1205,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const { portfolioId } = request.params
       if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
       const query = z.object({ from: z.iso.datetime({ offset: true }), asOf: z.iso.datetime({ offset: true }),
+        compareFrom: z.iso.datetime({ offset: true }).optional(), compareThrough: z.iso.datetime({ offset: true }).optional(),
         currency: reportingCurrency.optional(), evidenceMode: fxEvidenceMode.default('retrospective') }).strict().safeParse(request.query)
       if (!query.success) return reply.code(422).send({ error: { code: 'invalid_reporting_scope' } })
       const from = new Date(query.data.from).toISOString()
@@ -1212,31 +1213,51 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       if (from >= asOf || Date.parse(asOf) - Date.parse(from) >= 366 * 86_400_000) {
         return reply.code(422).send({ error: { code: 'invalid_analytics_range' } })
       }
+      const comparison = query.data.compareFrom && query.data.compareThrough ? {
+        from: new Date(query.data.compareFrom).toISOString(), through: new Date(query.data.compareThrough).toISOString(),
+      } : null
+      if (Boolean(query.data.compareFrom) !== Boolean(query.data.compareThrough) || comparison &&
+        (comparison.from >= comparison.through || comparison.through > asOf ||
+          Date.parse(asOf) - Date.parse(comparison.from) >= 366 * 86_400_000)) {
+        return reply.code(422).send({ error: { code: 'invalid_comparison_period' } })
+      }
       return database.transaction(async (tx) => {
-        const input = await loadEvidence(portfolioId, asOf, undefined, tx, undefined, undefined, from,
-          query.data.evidenceMode === 'retrospective')
-        if (input.truncated || input.tracking.truncated) return reply.code(422).send({ error: { code: 'analytics_replay_limit' } })
         const [preference] = await tx.select({ currency: users.reportingCurrency, fiatSource: users.fiatReferenceSource, stablecoinSource: users.stablecoinReferenceSource }).from(users)
           .where(eq(users.id, request.principalId!)).limit(1)
         const currency = query.data.currency ?? preference?.currency ?? 'USD'
-        const assetScope = (row: { venue: string; account: string; asset: string | null }) => JSON.stringify([row.venue, row.account, row.asset])
-        const reconstructed = new Set(input.evidence.filter(({ observation }) =>
-          ['opening_cash', 'opening_inventory', 'opening_position'].includes(observation.type)).map(({ observation }) => assetScope(observation)))
-        const assets = [...new Set(input.evidence.map(({ observation }) => observation.asset))].sort()
-        const supported = ['USD', 'USDC', 'PUSD', 'JUPUSD']
-        const observedOnly = [...input.positions, ...input.balances].some((row) => !reconstructed.has(assetScope(row)))
-        const unsupported = observedOnly || hasUnrepresentedAccounts(input, asOf) || assets.some((asset) => !supported.includes(asset))
-        const knowledge = query.data.evidenceMode === 'knowledge'
-          ? await financialKnowledge(tx, portfolioId, input.rawEvidence, from) : []
-        const financialKnown = (point: string) => !knowledge.some((row) => row.effective <= point && row.known > point)
-        const financialPeriodKnown = (point: string) => !knowledge.some(({ effective, known }) =>
-          effective <= point && known > (effective > from ? effective : from))
-        try {
+        const evaluate = async (from: string, asOf: string) => {
+          const input = await loadEvidence(portfolioId, asOf, undefined, tx, undefined, undefined, from,
+            query.data.evidenceMode === 'retrospective')
+          if (input.truncated || input.tracking.truncated) throw new Error('analytics_replay_limit')
+          const assetScope = (row: { venue: string; account: string; asset: string | null }) => JSON.stringify([row.venue, row.account, row.asset])
+          const reconstructed = new Set(input.evidence.filter(({ observation }) =>
+            ['opening_cash', 'opening_inventory', 'opening_position'].includes(observation.type)).map(({ observation }) => assetScope(observation)))
+          const assets = [...new Set(input.evidence.map(({ observation }) => observation.asset))].sort()
+          const supported = ['USD', 'USDC', 'PUSD', 'JUPUSD']
+          const observedOnly = [...input.positions, ...input.balances].some((row) => !reconstructed.has(assetScope(row)))
+          const unsupported = observedOnly || hasUnrepresentedAccounts(input, asOf) || assets.some((asset) => !supported.includes(asset))
+          const knowledge = query.data.evidenceMode === 'knowledge'
+            ? await financialKnowledge(tx, portfolioId, input.rawEvidence, from) : []
+          const financialKnown = (point: string) => !knowledge.some((row) => row.effective <= point && row.known > point)
+          const financialPeriodKnown = (point: string) => !knowledge.some(({ effective, known }) =>
+            effective <= point && known > (effective > from ? effective : from))
           return consolidatePerformance(input.evidence, await loadFx(tx, from, asOf, { assets, currency, mode: query.data.evidenceMode,
             cutoffs: fxAnchors(input.evidence.map(({ observation }) => observation)
               .filter((row) => ['deposit', 'withdrawal'].includes(row.type) && row.timestamp > from && row.timestamp <= asOf)
               .map((row) => row.timestamp)) }),
             assets.filter((asset) => supported.includes(asset)), currency, from, asOf, query.data.evidenceMode, unsupported, financialKnown, preference, financialPeriodKnown)
+        }
+        try {
+          const current = await evaluate(from, asOf)
+          if (!comparison) return current
+          const previous = await evaluate(comparison.from, comparison.through)
+          const comparable = current.twr !== null && previous.twr !== null
+            && Date.parse(asOf) - Date.parse(from) === Date.parse(comparison.through) - Date.parse(comparison.from)
+          return { ...current, periodComparison: { scope: 'consolidated_reporting_currency_flow_adjusted_periods', currency,
+            current: { from, through: asOf, twr: current.twr, unavailableReason: current.twrUnavailableReason },
+            comparison: { ...comparison, twr: previous.twr, unavailableReason: previous.twrUnavailableReason },
+            comparable, twrDifference: comparable ? new AnalyticalDecimal(current.twr!).minus(previous.twr!).toFixed() : null,
+            reason: comparable ? null : 'unequal_duration_or_return_unavailable' } }
         } catch (error) {
           if (error instanceof Error && error.message === 'analytics_replay_limit') {
             return reply.code(422).send({ error: { code: error.message } })
@@ -1673,9 +1694,11 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           add(id, value, holding.asset)
         }
         if (scope.basis === 'cash_inclusive') {
-          for (const row of balances) add('cash', row.balance!, row.asset)
+          const fundingGroup = (row: { venue: string; account: string; asset: string }, fallback: string) =>
+            ({ byVenue: row.venue, byAccount: JSON.stringify([row.venue, row.account]), bySettlementAsset: row.asset } as Record<string, string>)[scope.dimension] ?? fallback
+          for (const row of balances) add(fundingGroup(row, 'cash'), row.balance!, row.asset)
           for (const row of state.holdings) if ((!scope.asset || row.asset === scope.asset) && new Decimal(row.pending).gt(0)) {
-            add('pending_entitlements', row.pending, row.asset)
+            add(fundingGroup(row, 'pending_entitlements'), row.pending, row.asset)
           }
         }
         const groups = [...rows].map(([id, value]) => ({ id, knownValue: value.toFixed() }))

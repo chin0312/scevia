@@ -8,6 +8,15 @@ import { replayAccounting } from '../src/accounting/ledger.js'
 import { settlementRisk } from '../src/analytics/settlement.js'
 
 describe('independent analytics examples', () => {
+  it('qualifies the 182-day return only for a complete daily index', () => {
+    const points = Array.from({ length: 183 }, (_, index) => ({
+      asOf: new Date(Date.UTC(2026, 0, index + 1)).toISOString(), index: index === 182 ? '110' : '100',
+    }))
+    expect(rollingIndexReturns(points).at(-1)).toContainEqual(expect.objectContaining({ windowDays: 182, value: '0.1' }))
+    expect(rollingIndexReturns(points.filter((_, index) => index !== 91)).at(-1)).toContainEqual(
+      expect.objectContaining({ windowDays: 182, value: null }))
+  })
+
   it('correlates adjacent paired changes without bridging missing reference periods', () => {
     expect(alignedCorrelation(['0', '1', '3', '6'], ['0', '2', '6', '12'], 'price_change')).toMatchObject({ coefficient: '1', eligible: 3 })
     expect(alignedCorrelation(['0', '1', '3', '6'], ['12', '10', '6', '0'], 'price_change')).toMatchObject({ coefficient: '-1', eligible: 3 })
