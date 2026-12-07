@@ -36,6 +36,8 @@ export function fromScaled(v: bigint): string {
 export const isZero = (t: string) => toScaled(t) === 0n
 export const cmp = (a: string, b: string) => { const x = toScaled(a), y = toScaled(b); return x < y ? -1 : x > y ? 1 : 0 }
 /** a × b, rounded half-even to 18 places (exact for ordinary entries). */
+/** Exact sum of two decimal strings. */
+export const add = (a: string, b: string) => fromScaled(toScaled(a) + toScaled(b))
 export function mul(a: string, b: string): string { return fromScaled(divRound(toScaled(a) * toScaled(b), SCALE)) }
 /** a ÷ b, rounded half-even to 18 places; null when b is zero. */
 export function div(a: string, b: string): string | null { const d = toScaled(b); return d === 0n ? null : fromScaled(divRound(toScaled(a) * SCALE, d)) }

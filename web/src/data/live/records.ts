@@ -6,6 +6,8 @@
      GET  /portfolios/:id/sources                             financial accounts (kind `file_import` = imported/manual)
      POST /portfolios/:id/accounting/accounts                 { venue, label } → a new manual account
      POST /portfolios/:id/accounting/manual-records           { accountId, clientId, instrumentId?, event } → one record
+     POST …/manual-records/preview  (same body) → { revision, asOf, observation, before, after, discrepancies }
+     POST …/manual-records/confirm  (same body + revision) → one record; 409 manual_preview_stale_or_conflicted
 
    A manual record carries a client-generated `clientId` that is kept across retries, so a repeated click or a retried
    request can never post the record twice (the backend answers a repeat with the same record). Manual records go to
@@ -100,10 +102,39 @@ export interface ManualEvent {
   quantity?: string; price?: string; amount?: string; fee?: string; feeAsset?: string
   /** The actual execution amount of a buy or sell (> 0, at most the quantity), kept instead of quantity × price. */
   declaredNotional?: string
+  /** Opening position only: the gross execution amount paid and the acquisition fees, each optional and independent.
+   *  With both, the backend sets the fee-inclusive basis to their sum (and rejects a different `amount`). Neither is
+   *  ever derived from a total basis here. */
+  openingAcquisitionNotional?: string; openingAcquisitionFees?: string
 }
 export interface ManualRecordRequest { accountId: string; clientId: string; instrumentId?: string; event: ManualEvent }
 export async function addManualRecord(portfolioId: string, req: ManualRecordRequest, transport: typeof fetch = fetch): Promise<{ key: string; batchId: string }> {
   const r = await backendRequest(`${base(portfolioId)}/accounting/manual-records`, req, transport)
+  if (!isObj(r) || !s(r.key) || !s(r.batchId)) throw new ContractError('manual_record')
+  return { key: s(r.key)!, batchId: s(r.batchId)! }
+}
+/** The backend's preview of one manual record: the normalized record and the account's canonical cash and holdings
+ *  before and after it, bound to `revision`. Confirm sends the same payload with that revision; 409 means the account's
+ *  evidence changed since the preview (preview again). */
+export interface PreviewHolding { venue: string; account: string; asset: string; instrument: string; quantity: string; basis: string | null; mark: string | null; marketValue: string | null
+  grossBasis: string | null; acquisitionFees: string | null; grossUnrealized: string | null; netUnrealized: string | null; grossReturn: string | null; netReturn: string | null }
+export interface ManualPreview { revision: string; asOf: string; observation: Record<string, unknown>
+  before: { cash: { venue: string; account: string; asset: string; balance: string | null }[]; holdings: PreviewHolding[] }
+  after: { cash: { venue: string; account: string; asset: string; balance: string | null }[]; holdings: PreviewHolding[] }
+  discrepancies: { reason: string }[] }
+const side = (v: unknown) => { const o = isObj(v) ? v : {}
+  return { cash: (Array.isArray(o.cash) ? o.cash : []).filter(isObj).map((c) => ({ venue: s(c.venue) ?? '', account: s(c.account) ?? '', asset: s(c.asset) ?? '', balance: s(c.balance) })),
+    holdings: (Array.isArray(o.holdings) ? o.holdings : []).filter(isObj).map((h): PreviewHolding => { const t = isObj(h.trackedPerformance) ? h.trackedPerformance : {}
+      return { venue: s(h.venue) ?? '', account: s(h.account) ?? '', asset: s(h.asset) ?? '', instrument: s(h.instrument) ?? '', quantity: s(h.quantity) ?? '0', basis: s(h.basis), mark: s(h.mark), marketValue: s(h.marketValue),
+        grossBasis: s(t.acquisitionNotional), acquisitionFees: s(t.acquisitionFees), grossUnrealized: s(t.grossUnrealized), netUnrealized: s(t.netUnrealized), grossReturn: s(t.grossReturn), netReturn: s(t.netReturn) } }) } }
+export async function previewManualRecord(portfolioId: string, req: ManualRecordRequest, transport: typeof fetch = fetch): Promise<ManualPreview> {
+  const r = await backendRequest(`${base(portfolioId)}/accounting/manual-records/preview`, req, transport)
+  if (!isObj(r) || !s(r.revision)) throw new ContractError('manual_preview')
+  return { revision: s(r.revision)!, asOf: s(r.asOf) ?? '', observation: isObj(r.observation) ? r.observation : {}, before: side(r.before), after: side(r.after),
+    discrepancies: (Array.isArray(r.discrepancies) ? r.discrepancies : []).filter(isObj).map((d) => ({ reason: s(d.reason) ?? s(d.code) ?? 'discrepancy' })) }
+}
+export async function confirmManualRecord(portfolioId: string, req: ManualRecordRequest & { revision: string }, transport: typeof fetch = fetch): Promise<{ key: string; batchId: string }> {
+  const r = await backendRequest(`${base(portfolioId)}/accounting/manual-records/confirm`, req, transport)
   if (!isObj(r) || !s(r.key) || !s(r.batchId)) throw new ContractError('manual_record')
   return { key: s(r.key)!, batchId: s(r.batchId)! }
 }

@@ -13,7 +13,7 @@ const readRoutes = new RegExp(`^/(?:portfolios|demo|providers|market-references|
 // owner's own portfolio and record declarations: creating a portfolio, a manual account and a user-declared record,
 // previewing and confirming a CSV import, previewing and confirming record adjustments, and Scenario Lab drafts
 // (baseline, evaluate, save, compare: scenario-only results that never change the actual ledger).
-const writeRoutes = new RegExp(`^/(?:demo|demo/refresh|market-evidence|market-catalog/resolve|portfolios|portfolios/${id}/(?:accounting/(?:accounts|manual-records|adjustments/preview|adjustments/confirm)|imports/preview|imports/${id}/confirm|scenarios|scenarios/(?:baseline|evaluate|compare)))$`)
+const writeRoutes = new RegExp(`^/(?:demo|demo/refresh|market-evidence|market-catalog/resolve|portfolios|portfolios/${id}/(?:accounting/(?:accounts|manual-records|manual-records/preview|manual-records/confirm|adjustments/preview|adjustments/confirm)|imports/preview|imports/${id}/confirm|scenarios|scenarios/(?:baseline|evaluate|compare)))$`)
 // Updates: a portfolio's name, an account's label, and pausing or resuming tracking of a connected account.
 const updateRoutes = new RegExp(`^/portfolios/${id}(?:/accounts/${id}|/tracking/accounts/${id})?$`)
 

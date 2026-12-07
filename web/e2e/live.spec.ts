@@ -99,7 +99,7 @@ test('Analytics: trade results grouped by the backend, exit fills paged on the s
     if (path.endsWith('/analytics/trade-research')) {
       const off = Number(q.get('offset')), lim = Number(q.get('limit'))
       return { body: { from: q.get('from'), asOf: q.get('asOf'), asset: 'USDC', groupBy: q.get('groupBy'), availability: 'available_evidence', sampleCount: 30, postedCount: 30, missingBasis: 3, missingFee: 30,
-        groups: [{ id: q.get('groupBy') === 'venue' ? 'hyperliquid' : '0.25_to_0.50', secondaryId: null, sampleCount: 30, eligibleCount: 27, winningCount: 27, excludedCount: 3, winRate: '1', knownNetRealized: '5.4' }],
+        groups: [{ id: q.get('groupBy') === 'venue' ? 'hyperliquid' : '0.25_to_0.50', secondaryId: q.get('secondaryGroupBy') === 'outcome' ? 'yes' : null, sampleCount: 30, eligibleCount: 27, winningCount: 27, excludedCount: 3, winRate: '1', knownNetRealized: '5.4' }],
         pagination: { offset: off, limit: lim, total: 30 }, items: all.slice(off, off + lim) } }
     }
     if (path.endsWith('/analytics/reporting-performance')) return { body: { currency: q.get('currency'), methodology: 'consolidated_cash_flow_boundary_twr', opening: { completeValue: '100' }, ending: { completeValue: '99.22' }, twr: null, twrUnavailableReason: 'insufficient_history', native: [{ asset: 'USDC' }] } }
@@ -113,8 +113,12 @@ test('Analytics: trade results grouped by the backend, exit fills paged on the s
   await research.getByRole('button', { name: 'Next' }).click()
   await expect(research.getByRole('table', { name: 'Exit fills' }).locator('tbody tr')).toHaveCount(5)
   expect(calls.some((c) => c.includes('trade-research?') && c.includes('offset=25'))).toBe(true)
-  await research.getByRole('radio', { name: 'Entry price' }).click()
+  await research.getByRole('combobox', { name: 'Group by' }).selectOption('entryBasisBand')
   await expect(research).toContainText('0.25 to 0.50')
+  // A second dimension makes a matrix: both labels per row, sent as secondaryGroupBy.
+  await research.getByRole('combobox', { name: 'Then by' }).selectOption('outcome')
+  await expect(research.getByRole('table', { name: 'Trade results by group' }).locator('tbody tr').first()).toContainText('YES')
+  expect(calls.some((c) => c.includes('secondaryGroupBy=outcome'))).toBe(true)
   await expect(page.locator('#reporting')).toContainText('Unavailable')
 })
 
@@ -278,6 +282,39 @@ test('adjustments: preview before confirming; a stale preview saves nothing and 
   await dlg.getByRole('button', { name: 'Confirm change' }).click()
   await expect(dlg).toBeHidden()
   expect(bodies[0]).toMatchObject({ changes: [{ key: RECORDS[0].key, action: 'exclude' }], revision: 'a'.repeat(64) })
+})
+
+test('manual record: the backend previews the effect, confirm is bound to that revision, a stale preview saves nothing', async ({ page }) => {
+  let confirms = 0
+  const confirmBodies: Record<string, unknown>[] = [], previewBodies: Record<string, unknown>[] = []
+  await backend(page, (path, _q, method) => {
+    if (path === 'portfolios' && method === 'GET') return { body: { items: [{ id: MINE, name: 'My book', mode: 'actual', providerAccountCount: 1 }] } }
+    if (path.endsWith('/sources')) return { body: { items: [MANUAL], pagination: {} } }
+    if (path.endsWith('/accounting/records')) return { body: { offset: 0, limit: 25, total: 0, items: [] } }
+    if (path.endsWith('/manual-records/preview')) return { body: { revision: (confirms ? 'c' : 'b').repeat(64), asOf: '2026-12-07T10:00:00Z', observation: {},
+      before: { cash: [{ venue: 'kalshi', account: MANUAL.id, asset: 'USD', balance: '10' }], holdings: [] }, after: { cash: [{ venue: 'kalshi', account: MANUAL.id, asset: 'USD', balance: '35' }], holdings: [] }, discrepancies: [] } }
+    if (path.endsWith('/manual-records/confirm')) { confirms++; return confirms === 1 ? { status: 409, body: { error: { code: 'manual_preview_stale_or_conflicted' } } } : { body: { key: 'import:x:2', batchId: 'x' } } }
+    return undefined
+  })
+  page.on('request', (r) => { const u = r.url(); if (u.includes('/manual-records/confirm')) confirmBodies.push(r.postDataJSON()); if (u.includes('/manual-records/preview')) previewBodies.push(r.postDataJSON()) })
+  await openMine(page, '/portfolio/transactions')
+  await page.getByRole('button', { name: 'Record transaction…' }).click()
+  const dlg = page.getByRole('dialog')
+  await dlg.getByRole('radio', { name: 'Deposit' }).click()
+  await dlg.getByLabel('Venue').selectOption({ label: 'Kalshi' })
+  await dlg.getByLabel('Account', { exact: true }).selectOption(MANUAL.id)
+  await dlg.getByLabel('Amount').fill('25')
+  await dlg.getByRole('button', { name: 'Review' }).click()
+  await expect(dlg.getByLabel('Backend preview')).toContainText('10 → 35')
+  await dlg.getByRole('button', { name: 'Save transaction' }).click()
+  await expect(dlg).toContainText('Nothing was saved')
+  await dlg.getByRole('button', { name: 'Preview again' }).click()
+  await dlg.getByRole('button', { name: 'Save transaction' }).click()
+  await expect(dlg).toBeHidden()
+  // The same operation and payload each time; the confirm carries the revision of the preview it was shown.
+  expect(confirmBodies.map((b) => b.revision)).toEqual(['b'.repeat(64), 'c'.repeat(64)])
+  expect(new Set(previewBodies.map((b) => b.clientId)).size).toBe(1)
+  expect(confirmBodies[1]).toMatchObject({ accountId: MANUAL.id, event: { type: 'deposit', amount: '25' } })
 })
 
 test('imports: a rejected file names its rows; an accepted one is confirmed with its review revision', async ({ page }) => {

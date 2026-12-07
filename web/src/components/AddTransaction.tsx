@@ -31,7 +31,7 @@ import { useWorkspace, type Workspace } from '../lib/useWorkspace'
 import { useActiveWorkspace } from '../lib/workspaceContext'
 import { knownVenues, venueInfo, venueName } from '../data/venues'
 import type { FinRecord, Outcome, RecordType } from '../data/sampleRecords'
-import { addManualRecord, createManualAccount, listAccounts, operationId, type FinancialAccount, type ManualEvent } from '../data/live/records'
+import { addManualRecord, confirmManualRecord, createManualAccount, listAccounts, operationId, previewManualRecord, type FinancialAccount, type ManualEvent, type ManualPreview } from '../data/live/records'
 import { providerCode, VENUE_OF } from '../data/live/marketCatalog'
 import { BackendError, FAILURE_TEXT, failureKind } from '../data/liveWorkspace'
 
@@ -118,7 +118,9 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
   const asset = trade ? pick?.denomination ?? null : (assets.includes(cashAsset) ? cashAsset : assets[0] ?? null)
 
   const [by, setBy] = useState<'price' | 'amount'>('price')
-  const [basis, setBasis] = useState<'unknown' | 'total' | 'price'>('total')
+  // Holding cost: the execution amount and fees separately (or an average execution price), a total including fees,
+  // or unknown. The execution amount is never derived from a total.
+  const [basis, setBasis] = useState<'components' | 'price' | 'total' | 'unknown'>('components')
   const [q, setQ] = useState(''), [p, setP] = useState(''), [amt, setAmt] = useState(''), [fee, setFee] = useState(''), [feeUnknown, setFeeUnknown] = useState(false)
   const [feeAsset, setFeeAsset] = useState('')
   const [when, setWhen] = useState(() => localInput(new Date()))
@@ -135,7 +137,12 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
   // Derived values for the payload, from exact strings.
   const usesAmount = trade && !holding && by === 'amount'
   const price = !trade ? null : holding ? null : usesAmount ? (pq.ok && pa.ok && !D.isZero(pq.text) ? D.div(pa.text, pq.text) : null) : pp.ok ? pp.text : null
-  const holdingBasis = holding && basis !== 'unknown' ? (basis === 'total' ? (pa.ok ? pa.text : null) : pq.ok && pp.ok ? D.mul(pq.text, pp.text) : null) : null
+  const holdingNotional = holding ? (basis === 'components' ? (pa.ok ? pa.text : null) : basis === 'price' && pq.ok && pp.ok ? D.mul(pq.text, pp.text) : null) : null
+  const holdingFees = holding && (basis === 'components' || basis === 'price') && !feeUnknown && pf.ok ? pf.text : null
+  const holdingTotal = holding && basis === 'total' && pa.ok ? pa.text : null
+  /** Fee-inclusive basis for display: the total as entered, or execution amount + fees when both are known. */
+  const holdingBasis = holdingTotal ?? (holdingNotional && holdingFees ? D.add(holdingNotional, holdingFees) : null)
+  const holdingFeeRow = holding && (basis === 'components' || basis === 'price')
   const bad = (x: D.Parsed, what: string) => (!x.ok && !x.empty && x.reason ? `The ${what} ${DEC_ERR[x.reason]}` : '')
   const errs = [
     moved ? 'The selected portfolio changed' : '',
@@ -152,6 +159,8 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
     usesAmount && (!pa.ok || D.isZero(pa.text)) ? `Enter the amount ${type === 'sell' ? 'received' : 'paid'}` : '',
     usesAmount && pa.ok && pq.ok && D.cmp(pa.text, pq.text) > 0 ? 'The amount can’t exceed 1 per contract' : '',
     holding && basis === 'total' && !pa.ok ? 'Enter the total cost, or choose Unknown' : '',
+    holding && basis === 'components' && !pa.ok ? 'Enter the execution amount, or choose Unknown' : '',
+    holdingFeeRow && !feeUnknown && !pf.ok ? 'Enter the fees (0 if none), or mark them unknown' : '',
     holding && basis === 'price' && (!pp.ok || D.cmp(pp.text, '1') > 0) ? 'Enter the average price, or choose Unknown' : '',
     !trade && (!pa.ok || D.isZero(pa.text)) ? 'Enter the amount' : '',
     trade && !holding && !feeUnknown && !pf.ok ? 'Enter the fee (0 if none), or mark it unknown' : '',
@@ -163,7 +172,19 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
   // for this draft, keyed by portfolio, venue and name; and whether the last attempt ended unclearly.
   const ops = useRef({ ids: new Map<string, string>(), accounts: new Map<string, string>(), unclear: false, inFlight: false, known: null as Set<string> | null })
   const [reviewed, setReviewed] = useState<Reviewed | null>(null)
-  const [saving, setSaving] = useState<'idle' | 'saving' | { error: string; conflict?: boolean }>('idle')
+  // The backend's preview of the reviewed record (existing account on a backend portfolio); confirm is bound to it.
+  const [pv, setPv] = useState<{ digest: string; v: ManualPreview } | { digest: string; error: string } | { digest: string; loading: true } | null>(null)
+  const runPreview = (r: Reviewed) => {
+    if (!r.portfolioId || !('id' in r.account)) { setPv(null); return }
+    const clientId = ops.current.ids.get(r.digest) ?? operationId()
+    ops.current.ids.set(r.digest, clientId)
+    setPv({ digest: r.digest, loading: true })
+    previewManualRecord(r.portfolioId, { accountId: r.account.id, clientId, ...(r.instrumentId ? { instrumentId: r.instrumentId } : {}), event: r.event })
+      .then((v) => setPv((c) => (c && c.digest === r.digest ? { digest: r.digest, v } : c)),
+        (e) => setPv((c) => (c && c.digest === r.digest ? { digest: r.digest, error: e instanceof BackendError && e.status === 422 ? 'The backend didn’t accept these values for this market and account.' : FAILURE_TEXT[failureKind(e)] } : c)))
+  }
+  const preview0 = pv && reviewed && pv.digest === reviewed.digest && 'v' in pv ? pv.v : null
+  const [saving, setSaving] = useState<'idle' | 'saving' | { error: string; conflict?: boolean; stale?: boolean }>('idle')
 
   const accountText = choice.kind === 'account' ? `${choice.a.label} on ${venueName(choice.a.venue)}` : `${label} on ${venueName(accountVenue)} (new manual account)`
   const toReview = (): Reviewed | null => {
@@ -171,7 +192,8 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
     const now = new Date().toISOString()
     if (at > now) return null
     const event: ManualEvent = holding
-      ? { type: 'opening_position', timestamp: at, asset: asset!, quantity: pq.ok ? pq.text : undefined, ...(holdingBasis ? { amount: holdingBasis } : {}) }
+      ? { type: 'opening_position', timestamp: at, asset: asset!, quantity: pq.ok ? pq.text : undefined, ...(holdingTotal ? { amount: holdingTotal } : {}),
+        ...(holdingNotional ? { openingAcquisitionNotional: holdingNotional } : {}), ...(holdingFees ? { openingAcquisitionFees: holdingFees } : {}) }
       : trade
         ? { type: type as 'buy' | 'sell', timestamp: at, asset: asset!, quantity: pq.ok ? pq.text : undefined, price: price ?? undefined, ...(usesAmount && pa.ok ? { declaredNotional: pa.text } : {}),
           ...(feeUnknown || !pf.ok ? {} : { fee: pf.text, feeAsset: fAsset ?? asset! }) }
@@ -183,7 +205,7 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
     return { portfolioId: bound.portfolioId, account, instrumentId, event, digest, summary }
   }
   const future = !!at && at > new Date(now).toISOString()
-  const review = () => { setNow(Date.now()); const r = toReview(); if (r) { setReviewed(r); setSaving('idle'); setStep('review') } }
+  const review = () => { setNow(Date.now()); const r = toReview(); if (r) { setReviewed(r); setSaving('idle'); setStep('review'); runPreview(r) } }
 
   const saveSample = (r: Reviewed) => {
     const opId = ops.current.ids.get(r.digest) ?? operationId()
@@ -227,15 +249,22 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
       stage = 'record'
       const clientId = o.ids.get(r.digest) ?? operationId()
       o.ids.set(r.digest, clientId)
-      await addManualRecord(r.portfolioId, { accountId, clientId, ...(r.instrumentId ? { instrumentId: r.instrumentId } : {}), event: r.event })
+      const body = { accountId, clientId, ...(r.instrumentId ? { instrumentId: r.instrumentId } : {}), event: r.event }
+      // An existing account confirms the exact preview it was shown; a new account has no preview to bind to.
+      if ('id' in r.account) {
+        if (!preview0) { o.inFlight = false; setSaving('idle'); return }
+        await confirmManualRecord(r.portfolioId, { ...body, revision: preview0.revision })
+      } else await addManualRecord(r.portfolioId, body)
       o.unclear = false
     } catch (e) {
       o.inFlight = false
       const conflict = e instanceof BackendError && e.status === 409
       const unclear = !(e instanceof BackendError) || e.kind === 'network' || e.kind === 'backend' || (e.status ?? 0) >= 500
       o.unclear = unclear
-      setSaving({ conflict,
-        error: conflict ? 'The backend already has a different record with this operation, or the portfolio reached its manual-record limit. Nothing new was saved.'
+      const stale = conflict && 'id' in r.account
+      setSaving({ conflict, stale,
+        error: stale ? 'The account’s records changed after this preview, or this operation was already used for a different record. Nothing was saved. Preview again to see the current effect.'
+          : conflict ? 'The backend already has a different record with this operation, or the portfolio reached its manual-record limit. Nothing new was saved.'
           : e instanceof BackendError && e.status === 422 ? (stage === 'record' ? 'The backend didn’t accept these values for this market and account.' : 'The backend didn’t accept this account.')
           : unclear ? `${FAILURE_TEXT[failureKind(e)]} It may or may not have been saved. Trying again with the same details won’t add it twice.`
           : FAILURE_TEXT[failureKind(e)] })
@@ -258,15 +287,17 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
   const unit = asset ? assetLabel(asset) : ''
   const preview = (() => {
     if (!trade || !pq.ok) return null
-    const cost = holding ? holdingBasis : usesAmount ? (pa.ok ? pa.text : null) : pp.ok ? D.mul(pq.text, pp.text) : null
+    const cost = holding ? holdingNotional : usesAmount ? (pa.ok ? pa.text : null) : pp.ok ? D.mul(pq.text, pp.text) : null
     const marked = ref ? D.mul(pq.text, ref) : null
     return { cost, marked }
   })()
+  const needsPreview = !!reviewed?.portfolioId && 'id' in reviewed.account && !preview0
   const title = holding ? 'Add holding' : 'Record transaction'
   const footer = step === 'edit'
     ? <><small className="t3" style={{ marginRight: 'auto' }} role="status">{future ? 'The time can’t be in the future' : errs[0] ?? ''}</small><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" disabled={errs.length > 0 || future} onClick={review}>Review</Button></>
     : <><small className="t3" style={{ marginRight: 'auto' }}>Records what you hold or did. Nothing is traded.</small><Button variant="ghost" disabled={saving === 'saving'} onClick={() => setStep('edit')}>Back</Button>
-      <Button variant="primary" disabled={saving === 'saving' || moved || (typeof saving === 'object' && saving.conflict)} onClick={save}>{saving === 'saving' ? 'Saving…' : typeof saving === 'object' && !saving.conflict ? 'Try again' : holding ? 'Save holding' : 'Save transaction'}</Button></>
+      {typeof saving === 'object' && saving.stale && reviewed && <Button onClick={() => { setSaving('idle'); runPreview(reviewed) }}>Preview again</Button>}
+      <Button variant="primary" disabled={saving === 'saving' || moved || (typeof saving === 'object' && saving.conflict) || needsPreview} onClick={save}>{saving === 'saving' ? 'Saving…' : typeof saving === 'object' && !saving.conflict ? 'Try again' : holding ? 'Save holding' : 'Save transaction'}</Button></>
   return (
     <Modal title={step === 'edit' ? title : `Review ${holding ? 'holding' : 'transaction'}`} sub={bound.name} onClose={onClose} width={720} footer={footer}>
       {moved && <Callout tone="warn" icon="alert">This draft belongs to {bound.name}. Switch back to save it there; it won’t be saved to another portfolio.</Callout>}
@@ -292,9 +323,10 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
           {trade ? <>
             <label className="add-field"><span className="l">Quantity (contracts)</span><input className="num-input" inputMode="decimal" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Quantity" aria-invalid={!pq.ok && !pq.empty} /></label>
             {holding ? <>
-              <label className="add-field"><span className="l">Cost basis</span><select className="select" aria-label="Cost basis" value={basis} onChange={(e) => setBasis(e.target.value as typeof basis)}><option value="total">Total cost</option><option value="price">Average price</option><option value="unknown">Unknown</option></select></label>
-              {basis === 'total' && <label className="add-field"><span className="l">Total cost{unit ? ` (${unit})` : ''}</span><input className="num-input" inputMode="decimal" value={amt} onChange={(e) => setAmt(e.target.value)} aria-label="Total cost" aria-invalid={!pa.ok && !pa.empty} /></label>}
-              {basis === 'price' && <label className="add-field"><span className="l">Average price</span><input className="num-input" inputMode="decimal" value={p} onChange={(e) => setP(e.target.value)} aria-label="Average price" aria-invalid={!pp.ok && !pp.empty} /></label>}
+              <label className="add-field"><span className="l">Cost basis</span><select className="select" aria-label="Cost basis" value={basis} onChange={(e) => setBasis(e.target.value as typeof basis)}><option value="components">Execution amount and fees</option><option value="price">Average execution price and fees</option><option value="total">Total including fees</option><option value="unknown">Unknown</option></select></label>
+              {basis === 'components' && <label className="add-field"><span className="l">Execution amount{unit ? ` (${unit})` : ''}</span><input className="num-input" inputMode="decimal" value={amt} onChange={(e) => setAmt(e.target.value)} aria-label="Execution amount" aria-invalid={!pa.ok && !pa.empty} /></label>}
+              {basis === 'total' && <label className="add-field"><span className="l">Total cost incl. fees{unit ? ` (${unit})` : ''}</span><input className="num-input" inputMode="decimal" value={amt} onChange={(e) => setAmt(e.target.value)} aria-label="Total cost" aria-invalid={!pa.ok && !pa.empty} /></label>}
+              {basis === 'price' && <label className="add-field"><span className="l">Average execution price</span><input className="num-input" inputMode="decimal" value={p} onChange={(e) => setP(e.target.value)} aria-label="Average price" aria-invalid={!pp.ok && !pp.empty} /></label>}
             </> : <>
               <label className="add-field"><span className="l">Entered by</span><select className="select" aria-label="Entered by" value={by} onChange={(e) => setBy(e.target.value as typeof by)}><option value="price">Price per contract</option><option value="amount">Total amount</option></select></label>
               {by === 'price'
@@ -308,10 +340,10 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
           </>}
           <label className="add-field"><span className="l">{holding ? 'Held as of' : 'Date and time'}</span><input className="text-input" type="datetime-local" value={when} max={localInput(new Date(now))} onChange={(e) => setWhen(e.target.value)} aria-label="Date and time" /></label>
         </div>
-        {trade && !holding && <div className="row tx-fields">
-          <label className="add-field"><span className="l">Fee</span><input className="num-input" inputMode="decimal" value={feeUnknown ? '' : fee} placeholder={feeUnknown ? 'Unknown' : '0'} disabled={feeUnknown} onChange={(e) => setFee(e.target.value)} aria-label="Fee" aria-invalid={!feeUnknown && !pf.ok && !pf.empty} /></label>
+        {trade && (!holding || holdingFeeRow) && <div className="row tx-fields">
+          <label className="add-field"><span className="l">{holding ? 'Acquisition fees' : 'Fee'}</span><input className="num-input" inputMode="decimal" value={feeUnknown ? '' : fee} placeholder={feeUnknown ? 'Unknown' : '0'} disabled={feeUnknown} onChange={(e) => setFee(e.target.value)} aria-label="Fee" aria-invalid={!feeUnknown && !pf.ok && !pf.empty} /></label>
           {feeAssets.length > 1 && <label className="add-field"><span className="l">Fee asset</span><select className="select" aria-label="Fee asset" value={fAsset ?? ''} disabled={feeUnknown} onChange={(e) => setFeeAsset(e.target.value)}>{feeAssets.map((a) => <option key={a} value={a}>{assetLabel(a)}</option>)}</select></label>}
-          <label className="check"><input type="checkbox" checked={feeUnknown} onChange={(e) => setFeeUnknown(e.target.checked)} />Fee unknown</label>
+          <label className="check"><input type="checkbox" checked={feeUnknown} onChange={(e) => setFeeUnknown(e.target.checked)} />{holding ? 'Fees unknown' : 'Fee unknown'}</label>
         </div>}
         <div className="row tx-fields">
           <label className="add-field"><span className="l">Account</span>
@@ -331,19 +363,52 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
           {trade && pick && <><dt>Market</dt><dd><span className="row"><PlatformBadge p={pick.provider} size={16} />{pick.marketTitle} <SideChip side={pick.outcome} /></span></dd></>}
           <dt>Account</dt><dd>{accountText}</dd>
           {reviewed.event.quantity && <><dt>Quantity</dt><dd className="tnum">{reviewed.event.quantity}</dd></>}
-          {holding && <><dt>Cost basis</dt><dd>{reviewed.event.amount ? `${reviewed.event.amount} ${unit}` : 'Unknown'}</dd></>}
+          {holding && <><dt>Execution amount</dt><dd className="tnum">{reviewed.event.openingAcquisitionNotional ? `${reviewed.event.openingAcquisitionNotional} ${unit}` : 'Unknown'}</dd>
+            <dt>Acquisition fees</dt><dd className="tnum">{reviewed.event.openingAcquisitionFees ? `${reviewed.event.openingAcquisitionFees} ${unit}` : 'Unknown (not 0)'}</dd>
+            <dt>Cost basis incl. fees</dt><dd className="tnum">{holdingBasis ? `${holdingBasis} ${unit}` : 'Unknown'}</dd></>}
           {!holding && trade && <><dt>{type === 'sell' ? 'Received' : 'Paid'}</dt><dd className="tnum">{reviewed.event.declaredNotional ? `${reviewed.event.declaredNotional} ${unit} (declared amount)` : `${reviewed.event.price} ${unit} per contract`}</dd></>}
           {!holding && trade && <><dt>Fee</dt><dd>{reviewed.event.fee == null ? 'Unknown (not 0)' : `${reviewed.event.fee} ${assetLabel(reviewed.event.feeAsset ?? asset ?? '')}`}</dd></>}
           {!trade && <><dt>Amount</dt><dd className="tnum">{reviewed.event.amount} {unit}</dd></>}
           <dt>{holding ? 'Held as of' : 'Time'}</dt><dd>{new Date(reviewed.event.timestamp).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })} <small className="t3">({reviewed.event.timestamp.slice(0, 16).replace('T', ' ')} UTC)</small></dd>
-          {preview?.cost && <><dt>{holding ? 'Acquisition cost' : type === 'sell' ? 'Proceeds before fees' : 'Cost before fees'}</dt><dd className="tnum">{preview.cost} {unit}</dd></>}
+          {preview?.cost && !holding && <><dt>{type === 'sell' ? 'Proceeds before fees' : 'Cost before fees'}</dt><dd className="tnum">{preview.cost} {unit}</dd></>}
           {preview?.marked && <><dt>At the current reference</dt><dd className="tnum">{preview.marked} {unit} <small className="t3">({ref} per contract; the market’s price, not a forecast)</small></dd></>}
           {!bound.portfolioId && <><dt>Cash effect</dt><dd>{(() => { const c = R.cashEffect({ type: type as RecordType, quantity: pq.ok ? Number(pq.text) : null, price: price ? Number(price) : null, amount: pa.ok ? Number(pa.text) : null, fee: trade ? (feeUnknown || !pf.ok ? null : Number(pf.text)) : null } as FinRecord); return c == null ? 'Unknown until the fee is known' : sfmt(c, 2) })()}</dd></>}
         </dl>
+        {reviewed.portfolioId && 'id' in reviewed.account && <BackendPreview pv={pv && pv.digest === reviewed.digest ? pv : null} accountId={reviewed.account.id} instrumentId={reviewed.instrumentId} asset={asset} unit={unit} retry={() => runPreview(reviewed)} />}
+        {reviewed.portfolioId && 'create' in reviewed.account && <Callout icon="info">The account is created when you save, so the backend can’t preview this record first. Its effect appears in Transactions after saving.</Callout>}
         {!bound.portfolioId && <Callout icon="shield">Saved to the Sample’s record-management sample. It doesn’t change Overview, Analytics or Risk.</Callout>}
         {typeof saving === 'object' && <Callout tone="warn" icon="alert">{saving.error}</Callout>}
         {trade && pick && pick.source === 'sample' && <Chip tone="warn">Sample market data</Chip>}
       </>}
     </Modal>
+  )
+}
+
+type PvState = { digest: string; v: ManualPreview } | { digest: string; error: string } | { digest: string; loading: true } | null
+/** The backend's before/after for the chosen account: every figure is the backend's, shown as returned. */
+function BackendPreview({ pv, accountId, instrumentId, asset, unit, retry }: { pv: PvState; accountId: string; instrumentId: string | null; asset: string | null; unit: string; retry: () => void }) {
+  if (!pv || 'loading' in pv) return <div className="skeleton" style={{ height: 96 }} aria-label="Loading the backend preview" />
+  if ('error' in pv) return <Callout tone="warn" icon="alert">The backend preview couldn’t be prepared. {pv.error} <button type="button" className="link" onClick={retry}>Try again</button></Callout>
+  const v = pv.v
+  const h = (side: ManualPreview['before']) => side.holdings.find((x) => x.account === accountId && x.instrument === instrumentId) ?? null
+  const c = (side: ManualPreview['before']) => side.cash.find((x) => x.account === accountId && x.asset === asset) ?? null
+  const b = h(v.before), a = h(v.after), cb = c(v.before), ca = c(v.after)
+  const val = (x: string | null | undefined) => (x == null ? 'Unavailable' : `${x} ${unit}`)
+  const ret = (x: string | null | undefined) => { const n = x == null ? null : Number(x); return n == null || !Number.isFinite(n) ? 'Unavailable' : `${n >= 0 ? '+' : '−'}${Math.abs(n * 100).toFixed(1)}%` }
+  return (
+    <div className="tx-preview" aria-label="Backend preview">
+      <h4 className="perf-h">Effect on this account <small className="t3">backend preview</small></h4>
+      <dl className="kv">
+        {instrumentId && <><dt>Quantity</dt><dd className="tnum">{b?.quantity ?? '0'} → {a?.quantity ?? '0'}</dd>
+          <dt>Execution amount</dt><dd className="tnum">{val(a?.grossBasis)}</dd>
+          <dt>Cost basis incl. fees</dt><dd className="tnum">{val(a?.basis)}</dd>
+          <dt>Value at the current reference</dt><dd className="tnum">{val(a?.marketValue)}{a?.mark && <small className="t3"> ({a.mark} per contract; a market price, not a forecast)</small>}</dd>
+          <dt>Unrealized, before fees</dt><dd className="tnum">{val(a?.grossUnrealized)} <small className="t3">{ret(a?.grossReturn)}</small></dd>
+          <dt>Unrealized, after fees</dt><dd className="tnum">{val(a?.netUnrealized)} <small className="t3">{ret(a?.netReturn)}</small></dd></>}
+        <dt>Cash</dt><dd className="tnum">{cb || ca ? `${cb?.balance ?? 'Unavailable'} → ${ca?.balance ?? 'Unavailable'} ${unit}` : 'No cash record for this asset'}</dd>
+      </dl>
+      {v.discrepancies.length > 0 && <Callout tone="warn" icon="alert">This record would raise {v.discrepancies.length === 1 ? 'a discrepancy' : `${v.discrepancies.length} discrepancies`}: {v.discrepancies.map((d) => d.reason.replaceAll('_', ' ')).join(', ')}.</Callout>}
+      <small className="t3">Saving confirms exactly this preview. If the account’s records change first, nothing is saved and you can preview again.</small>
+    </div>
   )
 }

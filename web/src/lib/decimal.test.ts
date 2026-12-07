@@ -25,3 +25,11 @@ describe('exact decimal input', () => {
     expect(cmp('12345678901234567890.1', '12345678901234567890.09')).toBe(1)
   })
 })
+
+describe('add', () => {
+  it('adds exactly', async () => {
+    const { add } = await import('./decimal')
+    expect(add('80', '1.2')).toBe('81.2')
+    expect(add('0.1', '0.2')).toBe('0.3')
+  })
+})

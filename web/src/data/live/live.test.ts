@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import { backendMarketCatalog, idVenue } from './marketCatalog'
 import { clearInstrumentCache, describeInstruments } from './instruments'
-import { addManualRecord, listAccounts, listRecords, readRecord } from './records'
+import { addManualRecord, confirmManualRecord, listAccounts, listRecords, previewManualRecord, readRecord } from './records'
 import { liveWorkspaceService } from '../liveWorkspace'
 
 type Route = { status?: number; body: unknown }
@@ -169,5 +169,24 @@ describe('instrument descriptions', () => {
     expect(sent.filter((x) => x.path === 'market-catalog/resolve')).toHaveLength(1)
     await describeInstruments([A], transport)
     expect(sent).toHaveLength(2) // cached
+  })
+})
+
+describe('manual record preview and confirm', () => {
+  it('declares execution amount and fees separately, previews the backend effect, and confirms with its revision', async () => {
+    // 200 contracts bought at 0.40 (execution amount 80), marked at 0.55: value 110, gross unrealized 30, gross return 37.5%.
+    const holding = { venue: 'kalshi', account: 'acc', asset: 'USD', instrument: 'inst-yes', quantity: '200', basis: '81.2', mark: '0.55', marketValue: '110',
+      trackedPerformance: { acquisitionNotional: '80', acquisitionFees: '1.2', grossUnrealized: '30', netUnrealized: '28.8', grossReturn: '0.375', netReturn: '0.35467' } }
+    const { transport, sent } = fake({
+      'portfolios/p/accounting/manual-records/preview': { body: { revision: 'r'.repeat(64), asOf: '2026-12-07T10:00:00Z', observation: {}, before: { cash: [], holdings: [] }, after: { cash: [], holdings: [holding] }, discrepancies: [] } },
+      'portfolios/p/accounting/manual-records/confirm': { body: { key: 'import:b:2', batchId: 'b' } },
+    })
+    const req = { accountId: 'acc', clientId: 'c1', instrumentId: 'inst-yes', event: { type: 'opening_position' as const, timestamp: '2026-12-01T00:00:00Z', asset: 'USD', quantity: '200', openingAcquisitionNotional: '80', openingAcquisitionFees: '1.2' } }
+    const pv = await previewManualRecord('p', req, transport)
+    expect(pv.after.holdings[0]).toMatchObject({ grossBasis: '80', marketValue: '110', grossUnrealized: '30', grossReturn: '0.375', basis: '81.2' })
+    await confirmManualRecord('p', { ...req, revision: pv.revision }, transport)
+    expect(sent[1].body).toEqual({ ...req, revision: 'r'.repeat(64) })
+    // The execution amount is never derived from a total: no `amount` is sent when the parts are declared.
+    expect((sent[0].body as { event: Record<string, unknown> }).event.amount).toBeUndefined()
   })
 })
