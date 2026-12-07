@@ -1,3 +1,4 @@
+import { registerMarketDetail } from '../tracking/market-detail.js'
 import { registerNotifications } from './notifications.js'
 import { createPaperPortfolio, paperCreation } from '../accounting/paper.js'
 import { registerJupiterActivity } from '../providers/jupiter/history-routes.js'
@@ -937,6 +938,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       } catch { return reply.code(502).send({ error: { code: 'wallet_evidence_unavailable' } }) }
     })
     registerTrackingRoutes(privateApi, options.database, (portfolioId) => reconcileTracking(portfolioId), () => trackingRuntime)
+    registerMarketDetail(privateApi, options.database)
     registerDemoRoutes(privateApi, options.database, options.config.demoDataset, { refresh: refreshMarketEvidence, hyperliquid: Boolean(hyperliquid), manifold: Boolean(manifold),
       kalshi: Boolean(kalshiMarketData) || router.enabled('kalshi'), polymarket: Boolean(liveAllowed || options.marketData) || router.enabled('polymarket'),
       jupiter: Boolean(jupiterMarkets || options.config.jupiterForecastKey && helius) })

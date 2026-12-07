@@ -709,6 +709,10 @@ describe('migrations and canonical persistence', () => {
       const headers = { authorization: `Bearer ${TOKEN}` }
       const created = await app.inject({ method: 'POST', url: '/v1/demo', headers, payload: {} })
       expect(created.statusCode, created.body).toBe(200)
+      const sample = await app.inject({ method: 'POST', url: '/v1/sample', headers, payload: {} })
+      expect(sample.statusCode, sample.body).toBe(200)
+      expect(sample.json().portfolioId).toBe(created.json().portfolioId)
+      expect((await app.inject({ method: 'GET', url: '/v1/sample', headers })).json().revision).toBe(created.json().revision)
       const root = '/v1/portfolios/' + created.json().portfolioId
       expect((await app.inject({ method: 'POST', url: root + '/tracking/reconcile', headers })).statusCode).toBe(200)
       expect((await app.inject({ method: 'GET', url: root + '/tracking', headers })).json().holdingsMarkets)
@@ -4599,6 +4603,15 @@ it('projects verified Paper settlement exactly once and exposes explicit aligned
     { marketId: market!.id, revision: 'paper-supported', retrievedAt: new Date(at(5000)), lifecycle: 'resolved',
       resolution: { knownAt: at(4000), winningInstrument: yes!.externalId, unitPayout: '1', source: 'kalshi_trade_api' } },
   ])
+  const eventDetail = await get('/v1/market-events/' + event!.id + '?limit=1')
+  expect(eventDetail.json()).toMatchObject({ event: { id: event!.id, externalId: 'KX-PAPER-SETTLE-E' },
+    markets: [{ id: market!.id }], nextOffset: null })
+  const beforeProof = await get('/v1/markets/' + market!.id + '?asOf=' + encodeURIComponent(at(4500)))
+  expect(beforeProof.json()).toMatchObject({ lifecycle: 'closed', resolution: null,
+    tradingWindow: { closesAt: { value: at(3000), status: 'established' } } })
+  const afterProof = await get('/v1/markets/' + market!.id + '?asOf=' + encodeURIComponent(at(6000)))
+  expect(afterProof.json()).toMatchObject({ lifecycle: 'resolved', resolution: { evidenceRevision: 'paper-supported',
+    winningInstrument: yes!.externalId }, outcomes: expect.arrayContaining([expect.objectContaining({ id: no!.id })]) })
   const periods = await get(root + '/analytics/performance?' + new URLSearchParams({
     asset: 'USD', from: at(400), asOf: at(800), compareFrom: at(0), compareThrough: at(400),
   }))

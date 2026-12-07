@@ -160,7 +160,18 @@ async function main() {
         availability: row.availability, price: row.price, source: row.source, observedAt: row.observedAt, retrievedAt: row.retrievedAt }))
       check(page.references.some((row: Json) => row.availability === 'recent_reference'), venue + ' has no recent current reference')
     }
-    return { discovered, registered, references }
+    const details: Json = {}
+    for (const [venue, rows] of Object.entries(registered) as Array<[string, Json[]]>) {
+      const selected = rows[0]!
+      const detail = await v1('GET', '/markets/' + selected.marketId)
+      check(detail.market.externalId === selected.market, venue + ' market detail identity mismatch')
+      check(selected.outcomes.every((leg: Json) => detail.outcomes.some((outcome: Json) => outcome.id === leg.id)),
+        venue + ' market detail outcome mismatch')
+      const event = await v1('GET', '/market-events/' + detail.event.id)
+      check(event.event.id === detail.market.eventId, venue + ' event detail identity mismatch')
+      details[venue] = { market: detail.market.externalId, event: event.event.externalId, outcomes: detail.outcomes.length }
+    }
+    return { discovered, registered, references, details }
   })
 
   await run(3, 'Acquire and persist current and historical observations', async () => {
@@ -184,10 +195,13 @@ async function main() {
     return { history, fallback }
   })
 
-  await run(4, 'Initialize the four-venue Demo', async () => {
-    let demo = await v1('GET', '/demo')
-    if (!demo.portfolioId) demo = await v1('POST', '/demo', {})
-    check(demo.portfolioId, 'demo_unavailable')
+  await run(4, 'Open the authoritative four-venue Sample', async () => {
+    let demo = await v1('GET', '/sample')
+    if (!demo.portfolioId) demo = await v1('POST', '/sample', {})
+    check(demo.portfolioId, 'sample_unavailable')
+    const legacy = await v1('GET', '/demo')
+    check(legacy.portfolioId === demo.portfolioId && legacy.revision === demo.revision,
+      'Sample and Demo did not resolve to the same workspace')
     state.demo = demo.portfolioId
     state.demoRevision = demo.revision
     return { portfolioId: demo.portfolioId, revision: demo.revision, capturedAt: demo.capturedAt, mode: demo.mode }

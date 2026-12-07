@@ -47,7 +47,7 @@ export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?
     return row?.demo ? { id: row.id, demo: row.demo } : null
   }
 
-  app.get('/demo', async (request) => {
+  for (const path of ['/demo', '/sample']) app.get(path, async (request) => {
     const existing = await current(request.principalId!)
     return existing ? payload(existing) : await dataset() ? { status: 'initialization_required' } : unavailable
   })
@@ -90,7 +90,11 @@ export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?
         refreshCoverage: { attempted: refresh.length, total: runtimeMarkets.length } }
     }
     const capture = await dataset()
-    if (!capture) return reply.code(503).send(unavailable)
+    if (!capture) {
+      if (runtimeMarkets.length) return { ...await payload({ id: selected.id, demo: selected.demo }), refresh,
+        refreshCoverage: { attempted: refresh.length, total: runtimeMarkets.length } }
+      return reply.code(503).send(unavailable)
+    }
     const result = await db.transaction(async (tx) => {
       const [workspace] = await tx.select({ id: portfolios.id, demo: portfolios.demo }).from(portfolios)
         .where(and(eq(portfolios.id, portfolioId), eq(portfolios.ownerId, request.principalId!))).for('update')
@@ -185,7 +189,7 @@ export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?
     const updated = await payload(result.row)
     return refresh.length ? { ...updated, refresh, refreshCoverage: { attempted: refresh.length, total: runtimeMarkets.length } } : updated
   })
-  app.post<{ Body: unknown }>('/demo', async (request, reply) => {
+  for (const path of ['/demo', '/sample']) app.post<{ Body: unknown }>(path, async (request, reply) => {
     const body = z.object({ resetFromPortfolioId: z.uuid().optional() }).strict().safeParse(request.body ?? {})
     if (!body.success) return reply.code(422).send({ error: { code: 'invalid_demo_request' } })
     const owner = request.principalId!

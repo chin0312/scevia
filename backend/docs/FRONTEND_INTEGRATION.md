@@ -173,3 +173,9 @@ Use `currency` on historical allocation to convert rows at each sampled cutoff. 
 Aligned references accept `comparisonBasis=native`, `normalized_binary` or `reporting_currency`. The binary basis requires reviewed one-unit payout rules. Provide `currency` for the reporting basis. Use each sample's FX evidence and the pair's coverage when presenting correlation.
 
 The operational inbox supports optional `portfolioId` on `GET /v1/notifications` and `POST /v1/notifications/read-all`. The filter applies before pagination and unread counting. Requests without the filter retain owner-wide behavior.
+
+## Authoritative Sample and shared detail
+
+Use `GET /v1/sample` to open the owner's existing Sample and `POST /v1/sample` with `{}` to initialize it when required. These paths read and initialize the same workspace as `/v1/demo`. Use its returned `portfolioId` for accounting, Analytics, Risk and tracking. For on-demand acquisition use `POST /v1/demo/refresh` with the current Sample portfolio ID and revision.
+
+Use canonical catalog UUIDs with `GET /v1/market-events/:id` and `GET /v1/markets/:id`. Event detail has bounded constituent paging. Market detail includes exact outcome IDs and eligible verified resolution. A market `asOf` qualifies journal evidence by local retrieval cutoff, and catalog metadata and relationship review describe current state. Use the outcome IDs with `/v1/market-references` for current references and the frozen Scenario or Replay response for saved marks. Sample capture aliases, direct links, position-specific details and historical chart data have separate coverage in the audit.

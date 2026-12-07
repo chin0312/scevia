@@ -81,3 +81,12 @@ Native performance accepts `compareFrom` and `compareThrough` for a second flow-
 The backend now persists verified Paper settlement and redemption as an atomic pair of virtual ledger records. A later contrary payout produces a review discrepancy while preserving already-posted effects and dependent trades. Reviewed correction of posted resolutions and independently supported Jupiter and Hyperliquid payout evidence remain open.
 
 Historical composition accepts a reporting denomination and a cash-inclusive basis with cash and pending entitlement rows. Missing conversions and financial gaps remain qualified. Aligned reference comparison supports native, reviewed one-unit binary and reporting-currency bases. Coverage claims for these additions are limited to deterministic contract checks until the corresponding genuine cross-platform journeys pass.
+
+## Sample and unified detail checkpoint
+
+| Requirement | Contract and qualification |
+| --- | --- |
+| Authoritative Sample | `GET/POST /v1/sample` and legacy `GET/POST /v1/demo` use the same owner-specific workspace. Existing portfolio, Demo refresh, Scenario and Replay contracts supply financial results. The acceptance runner checks both names resolve to the same capture. |
+| Event and Market details | `GET /v1/market-events/:id` and `GET /v1/markets/:id` resolve registered catalog UUIDs. Tests cover constituent and outcome identity, delayed proof, and preservation of trading-close evidence. |
+| Remaining independently implementable | Sample research curation and full product journey; metadata and canonical alias handling across all Sample holdings; detail position and frozen-context links; retained official link provenance; Explorer parity; reviewed Paper corrections; portfolio calibration; reviewed relationship authoring; consolidated trading research, correlation, overlap and performance acceptance; remaining portfolio and operations parity. |
+| External evidence and release | Independent Jupiter and Hyperliquid settlement proof, genuine overlap in eligible paired history, private-account reconciliation and applicable public distribution rights remain separately qualified. |
