@@ -88,7 +88,34 @@ test('Analytics: qualified ratios, unavailable TWR with its reason, and gated re
   await expect(perf.locator('.hl-tile', { hasText: 'Maximum drawdown' })).toContainText('Estimate')
   await expect(page.locator('#costs')).toContainText('8.65 USDC')
   await expect(page.locator('#costs')).toContainText('2 fills had no reported fee')
-  await expect(page.locator('#research')).toContainText('closed-trade records')
+  await expect(page.locator('#more')).toContainText('closed-trade records')
+})
+
+test('Analytics: trade results grouped by the backend, exit fills paged on the server; consolidated reporting', async ({ page }) => {
+  const fill = (i: number, realized: string | null) => ({ id: 'f' + i, at: '2026-12-0' + (1 + (i % 5)) + 'T10:00:00Z', venue: 'hyperliquid', account: 'a', market: 'm1', event: null, outcome: 'yes', title: fx.BTC.title, instrument: fx.BTC.instrument,
+    quantity: '5', executionNotional: '1.6', notionalBasis: 'quantity_times_price', posted: true, fee: null, realized, costBasis: realized == null ? null : '1.4', basisPerContract: null, entryBasisBand: '0.25_to_0.50', positionSizeBand: 'under_10', realizedReturn: realized == null ? null : '0.142857' })
+  const all = Array.from({ length: 30 }, (_, i) => fill(i, i % 10 === 0 ? null : '0.2'))
+  const calls = await backend(page, (path, q) => {
+    if (path.endsWith('/analytics/trade-research')) {
+      const off = Number(q.get('offset')), lim = Number(q.get('limit'))
+      return { body: { from: q.get('from'), asOf: q.get('asOf'), asset: 'USDC', groupBy: q.get('groupBy'), availability: 'available_evidence', sampleCount: 30, postedCount: 30, missingBasis: 3, missingFee: 30,
+        groups: [{ id: q.get('groupBy') === 'venue' ? 'hyperliquid' : '0.25_to_0.50', secondaryId: null, sampleCount: 30, eligibleCount: 27, winningCount: 27, excludedCount: 3, winRate: '1', knownNetRealized: '5.4' }],
+        pagination: { offset: off, limit: lim, total: 30 }, items: all.slice(off, off + lim) } }
+    }
+    if (path.endsWith('/analytics/reporting-performance')) return { body: { currency: q.get('currency'), methodology: 'consolidated_cash_flow_boundary_twr', opening: { completeValue: '100' }, ending: { completeValue: '99.22' }, twr: null, twrUnavailableReason: 'insufficient_history', native: [{ asset: 'USDC' }] } }
+    return undefined
+  })
+  await openDemo(page, '/analytics')
+  const research = page.locator('#research')
+  await expect(research).toContainText('Hyperliquid')
+  await expect(research).toContainText('27 (3 excluded)')
+  await expect(research.getByRole('table', { name: 'Exit fills' }).locator('tbody tr')).toHaveCount(25)
+  await research.getByRole('button', { name: 'Next' }).click()
+  await expect(research.getByRole('table', { name: 'Exit fills' }).locator('tbody tr')).toHaveCount(5)
+  expect(calls.some((c) => c.includes('trade-research?') && c.includes('offset=25'))).toBe(true)
+  await research.getByRole('radio', { name: 'Entry price' }).click()
+  await expect(research).toContainText('0.25 to 0.50')
+  await expect(page.locator('#reporting')).toContainText('Unavailable')
 })
 
 test('Risk: distinct bid and ask, indicative depth per instrument, verified settlement only', async ({ page }) => {

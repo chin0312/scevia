@@ -1,5 +1,6 @@
 /* Analytics for a backend portfolio: the established performance highlights and charts bound to the backend's
-   performance result. Research views that need evidence the backend doesn't provide yet are shown as unavailable,
+   performance result, trade results from the backend's posted exit fills, and all assets consolidated in the
+   reporting currency. Research views that need evidence the backend doesn't provide yet are shown as unavailable,
    with what each one needs, instead of being estimated from aggregates. */
 import { TimeChart } from '../../components/TimeChart'
 import { SectionRail, useHashScroll, type RailSection } from '../../components/shell'
@@ -8,18 +9,21 @@ import { InfoTip } from '../../components/overlays'
 import { fmtRatio } from '../../lib/format'
 import { count } from '../../lib/text'
 import type { RatioMetric } from '../../data/live/contracts'
+import { TradeResearchCard, ReportingPerformanceCard } from './Research'
+import { useReporting } from '../../lib/reporting'
 import { LiveNotices, QUALITY, QualityChip, Unavailable, instant, native, num, reasonText, useAsset, useLive , day, axis } from './common'
 
 const RAIL: RailSection[] = [
   { id: 'performance', label: 'Performance', icon: 'trend', children: [{ id: 'value', label: 'Value' }, { id: 'drawdown', label: 'Drawdown' }] },
   { id: 'costs', label: 'Trading costs', icon: 'table' },
-  { id: 'research', label: 'Trading research', icon: 'bars' },
+  { id: 'research', label: 'Trade results', icon: 'bars' },
+  { id: 'reporting', label: 'All assets', icon: 'grid' },
+  { id: 'more', label: 'More research', icon: 'flask' },
 ]
 /** Research views and the evidence each needs before it can be shown for a backend portfolio. */
 export const GATED_RESEARCH: { view: string; needs: string }[] = [
   { view: 'Attribution by category, platform and event', needs: 'per-position realized and unrealized results from the backend replay, by event and category' },
   { view: 'Trading patterns and cohorts', needs: 'closed-trade records with entry, exit, holding period and fees' },
-  { view: 'Trade results and distribution', needs: 'closed-trade records with settled or exit value per trade' },
   { view: 'Period comparison', needs: 'performance for two eligible periods at the same cutoff and revisions' },
 ]
 
@@ -43,6 +47,8 @@ export default function LiveAnalytics() {
   const values = (perf?.history ?? []).map((p) => ({ t: p.asOf, v: num(p.value) }))
   const dds = (perf?.history ?? []).map((p) => ({ t: p.asOf, v: p.drawdown ? p.drawdown.value * 100 : null }))
   const period = scope?.period
+  const { currency } = useReporting()
+  const from = perf?.from ?? (period && period.from !== null ? period.from : null)
   const readout = (t: string) => { const p = perf!.history.find((h) => h.asOf === t); return p && <><div className="t3">{instant(t)}</div><b>{native(p.value, asset)}</b><div className="t3">Drawdown {fmtRatio(p.drawdown)}{p.quality !== 'reconstructed_selected_value' ? `, ${QUALITY[p.quality].toLowerCase()}` : ''}{p.staleReferenceCount ? `, ${count(p.staleReferenceCount, 'stale mark')}` : ''}</div></> }
 
   return (
@@ -96,8 +102,10 @@ export default function LiveAnalytics() {
           </div>
         </Card>
 
-        <Card id="research">
-          <CardHeader title="Trading research" sub="Attribution, patterns and trade results" />
+        <TradeResearchCard portfolioId={live.portfolioId} asset={asset} asOf={live.valuation.asOf} from={from} />
+        <ReportingPerformanceCard portfolioId={live.portfolioId} asOf={live.valuation.asOf} from={from} currency={currency} />
+        <Card id="more">
+          <CardHeader title="More research" sub="Attribution, patterns and period comparison" />
           <div className="card-b">
             <p className="t2">These views aren’t available for this portfolio yet. Each needs evidence the backend doesn’t provide, and none is estimated from the totals above.</p>
             <div className="gated" role="list">
