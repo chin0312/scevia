@@ -17,7 +17,7 @@ import { count } from '../../lib/text'
 import { BackendError, FAILURE_TEXT, failureKind } from '../../data/liveWorkspace'
 import { describeInstruments, type InstrumentInfo } from '../../data/live/instruments'
 import { compareScenarios, emptyInput, evaluateDraft, evaluateSaved, listScenarios, previewBaseline, saveScenario, type Baseline, type Comparison, type Evaluation, type Fee, type OpKind, type Operation, type SavedScenario } from '../../data/live/scenarios'
-import { LiveNotices, contract, instant, native, num, pricePlaces, useAsset, useLive } from './common'
+import { LiveNotices, contract, instant, native, num, pricePlaces, useAsset, useLive, venueName } from './common'
 
 const RAIL: RailSection[] = [
   { id: 'draft', label: 'Draft', icon: 'edit' },
@@ -136,8 +136,8 @@ export default function LiveScenarioLab() {
           {!base && accounts.length > 0 && <div className="card-b"><div className="skeleton" style={{ height: 120 }} /></div>}
           {base?.error && <div className="card-b"><Callout tone="warn" icon="alert">The baseline couldn’t be captured. {base.error} <button type="button" className="link" onClick={() => setTick((t) => t + 1)}>Try again</button></Callout></div>}
           {baseline && <>
-            <div className="card-b row" style={{ flexWrap: 'wrap', gap: 'var(--s-4)' }}>
-              {baseline.buckets.map((bk) => <span key={bk.id} className="t2">Cash {bk.venue}: <b>{native(bk.cash, asset)}</b>{bk.pending && bk.pending !== '0' ? `, pending ${native(bk.pending, asset)}` : ''}{bk.inventoryComplete === false ? ' · holdings incomplete' : ''}</span>)}
+            <div className="card-b row" style={{ flexWrap: 'wrap', gap: 'var(--space-4)' }}>
+              {baseline.buckets.map((bk) => <span key={bk.id} className="t2">Cash on {venueName(bk.venue)}: <b>{native(bk.cash, asset)}</b>{bk.pending && bk.pending !== '0' ? `, pending ${native(bk.pending, asset)}` : ''}{bk.inventoryComplete === false ? ' · holdings incomplete' : ''}</span>)}
             </div>
             {rows.length === 0 ? <div className="card-b"><div className="empty"><p>No open positions in {asset}. Add a market from Market discovery or a holding’s menu to build a scenario.</p></div></div> : (
               <div className="dt-wrap"><table className="dt">
@@ -170,7 +170,7 @@ export default function LiveScenarioLab() {
             {!result && <p className="t3">{res && !result ? 'The draft changed since the last calculation.' : 'No result yet.'}</p>}
             {result?.error && <Callout tone="warn" icon="alert">Not calculated. {result.error}{result.expired && <> <button type="button" className="link" onClick={() => setTick((t) => t + 1)}>Recapture baseline</button></>}</Callout>}
             {result?.v && <ResultView r={result.v} asset={asset} name={name} />}
-            {result?.v && <form className="row" style={{ marginTop: 'var(--s-4)' }} onSubmit={(e) => { e.preventDefault(); void save() }}>
+            {result?.v && <form className="row" style={{ marginTop: 'var(--space-4)' }} onSubmit={(e) => { e.preventDefault(); void save() }}>
               <input className="text-input" aria-label="Scenario name" placeholder="Scenario name" maxLength={120} value={title} onChange={(e) => setTitle(e.target.value)} />
               <Button type="submit" disabled={!title.trim() || saving === 'saving'}>{saving === 'saving' ? 'Saving…' : 'Save scenario'}</Button>
               {saving && saving !== 'saving' && <small className="t3 warn-t" role="status">Not saved. {saving}</small>}

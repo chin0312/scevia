@@ -7,7 +7,7 @@
      confirmed. A stale preview is refused by the backend and previewed again.
    Record decisions (exclude, restore, include, reset a correction) are previewed adjustments: the backend returns a
    frozen revision with the before/after effect, and only that revision is confirmed. */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { NavLink, useParams, useSearchParams } from 'react-router-dom'
 import { Icon } from '../../components/Icon'
 import { AddTransaction, RECORDS_CHANGED, useHoldingEntry, useTransactionEntry, type TxPreset } from '../../components/AddTransaction'
@@ -288,6 +288,7 @@ function Imports({ portfolioId }: { portfolioId: string }) {
   const [res, reload] = useLoad('imports|' + portfolioId, () => listImports(portfolioId))
   const [accounts] = useLoad(portfolioId, () => listAccounts(portfolioId))
   const [file, setFile] = useState<{ name: string; csv: string } | null>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
   const [account, setAccount] = useState('')
   const [replaces, setReplaces] = useState('')
   const [pv, setPv] = useState<{ state: 'idle' } | { state: 'loading' } | { state: 'error'; text: string } | { state: 'ready'; v: ImportPreview }>({ state: 'idle' })
@@ -323,7 +324,10 @@ function Imports({ portfolioId }: { portfolioId: string }) {
       <CardHeader title="Import a CSV file" sub="Canonical Scevia CSV. The file is checked and previewed first; nothing changes until you confirm." />
       <div className="card-b">
         <div className="row tx-fields" style={{ flexWrap: 'wrap' }}>
-          <label className="add-field"><span className="l">File</span><input type="file" accept=".csv,text/csv" aria-label="CSV file" onChange={(e) => void pick(e.target.files?.[0])} /></label>
+          <div className="add-field"><span className="l">File</span>
+            <span className="row"><input ref={fileRef} className="sr-only" type="file" accept=".csv,text/csv" aria-label="CSV file" tabIndex={-1} onChange={(e) => void pick(e.target.files?.[0])} />
+              <Button size="sm" icon="download" onClick={() => fileRef.current?.click()}>{file ? 'Choose another file…' : 'Choose CSV file…'}</Button>
+              <span className="t2">{file ? file.name : 'No file chosen'}</span></span></div>
           <label className="add-field"><span className="l">Supplements account</span><select className="select" aria-label="Supplements account" value={account} onChange={(e) => { setAccount(e.target.value); reset() }}>
             <option value="">None (standalone records)</option>{accounts.state === 'ready' && accounts.value.filter((a) => !a.manual).map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}</select></label>
           {active.length > 0 && <label className="add-field"><span className="l">Replaces</span><select className="select" aria-label="Replaces import" value={replaces} onChange={(e) => { setReplaces(e.target.value); reset() }}>
