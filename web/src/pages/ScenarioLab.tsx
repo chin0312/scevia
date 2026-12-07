@@ -326,7 +326,7 @@ export default function ScenarioLab() {
           toast(`Added ${list.length} position${list.length > 1 ? 's' : ''}.${blank ? ` ${blank === list.length ? (blank > 1 ? 'Enter their targets and prices' : 'Enter a target and price') : `${blank} need${blank > 1 ? '' : 's'} a target and price`} to be included.` : ' Held positions start at their current size.'}`, 'info')
           setView('Build')
         }} />}
-      {paper && active && E && <SaveAsPaper name={active.name} sim={E.sim} today={TODAY} onClose={() => setPaper(false)} />}
+      {paper && active && E && <SaveAsPaper name={active.name} sim={E.sim} today={TODAY} asOf={active.baseAsOf ?? TODAY} onClose={() => setPaper(false)} />}
       {priceCheck && active && <PriceCheckModal adjs={adjs} baseAsOf={active.baseAsOf ?? null} latest={active.baseline === 'portfolio' ? (fromHere ? F : null) : F} titleOf={(a) => `${describe(a, SF).title} ${describe(a, SF).side}`} onClose={() => setPriceCheck(false)}
         onApply={(checks) => { setAdjs((as) => SC.applyLatestRefs(as, checks)); setPriceCheck(false); toast('Reference prices updated. Save to keep them. Your assumed prices and targets are unchanged.') }} />}
       {assumptions && active && <AssumptionsDrawer s={active} E={E} onChange={(patch) => update((s) => SC.configure(s, patch))} onClose={() => setAssumptions(false)} />}

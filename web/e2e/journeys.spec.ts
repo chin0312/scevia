@@ -1172,3 +1172,17 @@ test('records: filters changed by search clear the selection; an undone import r
   await bell.click()
   await expect(page.getByRole('menu', { name: 'Notifications' })).not.toContainText('Imported wallet-c-export.csv')
 })
+
+test('save as paper: frozen scenario marks and proposed inception are separate; no negative cash; creation stays gated', async ({ page }) => {
+  await fresh(page, '/scenario-lab')
+  await startCurrent(page)
+  await page.getByRole('button', { name: 'Save as paper…' }).click()
+  const dlg = page.getByRole('dialog', { name: 'Save as paper portfolio' })
+  await expect(dlg).toContainText('Frozen as of')
+  await expect(dlg).toContainText('they aren’t current prices')
+  await expect(dlg).toContainText('Proposed inception')
+  await expect(dlg).toContainText('unknown, not 0')
+  await expect(dlg.getByRole('columnheader', { name: 'Scenario mark' })).toBeVisible()
+  await expect(dlg).not.toContainText('-$')
+  await expect(dlg.getByRole('button', { name: 'Create paper portfolio' })).toBeDisabled()
+})
