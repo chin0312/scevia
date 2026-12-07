@@ -120,7 +120,9 @@ export class PolymarketMarketDataService {
     try {
       if (parsed.kind === 'event') {
         const event = await this.client.getGamma(`events/slug/${encodeURIComponent(parsed.slug)}`, new URLSearchParams(), signal)
-        const candidate = mapEventDetail(event, { slug: parsed.slug, title: null })
+        const exact = recordSchema.parse(event)
+        if (safeSlug(exact.slug) !== parsed.slug) throw new PublicMarketError('polymarket_event_not_found', 404)
+        const candidate = mapEventDetail(exact, { slug: parsed.slug, title: null })
         if (!candidate) throw new PublicMarketError('polymarket_event_not_found', 404)
         const markets = await this.addMidpoints([candidate], signal)
         return { providerCode: 'polymarket', resolvedAs: 'event', sourceUrl: parsed.canonicalUrl, retrievedAt: new Date().toISOString(), item: markets[0] }
@@ -188,7 +190,11 @@ export class PolymarketMarketDataService {
     const lifecycle = row.resolved === true || row.resolutionStatus === 'resolved' ? 'resolved'
       : row.closed === true || row.archived === true ? 'closed' : row.active === true ? 'open' : 'unknown'
     const retrievedAt = new Date().toISOString()
+    const marketSlug = safeSlug(row.slug)
+    const eventSlug = safeSlug(event?.slug)
     const candidate = {
+      ...(marketSlug ? { marketUrl: 'https://polymarket.com/market/' + marketSlug } : {}),
+      ...(eventSlug ? { eventUrl: 'https://polymarket.com/event/' + eventSlug } : {}),
       conditionId: conditionId.toLowerCase(), lifecycle, generation, title: stringValue(row.question) ?? stringValue(row.title),
       eventId: stringValue(event?.id), eventTitle: stringValue(event?.title), expectedResolutionAt: isoDate(row.endDate),
       retrievedAt, ...this.reportedTradingWindow(row, lifecycle, retrievedAt),

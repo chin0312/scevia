@@ -821,7 +821,7 @@ async function curatedSampleJourney() {
       .sort((left: string[], right: string[]) => JSON.stringify(left).localeCompare(JSON.stringify(right)))
     check(same(quantities(accounting), quantities(after)), 'refreshed prices changed hypothetical quantities')
     const details: Json = {}
-    const canonicalLegs: string[] = []
+    const canonicalLegs: Array<{ venue: string; instrumentId: string }> = []
     for (const venue of ['polymarket', 'kalshi', 'jupiter', 'hyperliquid']) {
       const holding = accounting.holdings.find((row: Json) => row.venue === venue && new Decimal(row.quantity).gt(0))
       check(holding, venue + ' curated holding unavailable')
@@ -837,13 +837,54 @@ async function curatedSampleJourney() {
       const event = await v1('GET', '/market-events/' + position.catalog.eventId)
       check(event.canonicalEventId === market.canonicalEventId, venue + ' Sample event identity changed after refresh')
       check(['venue', 'market'].includes(market.navigation?.kind), venue + ' navigation is unqualified')
-      canonicalLegs.push(canonicalLeg)
+      canonicalLegs.push({ venue, instrumentId: canonicalLeg })
       details[venue] = { navigationKind: market.navigation.kind, relatedTransactions: position.transactions.total }
     }
-    const prices = await v1('GET', '/market-references?instruments=' + canonicalLegs.join(','))
-    check(prices.references.length === canonicalLegs.length && prices.references.some((row: Json) => row.price != null),
-      'curated Sample canonical references are unavailable')
-    return { details, markets: expected.marketCount, exits: research.sampleCount, payout: payout.toFixed(), calibration: resolved.calibration.sampleCount,
+    const prices = await v1('GET', '/market-references?instruments=' + canonicalLegs.map((row) => row.instrumentId).join(','))
+    check(prices.references.length === canonicalLegs.length, 'curated Sample canonical references are incomplete')
+    const through = new Date().toISOString()
+    const recent = new Date(Date.parse(through) - 36 * 3_600_000).toISOString()
+    let historyVenues = 0
+    for (const { venue, instrumentId } of canonicalLegs) {
+      const current = prices.references.find((row: Json) => row.id === instrumentId)
+      check(current?.provider === venue && current.availability, venue + ' reference qualification missing')
+      details[venue].currentReference = { availability: current.availability, price: current.price, source: current.source }
+      try {
+        const history = await v1('POST', '/market-references/history', { instrumentId, from: recent, through })
+        check(Array.isArray(history.observations), venue + ' history response invalid')
+        if (history.observations.length) historyVenues++
+        details[venue].history = { coverage: history.coverage, observations: history.observations.length }
+      } catch (error) {
+        if (!/→ (502|503|504) /.test(String(error))) throw error
+        details[venue].history = { coverage: 'request_unavailable', reason: (error as Error).message }
+      }
+    }
+    check(historyVenues >= 2, 'curated historical references unavailable for multiple venues')
+    const compositionScope = { ...period, basis: 'cash_inclusive', currency: 'USD', dimension: 'byVenue' }
+    const latestComposition = async (basis: string) => {
+      const query = { ...compositionScope, basis }
+      const first = await v1('GET', root + '/analytics/allocation-history?' + new URLSearchParams(query))
+      return first.total > first.items.length ? await v1('GET', root + '/analytics/allocation-history?' + new URLSearchParams({
+        ...query, offset: String(first.total - first.items.length),
+      })) : first
+    }
+    const cashComposition = await latestComposition('cash_inclusive')
+    const cashPoint = cashComposition.items.findLast((item: Json) => item.rows?.length >= 4)
+    if (!cashPoint) check(cashComposition.items.some((item: Json) =>
+      item.reason === 'complete_cash_and_inventory_unavailable' || item.missingConversions > 0),
+    'curated cash-inclusive composition lacks a coverage reason')
+    const composition = cashPoint ? cashComposition : await latestComposition('gross_acquisition_notional')
+    const compositionPoint = cashPoint ?? composition.items.findLast((item: Json) => item.rows?.length >= 4)
+    check(compositionPoint && new Decimal(compositionPoint.denominator).gt(0),
+      'curated historical venue composition is unavailable in both cash and gross basis')
+    const compositionTotal = compositionPoint.rows.reduce((sum: Decimal, row: Json) => sum.add(row.knownValue), new Decimal(0))
+    check(new Decimal(compositionPoint.denominator).eq(compositionTotal), 'curated historical venue composition does not reconcile')
+    const performance = await v1('GET', root + '/analytics/reporting-performance?' + new URLSearchParams({ ...period, currency: 'USD' }))
+    check(performance.history.length > 1 && performance.native.length >= 3, 'curated performance coverage unavailable')
+    const risk = await v1('GET', root + '/analytics/exposure?' + new URLSearchParams({ asset: 'USD', asOf }))
+    check(risk.exposure.instruments.some((item: Json) => new Decimal(item.quantity).gt(0)), 'curated native exposure unavailable')
+    return { details, cashInclusiveComposition: cashPoint ? 'available' : cashComposition.items.at(-1)?.reason ?? 'qualified',
+      compositionPoints: composition.items.length, performancePoints: performance.history.length, markets: expected.marketCount, exits: research.sampleCount, payout: payout.toFixed(), calibration: resolved.calibration.sampleCount,
       overlap: overlap.ratio, refresh: refreshed.refreshCoverage }
   })
 }

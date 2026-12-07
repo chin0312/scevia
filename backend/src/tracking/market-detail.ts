@@ -1,9 +1,10 @@
+import { boundNavigation } from './catalog-navigation.js'
 import { readEventRelationships } from './event-relationships.js'
 import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { Database } from '../db/client.js'
-import { events, instruments, markets, portfolios } from '../db/schema.js'
+import { events, instruments, instrumentUpstreamReferences, markets, portfolios } from '../db/schema.js'
 import { parseKalshiLink } from '../providers/kalshi/market-data.js'
 import { parseCatalogLink } from './market-link.js'
 import { lifecycleAt, verifiedBinaryResolution } from './lifecycle.js'
@@ -34,7 +35,9 @@ export function registerMarketDetail(app: FastifyInstance, db: Database) {
         ? identity.capture.markets.filter((row) => row.provider === event.providerCode && row.nativeEvent === identity.nativeId)
           .map((row) => verifiedLink(row.publicLink, event.providerCode, 'event', identity.nativeId)).find(Boolean)
         : undefined
-      return { event, navigation: link ?? venueNavigation(event.providerCode), identity: { kind: identity.kind, nativeId: identity.nativeId }, canonicalEventId: canonical, markets: constituents.slice(0, limit), limit, offset,
+      const [eventLink] = canonical && canonical !== event.id ? await tx.select({ link: events.officialLink }).from(events)
+        .where(eq(events.id, canonical)) : [{ link: event.officialLink }]
+      return { event, navigation: boundNavigation(eventLink?.link, 'event') ?? link ?? venueNavigation(event.providerCode), identity: { kind: identity.kind, nativeId: identity.nativeId }, canonicalEventId: canonical, markets: constituents.slice(0, limit), limit, offset,
         nextOffset: constituents.length > limit && offset + limit <= 10_000 ? offset + limit : null,
         relationships, context: 'current_catalog_metadata' }
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
@@ -55,9 +58,9 @@ export function registerMarketDetail(app: FastifyInstance, db: Database) {
       const nativeIdentity = await catalogIdentity(tx, request.principalId!, market.externalId)
       if (!nativeIdentity) return reply.code(404).send({ error: { code: 'not_found' } })
       const [canonical] = nativeIdentity.kind === 'sample_capture'
-        ? await tx.select({ id: markets.id }).from(markets).where(and(eq(markets.providerCode, market.providerCode),
+        ? await tx.select({ id: markets.id, link: markets.officialLink }).from(markets).where(and(eq(markets.providerCode, market.providerCode),
           eq(markets.externalId, nativeIdentity.nativeId), sql`${markets.settlementAssetCode} is not distinct from ${market.settlementAssetCode}`))
-        : [{ id: market.id }]
+        : [{ id: market.id, link: market.officialLink }]
       const outcomes = await tx.select().from(instruments).where(eq(instruments.marketId, market.id))
         .orderBy(asc(instruments.id)).limit(101)
       const nativeOutcome = (externalId: string) => nativeIdentity.kind === 'sample_capture'
@@ -69,7 +72,7 @@ export function registerMarketDetail(app: FastifyInstance, db: Database) {
         : outcomes
       const eventAlias = await catalogIdentity(tx, request.principalId!, event.externalId)
       const canonicalEventId = eventAlias ? await canonicalEvent(tx, event, eventAlias) : null
-      const journal = (await lifecycleAt(tx, [market.id], cutoff, 501)).get(market.id) ?? []
+      const journal = (await lifecycleAt(tx, [canonical?.id ?? market.id], cutoff, 501)).get(canonical?.id ?? market.id) ?? []
       const complete = journal.length <= 500
       const latest = complete ? journal.at(-1) : undefined
       const verified = complete ? verifiedBinaryResolution(journal, market.providerCode, cutoff) : null
@@ -77,7 +80,22 @@ export function registerMarketDetail(app: FastifyInstance, db: Database) {
       const captureLink = nativeIdentity.kind === 'sample_capture'
         ? nativeIdentity.capture.markets.find((row) => row.provider === market.providerCode && row.nativeMarket === nativeIdentity.nativeId)?.publicLink
         : undefined
-      return { ...identity, navigation: verifiedLink(captureLink, market.providerCode, 'market', nativeIdentity.nativeId) ?? venueNavigation(market.providerCode), identity: { kind: nativeIdentity.kind, nativeId: nativeIdentity.nativeId }, canonicalEventId,
+      const upstreamRows = market.providerCode === 'jupiter' && canonicalOutcomes.length ? await tx.select({
+        venue: instrumentUpstreamReferences.venue, nativeMarket: instrumentUpstreamReferences.nativeMarket,
+      }).from(instrumentUpstreamReferences).where(inArray(instrumentUpstreamReferences.instrumentId, canonicalOutcomes.map((row) => row.id))) : []
+      const upstreamIdentity = upstreamRows[0]
+      const exactUpstream = upstreamIdentity?.nativeMarket && upstreamRows.length === canonicalOutcomes.length
+        && upstreamRows.every((row) => row.venue === upstreamIdentity.venue && row.nativeMarket === upstreamIdentity.nativeMarket)
+        ? { venue: upstreamIdentity.venue, nativeMarket: upstreamIdentity.nativeMarket } : null
+      const [upstream] = exactUpstream ? await tx.select({ market: markets.officialLink, event: events.officialLink }).from(markets)
+          .innerJoin(events, eq(events.id, markets.eventId)).where(and(eq(markets.providerCode, exactUpstream.venue),
+            eq(markets.externalId, exactUpstream.nativeMarket))) : []
+      const upstreamNavigation = exactUpstream ? {
+        venue: exactUpstream.venue, nativeMarket: exactUpstream.nativeMarket,
+        market: boundNavigation(upstream?.market, 'market') ?? venueNavigation(exactUpstream.venue),
+        event: boundNavigation(upstream?.event, 'event'),
+      } : null
+      return { ...identity, upstreamNavigation, navigation: boundNavigation(canonical?.link, 'market') ?? verifiedLink(captureLink, market.providerCode, 'market', nativeIdentity.nativeId) ?? venueNavigation(market.providerCode), identity: { kind: nativeIdentity.kind, nativeId: nativeIdentity.nativeId }, canonicalEventId,
         canonicalMarketId: canonical?.id ?? null, outcomes: outcomes.slice(0, 100).map((outcome) => ({
           ...outcome, canonicalInstrumentId: canonical ? canonicalOutcomes.find((row) =>
             row.externalId === nativeOutcome(outcome.externalId) && row.settlementAssetCode === outcome.settlementAssetCode

@@ -126,6 +126,7 @@ export const events = scevia.table(
     lifecycle: text('lifecycle').notNull().default('unknown'),
     resolvesAt: timestamp('resolves_at', { withTimezone: true }),
     sourceUpdatedAt: timestamp('source_updated_at', { withTimezone: true }),
+    officialLink: jsonb('official_link').$type<{ url: string; source: 'polymarket_gamma' | 'kalshi_public_api'; verifiedAt: string }>(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
@@ -148,6 +149,7 @@ export const markets = scevia.table(
     settlementRules: text('settlement_rules'),
     settlementAssetCode: text('settlement_asset_code'),
     sourceUpdatedAt: timestamp('source_updated_at', { withTimezone: true }),
+    officialLink: jsonb('official_link').$type<{ url: string; source: 'polymarket_gamma' | 'kalshi_public_api'; verifiedAt: string }>(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [

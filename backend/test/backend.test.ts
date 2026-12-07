@@ -1344,6 +1344,17 @@ describe('migrations and canonical persistence', () => {
       items: [{ nativeMarket: 'KX-FIXTURE', nativeEvent: 'KX-EVENT', outcomes: [{ side: 'yes' }, { side: 'no' }] }],
     }] })
 
+    const expanded = await app.inject({ method: 'POST', url: '/v1/market-catalog/resolve', headers,
+      payload: { url: 'https://kalshi.com/events/KX-EVENT' } })
+    expect(expanded.json()).toMatchObject({ status: 'event_choices', eventIdentity: 'KX-EVENT' })
+    const [canonicalEvent] = await database.select().from(events)
+      .where(and(eq(events.providerCode, 'kalshi'), eq(events.externalId, 'KX-EVENT')))
+    expect((await app.inject({ url: '/v1/market-events/' + canonicalEvent!.id, headers })).json().navigation)
+      .toMatchObject({ kind: 'event', url: 'https://kalshi.com/events/KX-EVENT', source: 'kalshi_public_api' })
+    const { bindCatalogLink } = await import('../src/tracking/catalog-navigation.js')
+    await bindCatalogLink(database, { provider: 'kalshi', kind: 'event', nativeId: 'KX-EVENT', url: 'https://kalshi.com/events/OTHER' })
+    expect((await app.inject({ url: '/v1/market-events/' + canonicalEvent!.id, headers })).json().navigation.url)
+      .toBe('https://kalshi.com/events/KX-EVENT')
     const [no] = await database.select().from(instruments).where(eq(instruments.externalId, 'KX-FIXTURE:no'))
     const [observedFill] = await database.select().from(fills).where(eq(fills.providerAccountId, account!.id))
     const mappedImport = await app.inject({ method: 'POST', url: prefix + '/imports/preview', headers, payload: {

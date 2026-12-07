@@ -253,6 +253,13 @@
       "when": 1796655673985,
       "tag": "0035_reviewed_event_relationship_revisions",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1796669780237,
+      "tag": "0036_canonical_official_navigation",
+      "breakpoints": true
     }
   ]
 }

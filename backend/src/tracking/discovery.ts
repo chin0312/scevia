@@ -1,3 +1,4 @@
+import { bindCatalogLink } from './catalog-navigation.js'
 import { ProviderAdapterError } from '../providers/adapter.js'
 import { PredexonError } from '../providers/predexon/client.js'
 import { parseCatalogLink } from './market-link.js'
@@ -308,6 +309,15 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
         await tx.update(markets).set({ category: category.data.category }).where(and(eq(markets.id, entry!.id),
           sql`${markets.sourceUpdatedAt} <= ${new Date(catalog.sourceUpdatedAt).toISOString()}::timestamptz`))
       }
+      if (input.provider === 'polymarket' && !aggregate) {
+        const links = z.object({ marketUrl: z.string().optional(), eventUrl: z.string().optional() }).safeParse(metadata)
+        if (links.success) {
+          if (links.data.marketUrl) await bindCatalogLink(tx, { provider: 'polymarket', kind: 'market',
+            nativeId: catalog.externalMarketId, url: links.data.marketUrl })
+          if (links.data.eventUrl) await bindCatalogLink(tx, { provider: 'polymarket', kind: 'event',
+            nativeId: catalog.externalEventId, url: links.data.eventUrl })
+        }
+      }
       const legs = await tx.select().from(instruments).where(eq(instruments.marketId, entry!.id))
       if (mappings.length && generation && catalog.settlementAssetCode) {
         await registerInstrumentMappings(tx, entry!.id, catalog.settlementAssetCode, generation, mappings)
@@ -588,6 +598,16 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
                 nativeMarket: market.conditionId, nativeEvent: event.eventId, eventTitle: event.eventTitle,
                 settlementAsset: null, identityStatus: 'requires_exact_resolution', currentReferenceStatus: 'requires_read' }]
             }))
+            await db.transaction(async (tx) => {
+              const boundEvents = new Set<string>()
+              for (const item of items) {
+                if (item.navigation) await bindCatalogLink(tx, { provider, kind: 'market', nativeId: item.nativeMarket.toLowerCase(), url: item.navigation.url })
+                if (item.nativeEvent && item.eventNavigation && !boundEvents.has(item.nativeEvent)) {
+                  await bindCatalogLink(tx, { provider, kind: 'event', nativeId: item.nativeEvent, url: item.eventNavigation.url })
+                  boundEvents.add(item.nativeEvent)
+                }
+              }
+            })
             return { provider, status: 'observed', source: 'polymarket_gamma', fallback: false,
               partial: result.pagination.truncated || result.enrichment.status !== 'complete',
               nextCursor: result.pagination.nextPage?.toString() ?? null, items }
@@ -668,20 +688,25 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
       }
       const entry = parsed.provider === 'polymarket'
         ? await polymarketGamma!.resolve!(parsed.url, signal) : await kalshi!.resolve!(parsed.url, signal, undefined, input.data.cursor)
-      const shape = z.object({ item: z.object({ id: z.string().nullish(), markets: z.array(z.object({ conditionId: z.string(),
+      const shape = z.object({ item: z.object({ eventId: z.string().nullish(), id: z.string().nullish(), markets: z.array(z.object({ conditionId: z.string(),
         title: z.string(), lifecycle: z.string(), outcomes: z.array(z.unknown()) })).optional() }).optional(),
         items: z.array(z.object({ marketTicker: z.string(), eventTicker: z.string().optional(), title: z.string(), lifecycle: z.string(), outcomes: z.array(z.unknown()) })).optional(),
         nextCursor: z.string().nullish(), partial: z.boolean().optional() }).passthrough().parse(entry)
       const choices = parsed.provider === 'polymarket' ? (shape.item?.markets ?? []).map(({ conditionId, ...row }) => ({ market: conditionId, ...row }))
         : (shape.items ?? []).map(({ marketTicker, ...row }) => ({ market: marketTicker, ...row }))
       if (!choices.length) return { status: 'unknown_market', provider: parsed.provider }
-      if (parsed.kind === 'event') return { status: 'event_choices', provider: parsed.provider,
-        eventIdentity: parsed.provider === 'polymarket' ? shape.item?.id ?? null
-          : shape.items?.[0]?.eventTicker ?? null,
-        choices, partial: shape.partial === true || Boolean(shape.nextCursor), nextCursor: shape.nextCursor ?? null, selectionRequired: true }
+      if (parsed.kind === 'event') {
+        const eventIdentity = parsed.provider === 'polymarket' ? shape.item?.eventId ?? shape.item?.id ?? null
+          : shape.items?.[0]?.eventTicker ?? null
+        if (eventIdentity) await bindCatalogLink(db, { provider: parsed.provider, kind: 'event', nativeId: eventIdentity, url: parsed.url })
+        return { status: 'event_choices', provider: parsed.provider, eventIdentity,
+          choices, partial: shape.partial === true || Boolean(shape.nextCursor), nextCursor: shape.nextCursor ?? null, selectionRequired: true }
+      }
       if (choices.length !== 1) return { status: 'market_identity_conflict', provider: parsed.provider }
       const selected = selection.parse({ provider: parsed.provider, market: choices[0]!.market })
       const result = await acquireShared(selected)
+      if (result.status === 'identified') await bindCatalogLink(db, { provider: parsed.provider, kind: 'market',
+        nativeId: parsed.provider === 'polymarket' ? choices[0]!.market.toLowerCase() : choices[0]!.market, url: parsed.url })
       return { ...result, provider: parsed.provider, selectionRequired: true }
     } catch (error) {
       if (error instanceof IdentityConflict) return { status: 'market_identity_conflict' }
