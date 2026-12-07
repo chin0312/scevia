@@ -4,6 +4,7 @@ import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { Database } from '../db/client.js'
 import { events, instruments, markets, portfolios } from '../db/schema.js'
+import { parseKalshiLink } from '../providers/kalshi/market-data.js'
 import { parseCatalogLink } from './market-link.js'
 import { lifecycleAt, verifiedBinaryResolution } from './lifecycle.js'
 
@@ -31,7 +32,7 @@ export function registerMarketDetail(app: FastifyInstance, db: Database) {
       const relationships = canonical ? await reviewedRelationships(tx, canonical, new Date()) : []
       const link = identity.kind === 'sample_capture'
         ? identity.capture.markets.filter((row) => row.provider === event.providerCode && row.nativeEvent === identity.nativeId)
-          .map((row) => verifiedLink(row.publicLink, event.providerCode, 'event')).find(Boolean)
+          .map((row) => verifiedLink(row.publicLink, event.providerCode, 'event', identity.nativeId)).find(Boolean)
         : undefined
       return { event, navigation: link ?? venueNavigation(event.providerCode), identity: { kind: identity.kind, nativeId: identity.nativeId }, canonicalEventId: canonical, markets: constituents.slice(0, limit), limit, offset,
         nextOffset: constituents.length > limit && offset + limit <= 10_000 ? offset + limit : null,
@@ -76,7 +77,7 @@ export function registerMarketDetail(app: FastifyInstance, db: Database) {
       const captureLink = nativeIdentity.kind === 'sample_capture'
         ? nativeIdentity.capture.markets.find((row) => row.provider === market.providerCode && row.nativeMarket === nativeIdentity.nativeId)?.publicLink
         : undefined
-      return { ...identity, navigation: verifiedLink(captureLink, market.providerCode, 'market') ?? venueNavigation(market.providerCode), identity: { kind: nativeIdentity.kind, nativeId: nativeIdentity.nativeId }, canonicalEventId,
+      return { ...identity, navigation: verifiedLink(captureLink, market.providerCode, 'market', nativeIdentity.nativeId) ?? venueNavigation(market.providerCode), identity: { kind: nativeIdentity.kind, nativeId: nativeIdentity.nativeId }, canonicalEventId,
         canonicalMarketId: canonical?.id ?? null, outcomes: outcomes.slice(0, 100).map((outcome) => ({
           ...outcome, canonicalInstrumentId: canonical ? canonicalOutcomes.find((row) =>
             row.externalId === nativeOutcome(outcome.externalId) && row.settlementAssetCode === outcome.settlementAssetCode
@@ -115,7 +116,7 @@ async function catalogIdentity(db: Pick<Database, 'select'>, ownerId: string, ex
   const [, revision, nativeId] = alias ?? []
   if (!revision || !nativeId) return null
   const [capture] = await db.select({ demo: portfolios.demo }).from(portfolios).where(and(
-    eq(portfolios.ownerId, ownerId), sql`${portfolios.demo}->>'revision' = ${revision}`,
+    eq(portfolios.ownerId, ownerId), sql`coalesce(${portfolios.demo}->>'catalogRevision', ${portfolios.demo}->>'revision') = ${revision}`,
   )).limit(1)
   return capture?.demo ? { kind: 'sample_capture' as const, nativeId, capture: capture.demo.dataset, prefix: 'simulation:' + revision + ':' } : null
 }
@@ -129,10 +130,11 @@ async function canonicalEvent(db: Pick<Database, 'select'>, event: typeof events
   return canonical?.id ?? null
 }
 
-function verifiedLink(url: string | undefined, provider: string, kind: 'market' | 'event') {
-  if (!url) return null
+function verifiedLink(url: string | undefined, provider: string, kind: 'market' | 'event', nativeId: string) {
+  // The Kalshi parser exposes the ticker. Slug-only Polymarket links require a separate provider identity binding.
+  if (!url || provider !== 'kalshi') return null
   const parsed = parseCatalogLink(url)
-  return parsed.status === 'supported' && parsed.provider === provider && parsed.kind === kind
+  return parsed.status === 'supported' && parsed.provider === provider && parsed.kind === kind && parseKalshiLink(parsed.url).ticker === nativeId
     ? { kind, url: parsed.url } : null
 }
 

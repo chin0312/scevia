@@ -811,13 +811,39 @@ async function curatedSampleJourney() {
     const overlap = await v1('POST', root + '/analytics/overlap', {
       currency: 'USD', asOf, dimension: 'byInstrument', basis: 'gross_acquisition_notional', left: {}, right: {},
     })
-    check(overlap.ratio === '1', 'curated Sample self overlap did not reconcile')
+    const denominator = new Decimal(overlap.left.markedDenominator)
+    check(denominator.gt(0) && overlap.ratio !== null, 'curated Sample overlap unavailable')
+    const mappedWeight = denominator.minus(overlap.left.unmappedKnownValue).div(denominator)
+    check(new Decimal(overlap.ratio).minus(mappedWeight).abs().lt('0.000000000001'), 'curated Sample self overlap did not reconcile')
     const refreshed = await v1('POST', '/demo/refresh', { portfolioId: sample.portfolioId, revision: sample.revision })
     const after = await v1('GET', root + '/accounting?view=detail')
     const quantities = (value: Json) => value.holdings.map((row: Json) => [row.account, row.instrument, row.quantity])
       .sort((left: string[], right: string[]) => JSON.stringify(left).localeCompare(JSON.stringify(right)))
     check(same(quantities(accounting), quantities(after)), 'refreshed prices changed hypothetical quantities')
-    return { markets: expected.marketCount, exits: research.sampleCount, payout: payout.toFixed(), calibration: resolved.calibration.sampleCount,
+    const details: Json = {}
+    const canonicalLegs: string[] = []
+    for (const venue of ['polymarket', 'kalshi', 'jupiter', 'hyperliquid']) {
+      const holding = accounting.holdings.find((row: Json) => row.venue === venue && new Decimal(row.quantity).gt(0))
+      check(holding, venue + ' curated holding unavailable')
+      const position = await v1('GET', root + '/accounting/position-detail?' + new URLSearchParams({
+        instrumentId: holding.instrument, account: holding.account,
+      }))
+      check(position.holdings.some((row: Json) => row.quantity === holding.quantity) && position.transactions.total > 0,
+        venue + ' Sample position details are inconsistent')
+      check(position.catalog?.marketId, venue + ' Sample market ID unavailable')
+      const market = await v1('GET', '/markets/' + position.catalog.marketId)
+      const canonicalLeg = market.outcomes.find((row: Json) => row.id === holding.instrument)?.canonicalInstrumentId
+      check(canonicalLeg && market.canonicalEventId && market.canonicalMarketId, venue + ' Sample catalog did not map')
+      const event = await v1('GET', '/market-events/' + position.catalog.eventId)
+      check(event.canonicalEventId === market.canonicalEventId, venue + ' Sample event identity changed after refresh')
+      check(['venue', 'market'].includes(market.navigation?.kind), venue + ' navigation is unqualified')
+      canonicalLegs.push(canonicalLeg)
+      details[venue] = { navigationKind: market.navigation.kind, relatedTransactions: position.transactions.total }
+    }
+    const prices = await v1('GET', '/market-references?instruments=' + canonicalLegs.join(','))
+    check(prices.references.length === canonicalLegs.length && prices.references.some((row: Json) => row.price != null),
+      'curated Sample canonical references are unavailable')
+    return { details, markets: expected.marketCount, exits: research.sampleCount, payout: payout.toFixed(), calibration: resolved.calibration.sampleCount,
       overlap: overlap.ratio, refresh: refreshed.refreshCoverage }
   })
 }

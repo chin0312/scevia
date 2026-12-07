@@ -83,7 +83,7 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
     JSON.stringify([event.venue, event.account, instrument, event.asset, event.timestamp, event.sequence ?? 0])
   const positionKeys = (event: FinancialObservation) => event.completeSet
     ? [orderKey(event), orderKey(event, event.completeSet.counterInstrument)] : [orderKey(event)]
-  const affectsPosition = (event: FinancialObservation) => !event.simulatedResolution
+  const affectsPosition = (event: FinancialObservation) => event.type !== 'paper_resolution_review' && !event.simulatedResolution
     && (event.completeSet !== undefined || ['opening_position', 'buy', 'sell', 'settlement', 'redemption'].includes(event.type))
   for (const event of events.filter(affectsPosition)) {
     for (const key of positionKeys(event)) {
@@ -126,7 +126,6 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
     const reject = (reason: string) => discrepancies.push({ reason, sources: event.sources, scope: scope(event) })
     if (affectsPosition(event) && positionKeys(event).some((key) => { const group = ordering.get(key)!; return group.count > 1 && !group.buysOnly })) { reject('position_event_order_ambiguous'); continue }
 
-    if (event.type === 'paper_resolution_review') continue
     if (event.simulatedResolution && event.instrument) {
       const holding = positionFor(event, event.instrument)
       if (event.simulatedResolution.effect !== 'payout') {
@@ -148,7 +147,7 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
         event.quantity = entitlement.quantity.toFixed()
         event.amount = entitlement.rate.mul(entitlement.quantity).toFixed()
       }
-    } else if (event.instrument && positionFor(event, event.instrument).resolvedAt) {
+    } else if (event.type !== 'paper_resolution_review' && event.instrument && positionFor(event, event.instrument).resolvedAt) {
       if (event.type !== 'mark') reject('simulated_market_already_resolved')
       continue
     }
@@ -160,14 +159,29 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
     let entitlementDelta = zero()
     let realized: Decimal | null = null
     let exitEvidence: { grossRealized: string | null; grossBasisReleased: string | null; quantityBeforeExit: string; meanAcquisitionAgeMs: string | null } | undefined
-    if (event.type === 'history_complete') {
+    if (event.type === 'paper_resolution_review') {
+      const correctedRate = event.paperResolutionReview?.correctedRate
+      if (correctedRate === undefined) continue
+      const parentId = JSON.stringify([event.venue, event.account, event.relatedEventId])
+      const creditId = JSON.stringify([event.venue, event.account, event.relatedEventId + ':credit'])
+      const parent = eventIndex.get(parentId)
+      if (!parent || parent.type !== 'settlement' || parent.instrument !== event.instrument || parent.asset !== event.asset
+        || !parent.quantity || !parent.price || !event.instrument || !postedEvents.has(parentId) || !postedEvents.has(creditId)
+        || !['0', '1'].includes(correctedRate) || !amount.eq(new Money(parent.quantity).mul(new Money(correctedRate).minus(parent.price)))) {
+        reject('paper_resolution_adjustment_parent_unavailable'); continue
+      }
+      delta = amount
+      realized = amount
+      const holding = positionFor(event, event.instrument)
+      holding.grossRealized = holding.grossRealized?.plus(amount) ?? null
+      holding.netRealized = holding.netRealized?.plus(amount) ?? null
+    } else if (event.type === 'history_complete') {
       if (!event.coveredThrough || money.coverageFrom !== null) { reject('history_declaration_conflict'); continue }
       money.coverageFrom = event.timestamp
       money.coverageThrough = event.coveredThrough
       money.managedHistory = event.managedHistory
       continue
-    }
-    if (event.type === 'opening_inventory') {
+    } else if (event.type === 'opening_inventory') {
       if (money.inventoryOpeningAt !== null || [...positions.values()].some((holding) => holding.venue === event.venue
         && holding.account === event.account && holding.asset === event.asset && holding.observedInventory)) {
         reject('opening_inventory_conflict'); continue

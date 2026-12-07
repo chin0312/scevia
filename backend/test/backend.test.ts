@@ -951,6 +951,21 @@ describe('migrations and canonical persistence', () => {
       expect(refresh.statusCode, refresh.body).toBe(200)
       expect(refresh.json().revision).not.toBe(revision)
       expect(refresh.json().catalogRevision).toBe(revision)
+      const [originalMarket] = await database.select().from(markets).where(eq(markets.externalId, 'simulation:' + revision + ':SAMPLE-OPEN'))
+      const detail = await refreshApp.inject({ method: 'GET', url: '/v1/markets/' + originalMarket!.id, headers })
+      expect(detail.statusCode, detail.body).toBe(200)
+      expect(detail.json()).toMatchObject({ identity: { kind: 'sample_capture', nativeId: 'SAMPLE-OPEN' } })
+      const eventDetail = await refreshApp.inject({ method: 'GET', url: '/v1/market-events/' + originalMarket!.eventId, headers })
+      expect(eventDetail.statusCode, eventDetail.body).toBe(200)
+      const holdingId = detail.json().outcomes.find((row: { outcomeType: string }) => row.outcomeType === 'yes').id
+      const positionDetail = await refreshApp.inject({ method: 'GET', url: root + '/accounting/position-detail?'
+        + new URLSearchParams({ instrumentId: holdingId, asOf: refreshedAt }), headers })
+      expect(positionDetail.statusCode, positionDetail.body).toBe(200)
+      expect(positionDetail.json()).toMatchObject({ mode: 'sample', context: 'historical_reconstruction',
+        holdings: [{ instrument: holdingId, quantity: '12', basis: '5.8' }],
+        transactions: { items: expect.arrayContaining([expect.objectContaining({ observation: expect.objectContaining({ type: 'buy', quantity: '12' }) })]) } })
+
+
       const updated = (await get('/accounting?view=detail&asOf=' + refreshedAt)).json()
       expect(cashByAsset(updated.cash, 'USD')).toMatchObject({ balance: '97.2', portfolioValue: '106.8' })
       await performance(refreshedAt, '6.8', '0.068')
@@ -4815,6 +4830,37 @@ it('projects verified Paper settlement exactly once and exposes explicit aligned
   expect((await post(reviews, reviewRequest)).json()).toEqual(upheld.json())
   expect((await get(reviews)).json()).toMatchObject({ pending: [], decisions: [expect.objectContaining(reviewRequest)] })
   expect(await read(upheld.json().recordedAt)).toMatchObject({ cash: [{ balance: '4.8' }] })
+  const changedAt = new Date(Date.now() + 1)
+  const correctedAt = new Date(+changedAt + 1)
+  await database.insert(marketLifecycleEvidence).values([
+    { marketId: market!.id, revision: 'paper-differing-result', lifecycle: 'resolved', conflict: true, retrievedAt: changedAt,
+      resolution: { knownAt: changedAt.toISOString(), winningInstrument: no!.externalId, unitPayout: '1', source: 'kalshi_trade_api' } },
+    { marketId: market!.id, revision: 'paper-corrected-proof', lifecycle: 'resolved', retrievedAt: correctedAt,
+      resolution: { knownAt: correctedAt.toISOString(), winningInstrument: no!.externalId, unitPayout: '1', source: 'kalshi_trade_api' } },
+  ])
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  const reopened = await get(reviews)
+  expect(reopened.json().pending).toEqual([expect.objectContaining({ conflictRevision: 'paper-differing-result' })])
+  const correction = { ...reviewRequest, operation: 'correct', conflictRevision: 'paper-differing-result', corroboratingRevision: 'paper-corrected-proof' }
+  const blocked = await post(reviews, { ...correction, preview: true })
+  expect(blocked.json(), blocked.body).toMatchObject({ projectedCash: '-3.2', eligible: false, adjustment: '-8', fundingShortfall: '3.2' })
+  const funded = { ...correction, virtualFunding: '4' }
+  const quoted = await post(reviews, { ...funded, preview: true })
+  expect(quoted.json()).toMatchObject({ eligible: true, adjustment: '-8', virtualFunding: '4', projectedCash: '0.8', projectedRealized: '-3.2' })
+  const confirmedCorrection = await post(reviews, { ...funded, revision: quoted.json().revision })
+  expect(confirmedCorrection.statusCode, confirmedCorrection.body).toBe(200)
+  expect((await post(reviews, { ...funded, revision: quoted.json().revision })).json()).toEqual(confirmedCorrection.json())
+  const correctedState = await read(confirmedCorrection.json().recordedAt)
+  expect(correctedState).toMatchObject({ cash: [{ balance: '0.8', netContributions: '4', realized: '-3.2' }],
+    holdings: expect.arrayContaining([expect.objectContaining({ instrument: nextLeg!.id, quantity: '200' })]),
+    ledger: expect.arrayContaining([expect.objectContaining({ cashDelta: '-8', realized: '-8' })]) })
+  const correctedResearch = await get(root + '/analytics/resolved-positions?' + new URLSearchParams({
+    from: at(0), asOf: confirmedCorrection.json().recordedAt, asset: 'USD',
+  }))
+  expect(correctedResearch.json()).toMatchObject({ eligibleCount: 0, items: [{
+    selectedOutcomeOccurred: null, reviewedFinancialPosting: { originalPayout: '8', adjustment: '-8', adjustedPayout: '0' },
+  }] })
+
   expect((await read(at(8000))).discrepancies).toEqual(expect.arrayContaining([
     expect.objectContaining({ reason: 'paper_posted_resolution_requires_review' }),
   ]))

@@ -465,8 +465,12 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     const asOf = new Date().toISOString()
     return { pendingCount: pending.length, pending: await Promise.all(pending.slice(0, 50).map(async ({ observation }) => {
       const settlement = settled.get(observation.relatedEventId ?? null)
+      const [same, different] = settlement ? await Promise.all([
+        corroboratePaperSettlement(database, settlement, observation.timestamp, asOf),
+        corroboratePaperSettlement(database, settlement, observation.timestamp, asOf, 'correct'),
+      ]) : [null, null]
       return { settlementId: observation.relatedEventId, conflictRevision: observation.resolutionEvidenceRevision,
-        corroboratingRevision: settlement ? await corroboratePaperSettlement(database, settlement, observation.timestamp, asOf) : null,
+        corroboratingRevision: same?.revision ?? null, correctedRevision: different?.revision ?? null,
         instrument: observation.instrument, account: observation.account, asset: observation.asset, observedAt: observation.timestamp }
     })),
     decisions: input.evidence.filter(({ observation }) => observation.type === 'paper_resolution_review').map(({ observation }) => ({
@@ -481,9 +485,11 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
     const body = z.object({ settlementId: z.string().regex(/^paper-resolution:[0-9a-f]{64}$/),
       conflictRevision: z.string().min(1).max(256), corroboratingRevision: z.string().min(1).max(256),
-      note: z.string().trim().min(10).max(2000) }).strict().safeParse(request.body)
-    if (!body.success) return reply.code(422).send({ error: { code: 'invalid_paper_settlement_review' } })
-    const { settlementId, conflictRevision, corroboratingRevision, note } = body.data
+      operation: z.enum(['keep', 'correct']).default('keep'), preview: z.boolean().default(false),
+      virtualFunding: z.string().regex(/^\d{1,18}(?:\.\d{1,18})?$/).optional(),
+      revision: z.string().length(64).optional(), note: z.string().trim().min(10).max(2000) }).strict().safeParse(request.body)
+    if (!body.success || (body.data.operation === 'keep' && (body.data.virtualFunding !== undefined || body.data.preview))) return reply.code(422).send({ error: { code: 'invalid_paper_settlement_review' } })
+    const { settlementId, conflictRevision, corroboratingRevision, note, operation, preview, revision, virtualFunding } = body.data
     const result = await database.transaction(async (tx) => {
       const [workspace] = await tx.select({ paper: portfolios.paper, archivedAt: portfolios.archivedAt }).from(portfolios)
         .where(eq(portfolios.id, portfolioId)).for('update')
@@ -491,7 +497,8 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const asOf = new Date().toISOString()
       const input = await loadEvidence(portfolioId, asOf, undefined, tx)
       if (input.truncated || input.tracking.truncated) return null
-      const id = 'paper-review:' + digest([settlementId, conflictRevision, corroboratingRevision, note])
+      const id = 'paper-review:' + digest(operation === 'keep' ? [settlementId, conflictRevision, corroboratingRevision, note]
+        : [settlementId, conflictRevision, corroboratingRevision, note, operation, virtualFunding ?? null])
       const repeat = input.evidence.find(({ observation }) => observation.type === 'paper_resolution_review' && observation.id === id)
       if (repeat) return { id, recordedAt: repeat.observation.timestamp }
       const pending = input.resolutions.find(({ observation, unresolvedReason }) =>
@@ -499,16 +506,82 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         && observation.resolutionEvidenceRevision === conflictRevision)
       const settlement = input.evidence.find(({ observation }) => observation.type === 'settlement' && observation.id === settlementId)?.observation
       if (!pending || !settlement?.instrument) return null
-      if (await corroboratePaperSettlement(tx, settlement, pending.observation.timestamp, asOf) !== corroboratingRevision) return null
-      await tx.insert(batches).values({ portfolioId, contentHash: id, associatedAccountId: settlement.account,
-        observations: [{ venue: settlement.venue, account: settlement.account, asset: settlement.asset, instrument: settlement.instrument,
-          canonicalInstrumentId: settlement.instrument, id, type: 'paper_resolution_review', timestamp: asOf, sequence: null,
-          amount: null, price: null, quantity: null, fee: null, feeAsset: null, resolutionEvidenceRevision: corroboratingRevision,
-          relatedEventId: settlementId, paperResolutionReview: { conflictRevision, corroboratingRevision, note } }],
+      const proof = await corroboratePaperSettlement(tx, settlement, pending.observation.timestamp, asOf, operation)
+      if (proof?.revision !== corroboratingRevision) return null
+      const priorCorrection = input.evidence.some(({ observation }) => observation.type === 'paper_resolution_review'
+        && observation.relatedEventId === settlementId && observation.paperResolutionReview?.correctedRate !== undefined)
+      if (operation === 'correct' && (priorCorrection || !settlement.quantity || !settlement.price)) return null
+      const adjustment = operation === 'correct' ? new Decimal(settlement.quantity!).mul(new Decimal(proof.rate).minus(settlement.price!)) : null
+      const observation = { venue: settlement.venue, account: settlement.account, asset: settlement.asset, instrument: settlement.instrument,
+        canonicalInstrumentId: settlement.instrument, id, type: 'paper_resolution_review' as const, timestamp: asOf, sequence: null,
+        amount: adjustment?.toFixed() ?? null, price: null, quantity: null, fee: null, feeAsset: null, resolutionEvidenceRevision: corroboratingRevision,
+        relatedEventId: settlementId, paperResolutionReview: { conflictRevision, corroboratingRevision, note,
+          ...(adjustment ? { correctedRate: proof.rate } : {}) } }
+      const funding = virtualFunding && new Decimal(virtualFunding).gt(0) ? {
+        id: id + ':funding', venue: settlement.venue, account: settlement.account, asset: settlement.asset, timestamp: asOf,
+        type: 'deposit' as const, instrument: null, amount: virtualFunding, price: null, quantity: null, fee: null, feeAsset: null, sequence: -1,
+      } : null
+      if (adjustment) {
+        const financial = input.evidence.filter((row) => row !== pending && row.observation.venue === settlement.venue
+          && row.observation.account === settlement.account && row.observation.type !== 'mark')
+        const revisionNow = digest([id, settlement, financial.map(({ observation, unresolvedReason }) => [observation, unresolvedReason])])
+        const before = replayAccounting(financial, asOf)
+        const proposed = funding ? [{ batchId: id, row: 0, observation: funding }, { batchId: id, row: 1, observation }]
+          : [{ batchId: id, row: 1, observation }]
+        const after = replayAccounting([...financial, ...proposed], asOf)
+        const cash = after.cash.find((row) => row.asset === settlement.asset)
+        const expected = after.ledger.find((row) => row.eventId === JSON.stringify([settlement.venue, settlement.account, id]))
+        const fundingShortfall = cash?.balance != null && new Decimal(cash.balance).lt(0) ? new Decimal(cash.balance).neg().toFixed() : null
+        const sameHoldings = digest(before.holdings.map((row) => [row.instrument, row.quantity, row.basis, row.pending]))
+          === digest(after.holdings.map((row) => [row.instrument, row.quantity, row.basis, row.pending]))
+        const eligible = !!expected && cash?.balance != null && !fundingShortfall && sameHoldings && after.discrepancies.length === 0
+        if (preview) return { revision: revisionNow, eligible, adjustment: adjustment.toFixed(), correctedRate: proof.rate,
+          virtualFunding: funding?.amount ?? null, projectedCash: cash?.balance ?? null, projectedRealized: cash?.realized ?? null, fundingShortfall,
+          remediation: fundingShortfall ? 'reviewed_virtual_funding_required' : null }
+        if (!eligible || revision !== revisionNow) return null
+      }
+      await tx.insert(batches).values({ portfolioId, contentHash: id, associatedAccountId: settlement.account, observations: funding ? [funding, observation] : [observation],
         expiresAt: new Date(asOf), confirmedAt: new Date(asOf), manual: true })
       return { id, recordedAt: asOf }
     })
     return result ?? reply.code(409).send({ error: { code: 'paper_settlement_not_corroborated_or_review_stale' } })
+  })
+
+  app.get<{ Params: { portfolioId: string } }>(prefix + '/accounting/position-detail', {
+    schema: { ...auth, tags: ['accounting'], params: portfolioParams },
+  }, async (request, reply) => {
+    const { portfolioId } = request.params
+    if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
+    const query = z.object({ instrumentId: z.uuid(), account: z.uuid().optional(),
+      asOf: z.iso.datetime({ offset: true }).optional(),
+      limit: z.coerce.number().int().min(1).max(100).default(30),
+      offset: z.coerce.number().int().min(0).max(10000).default(0) }).strict().safeParse(request.query)
+    if (!query.success || (query.data.asOf && Date.parse(query.data.asOf) > Date.now())) {
+      return reply.code(422).send({ error: { code: 'invalid_position_detail_scope' } })
+    }
+    const { instrumentId, account, limit, offset } = query.data
+    const asOf = new Date(query.data.asOf ?? Date.now()).toISOString()
+    return database.transaction(async (tx) => {
+      const input = await loadEvidence(portfolioId, asOf, undefined, tx, undefined, account ? [account] : undefined)
+      if (input.truncated || input.tracking.truncated) return reply.code(422).send({ error: { code: 'position_detail_work_limit' } })
+      const state = replayAccounting(input.evidence, asOf)
+      const holdings = state.holdings.filter((row) => row.instrument === instrumentId && (!account || row.account === account))
+      const records = input.records.filter(({ adjusted }) => adjusted.instrument === instrumentId && adjusted.timestamp <= asOf
+        && adjusted.type !== 'mark' && (!account || adjusted.account === account))
+        .sort((left, right) => right.adjusted.timestamp.localeCompare(left.adjusted.timestamp) || left.key.localeCompare(right.key))
+      if (!holdings.length && !records.length) return reply.code(404).send(missing)
+      const keys = canonicalInstrumentKeys(input.evidence, asOf)
+      const verified = [...holdings, ...records.map((row) => row.adjusted)]
+        .some((row) => keys.has(instrumentKey(row, instrumentId)))
+      const [catalog] = verified ? await tx.select({ marketId: markets.id, eventId: markets.eventId })
+        .from(instruments).innerJoin(markets, eq(markets.id, instruments.marketId)).where(eq(instruments.id, instrumentId)) : []
+      return { catalog: catalog ?? null, context: query.data.asOf ? 'historical_reconstruction' : 'current_reconstruction', asOf,
+        portfolioId, instrumentId, account: account ?? null,
+        mode: input.paper ? 'paper' : input.demoCapture ? 'sample' : 'actual',
+        holdings, transactions: { total: records.length, limit, offset, items: records.slice(offset, offset + limit).map((row) => ({
+          key: row.key, inclusion: row.inclusion, observation: row.adjusted,
+        })) } }
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
   })
 
   function replay(input: Awaited<ReturnType<typeof loadEvidence>>, asOf: string) {
@@ -1874,6 +1947,10 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const counterparts = marketsInScope.length ? await tx.select({ market: instruments.marketId, native: instruments.externalId,
         asset: instruments.settlementAssetCode }).from(instruments).where(inArray(instruments.marketId, marketsInScope)) : []
       const postings = new Map(state.ledger.map((row) => [JSON.stringify([row.eventId, row.asset]), row]))
+      const reviews = new Map(state.events.flatMap((row) => row.type === 'paper_resolution_review'
+        && row.relatedEventId && row.paperResolutionReview?.correctedRate !== undefined
+        && postings.has(JSON.stringify([row.economicId, row.asset]))
+        ? [[JSON.stringify([row.venue, row.account, row.relatedEventId]), row] as const] : []))
       const population = candidates.flatMap((entry) => {
         const identity = catalog.find((row) => row.instrument === entry.instrument && row.venue === entry.venue && row.asset === entry.asset)
         if (scope.side && identity?.side !== scope.side || scope.category && identity?.category !== scope.category) return []
@@ -1885,6 +1962,12 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         const valid = identity && proofKey && ['yes', 'no'].includes(identity.side) && winner && counterparts.some((row) =>
           row.market === proofKey.market && row.native === winner && row.asset === entry.asset) && quantity?.gt(0)
           && entry.price !== null && new AnalyticalDecimal(entry.price).eq(proofKey.native === winner ? 1 : 0)
+        const review = reviews.get(entry.economicId)
+        const reviewedFinancialPosting = review && quantity && entry.price !== null && review.amount !== null ? {
+          originalPayout: quantity.mul(entry.price).toFixed(), adjustment: review.amount,
+          adjustedPayout: quantity.mul(entry.price).plus(review.amount).toFixed(),
+          correctedAt: review.timestamp, proofRevision: review.resolutionEvidenceRevision,
+        } : null
         const grossBasis = valid ? posted?.grossBasisReleased ?? null : null
         const payout = valid ? quantity!.mul(entry.price!) : null
         const weightedAcquisitionPrice = grossBasis !== null ? new AnalyticalDecimal(grossBasis).abs().div(quantity!) : null
@@ -1898,7 +1981,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           meanAcquisitionAgeMs: valid ? posted?.meanAcquisitionAgeMs ?? null : null,
           status: valid ? 'eligible_verified_settlement' : 'unverified_or_unposted_settlement',
           selectedOutcomeOccurred: valid ? proofKey.native === winner : null, verifiedResolutionRevision: valid ? journalRow!.revision : null,
-          grossPayout: payout?.toFixed() ?? null,
+          grossPayout: payout?.toFixed() ?? null, reviewedFinancialPosting,
           releasedAcquisitionNotional: grossBasis, weightedAcquisitionPrice: weightedAcquisitionPrice?.toFixed() ?? null,
           calibrationReference, calibrationExclusion: calibrationReference !== null ? null : !valid ? 'unverified_outcome'
             : grossBasis === null ? 'acquisition_notional_unavailable' : 'acquisition_reference_outside_binary_range',
