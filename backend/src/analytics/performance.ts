@@ -39,6 +39,35 @@ export function drawdowns(index: string[]) {
 
 }
 
+export function drawdownEpisodes(points: Array<{ asOf: string; index: string }>, series: string[], quality: string) {
+  const episodes: Array<{
+    peakAt: string; peakIndex: string; troughAt: string; troughIndex: string; maximumDrawdown: string
+    recoveryAt: string | null; durationMs: number; recoveryDurationMs: number | null; status: 'recovered' | 'ongoing'; quality: string
+  }> = []
+  let peak = 0
+  let trough: number | null = null
+  const close = (end: number, recovered: boolean) => {
+    if (trough === null) return
+    const start = points[peak]!
+    const low = points[trough]!
+    const last = points[end]!
+    episodes.push({ peakAt: start.asOf, peakIndex: start.index, troughAt: low.asOf, troughIndex: low.index,
+      maximumDrawdown: series[trough]!, recoveryAt: recovered ? last.asOf : null,
+      durationMs: Date.parse(last.asOf) - Date.parse(start.asOf),
+      recoveryDurationMs: recovered ? Date.parse(last.asOf) - Date.parse(low.asOf) : null,
+      status: recovered ? 'recovered' : 'ongoing', quality })
+  }
+  for (let index = 1; index < points.length; index++) {
+    if (decimal(series[index]!).isZero()) {
+      close(index, true)
+      trough = null
+      peak = index
+    } else if (trough === null || decimal(series[index]!).lt(series[trough]!)) trough = index
+  }
+  close(points.length - 1, false)
+  return episodes
+}
+
 export function concentration(values: string[]) {
   const total = sum(values)
   if (total.lte(0) || values.some((value) => decimal(value).lt(0))) return null
@@ -452,6 +481,7 @@ export function analyzePerformance(evidence: Evidence[], accounts: string[], ass
       maximumDrawdown: qualityMetric(risk ? decimal(risk.maximum) : null, 'eligible_index_series_missing', sampledQuality),
       indexCoverage: indices.every((value) => value !== null) ? 'complete_sample_grid' :
         indices.some((value) => value !== null) ? 'gapped_sample_grid' : 'unavailable',
+      drawdownEpisodes: risk ? drawdownEpisodes(points.map(({ asOf }, i) => ({ asOf, index: indices[i]! })), risk.series, sampledQuality) : null,
       drawdownEpisode: risk?.episode ? { peak: points[risk.episode.peakIndex]!.asOf, trough: points[risk.episode.troughIndex]!.asOf,
         recovery: risk.episode.recoveryIndex === null ? null : points[risk.episode.recoveryIndex]!.asOf } : null,
       twrValuationBasis: 'reconstructed_selected_values_and_eligible_reference_marks' },

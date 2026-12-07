@@ -970,7 +970,12 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
                 name: { type: 'string' },
                 createdAt: { type: 'string', format: 'date-time' },
                 providerAccountCount: { type: 'integer' },
-                mode: { enum: ['actual', 'demo', 'fixture', 'paper'] },
+                mode: { enum: ['actual', 'demo', 'fixture', 'paper'] }, archivedAt: { type: ['string', 'null'], format: 'date-time' },
+                capabilities: { type: 'object', properties: {
+                  financialRecords: { enum: ['manual_and_connected', 'hypothetical_paper', 'managed_simulation', 'fixture', 'read_only'] },
+                  sourceConnection: { enum: ['subject_to_provider_eligibility', 'unavailable'] },
+                  archiveRestore: { type: 'boolean' },
+                } },
               } } },
             },
           },
@@ -981,6 +986,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         id: portfolios.id,
         name: portfolios.name,
         createdAt: portfolios.createdAt,
+        archivedAt: portfolios.archivedAt,
         isPaper: sql<boolean>`${portfolios.paper} is not null`,
         demoKind: sql<string | null>`${portfolios.demo}->'dataset'->>'evidenceKind'`,
       }).from(portfolios).where(and(eq(portfolios.ownerId, request.principalId!), eq(portfolios.simulationOnly, false))).orderBy(portfolios.createdAt)
@@ -988,8 +994,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         const [accountCount] = await options.database.select({ count: sql<number>`count(*)::int`,
           fixtures: sql<boolean>`coalesce(bool_or(${providerAccounts.kind} = 'fixture'), false)` })
           .from(providerAccounts).where(eq(providerAccounts.portfolioId, portfolio.id))
-        return { ...portfolio, providerAccountCount: accountCount?.count ?? 0,
-          mode: isPaper ? 'paper' : demoKind === 'fixture' || accountCount?.fixtures ? 'fixture' : demoKind ? 'demo' : 'actual' }
+        const mode = isPaper ? 'paper' : demoKind === 'fixture' || accountCount?.fixtures ? 'fixture' : demoKind ? 'demo' : 'actual'
+        return { ...portfolio, providerAccountCount: accountCount?.count ?? 0, mode, capabilities: {
+          financialRecords: portfolio.archivedAt ? 'read_only' : mode === 'paper' ? 'hypothetical_paper'
+            : mode === 'demo' ? 'managed_simulation' : mode === 'fixture' ? 'fixture' : 'manual_and_connected',
+          sourceConnection: mode === 'actual' && !portfolio.archivedAt ? 'subject_to_provider_eligibility' : 'unavailable',
+          archiveRestore: mode === 'actual' || mode === 'paper',
+        } }
       }))
       return { items }
     })
@@ -1064,6 +1075,17 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       return portfolio ?? reply.code(404).send(errorBody(request.id, 'not_found', 'The requested portfolio was not found.'))
     })
 
+    for (const action of ['archive', 'restore'] as const) privateApi.post('/portfolios/:portfolioId/' + action, async (request, reply) => {
+      const params = z.object({ portfolioId: z.uuid() }).safeParse(request.params)
+      if (!params.success) return reply.code(422).send({ error: { code: 'invalid_portfolio_id' } })
+      const [row] = await options.database.update(portfolios)
+        .set({ archivedAt: action === 'archive' ? sql`coalesce(${portfolios.archivedAt}, now())` : null })
+        .where(and(eq(portfolios.id, params.data.portfolioId), eq(portfolios.ownerId, request.principalId!),
+          eq(portfolios.simulationOnly, false), isNull(portfolios.demo)))
+        .returning({ id: portfolios.id, archivedAt: portfolios.archivedAt })
+      return row ?? reply.code(404).send({ error: { code: 'not_found' } })
+    })
+
     privateApi.post<{ Params: PortfolioParams; Body: { walletAddress: string; label?: string } }>(
       '/portfolios/:portfolioId/sources/polymarket',
       {
@@ -1101,7 +1123,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       async (request, reply) => {
         const portfolio = await getOwnedPortfolio(options.database, request.params.portfolioId, request.principalId!)
         if (!portfolio) return reply.code(404).send(errorBody(request.id, 'not_found', 'The requested resource was not found.'))
-        if (portfolio.isDemo || portfolio.isPaper) return reply.code(422).send(errorBody(request.id, 'demo_connection_forbidden', 'Demo workspaces only use simulated accounts.'))
+        if (portfolio.archivedAt) return reply.code(409).send(errorBody(request.id, 'portfolio_archived', 'Restore the portfolio before connecting a source.'))
+        if (portfolio.isPaper) return reply.code(422).send(errorBody(request.id, 'paper_connection_forbidden', 'Paper portfolios use virtual funding accounts.'))
+        if (portfolio.isDemo) return reply.code(422).send(errorBody(request.id, 'demo_connection_forbidden', 'Demo workspaces only use simulated accounts.'))
         try {
           registry.get('polymarket')
         } catch (error) {
@@ -1154,7 +1178,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       }
       const portfolio = await getOwnedPortfolio(options.database, params.data.portfolioId, request.principalId!)
       if (!portfolio) return reply.code(404).send(errorBody(request.id, 'not_found', 'The requested resource was not found.'))
-      if (!hyperliquidAccounts || portfolio.isDemo || portfolio.isPaper) return reply.code(422).send(errorBody(request.id, 'hyperliquid_wallet_tracking_unavailable', 'Hyperliquid requires an authorized actual workspace.'))
+      if (!hyperliquidAccounts || portfolio.archivedAt || portfolio.isDemo || portfolio.isPaper) return reply.code(422).send(errorBody(request.id, 'hyperliquid_wallet_tracking_unavailable', 'Hyperliquid requires an authorized actual workspace.'))
       const { walletAddress, label } = body.data
       const fields = { id: providerAccounts.id, providerCode: providerAccounts.providerCode, label: providerAccounts.label, kind: providerAccounts.kind }
       const [created] = await options.database.insert(providerAccounts).values({ portfolioId: params.data.portfolioId, providerCode: 'hyperliquid',
@@ -1172,11 +1196,11 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       if (!params.success || !body.success || /^1+$/.test(body.data.walletAddress)) {
         return reply.code(422).send(errorBody(request.id, 'invalid_wallet_address', 'Enter a Solana wallet address.'))
       }
-      const [portfolio] = await options.database.select({ id: portfolios.id, isDemo: portfolios.demo, isPaper: portfolios.paper })
+      const [portfolio] = await options.database.select({ id: portfolios.id, isDemo: portfolios.demo, isPaper: portfolios.paper, archivedAt: portfolios.archivedAt })
         .from(portfolios).where(and(eq(portfolios.id, params.data.portfolioId),
           eq(portfolios.ownerId, request.principalId!), eq(portfolios.simulationOnly, false))).limit(1)
       if (!portfolio) return reply.code(404).send(errorBody(request.id, 'not_found', 'The requested resource was not found.'))
-      if (!helius && !jupiterMarkets || portfolio.isDemo || portfolio.isPaper) {
+      if (!helius && !jupiterMarkets || portfolio.archivedAt || portfolio.isDemo || portfolio.isPaper) {
         return reply.code(422).send(errorBody(request.id, 'jupiter_wallet_tracking_unavailable', 'Jupiter wallet tracking requires an authorized actual workspace.'))
       }
       const { walletAddress, label } = body.data
@@ -1934,7 +1958,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 }
 
 async function getOwnedPortfolio(database: Database, portfolioId: string, ownerId: string) {
-  const [portfolio] = await database.select({ id: portfolios.id, name: portfolios.name, isPaper: sql<boolean>`${portfolios.paper} is not null`, isDemo: sql<boolean>`${portfolios.demo} is not null` })
+  const [portfolio] = await database.select({ id: portfolios.id, name: portfolios.name, archivedAt: portfolios.archivedAt, isPaper: sql<boolean>`${portfolios.paper} is not null`, isDemo: sql<boolean>`${portfolios.demo} is not null` })
     .from(portfolios)
     .where(and(eq(portfolios.id, portfolioId), eq(portfolios.ownerId, ownerId), eq(portfolios.simulationOnly, false)))
     .limit(1)
@@ -1947,7 +1971,7 @@ async function getOwnedProviderAccount(database: Database, accountId: string, ow
     .innerJoin(portfolios, eq(providerAccounts.portfolioId, portfolios.id))
     .where(and(
       eq(providerAccounts.id, accountId),
-      eq(portfolios.ownerId, ownerId),
+      eq(portfolios.ownerId, ownerId), isNull(portfolios.archivedAt),
     ))
     .limit(1)
   return account

@@ -1,3 +1,4 @@
+import { weightedOverlap } from '../analytics/overlap.js'
 import { paperBucketIdentity } from '../accounting/paper.js'
 import { consolidatePerformance } from '../fx/consolidated.js'
 import { reportingPerformance } from '../fx/performance.js'
@@ -82,6 +83,10 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       .where(and(eq(portfolios.id, portfolioId), eq(portfolios.ownerId, ownerId), eq(portfolios.simulationOnly, false))).limit(1)
     return row !== undefined
   }
+  async function archived(portfolioId: string) {
+    const [row] = await database.select({ archivedAt: portfolios.archivedAt }).from(portfolios).where(eq(portfolios.id, portfolioId)).limit(1)
+    return row?.archivedAt != null
+  }
   async function paperMode(portfolioId: string, read: AccountingRead = database) {
     const [row] = await read.select({ paper: portfolios.paper }).from(portfolios).where(eq(portfolios.id, portfolioId)).limit(1)
     return row?.paper ?? null
@@ -96,6 +101,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
   }, async (request, reply) => {
     const { portfolioId } = request.params
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
+    if (await archived(portfolioId)) return reply.code(409).send({ error: { code: 'portfolio_archived' } })
     if (await paperMode(portfolioId)) return reply.code(422).send({ error: { code: 'paper_workflow_requires_virtual_records' } })
     const replaces = request.body.replaces
     if (replaces) {
@@ -240,6 +246,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     const { portfolioId, batchId } = request.params
     const { replaces } = request.query
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
+    if (await archived(portfolioId)) return reply.code(409).send({ error: { code: 'portfolio_archived' } })
     if (await paperMode(portfolioId)) return reply.code(422).send({ error: { code: 'paper_workflow_requires_virtual_records' } })
     const result = await database.transaction(async (tx) => {
       await tx.select({ id: portfolios.id }).from(portfolios).where(eq(portfolios.id, portfolioId)).for('update')
@@ -408,6 +415,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
   }, async (request, reply) => {
     const { portfolioId } = request.params
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
+    if (await archived(portfolioId)) return reply.code(409).send({ error: { code: 'portfolio_archived' } })
     if (await paperMode(portfolioId)) return reply.code(422).send({ error: { code: 'paper_workflow_requires_virtual_records' } })
     const { venue, label, clientId } = request.body
     const cleanLabel = label.trim()
@@ -431,6 +439,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
   }, async (request, reply) => {
     const { portfolioId } = request.params
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
+    if (await archived(portfolioId)) return reply.code(409).send({ error: { code: 'portfolio_archived' } })
     const { accountId, clientId, instrumentId, event, revision } = request.body
     const [account] = await database.select({ venue: providerAccounts.providerCode, externalId: providerAccounts.externalAccountId }).from(providerAccounts)
       .where(and(eq(providerAccounts.portfolioId, portfolioId), eq(providerAccounts.id, accountId), eq(providerAccounts.kind, 'file_import')))
@@ -485,7 +494,8 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         discrepancies: after.discrepancies.filter((row) => row.sources.some((source) => 'batchId' in source && source.batchId === plan.proposal.batchId)) }
     }
     const result = await database.transaction(async (tx) => {
-      await tx.select({ id: portfolios.id }).from(portfolios).where(eq(portfolios.id, portfolioId)).for('update')
+      const [workspace] = await tx.select({ archivedAt: portfolios.archivedAt }).from(portfolios).where(eq(portfolios.id, portfolioId)).for('update')
+      if (!workspace || workspace.archivedAt) return 'portfolio_archived' as const
       const [repeat] = await tx.select().from(batches)
         .where(and(eq(batches.portfolioId, portfolioId), eq(batches.contentHash, hash))).limit(1)
       if (repeat) return digest(repeat.observations[0]) === digest(observation) && !repeat.supersededAt ? repeat : null
@@ -513,6 +523,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         observations: [observation], confirmedAt: now, expiresAt: now, manual: true }).returning()
       return created
     })
+    if (result === 'portfolio_archived') return reply.code(409).send({ error: { code: 'portfolio_archived' } })
     if (typeof result === 'string') return reply.code(422).send({ error: { code: result === 'paper_order' ? 'paper_transactions_must_be_chronological' : result === 'paper_window' ? 'paper_trading_window_unavailable' : 'paper_funding_or_inventory_unavailable' } })
     if (!result) return reply.code(409).send({ error: { code: mode === 'confirm' ? 'manual_preview_stale_or_conflicted' : 'manual_record_conflict_or_limit' } })
     if (instrumentId) {
@@ -644,6 +655,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     }, async (request, reply) => {
       const { portfolioId } = request.params
       if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
+      if (await archived(portfolioId)) return reply.code(409).send({ error: { code: 'portfolio_archived' } })
     if (await paperMode(portfolioId)) return reply.code(422).send({ error: { code: 'paper_workflow_requires_virtual_records' } })
       const parsed = adjustmentRequest.safeParse(request.body)
       if (!parsed.success) return reply.code(422).send({ error: { code: 'invalid_adjustments' } })
@@ -1469,6 +1481,34 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     try {
       return await database.transaction(async (tx) => (await loadExposureInputs(tx, portfolioId, asOf, asset, query.data)).response,
         { isolationLevel: 'repeatable read', accessMode: 'read only' })
+    } catch (error) {
+      if (error instanceof ScenarioError) return reply.code(422).send({ error: { code: error.message } })
+      throw error
+    }
+  })
+
+  app.post<{ Params: { portfolioId: string }; Body: unknown }>(prefix + '/analytics/overlap', {
+    bodyLimit: 8192, config: { rateLimit: { max: 8, timeWindow: '1 minute' } },
+    schema: { ...auth, tags: ['analytics'], params: portfolioParams, body: { type: 'object' } },
+  }, async (request, reply) => {
+    const { portfolioId } = request.params
+    const ownerId = request.principalId!
+    const selection = analyticsQuery.pick({ accounts: true, venue: true }).extend({ portfolioId: z.uuid().optional() }).strict()
+    const body = z.object({ asset: analyticsQuery.shape.asset, asOf: z.iso.datetime({ offset: true }),
+      dimension: z.enum(['byInstrument', 'byMarket', 'byEvent', 'byCategory', 'byVenue', 'byAccount']),
+      left: selection, right: selection }).strict().safeParse(request.body)
+    if (!body.success || Date.parse(body.data.asOf) > Date.now()) return reply.code(422).send({ error: { code: 'invalid_overlap_scope' } })
+    const { asset, dimension, left, right } = body.data
+    const asOf = new Date(body.data.asOf).toISOString()
+    const workspaceIds = [...new Set([portfolioId, left.portfolioId ?? portfolioId, right.portfolioId ?? portfolioId])]
+    for (const id of workspaceIds) if (!await owned(id, ownerId)) return reply.code(404).send(missing)
+    try {
+      return await database.transaction(async (tx) => {
+        const a = (await loadExposureInputs(tx, left.portfolioId ?? portfolioId, asOf, asset, left)).response.allocation
+        const b = (await loadExposureInputs(tx, right.portfolioId ?? portfolioId, asOf, asset, right)).response.allocation
+        return { asOf, asset, dimension, basis: 'selected_tracked_open_positions_native_marked_value_excluding_cash',
+          ...weightedOverlap(a[dimension], b[dimension], a.unmarkedPositions, b.unmarkedPositions) }
+      }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
     } catch (error) {
       if (error instanceof ScenarioError) return reply.code(422).send({ error: { code: error.message } })
       throw error

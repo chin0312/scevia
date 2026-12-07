@@ -232,6 +232,13 @@
       "when": 1796645512852,
       "tag": "0032_research_market_category",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796647259989,
+      "tag": "0033_portfolio_archival",
+      "breakpoints": true
     }
   ]
 }

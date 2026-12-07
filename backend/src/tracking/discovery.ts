@@ -1,3 +1,5 @@
+import { ProviderAdapterError } from '../providers/adapter.js'
+import { PredexonError } from '../providers/predexon/client.js'
 import { parseCatalogLink } from './market-link.js'
 import { acquireAggregatedMarket } from './aggregated-market.js'
 import type { MarketRouter } from '../providers/market-router.js'
@@ -34,6 +36,24 @@ const selection = z.discriminatedUnion('provider', [
 ])
 
 type Choice = z.infer<typeof selection>
+
+function acquisitionFailure(error: unknown) {
+  if (error instanceof IdentityConflict || error instanceof PredexonError && error.code === 'identity_conflict') return { status: 409, reason: 'canonical_identity_conflict' }
+  const upstream = error instanceof PublicMarketError ? error.httpStatus : error instanceof AcquisitionError ? error.status
+    : error instanceof ProviderAdapterError ? Number(/_http_(\d{3})$/.exec(error.code)?.[1]) : null
+  const code = error instanceof PublicMarketError || error instanceof AcquisitionError || error instanceof ProviderAdapterError || error instanceof PredexonError
+    ? error.code : null
+  if (upstream === 429 || code === 'budget' || code === 'rate_limited') return { status: 429, reason: 'provider_rate_limit' }
+  if (upstream === 401 || upstream === 403 || code === 'credentials' || code === 'authentication' || code === 'entitlement' || code === 'disabled') {
+    return { status: 503, reason: 'provider_access_unavailable' }
+  }
+  if (upstream === 404 || code === 'not_found' || error instanceof OutcomeNotListed) return { status: 404, reason: 'native_market_unavailable' }
+  if (upstream === 400 || upstream === 422 || code === 'invalid_request') return { status: 422, reason: 'provider_rejected_identity_request' }
+  if (error instanceof z.ZodError) return { status: 502, reason: 'invalid_provider_evidence' }
+  if (error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name)) return { status: 504, reason: 'provider_timeout' }
+  if (error instanceof TypeError && error.message === 'fetch failed') return { status: 502, reason: 'provider_transport_failure' }
+  return { status: 502, reason: 'acquisition_failed' }
+}
 
 export function registerMarketEvidence(app: FastifyInstance, db: Database,
   kalshi?: Pick<KalshiMarketDataService, 'lookup'> & Partial<Pick<KalshiMarketDataService, 'depth' | 'resolve'>>, polymarket?: Pick<PolymarketMarketDataService, 'discoverCondition' | 'trackingSnapshot'> & Partial<Pick<PolymarketMarketDataService, 'nativeBooks'>>, jupiter?: Pick<JupiterForecastService, 'list' | 'lookup'> & Partial<Pick<JupiterForecastService, 'search' | 'orderbook'>>, solana?: Pick<HeliusMintVerifier, 'verify'>, coingeckoKey?: string, manifold?: ManifoldMarketData, hyperliquid?: HyperliquidOutcomes, hyperliquidContextKey?: string, router?: MarketRouter,
@@ -343,11 +363,14 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
   async function acquireWithFallback(input: Choice) {
     if ((input.provider !== 'kalshi' && input.provider !== 'polymarket') || input.source && input.source !== 'auto'
       || !router?.enabled(input.provider) || !(input.provider === 'kalshi' ? kalshi : polymarket)) return acquire(input)
-    const native = await acquire(input).catch(() => null)
+    const native = await acquire(input).catch((error) => {
+      if (acquisitionFailure(error).status === 409) throw error
+      return null
+    })
     if (native?.status === 'identity_conflict' || native?.status === 'identified' &&
       (native.quoteAvailability === 'observed' || (native.metadata as { lifecycle?: string })?.lifecycle === 'closed')) return native
     const secondary = await acquire(input, true).catch((error) => {
-      if (!native) throw error
+      if (!native || acquisitionFailure(error).status === 409) throw error
       return null
     })
     if (!native || secondary?.status === 'identified' && secondary.quoteAvailability === 'observed') return secondary!
@@ -659,8 +682,9 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
       return followed ? { ...result, researchThrough: expiresAt.toISOString() }
         : reply.code(422).send({ error: { code: 'market_research_limit' } })
     } catch (error) {
-      return error instanceof IdentityConflict ? reply.code(409).send({ error: { code: 'market_identity_conflict' } })
-        : reply.code(502).send({ error: { code: 'market_evidence_unavailable' } })
+      const failure = acquisitionFailure(error)
+      return reply.code(failure.status).send({ error: { code: failure.status === 409 ? 'market_identity_conflict' : 'market_evidence_unavailable',
+        provider: input.provider, market: input.market, reason: failure.reason } })
     }
   })
   app.delete('/market-evidence/:marketId/follow', async (request, reply) => {

@@ -127,13 +127,30 @@ async function main() {
     for (const [venue, total] of Object.entries(discovered)) check(total > 0, venue + ' discovery returned no markets')
     const registered: Json = {}
     state.instruments = {} as Record<string, string[]>
+    const failures: string[] = []
     for (const item of plan.markets) {
-      const row = await v1('POST', '/market-evidence', item, 60_000)
+      let row: Json | undefined
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          row = await v1('POST', '/market-evidence', item, 60_000)
+          break
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          if (attempt === 0 && /→ (502|503|504) /.test(message) && !/provider_access_unavailable|invalid_provider_evidence/.test(message)) {
+            await new Promise((resolve) => setTimeout(resolve, 750))
+          } else {
+            failures.push(item.provider + ' ' + item.market + ' ' + message)
+            break
+          }
+        }
+      }
+      if (!row) continue
       check(row.status !== 'unavailable' && row.outcomes?.length >= 2, item.provider + ' ' + item.market + ' registration ' + row.status)
       ;(registered[item.provider] ??= []).push({ market: item.market, marketId: row.marketId, status: row.status, quotes: row.quoteAvailability,
         outcomes: row.outcomes.map((outcome: Json) => ({ id: outcome.id, outcome: outcome.outcome, denomination: outcome.denomination })) })
       ;(state.instruments[item.provider] ??= []).push(...row.outcomes.map((outcome: Json) => outcome.id))
     }
+    check(!failures.length, 'registration failed: ' + failures.join('; '))
     const references: Json = {}
     for (const venue of ['polymarket', 'kalshi', 'hyperliquid', 'jupiter']) {
       check((registered[venue] ?? []).length >= 2, venue + ' needs at least two registered markets')
@@ -212,15 +229,21 @@ async function main() {
   await run(8, 'Read Analytics', async () => {
     const asOf = new Date(Date.now() - 1000).toISOString()
     const result: Json = {}
+    const unavailable: Json[] = []
     for (const asset of [...new Set(state.accounting.cash.map((row: Json) => row.asset))] as string[]) {
       // Performance is per settlement asset over the accounts that hold it.
       const accounts = state.accounting.cash.filter((row: Json) => row.asset === asset).map((row: Json) => row.account).join(',')
       const performance = await v1('GET', root() + '/analytics/performance?' + new URLSearchParams({ from: plan.reportingFrom, asOf, asset, accounts }))
       result[asset] = { accounts: accounts.split(',').length, opening: performance.opening.value, ending: performance.ending.value,
-        netInvestmentGain: known(performance.bridge?.netInvestmentGain?.value, asset + ' net investment gain'),
+        netInvestmentGain: performance.bridge?.netInvestmentGain?.value ?? null,
         twr: performance.returns?.twr?.value ?? null, twrReason: performance.returns?.twr?.reason ?? null,
         maximumDrawdown: performance.returns?.maximumDrawdown?.value ?? null }
+      if (result[asset].netInvestmentGain === null) unavailable.push({ asset, from: plan.reportingFrom, asOf,
+        opening: performance.opening?.returnIneligibleReason, ending: performance.ending?.returnIneligibleReason,
+        gain: performance.bridge?.netInvestmentGain?.reason, unclassifiedFlows: performance.unclassifiedFlowTimes,
+        invalidFlowBoundaries: performance.cashFlowBoundaries?.filter((row: Json) => !row.valid).map((row: Json) => row.timestamp) })
     }
+    check(!unavailable.length, 'native investment gain unavailable: ' + JSON.stringify(unavailable))
     return result
   })
 
@@ -614,6 +637,7 @@ async function paperJourneys() {
     check(baseline.holdings.some((row: Json) => row.instrument === leg.instrument && row.quantity === '10'), 'paper Scenario baseline unavailable')
     const evaluated = await v1('POST', root + '/scenarios/evaluate', { baselineToken: baseline.baselineToken, input: {} })
     check(evaluated.bridge.endingValue !== null, 'paper Scenario evaluation unavailable')
+    state.paper = { root }
     return { positions: result.holdings.length, native: native.map(({ venue, asset, expectedCash }) => ({ venue, asset, expectedCash })) }
   })
   await run(31, 'Convert a frozen four-venue bundle into isolated Paper holdings', async () => {
@@ -632,6 +656,20 @@ async function paperJourneys() {
     check(frozen.revision === paperBundle.revision, 'conversion rewrote source bundle')
     return { positions: result.holdings.length, native: preview.funding }
   })
+  await run(32, 'Archive and restore a live-valued Paper workspace', async () => {
+    check(state.paper?.root, 'verified Paper workspace unavailable')
+    const root = state.paper.root
+    const before = await v1('GET', root + '/accounting/records?type=buy')
+    const archived = await v1('POST', root + '/archive', {})
+    check(archived.archivedAt != null, 'archive status unavailable')
+    const retained = await v1('GET', root + '/accounting/records?type=buy')
+    check(same(before, retained), 'archiving changed the financial journal')
+    const restored = await v1('POST', root + '/restore', {})
+    const tracking = await v1('GET', root + '/tracking')
+    check(restored.archivedAt === null && tracking.holdingsMarkets.length === 4, 'restoration lost shared holding demand')
+    return { retainedTrades: retained.total, restoredMarkets: tracking.holdingsMarkets.length }
+  })
+
 }
 
 async function fourVenueScenarioBundles() {

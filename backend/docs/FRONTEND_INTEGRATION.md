@@ -155,3 +155,7 @@ Create a paper workspace with `POST /v1/portfolios/paper`. Send `name`, `clientI
 To save a frozen scenario as Paper, submit `name`, `clientId`, `inception` and the saved `revision` to the saved scenario resource's `/paper/preview` route. Review the returned virtual funding and opening position basis. Submit the same request plus `previewDigest` to `/paper/confirm`. The bundle resource supports the same actions. Conversion writes opening declarations at inception. It preserves the original scenario and rejects missing inception marks or funding that cannot be established.
 
 For a holdings-only Scenario, use `input.scope: "tracked_holdings"` and explicit scenario funding. Use `trackedScope` for the resulting position valuation and hypothetical cash bridge. Whole-account valuations use the existing `bridge` and retain their existing coverage requirements.
+
+Tracked-scope target weighting accepts `weightBasis: "tracked_holdings"` (selected holdings only) or `"tracked_with_virtual_cash"` (selected holdings and explicit scenario funding). The default `"complete_account"` keeps the existing cash-inclusive calculation. Read `weightBasis` and `weightBudget` from evaluation. Funding feasibility remains a separate native-bucket check.
+
+Weighted overlap is available at `POST /v1/portfolios/:id/analytics/overlap` with `asset`, `asOf`, `dimension` and two scope objects `left` and `right`. A scope can provide `portfolioId`, `accounts` (comma-separated) or `venue`. The comparison uses owned native marked holdings and preserves coverage qualifications.

@@ -1,10 +1,10 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import { and, asc, desc, eq, exists, gt, inArray, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, exists, gt, inArray, isNull, or, sql } from 'drizzle-orm'
 import { Decimal } from 'decimal.js'
 import { z } from 'zod'
 import { digest } from '../accounting/decisions.js'
 import type { Database } from '../db/client.js'
-import { automaticMarketWatches, instruments, marketInstrumentMappings, marketResearch, markets, marketTracking, marketWatches, sharedMarketObservations } from '../db/schema.js'
+import { automaticMarketWatches, instruments, marketInstrumentMappings, marketResearch, markets, marketTracking, marketWatches, portfolios, sharedMarketObservations } from '../db/schema.js'
 
 const endpoint = 'wss://ws-subscriptions-clob.polymarket.com/ws/market'
 type Subscription = { id: string; market: string; token: string; asset?: string }
@@ -69,8 +69,8 @@ export function startPolymarketStream(db: Database, signal: AbortSignal, state: 
         eq(instruments.settlementAssetCode, markets.settlementAssetCode),
         or(eq(instruments.settlementAssetCode, 'USDC'), and(eq(instruments.settlementAssetCode, 'PUSD'),
           eq(marketInstrumentMappings.generation, 'v2'))), after ? gt(instruments.id, after) : undefined,
-        or(exists(db.select({ id: marketWatches.portfolioId }).from(marketWatches).where(eq(marketWatches.marketId, markets.id))),
-          exists(db.select({ id: automaticMarketWatches.portfolioId }).from(automaticMarketWatches).where(eq(automaticMarketWatches.marketId, markets.id))),
+        or(exists(db.select({ id: marketWatches.portfolioId }).from(marketWatches).innerJoin(portfolios, eq(portfolios.id, marketWatches.portfolioId)).where(and(eq(marketWatches.marketId, markets.id), isNull(portfolios.archivedAt)))),
+          exists(db.select({ id: automaticMarketWatches.portfolioId }).from(automaticMarketWatches).innerJoin(portfolios, eq(portfolios.id, automaticMarketWatches.portfolioId)).where(and(eq(automaticMarketWatches.marketId, markets.id), isNull(portfolios.archivedAt)))),
           exists(db.select({ id: marketResearch.ownerId }).from(marketResearch).where(and(eq(marketResearch.marketId, markets.id),
             gt(marketResearch.expiresAt, new Date())))))))
       .orderBy(asc(instruments.id)).limit(101)

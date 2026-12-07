@@ -41,6 +41,7 @@ const fee = z.union([
 ])
 const input = z.object({
   scope: z.literal('tracked_holdings').optional(),
+  weightBasis: z.enum(['complete_account', 'tracked_holdings', 'tracked_with_virtual_cash']).optional(),
   hypotheticalBuckets: z.array(z.object({ id: bucketId.refine((value) => value.startsWith('hypothetical:')),
     venue: id, account: id, asset: sourceCommon.asset, startingCapital: cashAmount }).strict()).max(100).optional(),
   operations: z.array(z.object({ bucket: bucketId, instrument: id,

@@ -47,6 +47,7 @@ export interface Operation {
 }
 export interface ScenarioInput {
   scope?: 'tracked_holdings' | undefined
+  weightBasis?: 'complete_account' | 'tracked_holdings' | 'tracked_with_virtual_cash' | undefined
   hypotheticalBuckets?: Array<{ id: string; venue: string; account: string; asset: string; startingCapital: string }> | undefined
   operations: Operation[]
   funding: Array<{ bucket: string; added: string; withdrawn?: string | undefined; assumedCash?: string | undefined }>
@@ -180,8 +181,14 @@ function evaluateInternal(baseline: ScenarioBaseline, changes: ScenarioInput, op
   const withdrawn = sum([...buckets.values()].map((bucket) => bucket.withdrawn))
   const netCapital = capital.minus(withdrawn)
   const startingValue = add(add(initialMarked, openingCash), pending)
-  // Targets share one pre-execution cash-inclusive budget, adjusted for explicit capital.
-  const weightBudget = startingValue?.plus(netCapital) ?? null
+  const weightBasis = input.weightBasis ?? 'complete_account'
+  if (weightBasis !== 'complete_account' && input.scope !== 'tracked_holdings') throw new ScenarioError('tracked_weight_basis_requires_tracked_scope')
+  const selectedMarked = input.scope === 'tracked_holdings' ? marked(holdings.values(), false, true) : null
+  const assumedVirtualCash = sum([...buckets.values()].flatMap((bucket) => bucket.assumed === null ? [] : [bucket.assumed]))
+  // Freeze the denominator before processing any operations. Funding checks still operate on native bucket cash.
+  const weightBudget = weightBasis === 'tracked_holdings' ? selectedMarked
+    : weightBasis === 'tracked_with_virtual_cash' ? selectedMarked?.plus(assumedVirtualCash).plus(netCapital) ?? null
+      : startingValue?.plus(netCapital) ?? null
   const weightTotal = sum(input.operations.filter((op) => op.kind === 'target_weight').map((op) => new D(op.amount!)))
   if (weightTotal.gt(1)) throw new ScenarioError('target_weights_exceed_one')
   let executionEffect: Decimal | null = zero()
@@ -285,6 +292,7 @@ function evaluateInternal(baseline: ScenarioBaseline, changes: ScenarioInput, op
   const knownAdditionalCapitalRequired = sum(funding.flatMap((row) => row.shortfall === null ? [] : [new D(row.shortfall)]))
   const endingMarked = marked(proposed, true)
   const endingValue = add(add(endingMarked, endingCash), pending)
+  const accountReturnBudget = startingValue?.plus(netCapital) ?? null
   const explained = add(add(add(startingValue, netCapital), executionEffect), add(remarkEffect, fees?.neg() ?? null))
   const allocation = (rows: typeof proposed, after: boolean) => {
     const values = rows.flatMap((row) => {
@@ -418,7 +426,7 @@ function evaluateInternal(baseline: ScenarioBaseline, changes: ScenarioInput, op
   const original = baseline.holdings.map((row) => ({ ...row, quantity: new D(row.quantity), basis: amount(row.basis) }))
   const settlement = { before: modeled(original, false, false), verified: modeled(proposed, true, false),
     conditional: modeled(proposed, true, true) }
-  const trackedStarting = input.scope === 'tracked_holdings' ? marked(original, false, true) : null
+  const trackedStarting = selectedMarked
   const trackedEnding = input.scope === 'tracked_holdings' ? marked(proposed, true, true) : null
   const trackedGrossChange = add(executionEffect, remarkEffect)
   const trackedStartWithCash = add(trackedStarting, openingCash)
@@ -434,7 +442,7 @@ function evaluateInternal(baseline: ScenarioBaseline, changes: ScenarioInput, op
       realized: realized === null ? 'partial' : 'complete',
       unrealized: endingMarked !== null && proposed.every((row) => row.basis !== null) ? 'complete' : 'partial',
       fees: fees === null ? 'partial' : 'complete', settlement: settlement.verified.coverage },
-    valuationBasis: baseline.instruments.some((row) => row.markSource === 'assumed_current_quote') ? 'mixed_current_quote_assumption' : 'frozen_with_explicit_overrides', operations, weightBudget: fixed(weightBudget),
+    valuationBasis: baseline.instruments.some((row) => row.markSource === 'assumed_current_quote') ? 'mixed_current_quote_assumption' : 'frozen_with_explicit_overrides', operations, weightBasis, weightBudget: fixed(weightBudget),
     fundingOrder: 'net_batch_sales_available_for_purchases',
     positions: proposed.map((row) => {
       const before = baselinePositions.get(key(row.bucket, row.instrument))
@@ -457,8 +465,8 @@ function evaluateInternal(baseline: ScenarioBaseline, changes: ScenarioInput, op
     } : null,
     bridge: { evidenceStartingValue: fixed(add(add(initialMarked, actualOpeningCash), pending)), startingValue: fixed(startingValue), addedCapital: fixed(capital), withdrawnCapital: fixed(withdrawn), executionEffect: fixed(executionEffect),
       fees: fixed(fees?.neg() ?? null), remarkEffect: fixed(remarkEffect), endingValue: fixed(endingValue),
-      normalizedChange: explained === null || endingValue === null || !shortfall?.isZero() || !weightBudget?.gt(0)
-        ? null : endingValue.minus(weightBudget).div(weightBudget).toFixed(),
+      normalizedChange: explained === null || endingValue === null || !shortfall?.isZero() || !accountReturnBudget?.gt(0)
+        ? null : endingValue.minus(accountReturnBudget).div(accountReturnBudget).toFixed(),
       unexplained: endingValue === null || explained === null ? null : endingValue.minus(explained).toFixed() },
     knownPending: fixed(pending), hypotheticalRealized: fixed(realized),
     allocation: { before: allocation(original, false), after: allocation(proposed, true) },

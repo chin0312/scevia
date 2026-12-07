@@ -4082,6 +4082,20 @@ it('uses holdings-first values across manual entry, Analytics, and reviewed Risk
   expect(paperOverview.json().cash).toEqual(expect.arrayContaining([
     expect.objectContaining({ account: virtualAccount, balance: '60', portfolioValue: '115' }),
   ]))
+  const overlap = await post(root + '/analytics/overlap', { asset: 'USDC', asOf: new Date().toISOString(), dimension: 'byMarket',
+    left: { accounts: account.json().id }, right: { portfolioId: paper.json().id, accounts: virtualAccount } })
+  expect(overlap.statusCode, overlap.body).toBe(200)
+  expect(overlap.json()).toMatchObject({ ratio: '1', coverage: 'selected_marked_scope', rows: [{ id: market!.id, sharedWeight: '1' }] })
+  const archived = await post(paperRoot + '/archive', {})
+  expect(archived.statusCode, archived.body).toBe(200)
+  expect(archived.json().archivedAt).not.toBeNull()
+  const listed = (await get('/v1/portfolios')).json().items.find((row: { id: string }) => row.id === paper.json().id)
+  expect(listed.archivedAt).toBe(archived.json().archivedAt)
+  expect((await get(paperRoot + '/accounting?view=detail')).json().holdings).toMatchObject([{ quantity: '100' }])
+  const blocked = await post(paperRoot + '/accounting/manual-records', { ...virtualBuy, clientId: '00000000-0000-4000-8000-000000000729' })
+  expect(blocked.statusCode).toBe(409)
+  const restored = await post(paperRoot + '/restore', {})
+  expect(restored.json().archivedAt).toBeNull()
   const underfunded = await post(paperRoot + '/accounting/manual-records', { ...virtualBuy,
     clientId: '00000000-0000-4000-8000-000000000723', event: { ...virtualBuy.event,
       timestamp: new Date().toISOString(), quantity: '200', declaredNotional: '80' } })

@@ -11,6 +11,31 @@ const starting = (cash = '100'): ScenarioBaseline => ({
 const empty: ScenarioInput = { operations: [], funding: [], marks: [], rules: [], constraints: [], outcomes: [] }
 
 describe('scenario financial references', () => {
+  it('targets tracked weights against a fixed denominator without filling in actual cash', () => {
+    const baseline = starting()
+    baseline.mode = 'actual'
+    baseline.buckets = [{ id: 'a', venue: 'fixture', account: 'a', cash: null, pending: null, inventoryComplete: false }]
+    baseline.instruments = [{ id: 'yes', mark: '0.5' }, { id: 'no', mark: '0.5' }]
+    baseline.holdings = [{ bucket: 'a', instrument: 'yes', quantity: '220', basis: '90' },
+      { bucket: 'a', instrument: 'no', quantity: '180', basis: '80' }]
+    const operation = (instrument: string, amount: string) => ({ bucket: 'a', instrument, kind: 'target_weight' as const,
+      amount, price: '0.5', fee: { mode: 'fixed' as const, value: '0' } })
+    const input: ScenarioInput = { ...empty, scope: 'tracked_holdings', weightBasis: 'tracked_holdings',
+      funding: [{ bucket: 'a', assumedCash: '0', added: '0' }], operations: [operation('yes', '0.7'), operation('no', '0.3')] }
+    expect(evaluate(baseline, input)).toMatchObject({
+      weightBasis: 'tracked_holdings', weightBudget: '200',
+      operations: [{ delta: '60', proposedQuantity: '280' }, { delta: '-60', proposedQuantity: '120' }],
+      trackedScope: { startingHoldingsValue: '200', endingHoldingsValue: '200', netChange: '0' },
+      funding: [{ actualOrScratchStartingCash: null, endingCash: '0', shortfall: '0' }],
+      bridge: { evidenceStartingValue: null, endingValue: null },
+    })
+    expect(evaluate(baseline, { ...input, weightBasis: 'tracked_with_virtual_cash',
+      funding: [{ bucket: 'a', assumedCash: '20', added: '0' }] })).toMatchObject({
+      weightBudget: '220', operations: [{ proposedQuantity: '308' }, { proposedQuantity: '132' }],
+      funding: [{ actualOrScratchStartingCash: null, endingCash: '0', shortfall: '0' }],
+    })
+  })
+
   it('rounds one supported fractional Kalshi execution to a centicent', () => {
     const baseline = starting()
     baseline.instruments[0]!.feeSchedule = { version: 'kalshi-centicent-quadratic-v1', rate: '0.07', makerRate: '0.0175',

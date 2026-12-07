@@ -129,7 +129,7 @@ export function registerDFlowRoutes(app: FastifyInstance, { database, access, ve
       return reply.code(422).send({ error: { code: 'invalid_wallet_address' } })
     }
     const [portfolio] = await database.select({ id: portfolios.id }).from(portfolios).where(and(eq(portfolios.id, params.data.portfolioId),
-      eq(portfolios.ownerId, request.principalId!), eq(portfolios.simulationOnly, false), sql`${portfolios.demo} is null`, sql`${portfolios.paper} is null`)).limit(1)
+      eq(portfolios.ownerId, request.principalId!), eq(portfolios.simulationOnly, false), sql`${portfolios.demo} is null`, sql`${portfolios.paper} is null`, sql`${portfolios.archivedAt} is null`)).limit(1)
     if (!portfolio) return reply.code(404).send({ error: { code: 'not_found' } })
     const { walletAddress, label } = body.data
     const fields = { id: providerAccounts.id, providerCode: providerAccounts.providerCode, label: providerAccounts.label, kind: providerAccounts.kind }

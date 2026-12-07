@@ -7,7 +7,7 @@ import { Decimal } from 'decimal.js'
 import { randomUUID } from 'node:crypto'
 import { and, asc, desc, eq, exists, gt, inArray, isNull, lt, lte, or } from 'drizzle-orm'
 import type { Database } from '../db/client.js'
-import { accountTracking, automaticMarketWatches, events, instruments, marketInstrumentMappings, markets, marketLifecycleEvidence, marketResearch, marketTracking, marketWatches, providerAccounts, sharedMarketObservations } from '../db/schema.js'
+import { accountTracking, automaticMarketWatches, events, instruments, marketInstrumentMappings, markets, marketLifecycleEvidence, marketResearch, marketTracking, marketWatches, portfolios, providerAccounts, sharedMarketObservations } from '../db/schema.js'
 import { digest } from '../accounting/decisions.js'
 import type { IngestionService } from '../ingestion/sync.js'
 import type { KalshiMarketDataService } from '../providers/kalshi/market-data.js'
@@ -55,8 +55,8 @@ export class TrackingWorker {
         .from(marketTracking).innerJoin(markets, eq(markets.id, marketTracking.marketId))
         .innerJoin(events, eq(events.id, markets.eventId))
         .where(and(available(now, marketTracking), inArray(markets.providerCode, providers), isNull(marketTracking.resolution),
-          or(exists(tx.select({ id: marketWatches.portfolioId }).from(marketWatches).where(eq(marketWatches.marketId, marketTracking.marketId))),
-            exists(tx.select({ id: automaticMarketWatches.portfolioId }).from(automaticMarketWatches).where(eq(automaticMarketWatches.marketId, marketTracking.marketId))),
+          or(exists(tx.select({ id: marketWatches.portfolioId }).from(marketWatches).innerJoin(portfolios, eq(portfolios.id, marketWatches.portfolioId)).where(and(eq(marketWatches.marketId, marketTracking.marketId), isNull(portfolios.archivedAt)))),
+            exists(tx.select({ id: automaticMarketWatches.portfolioId }).from(automaticMarketWatches).innerJoin(portfolios, eq(portfolios.id, automaticMarketWatches.portfolioId)).where(and(eq(automaticMarketWatches.marketId, marketTracking.marketId), isNull(portfolios.archivedAt)))),
             exists(tx.select({ id: marketResearch.ownerId }).from(marketResearch).where(and(eq(marketResearch.marketId, marketTracking.marketId),
               gt(marketResearch.expiresAt, now)))))))
         .orderBy(asc(marketTracking.nextAttemptAt), asc(marketTracking.marketId)).limit(1).for('update', { skipLocked: true })
@@ -225,7 +225,8 @@ export class TrackingWorker {
     const job = await this.db.transaction(async (tx) => {
       const [candidate] = await tx.select({ job: accountTracking }).from(accountTracking)
         .innerJoin(providerAccounts, eq(providerAccounts.id, accountTracking.accountId))
-        .where(and(available(now, accountTracking), inArray(accountTracking.accountId, this.input.accountIds), isNull(providerAccounts.disabledAt)))
+        .innerJoin(portfolios, eq(portfolios.id, providerAccounts.portfolioId))
+        .where(and(available(now, accountTracking), inArray(accountTracking.accountId, this.input.accountIds), isNull(providerAccounts.disabledAt), isNull(portfolios.archivedAt)))
         .orderBy(asc(accountTracking.nextAttemptAt), asc(accountTracking.scope), asc(accountTracking.accountId)).limit(1)
         .for('update', { skipLocked: true })
       if (!candidate) return null

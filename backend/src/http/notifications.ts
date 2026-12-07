@@ -14,7 +14,7 @@ export function registerNotifications(app: FastifyInstance, database: Database) 
     const now = new Date()
     const week = 7 * 86_400_000
     return database.transaction(async (tx) => {
-      const scope = eq(portfolios.ownerId, ownerId)
+      const scope = and(eq(portfolios.ownerId, ownerId), isNull(portfolios.archivedAt))
       const issues = await tx.select({ id: syncRuns.id, accountId: providerAccounts.id, portfolioId: portfolios.id,
         occurredAt: syncRuns.finishedAt, status: syncRuns.status, unresolved: syncRuns.unresolvedRecords })
         .from(syncCheckpoints).innerJoin(syncRuns, eq(syncRuns.id, syncCheckpoints.lastRunId))

@@ -1,3 +1,4 @@
+import { portfolios } from '../db/schema.js'
 import { and, asc, eq, inArray, isNull, lte, sql } from 'drizzle-orm'
 import type { Database } from '../db/client.js'
 import { accountTracking, providerAccounts, solanaExecutionEvidence, solanaIngestionCheckpoints, solanaIngestionFailures } from '../db/schema.js'
@@ -37,8 +38,9 @@ export class SolanaWalletIngestion {
   private async wallets() {
     if (!this.accountIds.length) return []
     return this.db.select({ id: providerAccounts.id, address: providerAccounts.externalAccountId }).from(providerAccounts)
+      .innerJoin(portfolios, eq(portfolios.id, providerAccounts.portfolioId))
       .where(and(inArray(providerAccounts.id, [...this.accountIds]), eq(providerAccounts.providerCode, 'jupiter'),
-        eq(providerAccounts.kind, 'public_wallet'), isNull(providerAccounts.disabledAt)))
+        eq(providerAccounts.kind, 'public_wallet'), isNull(providerAccounts.disabledAt), isNull(portfolios.archivedAt)))
   }
 
   /** Ensures a checkpoint per tracked wallet. */

@@ -80,6 +80,7 @@ export const portfolios = scevia.table(
     ownerId: uuid('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
     name: text('name').notNull(),
     simulationOnly: boolean('simulation_only').default(false).notNull(),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
     paper: jsonb('paper').$type<{ clientId: string; revision: string; inception: string }>(),
     demo: jsonb('demo').$type<{ revision: string; catalogRevision?: string; marketRetrievedAt?: Record<string, string>; dataset: import('../demo/dataset.js').DemoDataset; priorMarkets?: import('../demo/dataset.js').DemoDataset['markets'] }>(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
