@@ -274,3 +274,43 @@ test('imports: a rejected file names its rows; an accepted one is confirmed with
   await page.getByRole('button', { name: 'Confirm import' }).click()
   await expect.poll(() => confirmed).toEqual(['r1'])
 })
+
+test('Scenario Lab: a frozen backend baseline, an explicit change with an unknown fee, a backend result, save and compare', async ({ page }) => {
+  const TOKEN = 'f'.repeat(64)
+  const evaluations: unknown[] = []
+  const result = (ending: string, change: string | null, status = 'calculated') => ({ status, asset: 'USDC', mode: 'actual', baselineAsOf: fx.AS_OF, availability: { funding: 'available', fees: 'unavailable', underfunded: status === 'underfunded' },
+    bridge: { startingValue: '99.221185', addedCapital: '0', executionEffect: '-0.1', fees: null, remarkEffect: '0', endingValue: ending, normalizedChange: change },
+    funding: [{ bucket: 'b1', actualOrScratchStartingCash: '91.35431', purchases: '0', grossSales: '3.0', fees: null, endingCash: '94.35431', shortfall: '0' }],
+    operations: [], positions: [{ bucket: 'b1', instrument: fx.BTC.instrument, initialQuantity: '10', quantity: '0', mark: '0.31991', value: '0', basis: null, unrealized: null }],
+    settlement: { verified: { coverage: 'complete_selected_scope', cashInclusive: { worst: '94.35', best: '101.35' }, result: { status: 'exact' } }, conditional: {} }, additionalCapitalRequired: '0', knownAdditionalCapitalRequired: '0' })
+  let saved = [{ id: '11111111-2222-4333-8444-555555555555', name: 'Trim HYPE', revision: 1, updatedAt: '2026-12-06T12:00:00Z' }]
+  await backend(page, (path, _q, method) => {
+    if (path.endsWith('/scenarios/baseline')) return { body: { methodology: 'weighted-average-scenario-v1', mode: 'actual', asset: 'USDC', asOf: fx.AS_OF, baselineToken: TOKEN,
+      buckets: [{ id: 'b1', venue: 'hyperliquid', account: 'acct', cash: '91.35431', pending: '0', inventoryComplete: true }],
+      holdings: [{ bucket: 'b1', instrument: fx.BTC.instrument, quantity: '10', basis: '2.8793', mark: '0.31991' }], instruments: [{ id: fx.BTC.instrument, mark: '0.31991', outcome: 'YES' }], revisions: {} } }
+    if (path.endsWith('/scenarios/evaluate')) return { body: result('98.9', '-0.003') }
+    if (path.endsWith('/scenarios/compare')) return { body: { compatibility: { sameAsset: true, sameFinancialBaseline: false, sameFeeMethodology: true }, items: saved.map((s, i) => ({ id: s.id, name: s.name, revision: 1, result: result(i ? '98.9' : '100.1', i ? '-0.003' : null, i ? 'calculated' : 'underfunded') })) } }
+    if (path.endsWith('/scenarios') && method === 'POST') { const s = { id: '99999999-2222-4333-8444-555555555555', name: 'Exit BTC', revision: 1, updatedAt: '2026-12-07T12:00:00Z' }; saved = [...saved, s]; return { status: 201, body: s } }
+    if (path.endsWith('/scenarios')) return { body: { items: saved } }
+    return undefined
+  })
+  page.on('request', (r) => { if (r.url().endsWith('/scenarios/evaluate')) evaluations.push(r.postDataJSON()) })
+  await openDemo(page, '/scenario-lab')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Scenario Lab')
+  const change = page.getByLabel(/^Change for /)
+  await change.selectOption('exit')
+  await expect(page.getByLabel(/^Price for /)).toHaveValue('0.31991') // the frozen mark, editable
+  await expect(page.getByLabel(/^Fee for /)).toHaveValue('unavailable') // never assumed zero
+  await page.getByRole('button', { name: 'Calculate' }).click()
+  await expect(page.locator('#result')).toContainText('98.90')
+  await expect(page.locator('#result')).toContainText('Unknown') // fees
+  expect(evaluations[0]).toMatchObject({ baselineToken: TOKEN, input: { operations: [{ kind: 'exit', price: '0.31991', fee: { mode: 'unavailable' } }] } })
+  await page.getByLabel('Scenario name').fill('Exit BTC')
+  await page.getByRole('button', { name: 'Save scenario' }).click()
+  await expect(page.locator('#saved')).toContainText('Exit BTC')
+  await page.getByLabel('Compare Trim HYPE').check()
+  await page.getByLabel('Compare Exit BTC').check()
+  await page.getByRole('button', { name: /^Compare/ }).click()
+  await expect(page.locator('#saved')).toContainText('same financial baseline')
+  await expect(page.locator('#saved tr', { hasText: 'Not enough cash' })).toContainText('Unavailable') // underfunded: no % change
+})

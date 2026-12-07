@@ -5,7 +5,7 @@ import { Callout } from './components/ui'
 import { AppLayout } from './components/shell'
 
 const LivePortfolio = lazy(() => import('./pages/LivePortfolio'))
-const LIVE = { Overview: lazy(() => import('./pages/live/Overview')), Analytics: lazy(() => import('./pages/live/Analytics')), Risk: lazy(() => import('./pages/live/Risk')), Portfolio: lazy(() => import('./pages/live/Records')) }
+const LIVE = { Overview: lazy(() => import('./pages/live/Overview')), Analytics: lazy(() => import('./pages/live/Analytics')), Risk: lazy(() => import('./pages/live/Risk')), Portfolio: lazy(() => import('./pages/live/Records')), Lab: lazy(() => import('./pages/live/ScenarioLab')) }
 const Overview = lazy(() => import('./pages/Overview'))
 const Analytics = lazy(() => import('./pages/Analytics'))
 const Risk = lazy(() => import('./pages/Risk'))
@@ -14,12 +14,12 @@ const Portfolio = lazy(() => import('./pages/Portfolio'))
 const Replay = lazy(() => import('./pages/Replay'))
 
 /* Remount a page when its route changes (not on ?query changes). */
-function Page({ el: El, liveSection }: { el: React.ComponentType; liveSection?: 'Overview' | 'Analytics' | 'Risk' | 'Portfolio' }) {
+function Page({ el: El, liveSection }: { el: React.ComponentType; liveSection?: 'Overview' | 'Analytics' | 'Risk' | 'Portfolio' | 'Lab' }) {
   const { pathname, search } = useLocation()
   const { snapshot } = useActiveWorkspace()
   // A backend portfolio uses the same pages bound to the backend's results; ?view=evidence shows the plain evidence tables.
-  const Live = liveSection && (liveSection !== 'Portfolio' && new URLSearchParams(search).get('view') === 'evidence' ? null : LIVE[liveSection])
-  if (snapshot.live && !liveSection) return <Callout>This workflow currently requires the separate Sample workspace. Live results are available in Overview, Analytics, Risk and Portfolio.</Callout>
+  const Live = liveSection && (liveSection !== 'Portfolio' && liveSection !== 'Lab' && new URLSearchParams(search).get('view') === 'evidence' ? null : LIVE[liveSection])
+  if (snapshot.live && !liveSection) return <Callout>This workflow currently requires the separate Sample workspace. Live results are available in Overview, Analytics, Risk, Portfolio and Scenario Lab.</Callout>
   return <Suspense fallback={<div className="page-loading" aria-busy="true" aria-label="Loading"><div className="skeleton" style={{ height: 240 }} /><div className="skeleton" style={{ height: 480 }} /></div>}>{snapshot.live && liveSection ? (Live ? <Live key={pathname} /> : <LivePortfolio section={liveSection as 'Overview' | 'Analytics' | 'Risk'} />) : <El key={pathname} />}</Suspense>
 }
 
@@ -31,7 +31,7 @@ export default function App() {
         <Route path="/overview" element={<Page el={Overview} liveSection="Overview" />} />
         <Route path="/analytics" element={<Page el={Analytics} liveSection="Analytics" />} />
         <Route path="/risk" element={<Page el={Risk} liveSection="Risk" />} />
-        <Route path="/scenario-lab" element={<Page el={ScenarioLab} />} />
+        <Route path="/scenario-lab" element={<Page el={ScenarioLab} liveSection="Lab" />} />
         <Route path="/scenario-lab/replay" element={<Page el={Replay} />} />
         <Route path="/portfolio" element={<Navigate to="/portfolio/accounts" replace />} />
         <Route path="/portfolio/:section" element={<Page el={Portfolio} liveSection="Portfolio" />} />
