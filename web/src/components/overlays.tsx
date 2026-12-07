@@ -73,6 +73,7 @@ export function focusTopLayer() {
   top?.focus({ preventScroll: true })
 }
 
+const MENU_EDGE = 8, MENU_GAP = 8
 /* Dropdown menu anchored to a trigger. Arrow keys move between items; Esc closes and refocuses the trigger. */
 export interface TriggerProps { 'aria-expanded': boolean; 'aria-haspopup': 'menu'; 'aria-controls': string; onClick: () => void; ref: React.RefObject<HTMLButtonElement | null> }
 export function Menu({ trigger, children, align = 'right', width = 260, label }: { trigger: (p: TriggerProps) => ReactNode; children: (close: () => void) => ReactNode; align?: 'left' | 'right'; width?: number; label: string }) {
@@ -98,10 +99,35 @@ export function Menu({ trigger, children, align = 'right', width = 260, label }:
     document.addEventListener('keydown', onKey)
     return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey) }
   }, [open, close])
+  // Placement inside the viewport: below the trigger, or above it when there is more room there; the height is
+  // capped to the room available (the menu scrolls) and a menu that would cross a side edge is shifted back in.
+  const [place, setPlace] = useState<{ up: boolean; maxH: number; dx: number } | null>(null)
+  useLayoutEffect(() => {
+    if (!open) return
+    const fit = () => {
+      const t = btn.current?.getBoundingClientRect(), m = menu.current
+      if (!t || !m) return
+      const vh = window.innerHeight, vw = window.innerWidth
+      const r = m.getBoundingClientRect()
+      // A menu anchored to its trigger may open upwards; one anchored elsewhere (the top bar's on phones) only
+      // shortens, measured from where it actually starts.
+      const anchored = m.offsetParent === wrap.current, isUp = m.style.top === 'auto'
+      const below = anchored && isUp ? vh - t.bottom - MENU_GAP - MENU_EDGE : vh - r.top - MENU_EDGE, above = t.top - MENU_GAP - MENU_EDGE
+      const up = anchored && m.scrollHeight > below && above > below
+      const left = r.left - Number(/translateX\((-?[\d.]+)px\)/.exec(m.style.transform)?.[1] ?? 0)
+      const dx = left < MENU_EDGE ? MENU_EDGE - left : left + r.width > vw - MENU_EDGE ? vw - MENU_EDGE - (left + r.width) : 0
+      setPlace({ up, maxH: Math.max(120, Math.floor(up ? above : below)), dx })
+    }
+    fit()
+    window.addEventListener('resize', fit)
+    window.addEventListener('scroll', fit, true)
+    return () => { window.removeEventListener('resize', fit); window.removeEventListener('scroll', fit, true) }
+  }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="menu-wrap" ref={wrap}>
       {trigger({ 'aria-expanded': open, 'aria-haspopup': 'menu', 'aria-controls': id, onClick: () => setOpen((o) => !o), ref: btn })}
-      {open && <div className="menu" id={id} role="menu" aria-label={label} ref={menu} style={{ [align]: 0, width: `min(${width}px, calc(100vw - 16px))` }}>{children(() => close())}</div>}
+      {open && <div className="menu" id={id} role="menu" aria-label={label} ref={menu}
+        style={{ [align]: 0, width: `min(${width}px, calc(100vw - 16px))`, ...(place ? { maxHeight: place.maxH, transform: place.dx ? `translateX(${place.dx}px)` : undefined, ...(place.up ? { top: 'auto', bottom: 'calc(100% + var(--space-2))' } : {}) } : {}) }}>{children(() => close())}</div>}
     </div>
   )
 }
