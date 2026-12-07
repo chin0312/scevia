@@ -38,7 +38,7 @@ type Plan = {
   markets: { provider: 'polymarket' | 'kalshi' | 'hyperliquid' | 'jupiter'; market: string; source?: 'native'; follow?: boolean }[]
   history: { from: string; through: string }
   curatedSample?: { revision: string; marketCount: number; from: string; tradeExitCount: number;
-    cash: Array<{ venue: string; asset: string; balance: string }>; resolvedPayout: string }
+    cash: Array<{ venue: string; asset: string; balance: string }>; resolvedPayout: string; replay?: Json }
   fallback?: { instrumentId: string; source: 'predexon' | 'prediction' }[]
   discovery: { polymarket: string; kalshi: string; jupiter: string }
   stress: Json
@@ -907,7 +907,65 @@ async function curatedSampleJourney() {
     })
     const pair = correlation.pairs[0]
     check(correlation.total === 24 && (pair.coefficient !== null || pair.reason), 'curated correlation result lacks evidence qualification')
-    return { details, cashInclusiveComposition: cashPoint ? 'available' : cashComposition.items.at(-1)?.reason ?? 'qualified',
+    const scenarioTrial = async () => {
+      const holding = after.holdings.find((row: Json) => row.venue === 'kalshi' && row.mark != null && new Decimal(row.quantity).gt(0))
+      check(holding, 'curated Sample scenario holding unavailable')
+      const scenarioPath = root + '/scenarios'
+      const baseline = await v1('POST', scenarioPath + '/baseline', {
+        mode: 'actual', asOf: through, venue: 'kalshi', asset: 'USD', accounts: [holding.account],
+      })
+      check(baseline.holdings.some((row: Json) => row.instrument === holding.instrument && row.quantity === holding.quantity),
+        'curated scenario baseline lost the Sample position')
+      const scenario = await v1('POST', scenarioPath, {
+        name: 'Acceptance curated Sample ' + randomUUID().slice(0, 8), source: baseline.baselineSource,
+        baselineToken: baseline.baselineToken, input: { scope: 'tracked_holdings', operations: [] },
+      })
+      const frozen = await v1('POST', scenarioPath + '/evaluate', { scenarioId: scenario.id })
+      check(frozen.trackedScope?.startingHoldingsValue != null
+        && new Decimal(frozen.trackedScope.startingHoldingsValue).eq(frozen.trackedScope.endingHoldingsValue),
+      'curated Sample scenario holdings changed without an operation')
+      check(same(frozen, await v1('POST', scenarioPath + '/evaluate', { scenarioId: scenario.id })),
+        'curated Sample scenario frozen value changed')
+      return { mode: 'tracked_sample', holdingsValue: frozen.trackedScope.endingHoldingsValue }
+    }
+    const scenario = await scenarioTrial()
+    const reference = prices.references.find((row: Json) => row.provider === 'kalshi' && row.price !== null)
+    check(reference, 'curated conversion requires a genuine Kalshi mark')
+    const collection = (await v1('GET', '/simulations')).collection?.id ?? (await v1('POST', '/simulations', {})).collection.id
+    const scratchPath = '/simulations/' + collection + '/scenarios'
+    const scratch = await v1('POST', scratchPath + '/baseline', {
+      mode: 'scratch', asOf: through, asset: 'USD', catalog: [reference.id],
+      buckets: [{ id: 'kalshi', venue: 'kalshi', account: 'virtual', cash: '100' }],
+    })
+    const source = await v1('POST', scratchPath, { name: 'Acceptance curated conversion ' + randomUUID().slice(0, 8),
+      source: scratch.baselineSource, baselineToken: scratch.baselineToken,
+      input: { operations: [{ bucket: 'kalshi', instrument: reference.id, kind: 'target_quantity',
+        amount: '2', price: reference.price, fee: { mode: 'fixed', value: '0' } }] } })
+    const conversionPath = scratchPath + '/' + source.id + '/paper/'
+    const paperInput = { name: 'Acceptance curated Paper', inception: new Date().toISOString(), clientId: randomUUID(), revision: source.revision }
+    const paperPreview = await v1('POST', conversionPath + 'preview', paperInput)
+    const expectedCash = new Decimal(100).minus(new Decimal(reference.price).mul(2))
+    check(paperPreview.holdings.length === 1 && paperPreview.holdings[0].quantity === '2'
+      && new Decimal(paperPreview.funding[0].cash).eq(expectedCash), 'curated Paper conversion arithmetic differs')
+    const paper = await v1('POST', conversionPath + 'confirm', { ...paperInput, inception: paperPreview.inception,
+      previewDigest: paperPreview.previewDigest })
+    check(paper.source?.scenarioId === source.id, 'curated Paper conversion lost its frozen scenario')
+    let frozenReplay: Json = null
+    if (expected.replay) {
+      const path = '/simulations/' + collection + '/replays'
+      const evaluation = await v1('POST', path + '/evaluate', expected.replay)
+      check(evaluation.result.status === 'evaluated' && evaluation.result.summary.ending != null, 'curated associated replay has no ending value')
+      const saved = await v1('POST', path, { name: 'Acceptance curated archive ' + randomUUID().slice(0, 8), previewToken: evaluation.previewToken })
+      const endpoint = path + '/' + saved.id
+      const frozen = await v1('GET', endpoint)
+      check(same(saved.result, frozen.result), 'curated associated replay changed on read')
+      const sampleAt = evaluation.configuration.through
+      const point = await v1('GET', endpoint + '?at=' + encodeURIComponent(sampleAt))
+      check(point.revision === saved.revision && point.snapshot, 'curated frozen replay snapshot unavailable')
+      frozenReplay = { ending: frozen.result.summary.ending, cutoff: sampleAt, revision: saved.revision }
+    }
+    return { details, scenario, paperConversion: { positions: paperPreview.holdings.length, cash: expectedCash.toFixed() },
+      frozenReplay, cashInclusiveComposition: cashPoint ? 'available' : cashComposition.items.at(-1)?.reason ?? 'qualified',
       marketCalibration: { samples: marketCalibration.sampleCount, exclusions: marketCalibration.excluded.map((row: Json) => row.reason) },
       correlation: { pairedChanges: pair.pairedChanges, coefficient: pair.coefficient, reason: pair.reason },
       compositionPoints: composition.items.length, performancePoints: performance.history.length, markets: expected.marketCount, exits: research.sampleCount, payout: payout.toFixed(), calibration: resolved.calibration.sampleCount,
