@@ -1,8 +1,9 @@
-import { and, asc, eq, inArray, lte, or, sql } from 'drizzle-orm'
+import { readEventRelationships } from './event-relationships.js'
+import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { Database } from '../db/client.js'
-import { eventRelationships, events, instruments, markets, portfolios } from '../db/schema.js'
+import { events, instruments, markets, portfolios } from '../db/schema.js'
 import { parseCatalogLink } from './market-link.js'
 import { lifecycleAt, verifiedBinaryResolution } from './lifecycle.js'
 
@@ -97,11 +98,9 @@ export function registerMarketDetail(app: FastifyInstance, db: Database) {
   })
 }
 
-function reviewedRelationships(db: Pick<Database, 'select'>, id: string, cutoff: Date) {
-  return db.select().from(eventRelationships).where(and(
-    or(eq(eventRelationships.eventAId, id), eq(eventRelationships.eventBId, id)),
-    eq(eventRelationships.review, 'confirmed'), lte(eventRelationships.createdAt, cutoff),
-  )).orderBy(asc(eventRelationships.id)).limit(100)
+async function reviewedRelationships(db: Pick<Database, 'select' | 'selectDistinctOn'>, id: string, cutoff: Date) {
+  return (await readEventRelationships(db, [id], cutoff, false, 100))
+    .filter((row) => row.review === 'confirmed').slice(0, 100)
 }
 
 function journalTime(values: Array<Date | null>) {

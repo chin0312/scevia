@@ -191,6 +191,22 @@ export const eventRelationships = scevia.table(
   ],
 )
 
+export const eventRelationshipRevisions = scevia.table('event_relationship_revisions', {
+  eventAId: uuid('event_a_id').notNull().references(() => events.id, { onDelete: 'cascade' }),
+  eventBId: uuid('event_b_id').notNull().references(() => events.id, { onDelete: 'cascade' }),
+  revision: integer('revision').notNull(),
+  relationshipClass: relationshipClassEnum('relationship_class').notNull(),
+  review: relationshipReviewEnum('review').notNull(),
+  evidence: text('evidence').notNull(),
+  reviewer: uuid('reviewer').notNull().references(() => users.id),
+  recordedAt: timestamp('recorded_at', { withTimezone: true }).notNull(),
+}, (table) => [
+  uniqueIndex('event_relationship_revision_unique').on(table.eventAId, table.eventBId, table.revision),
+  check('event_relationship_revision_ordered', sql`${table.eventAId} < ${table.eventBId}`),
+  check('event_relationship_revision_positive', sql`${table.revision} > 0`),
+  check('event_relationship_revision_evidence', sql`length(trim(${table.evidence})) > 0`),
+])
+
 export const sourceRecords = scevia.table(
   'source_records',
   {

@@ -1,3 +1,4 @@
+import { readEventRelationships } from '../tracking/event-relationships.js'
 import { calibrateBinaryReferences } from '../analytics/calibration.js'
 import { paperResolutionEvidence } from '../accounting/paper-resolution.js'
 import { prepareHistoricalProjection } from '../accounting/historical-projection.js'
@@ -22,7 +23,7 @@ import { and, count, desc, eq, inArray, isNotNull, isNull, lte, or, sql } from '
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { Database } from '../db/client.js'
-import { financialImportBatches as batches, portfolios, providerAccounts, users, marketTracking, sharedMarketObservations, sourceRecords, instruments, markets, events, eventRelationships, reviewedBinaryRules, reviewedSettlementConstraints, portfolioAccountingDecisions as decisions } from '../db/schema.js'
+import { financialImportBatches as batches, portfolios, providerAccounts, users, marketTracking, sharedMarketObservations, sourceRecords, instruments, markets, events, reviewedBinaryRules, reviewedSettlementConstraints, portfolioAccountingDecisions as decisions } from '../db/schema.js'
 import { normalizeManualEvent, parseFinancialCsv } from '../accounting/csv.js'
 import { loadProviderEvidence } from '../accounting/provider-evidence.js'
 import type { Evidence, PortfolioDecision } from '../accounting/model.js'
@@ -1926,11 +1927,11 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           ? await tx.select({ id: markets.id, event: markets.eventId }).from(markets).where(inArray(markets.id, nativeMarkets)) : []
         const eventByMarket = new Map(canonicalEvents.map((row) => [row.id, row.event]))
         const eventIds = [...new Set(eventByMarket.values())]
-        const edges = dimension === 'byReviewedEvent' && eventIds.length
-          ? await tx.select({ left: eventRelationships.eventAId, right: eventRelationships.eventBId }).from(eventRelationships)
-            .where(and(inArray(eventRelationships.eventAId, eventIds), inArray(eventRelationships.eventBId, eventIds),
-              eq(eventRelationships.review, 'confirmed'), eq(eventRelationships.relationshipClass, 'equivalent'),
-              lte(eventRelationships.createdAt, new Date(asOf)))).limit(2001)
+        const eventReviews = dimension === 'byReviewedEvent' ? await readEventRelationships(tx, eventIds, new Date(asOf), true, 2001) : []
+        if (eventReviews.length > 2000) throw new ScenarioError('overlap_relationship_limit')
+        const edges = dimension === 'byReviewedEvent'
+          ? eventReviews.filter((row) => row.review === 'confirmed' && row.relationshipClass === 'equivalent')
+            .map((row) => ({ left: row.eventAId, right: row.eventBId }))
           : dimension === 'byEquivalentContract' && nativeMarkets.length
             ? await tx.select({ left: reviewedSettlementConstraints.leftMarketId, right: reviewedSettlementConstraints.rightMarketId })
               .from(reviewedSettlementConstraints).where(and(inArray(reviewedSettlementConstraints.leftMarketId, nativeMarkets),
@@ -1953,10 +1954,9 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
               inArray(reviewedSettlementConstraints.rightMarketId, nativeMarkets), eq(reviewedSettlementConstraints.kind, 'exclusive'),
               lte(reviewedSettlementConstraints.reviewedAt, new Date(asOf)))).limit(2001)
           : dimension === 'byReviewedEvent' && edges.length
-            ? await tx.select({ left: eventRelationships.eventAId, right: eventRelationships.eventBId }).from(eventRelationships)
-              .where(and(inArray(eventRelationships.eventAId, eventIds), inArray(eventRelationships.eventBId, eventIds),
-                eq(eventRelationships.review, 'confirmed'), eq(eventRelationships.relationshipClass, 'mutually_exclusive'),
-                lte(eventRelationships.createdAt, new Date(asOf)))).limit(2001) : []
+            ? eventReviews.filter((row) => row.review === 'confirmed' && row.relationshipClass === 'mutually_exclusive'
+              || row.review === 'rejected' && row.relationshipClass === 'equivalent')
+              .map((row) => ({ left: row.eventAId, right: row.eventBId })) : []
         if (exclusions.length > 2000) throw new ScenarioError('overlap_relationship_limit')
         const ambiguousRoots = new Set(exclusions.flatMap(({ left, right }) => rootOf(left) === rootOf(right) ? [rootOf(left)] : []))
         const reviewedGroup = (id: string) => ambiguousRoots.has(rootOf(id)) ? id : rootOf(id)

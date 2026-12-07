@@ -4795,3 +4795,33 @@ it('projects verified Paper settlement exactly once and exposes explicit aligned
   expect(await read(at(6000))).toMatchObject({ cash: [{ balance: '104.8' }] })
 
 })
+
+it('keeps reviewed event relationships revisioned and interprets supersession at the selected cutoff', async () => {
+  const app = await buildApp({ database, config: testConfig() })
+  openApps.push(app)
+  const headers = { authorization: `Bearer ${TOKEN}` }
+  const [left, right] = await database.insert(events).values([
+    { providerCode: 'kalshi', externalId: 'FIXTURE-REL-LEFT', name: 'First provider event' },
+    { providerCode: 'polymarket', externalId: 'FIXTURE-REL-RIGHT', name: 'Second provider event' },
+  ]).returning()
+  const pair = { eventAId: left!.id, eventBId: right!.id }
+  const path = '/v1/event-relationships/revisions'
+  const post = (expectedRevision: number, review: string) => app.inject({ method: 'POST', url: path, headers, payload: {
+    ...pair, expectedRevision, review, relationshipClass: 'equivalent', evidence: 'Fixture independently reviewed evidence',
+  } })
+  const proposal = await post(0, 'unverified')
+  expect(proposal.statusCode, proposal.body).toBe(201)
+  expect((await post(0, 'confirmed')).statusCode).toBe(409)
+  const confirmed = await post(1, 'confirmed')
+  expect(confirmed.json()).toMatchObject({ revision: 2, supersedes: 1 })
+  const detail = () => app.inject({ method: 'GET', url: '/v1/market-events/' + left!.id, headers })
+  expect((await detail()).json().relationships).toMatchObject([{ revision: 2, review: 'confirmed' }])
+  const rejected = await post(2, 'rejected')
+  expect(rejected.json()).toMatchObject({ revision: 3, supersedes: 2 })
+  expect((await detail()).json().relationships).toEqual([])
+  const history = await app.inject({ method: 'GET', url: path + '?' + new URLSearchParams(pair), headers })
+  expect(history.json().items.map((item: { revision: number }) => item.revision)).toEqual([3, 2, 1])
+  const { readEventRelationships } = await import('../src/tracking/event-relationships.js')
+  expect(await readEventRelationships(database, [left!.id, right!.id], new Date(confirmed.json().recordedAt), true, 5))
+    .toMatchObject([{ revision: 2, relationshipClass: 'equivalent', review: 'confirmed' }])
+})

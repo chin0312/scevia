@@ -1,3 +1,4 @@
+import { registerEventRelationships } from './event-relationships.js'
 import { registerMarketDetail } from '../tracking/market-detail.js'
 import { registerNotifications } from './notifications.js'
 import { createPaperPortfolio, paperCreation } from '../accounting/paper.js'
@@ -939,6 +940,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     })
     registerTrackingRoutes(privateApi, options.database, (portfolioId) => reconcileTracking(portfolioId), () => trackingRuntime)
     registerMarketDetail(privateApi, options.database)
+    registerEventRelationships(privateApi, options.database, options.config.nodeEnv !== 'production'
+      ? options.config.devPrincipalId : undefined)
     registerDemoRoutes(privateApi, options.database, options.config.demoDataset, { refresh: refreshMarketEvidence, hyperliquid: Boolean(hyperliquid), manifold: Boolean(manifold),
       kalshi: Boolean(kalshiMarketData) || router.enabled('kalshi'), polymarket: Boolean(liveAllowed || options.marketData) || router.enabled('polymarket'),
       jupiter: Boolean(jupiterMarkets || options.config.jupiterForecastKey && helius) })
