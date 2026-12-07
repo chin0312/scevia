@@ -42,23 +42,19 @@ export async function paperResolutionEvidence(db: Pick<Database, 'select'>, evid
       canonicalInstrumentId: position.instrument!, quantity: null, amount: null, fee: null, feeAsset: null }
     const settled = posted.get(id)
     if (settled) {
-      const original = rows.find((row) => row.revision === settled.resolutionEvidenceRevision)
+      const review = latestPaperReview(evidence, settled, cutoff)
+      const baseline = rows.find((row) => row.revision ===
+        (review?.paperResolutionReview?.corroboratingRevision ?? settled.resolutionEvidenceRevision))
+      const afterReview = review?.timestamp ?? settled.timestamp
       let conflicting: typeof rows[number] | undefined
       let lastContrary: typeof rows[number]['resolution'] = null
       for (const row of rows) {
-        if (row.retrievedAt.toISOString() < settled.timestamp) continue
-        const differs = conflictingResolution(original?.resolution, row.resolution)
+        if (row.retrievedAt.toISOString() <= afterReview) continue
+        const differs = conflictingResolution(baseline?.resolution, row.resolution)
         if (row.conflict || (differs && (!lastContrary || conflictingResolution(lastContrary, row.resolution)))) conflicting = row
         if (row.resolution) lastContrary = differs || row.conflict ? row.resolution : null
       }
-      const upheld = conflicting && evidence.some(({ observation, unresolvedReason }) =>
-        !unresolvedReason && observation.type === 'paper_resolution_review' && observation.relatedEventId === id
-        && observation.venue === settled.venue && observation.account === settled.account && observation.timestamp <= cutoff
-        && observation.paperResolutionReview?.conflictRevision === conflicting.revision
-        && !rows.some((row) => row.retrievedAt.toISOString() > observation.timestamp
-          && (row.conflict || conflictingResolution(
-            rows.find((proof) => proof.revision === observation.paperResolutionReview?.corroboratingRevision)?.resolution, row.resolution))))
-      if (conflicting && !upheld) result.push({ batchId: id + ':review', row: 1, acquisition: 'paper',
+      if (conflicting) result.push({ batchId: id + ':review', row: 1, acquisition: 'paper',
         unresolvedReason: 'paper_posted_resolution_requires_review', observation: {
           ...common, id: id + ':review', timestamp: conflicting.retrievedAt.toISOString(), type: 'unresolved_activity',
           sequence: null, price: null, relatedEventId: id, resolutionEvidenceRevision: conflicting.revision,
@@ -85,7 +81,7 @@ export async function paperResolutionEvidence(db: Pick<Database, 'select'>, evid
 }
 
 export async function corroboratePaperSettlement(db: Pick<Database, 'select'>, settlement: FinancialObservation,
-  conflictAt: string, asOf: string, mode: 'keep' | 'correct' = 'keep') {
+  conflictAt: string, asOf: string, mode: 'keep' | 'correct' = 'keep', effectiveRate = settlement.price) {
   if (!settlement.instrument) return null
   const [leg] = await db.select({ market: instruments.marketId, native: instruments.externalId }).from(instruments)
     .where(eq(instruments.id, settlement.instrument))
@@ -94,12 +90,20 @@ export async function corroboratePaperSettlement(db: Pick<Database, 'select'>, s
   if (journal.length > 500) return null
   const proof = verifiedBinaryResolution(journal.filter((row) => row.retrievedAt.toISOString() > conflictAt), settlement.venue, asOf)
   const original = journal.find((row) => row.revision === settlement.resolutionEvidenceRevision)?.resolution
-  if (!original || !proof?.resolution || (mode === 'correct') !== conflictingResolution(original, proof.resolution)
-    || !new Decimal(settlement.price ?? '-1').equals(leg.native === original.winningInstrument ? 1 : 0)) return null
+  if (!original || !proof?.resolution || !new Decimal(settlement.price ?? '-1').equals(leg.native === original.winningInstrument ? 1 : 0)) return null
   const winner = await db.select({ id: instruments.id }).from(instruments).where(and(
     eq(instruments.marketId, leg.market), eq(instruments.externalId, proof.resolution.winningInstrument),
     eq(instruments.settlementAssetCode, settlement.asset))).limit(1)
   if (!winner.length) return null
-  return { revision: proof.revision, rate: leg.native === proof.resolution.winningInstrument ? '1' : '0' }
+  const rate = leg.native === proof.resolution.winningInstrument ? '1' : '0'
+  return ((mode === 'correct') === (rate !== effectiveRate)) ? { revision: proof.revision, rate } : null
 
+}
+
+export function latestPaperReview(evidence: Evidence[], settlement: FinancialObservation, cutoff: string, correctedOnly = false) {
+  return evidence.flatMap(({ observation, unresolvedReason }) =>
+    !unresolvedReason && observation.type === 'paper_resolution_review' && observation.relatedEventId === settlement.id
+    && observation.venue === settlement.venue && observation.account === settlement.account && observation.asset === settlement.asset
+    && observation.timestamp <= cutoff && (!correctedOnly || observation.paperResolutionReview?.correctedRate !== undefined) ? [observation] : [])
+    .sort((left, right) => right.timestamp.localeCompare(left.timestamp) || (right.sequence ?? 0) - (left.sequence ?? 0))[0]
 }

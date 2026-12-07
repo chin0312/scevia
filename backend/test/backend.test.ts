@@ -4883,6 +4883,31 @@ it('projects verified Paper settlement exactly once and exposes explicit aligned
   expect(correctedResearch.json()).toMatchObject({ eligibleCount: 0, items: [{
     selectedOutcomeOccurred: null, reviewedFinancialPosting: { originalPayout: '8', adjustment: '-8', adjustedPayout: '0' },
   }] })
+  const secondConflictAt = new Date(Date.now() + 1)
+  const reinstatementAt = new Date(+secondConflictAt + 1)
+  await database.insert(marketLifecycleEvidence).values([
+    { marketId: market!.id, revision: 'paper-reinstatement-conflict', lifecycle: 'resolved', conflict: true, retrievedAt: secondConflictAt,
+      resolution: { knownAt: secondConflictAt.toISOString(), winningInstrument: yes!.externalId, unitPayout: '1', source: 'kalshi_trade_api' } },
+    { marketId: market!.id, revision: 'paper-reinstatement-proof', lifecycle: 'resolved', retrievedAt: reinstatementAt,
+      resolution: { knownAt: reinstatementAt.toISOString(), winningInstrument: yes!.externalId, unitPayout: '1', source: 'kalshi_trade_api' } },
+  ])
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  const reinstatement = { ...reviewRequest, operation: 'correct', conflictRevision: 'paper-reinstatement-conflict',
+    corroboratingRevision: 'paper-reinstatement-proof' }
+  const reinstatementPreview = await post(reviews, { ...reinstatement, preview: true })
+  expect(reinstatementPreview.json()).toMatchObject({ eligible: true, adjustment: '8', projectedCash: '8.8', projectedRealized: '4.8' })
+  const reinstated = await post(reviews, { ...reinstatement, revision: reinstatementPreview.json().revision })
+  expect(reinstated.statusCode, reinstated.body).toBe(200)
+  expect(await read(confirmedCorrection.json().recordedAt)).toMatchObject({ cash: [{ balance: '0.8' }] })
+  expect(await read(reinstated.json().recordedAt)).toMatchObject({ cash: [{ balance: '8.8', netContributions: '4', realized: '4.8' }],
+    holdings: expect.arrayContaining([expect.objectContaining({ instrument: nextLeg!.id, quantity: '200' })]) })
+  const restoredResearch = await get(root + '/analytics/resolved-positions?' + new URLSearchParams({
+    from: at(0), asOf: reinstated.json().recordedAt, asset: 'USD',
+  }))
+  expect(restoredResearch.json()).toMatchObject({ items: [{
+    reviewedFinancialPosting: { originalPayout: '8', adjustment: '0', adjustedPayout: '8' },
+  }] })
+
 
   expect((await read(at(8000))).discrepancies).toEqual(expect.arrayContaining([
     expect.objectContaining({ reason: 'paper_posted_resolution_requires_review' }),

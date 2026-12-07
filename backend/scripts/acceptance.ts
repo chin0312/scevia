@@ -805,9 +805,13 @@ async function curatedSampleJourney() {
     const resolved = await v1('GET', root + '/analytics/resolved-positions?' + new URLSearchParams({ ...period, asset: 'USD' }))
     const payout = resolved.items.reduce((total: Decimal, item: Json) => total.add(item.grossPayout ?? 0), new Decimal(0))
     check(payout.eq(expected.resolvedPayout) && resolved.calibration.sampleCount > 0, 'resolved Sample payout or calibration mismatch')
-    const research = await v1('GET', root + '/analytics/trade-research?' + new URLSearchParams({ ...period, currency: 'USD' }))
+    const research = await v1('GET', root + '/analytics/trade-research?' + new URLSearchParams({ ...period, currency: 'USD',
+      groupBy: 'holdingDurationBand', secondaryGroupBy: 'preExitPositionSizeBand' }))
     check(research.sampleCount === expected.tradeExitCount && research.items.some((item: Json) => item.reporting?.netRealized != null),
       'curated Sample exits or converted results unavailable')
+    check(research.groups.reduce((sum: number, row: Json) => sum + row.sampleCount, 0) === expected.tradeExitCount
+      && research.items.some((row: Json) => row.averageEntryExecutionPrice != null && row.positionSizeBeforeExit != null),
+      'curated cohort or scatter data unavailable')
     const overlap = await v1('POST', root + '/analytics/overlap', {
       currency: 'USD', asOf, dimension: 'byInstrument', basis: 'gross_acquisition_notional', left: {}, right: {},
     })
@@ -883,7 +887,29 @@ async function curatedSampleJourney() {
     check(performance.history.length > 1 && performance.native.length >= 3, 'curated performance coverage unavailable')
     const risk = await v1('GET', root + '/analytics/exposure?' + new URLSearchParams({ asset: 'USD', asOf }))
     check(risk.exposure.instruments.some((item: Json) => new Decimal(item.quantity).gt(0)), 'curated native exposure unavailable')
+    const resolvedHolding = resolved.items.find((row: Json) => row.selectedOutcomeOccurred === true && row.instrument)
+    check(resolvedHolding, 'curated winning settlement instrument unavailable')
+    const settledPosition = await v1('GET', root + '/accounting/position-detail?instrumentId=' + resolvedHolding.instrument)
+    const settledMarket = await v1('GET', '/markets/' + settledPosition.catalog.marketId)
+    const settledCanonical = settledMarket.outcomes.find((row: Json) => row.id === resolvedHolding.instrument)?.canonicalInstrumentId
+    const historicalEntry = settledPosition.transactions.items.find((row: Json) => row.observation.type === 'buy')
+    check(settledCanonical && historicalEntry, 'curated historical calibration identity unavailable')
+    const marketCalibration = await v1('POST', '/market-references/calibration', {
+      instruments: [settledCanonical], forecastAt: historicalEntry.observation.timestamp, resolvedThrough: asOf, method: 'historical_close',
+    })
+    check(marketCalibration.sampleCount + marketCalibration.excluded.length === 1, 'curated market calibration did not qualify its sample')
+    const hour = 3_600_000
+    const gridThrough = Math.floor(Date.parse(through) / hour) * hour
+    const correlation = await v1('POST', '/market-references/aligned', {
+      instruments: canonicalLegs.slice(0, 2).map((row) => row.instrumentId), from: new Date(gridThrough - 24 * hour).toISOString(),
+      through: new Date(gridThrough).toISOString(), frequency: 'hourly', method: 'historical_close',
+      comparisonBasis: 'reporting_currency', currency: 'USD',
+    })
+    const pair = correlation.pairs[0]
+    check(correlation.total === 24 && (pair.coefficient !== null || pair.reason), 'curated correlation result lacks evidence qualification')
     return { details, cashInclusiveComposition: cashPoint ? 'available' : cashComposition.items.at(-1)?.reason ?? 'qualified',
+      marketCalibration: { samples: marketCalibration.sampleCount, exclusions: marketCalibration.excluded.map((row: Json) => row.reason) },
+      correlation: { pairedChanges: pair.pairedChanges, coefficient: pair.coefficient, reason: pair.reason },
       compositionPoints: composition.items.length, performancePoints: performance.history.length, markets: expected.marketCount, exits: research.sampleCount, payout: payout.toFixed(), calibration: resolved.calibration.sampleCount,
       overlap: overlap.ratio, refresh: refreshed.refreshCoverage }
   })

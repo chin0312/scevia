@@ -22,7 +22,7 @@ export interface FinancialObservation {
   terminalMarketReference?: true
   paperInceptionReference?: { price: string; revision: string; asOf: string; source: string }
   resolutionEvidenceRevision?: string
-  paperResolutionReview?: { conflictRevision: string; corroboratingRevision: string; note: string; correctedRate?: string }
+  paperResolutionReview?: { conflictRevision: string; corroboratingRevision: string; note: string; correctedRate?: string; previousRate?: string }
   simulatedResolution?: { effect: 'entitlement' | 'payout' | 'unverified_resolution'; timing: 'at_resolution_evidence' | 'declared_simulated_time' }
   coveredThrough?: string
   entitlementId?: string

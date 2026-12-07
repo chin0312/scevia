@@ -112,6 +112,7 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
   }
   const usedFeeEvents = new Set<string>()
   const postedEvents = new Set<string>()
+  const effectivePaperRates = new Map<string, string>()
   for (const [key, candidates] of linkedFees) {
     if (candidates.length !== 1) continue
     const charge = candidates[0]!
@@ -165,11 +166,14 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
       const parentId = JSON.stringify([event.venue, event.account, event.relatedEventId])
       const creditId = JSON.stringify([event.venue, event.account, event.relatedEventId + ':credit'])
       const parent = eventIndex.get(parentId)
+      const previous = effectivePaperRates.get(parentId) ?? parent?.price
       if (!parent || parent.type !== 'settlement' || parent.instrument !== event.instrument || parent.asset !== event.asset
         || !parent.quantity || !parent.price || !event.instrument || !postedEvents.has(parentId) || !postedEvents.has(creditId)
-        || !['0', '1'].includes(correctedRate) || !amount.eq(new Money(parent.quantity).mul(new Money(correctedRate).minus(parent.price)))) {
+        || !previous || (event.paperResolutionReview?.previousRate ?? parent.price) !== previous
+        || !['0', '1'].includes(correctedRate) || !amount.eq(new Money(parent.quantity).mul(new Money(correctedRate).minus(previous)))) {
         reject('paper_resolution_adjustment_parent_unavailable'); continue
       }
+      effectivePaperRates.set(parentId, correctedRate)
       delta = amount
       realized = amount
       const holding = positionFor(event, event.instrument)
