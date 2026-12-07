@@ -1,6 +1,6 @@
 # PR #1 backend coverage
 
-Frontend reference `026f10b03caea048e193432a9a79573ac7219f2c`. This audit covers the existing module and workspace interactions. The backend owns financial calculation and market evidence; page layout, chart selection, Help and other display preferences remain client concerns.
+Frontend reference `04d53787bec4c430a7a1651615cd1863c9e6ec51`. This audit covers the existing module and workspace interactions. The backend owns financial calculation and market evidence; page layout, chart selection, Help and other display preferences remain client concerns.
 
 | Frontend interaction | Backend contract | Coverage and remaining work |
 | --- | --- | --- |
@@ -50,3 +50,5 @@ Current tracking valuation also includes `reporting.trackedHoldings`, a reportin
 - Portfolio archive and restore, full source disconnect/reconnect and capabilities parity, and additional reviewed Paper ledger management and settlement workflows.
 - Cross-venue reporting research and period-comparison contracts, durable event relationship review, and related catalog/Risk interoperability.
 - Expand operational coverage and acceptance beyond the current inbox event families. Preserve external data rights and independent private-account reconciliation as separate release gates.
+
+The latest frontend research handoff also identifies historical allocation, resolved-outcome cohorts and calibration, maker/taker evidence, aligned quote series, and comparable portfolio event weights. These remain open backend research contracts. The frontend uses its Sample calculations for their fixture demonstrations. Grouped canonical tracked attribution is now available on the native performance response, including event, market, category, venue and account with per-metric eligibility counts.

@@ -4043,6 +4043,10 @@ it('uses holdings-first values across manual entry, Analytics, and reviewed Risk
   expect(analytics.json()).toMatchObject({ ending: { value: null, returnEligible: false, trackedHoldings: {
     markedValue: { knownSubtotal: '110' }, grossUnrealized: { knownSubtotal: '30' }, netUnrealized: { knownSubtotal: null },
   } }, trackedAttribution: { instruments: [{ ending: { acquisitionNotional: '80', grossReturn: '0.375' } }] } })
+  expect(analytics.json().trackedAttribution.byEvent).toEqual([{ id: event!.id, changes: expect.objectContaining({
+    grossUnrealized: { knownSubtotal: '30', eligiblePositions: 1, unavailablePositions: 0 },
+    netUnrealized: { knownSubtotal: null, eligiblePositions: 0, unavailablePositions: 1 },
+  }) }])
   const scenario = await post(root + '/scenarios/baseline', { mode: 'actual', asset: 'USDC',
     accounts: [account.json().id], asOf: query.get('asOf') })
   expect(scenario.statusCode, scenario.body).toBe(200)

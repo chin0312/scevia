@@ -930,10 +930,10 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           cutoffs: fxAnchors(data.cashFlowBoundaries.map((row) => row.timestamp)) }), data,
           query.data.asset, currency, query.data.evidenceMode, preference) : null
         const canonicalKeys = canonicalInstrumentKeys(evidence, asOf)
-        const identified = [...new Set(data.attribution.instruments
+        const identified = [...new Set([...data.attribution.instruments, ...data.trackedAttribution.instruments]
           .filter((row) => canonicalKeys.has(instrumentKey(row, row.instrument)) && z.uuid().safeParse(row.instrument).success)
           .map((row) => row.instrument))]
-        const metadata = identified.length ? await tx.select({ instrument: instruments.id, market: markets.id, event: markets.eventId })
+        const metadata = identified.length ? await tx.select({ instrument: instruments.id, market: markets.id, event: markets.eventId, category: markets.category })
           .from(instruments).innerJoin(markets, eq(instruments.marketId, markets.id)).where(inArray(instruments.id, identified)) : []
         const identities = new Map(metadata.map((row) => [row.instrument, row]))
         const instrumentAttribution = data.attribution.instruments.map((row) => {
@@ -969,15 +969,38 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           byAccount: groupAttribution((row) => JSON.stringify([row.venue, row.account])),
           byVenue: groupAttribution((row) => row.venue),
         }
+        const trackedRows = data.trackedAttribution.instruments.map((row) => {
+          const identity = canonicalKeys.has(instrumentKey(row, row.instrument)) ? identities.get(row.instrument) : undefined
+          return { ...row, event: identity?.event ?? null, market: identity?.market ?? null, category: identity?.category ?? null }
+        })
+        function groupTracked(keyOf: (row: typeof trackedRows[number]) => string | null) {
+          const groups = new Map<string | null, typeof trackedRows>()
+          for (const row of trackedRows) {
+            const key = keyOf(row)
+            const group = groups.get(key) ?? []
+            group.push(row)
+            groups.set(key, group)
+          }
+          return [...groups].map(([id, rows]) => ({ id, changes: Object.fromEntries(
+            ['grossUnrealized', 'netUnrealized', 'grossRealized', 'netRealized'].map((metric) => {
+              const known = rows.flatMap((row) => row.changes[metric] == null ? [] : [row.changes[metric]!])
+              return [metric, { knownSubtotal: known.length ? known.reduce((total, value) => total.plus(value), new AnalyticalDecimal(0)).toFixed() : null,
+                eligiblePositions: known.length, unavailablePositions: rows.length - known.length }]
+            })) }))
+        }
+        const trackedAttribution = { ...data.trackedAttribution, instruments: trackedRows,
+          byEvent: groupTracked((row) => row.event), byMarket: groupTracked((row) => row.market),
+          byCategory: groupTracked((row) => row.category), byVenue: groupTracked((row) => row.venue),
+          byAccount: groupTracked((row) => JSON.stringify([row.venue, row.account])) }
         const catalogRevision = digest(metadata.sort((left, right) => left.instrument.localeCompare(right.instrument)))
         const sampling = query.data.sampling ?? 'daily'
-        if (sampling === 'daily') return { context, catalogRevision, from, sampling, ...data, ...(reporting ? { reporting } : {}), attribution }
+        if (sampling === 'daily') return { context, catalogRevision, from, sampling, ...data, ...(reporting ? { reporting } : {}), attribution, trackedAttribution }
         const history = data.history.filter((point, index, points) => {
           if (index === 0 || index === points.length - 1) return true
           const date = new Date(point.asOf)
           return sampling === 'weekly' ? date.getUTCDay() === 0 : new Date(date.getTime() + 1).getUTCDate() === 1
         })
-        return { context, catalogRevision, from, sampling, ...data, ...(reporting ? { reporting } : {}), attribution, history }
+        return { context, catalogRevision, from, sampling, ...data, ...(reporting ? { reporting } : {}), attribution, trackedAttribution, history }
       }
       catch (error) {
         if (error instanceof Error && ['analytics_range_limit', 'analytics_replay_limit'].includes(error.message)) {
