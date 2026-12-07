@@ -391,7 +391,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       }
     }
     const tracking = await sharedTrackingEvidence(read, applied.evidence, cutoff, trackingFrom, demoCapture, trackingFrom ? [] : provider.positions, retrospective)
-    return { ...provider, ...applied,
+    return { ...provider, ...applied, paper,
       records: paper ? [...applied.records, ...applyDecisions(resolutions.filter((item) => item.observation.type !== 'mark'), new Map()).records] : applied.records,
       evidence: [...applied.evidence, ...resolutions, ...tracking.evidence], tracking, resolutions, demoCapture, rawEvidence, decisionMap, decisionRevision, replacement,
       recordDecisionRevisions: new Map(latest.map(({ key, revision }) => [key, revision])),
@@ -651,6 +651,18 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       if ((change.action !== 'correct' && change.correction !== undefined)
         || (change.action !== 'duplicate' && change.duplicateOf !== undefined)) throw new Error('unexpected_adjustment_fields')
       const { original } = record
+      if (input.paper) {
+        const virtualAccount = input.accounts.some((account) => account.account === original.account
+          && account.venue === original.venue && account.externalId === paperBucketIdentity(original.asset))
+        const openingCash = original.type === 'opening_cash' && original.id === 'paper-opening-cash'
+        const editable = original.id?.startsWith('manual:') && ['buy', 'sell', 'deposit', 'withdrawal'].includes(original.type)
+        const permitted = openingCash ? ['correct', 'reset_correction'] : ['correct', 'reset_correction', 'exclude', 'restore']
+        const fields = openingCash || original.type === 'deposit' || original.type === 'withdrawal' ? ['amount'] : ['quantity', 'price', 'fee']
+        if (!virtualAccount || record.source.kind !== 'import' || (!editable && !openingCash) || !permitted.includes(change.action)
+          || (change.correction && Object.keys(change.correction).some((key) => !fields.includes(key)))) {
+          throw new Error('paper_adjustment_scope_unsupported')
+        }
+      }
       const next = compose(record.decision)
       if (change.action === 'reset_all') { changes.set(change.key, null); continue }
       if (change.action === 'restore') { delete next.membership; delete next.membershipRevision }
@@ -702,7 +714,29 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       affectedAccounts.has(JSON.stringify([original.venue, original.account])))
       .map(({ key, revision, decision }) => [key, revision, decision, input.recordDecisionRevisions.get(key) ?? null]).sort((a, b) => String(a[0]).localeCompare(String(b[0])))])
     const next = new Map([...input.decisionMap, ...changes])
-    return { changes, revision, input, next }
+    const asOf = new Date().toISOString()
+    const adjusted = input.paper ? applyDecisions(input.rawEvidence, next).evidence : null
+    const adjustedResolutions = adjusted ? await paperResolutionEvidence(read ?? database, adjusted, asOf) : input.resolutions
+    if (adjusted) {
+      const ledgerBefore = replayAccounting(input.evidence, asOf).ledger
+      const projection = replayAccounting([...adjusted, ...adjustedResolutions], asOf)
+      const events = new Map(projection.events.map((event) => [event.economicId, event]))
+      const cash = new Map<string, Decimal>()
+      for (const row of projection.ledger) {
+        const event = events.get(row.eventId)!
+        const key = JSON.stringify([event.venue, event.account, row.asset])
+        const balance = (event.type === 'opening_cash' ? new Decimal(event.amount!) : cash.get(key) ?? new Decimal(0)).plus(row.cashDelta)
+        if (balance.lt(0)) throw new Error('paper_adjustment_breaks_funding')
+        cash.set(key, balance)
+      }
+      const priorSettlements = new Map(ledgerBefore.filter((row) => events.get(row.eventId)?.type === 'settlement')
+        .map((row) => [row.eventId, row.quantityBeforeExit]))
+      if (projection.discrepancies.length || projection.cash.some((row) => row.balance === null || new Decimal(row.balance).lt(0))
+        || projection.ledger.some((row) => priorSettlements.has(row.eventId) && priorSettlements.get(row.eventId) !== row.quantityBeforeExit)) {
+        throw new Error('paper_adjustment_breaks_ledger')
+      }
+    }
+    return { changes, revision, input, next, adjustedResolutions }
   }
 
   for (const mode of ['preview', 'confirm'] as const) {
@@ -713,7 +747,6 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const { portfolioId } = request.params
       if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
       if (await archived(portfolioId)) return reply.code(409).send({ error: { code: 'portfolio_archived' } })
-    if (await paperMode(portfolioId)) return reply.code(422).send({ error: { code: 'paper_workflow_requires_virtual_records' } })
       const parsed = adjustmentRequest.safeParse(request.body)
       if (!parsed.success) return reply.code(422).send({ error: { code: 'invalid_adjustments' } })
       try {
@@ -723,7 +756,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           const asOf = new Date().toISOString()
           const before = replayAccounting(plan.input.evidence, asOf)
           const marks = await sharedTrackingEvidence(database, proposed.evidence, asOf, undefined, plan.input.demoCapture)
-          const after = replayAccounting([...proposed.evidence, ...plan.input.resolutions, ...marks.evidence], asOf)
+          const after = replayAccounting([...proposed.evidence, ...plan.adjustedResolutions, ...marks.evidence], asOf)
           return { revision: plan.revision, affected: plan.changes.size, before: before.cash, after: after.cash,
             beforeHoldings: before.holdings, afterHoldings: after.holdings,
             beforeDiscrepancyCount: before.discrepancies.length, afterDiscrepancyCount: after.discrepancies.length }

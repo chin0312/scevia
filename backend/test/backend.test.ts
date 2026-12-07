@@ -4633,6 +4633,24 @@ it('projects verified Paper settlement exactly once and exposes explicit aligned
   })
   expect((await trade('1909', 'buy', '10', at(1000))).statusCode).toBe(200)
   expect((await trade('1910', 'sell', '2', at(2000))).statusCode).toBe(200)
+  const paperRecords = (await get(root + '/accounting/records')).json().items
+  const openingKey = paperRecords.find((row: { original: { type: string } }) => row.original.type === 'opening_cash').key
+  const buyKey = paperRecords.find((row: { original: { type: string } }) => row.original.type === 'buy').key
+  const review = (changes: object[]) => post(root + '/accounting/adjustments/preview', { changes })
+  const underfunded = await review([{ key: openingKey, action: 'correct', correction: { amount: '1' } }])
+  expect(underfunded.json()).toMatchObject({ error: { code: 'paper_adjustment_breaks_funding' } })
+  const missingInventory = await review([{ key: buyKey, action: 'exclude' }])
+  expect(missingInventory.json()).toMatchObject({ error: { code: 'paper_adjustment_breaks_ledger' } })
+  for (const change of [{ key: openingKey, action: 'correct', correction: { amount: '101' } },
+    { key: openingKey, action: 'reset_correction' }]) {
+    const preview = await review([change])
+    expect(preview.statusCode, preview.body).toBe(200)
+    const request = { changes: [change], revision: preview.json().revision }
+    const confirmation = await post(root + '/accounting/adjustments/confirm', request)
+    expect(confirmation.json()).toEqual({ applied: 1 })
+    expect((await post(root + '/accounting/adjustments/confirm', request)).json()).toEqual({ applied: 1 })
+  }
+
   await database.insert(marketLifecycleEvidence).values([
     { marketId: market!.id, revision: 'paper-closed', retrievedAt: new Date(at(3000)), lifecycle: 'closed', tradingClosesAt: new Date(at(3000)) },
     { marketId: market!.id, revision: 'paper-supported', retrievedAt: new Date(at(5000)), lifecycle: 'resolved',
