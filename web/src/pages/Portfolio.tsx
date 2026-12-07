@@ -4,19 +4,19 @@
    Accounts, sources and coverage describe the sample portfolio behind Overview, Analytics and Risk. Transactions and
    imports are a record-management sample: decisions there never change those figures, nothing is uploaded, and only
    bundled sample files can be imported. Every decision is reversible; nothing deletes source data. */
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, NavLink, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Icon, type IconName } from '../components/Icon'
-import { Drawer, Modal, useToast } from '../components/overlays'
+import { Modal, useToast } from '../components/overlays'
+import { AddTransaction } from '../components/AddTransaction'
+import { RecordDetail, SOURCE_LABEL, acctName, when } from '../components/RecordDetail'
 import { useHashScroll } from '../components/shell'
 import { Button, Callout, Card, CardHeader, Chip, PlatformBadge, Seg, cx } from '../components/ui'
 import { PLATFORM_NAME } from '../data/labels'
-import { SAMPLE_MARKET_EVENTS } from '../data/sampleMarkets'
-import { SAMPLE_FILES, type FinRecord, type Outcome, type RecordType, type WorkspaceAccount } from '../data/sampleRecords'
+import { SAMPLE_FILES, type RecordType, type WorkspaceAccount } from '../data/sampleRecords'
 import type { Platform } from '../data/types'
 import { fmtDate } from '../lib/finance'
 import { fmt, fmtNative, qty, sfmt } from '../lib/format'
-import { parseMoney, parsePrice, parseShares } from '../lib/inputs'
 import * as R from '../lib/records'
 import { pushLocalEvent, useWorkspace, type Workspace } from '../lib/useWorkspace'
 import { useFinance } from '../lib/financeContext'
@@ -35,11 +35,8 @@ export const SECTIONS = [
 ] as const satisfies readonly { id: string; label: string; icon: IconName }[]
 type Section = (typeof SECTIONS)[number]['id']
 const PAGE = 10
-const SOURCE_LABEL = { api: 'API sync', csv: 'CSV import', manual: 'Manual' } as const
 const KIND_LABEL = { connected: 'Connected', imported: 'Imported', manual: 'Manual' } as const
-const when = (iso: string) => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
 const newId = (p: string) => `${p}-${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`
-const acctName = (ws: Workspace, id: string) => { const a = ws.accounts.find((x) => x.id === id); return a ? `${a.label} on ${PLATFORM_NAME[a.venue]}` : 'Unknown account' }
 
 export default function Portfolio() {
   useHashScroll()
@@ -52,6 +49,10 @@ export default function Portfolio() {
   const [history, setHistory] = useState<{ label: string; ws: Workspace }[]>([])
   const [importing, setImporting] = useState<{ file?: string; accountId?: string } | null>(null)
   const [manual, setManual] = useState<string | null>(null)
+  const [before, setBefore] = useState<Workspace | null>(null)
+  const wsNow = useRef(ws)
+  wsNow.current = ws
+  const openManual = (account: string) => { setBefore(wsNow.current); setManual(account) }
   const commit = (label: string, next: Workspace) => { setHistory((h) => [...h.slice(-9), { label, ws }]); setWs(next) }
   const undo = () => { const last = history.at(-1); if (!last) return; setWs(last.ws); setHistory((h) => h.slice(0, -1)); toast(`Undid: ${last.label}`, 'info') }
 
@@ -60,7 +61,7 @@ export default function Portfolio() {
     const a = params.get('action')
     if (!a) return
     if (a === 'import') setImporting({})
-    if (a === 'manual') setManual(params.get('account') ?? '')
+    if (a === 'manual') { setBefore(wsNow.current); setManual(params.get('account') ?? '') }
     const next = new URLSearchParams(params); next.delete('action'); setParams(next, { replace: true })
   }, [params, setParams])
 
@@ -80,15 +81,15 @@ export default function Portfolio() {
           <div><div className="caps"><span className="accent">Portfolio</span></div><h1>{title}</h1></div>
           <div className="actions">
             <Button icon="download" onClick={() => setImporting({})}>Import CSV…</Button>
-            <Button icon="plus" onClick={() => setManual('')}>Add record…</Button>
+            <Button icon="plus" onClick={() => openManual('')}>Add transaction…</Button>
           </div>
         </section>
         {!persisted && <Callout tone="warn" icon="alert"><b>Changes aren’t being saved.</b> This browser refused to keep them in this tab, so they’ll be lost when you reload or leave. Everything you change still applies until then.</Callout>}
         {(section === 'transactions' || section === 'imports') && <Callout icon="shield"><b>Record-management sample.</b> These records are fictional. Including, excluding or correcting them doesn’t change Overview, Analytics, Risk or Scenario Lab, and nothing is uploaded.</Callout>}
         {history.length > 0 && <div className="undo-line" role="status"><span>Last change: {history.at(-1)!.label}.</span><button type="button" className="link" onClick={undo}>Undo: {history.at(-1)!.label}</button></div>}
         {section === 'accounts' && <Accounts ws={ws} onRename={(id, label) => commit(`Renamed account to ${label}`, { ...ws, accounts: ws.accounts.map((a) => (a.id === id ? { ...a, label } : a)) })}
-          onImport={(id) => setImporting({ accountId: id })} onManual={(id) => setManual(id)} />}
-        {section === 'sources' && <Sources ws={ws} onImport={() => setImporting({})} onManual={() => setManual('')} />}
+          onImport={(id) => setImporting({ accountId: id })} onManual={(id) => openManual(id)} />}
+        {section === 'sources' && <Sources ws={ws} onImport={() => setImporting({})} onManual={() => openManual('')} />}
         {section === 'transactions' && <Transactions ws={ws} commit={commit} />}
         {section === 'imports' && <Imports ws={ws} reviewCount={reviewCount} onImport={(file, accountId) => setImporting({ file, accountId })} />}
         {section === 'coverage' && <Coverage ws={ws} />}
@@ -98,7 +99,8 @@ export default function Portfolio() {
         pushLocalEvent({ id: `import:${batchId}`, batchId, at: new Date().toISOString(), category: 'imports', title: label, body: review ? `${review} row${review === 1 ? '' : 's'} need review before they count` : 'All rows included', to: review ? `/portfolio/transactions?status=review&batch=${encodeURIComponent(batchId)}` : '/portfolio/imports' })
         nav(review ? '/portfolio/transactions?status=review' : '/portfolio/imports')
       }} />}
-      {manual != null && <ManualRecord ws={ws} preset={manual} onClose={() => setManual(null)} onAdd={(next, label) => { commit(label, next); setManual(null); toast(label); nav('/portfolio/transactions') }} />}
+      {manual != null && <AddTransaction preset={{ accountId: manual || undefined }} onClose={() => setManual(null)}
+        onSaved={(label) => { if (before) setHistory((h) => [...h.slice(-9), { label, ws: before }]); nav('/portfolio/transactions') }} />}
     </div>
   )
 }
@@ -131,7 +133,7 @@ function Accounts({ ws, onRename, onImport, onManual }: { ws: Workspace; onRenam
               <div className="row acct-actions">
                 <Button size="sm" onClick={() => nav(`/portfolio/transactions?account=${encodeURIComponent(a.id)}`)}>Transactions</Button>
                 <Button size="sm" variant="ghost" onClick={() => onImport(a.id)}>Import…</Button>
-                <Button size="sm" variant="ghost" onClick={() => onManual(a.id)}>Add record…</Button>
+                <Button size="sm" variant="ghost" onClick={() => onManual(a.id)}>Add transaction…</Button>
                 <Button size="sm" variant="ghost" icon="edit" aria-label={`Rename ${a.label}`} onClick={() => setRenaming(a)} />
               </div>
             </div>
@@ -171,7 +173,7 @@ function Sources({ ws, onImport, onManual }: { ws: Workspace; onImport: () => vo
           <Button size="sm" onClick={onImport}>Import…</Button></div>
         <div className="src-row"><span className="plat file" aria-hidden="true"><Icon name="edit" size={13} /></span>
           <div><b>Manual entry</b><small className="t3">{manual.length} manual record{manual.length === 1 ? '' : 's'}, can supplement any account</small></div>
-          <Button size="sm" onClick={onManual}>Add record…</Button></div>
+          <Button size="sm" onClick={onManual}>Add transaction…</Button></div>
       </div>
     </Card>
     <Card id="add-source" flush>
@@ -302,71 +304,6 @@ function ConfirmBulk({ action, keys, ws, onCancel, onConfirm }: { action: R.Acti
   )
 }
 
-function RecordDetail({ r, ws, dups, onClose, onChange }: { r: R.ManagedRecord; ws: Workspace; dups: string[]; onClose: () => void; onChange: (label: string, records: R.ManagedRecord[]) => void }) {
-  const e = R.effective(r), st = R.statusOf(r, ws.records)
-  const [edit, setEdit] = useState<{ quantity: string; price: string; fee: string; unknownFee: boolean } | null>(null)
-  const [dupTarget, setDupTarget] = useState(() => dups.find((k) => { const t = ws.records.find((x) => x.key === k); return t && !t.duplicateOf && R.statusOf(t, ws.records) === 'included' }) ?? '')
-  const editable = r.source !== 'api', trade = e.type === 'buy' || e.type === 'sell'
-  const parsed = edit && { q: parseShares(edit.quantity), p: parsePrice(edit.price), f: parseMoney(edit.fee) }
-  const okEdit = parsed && (!trade || (parsed.q.state === 'ok' && parsed.p.state === 'ok')) && (edit!.unknownFee || parsed.f.state === 'ok')
-  const cands = dups.map((k) => ws.records.find((x) => x.key === k)!).filter(Boolean)
-  const run = (a: R.Action, label: string) => onChange(label, R.apply(ws.records, [r.key], a))
-  return (
-    <Drawer title={`${R.TYPE_LABEL[e.type]}: ${e.instrument ?? acctName(ws, r.accountId)}`} sub={`${r.key} from ${SOURCE_LABEL[r.source]}${r.batchId ? `, batch ${r.batchId}` : ''}`} onClose={onClose}>
-      <dl className="kv">
-        <dt>Account</dt><dd>{acctName(ws, r.accountId)}</dd>
-        <dt>Status</dt><dd>{R.STATUS_LABEL[st]}{st === 'review' && r.duplicateOf ? `, ${linkProblem(r, ws.records)}` : ''}</dd>
-        <dt>Membership</dt><dd>{r.membership ? `${r.membership === 'include' ? 'Included' : 'Excluded'} by you` : 'As delivered'}</dd>
-        <dt>Identity</dt><dd>{r.identity === 'distinct' ? 'Accepted as a separate transaction' : r.duplicateOf ? `Duplicate of ${r.duplicateOf}` : '—'}</dd>
-        <dt>Source reference</dt><dd className="mono-s">{r.sourceRef}</dd>
-        <dt>Time</dt><dd>{when(e.time)}</dd>
-        {e.instrument && <><dt>Market</dt><dd>{e.instrument} {e.side}{e.marketId ? '' : ' (not matched to a catalog market)'}</dd></>}
-        {e.quantity != null && <><dt>Quantity</dt><dd>{qty(e.quantity)}{r.correction?.quantity !== undefined && <small className="t3">, originally {r.quantity == null ? '—' : qty(r.quantity)}</small>}</dd></>}
-        {e.price != null && <><dt>Price</dt><dd>{e.price.toFixed(3)}{r.correction?.price !== undefined && <small className="t3">, originally {r.price?.toFixed(3)}</small>}</dd></>}
-        {e.amount != null && <><dt>Amount</dt><dd>{fmt(e.amount, 2)}</dd></>}
-        {trade && <><dt>Fee</dt><dd>{e.fee == null ? 'Not reported (unknown, not $0)' : fmt(e.fee, 2)}{r.correction && 'fee' in r.correction && <small className="t3">, originally {r.fee == null ? 'not reported' : fmt(r.fee, 2)}</small>}</dd></>}
-        <dt>Cash effect</dt><dd>{R.cashEffect(e) == null ? 'Unknown' : sfmt(R.cashEffect(e)!, 2)}{e.type === 'settlement' ? '. Cash arrives when it’s redeemed' : ''}</dd>
-      </dl>
-      {cands.length > 0 && !r.duplicateOf && r.identity !== 'distinct' && (
-        <fieldset className="setup-f drawer-sec"><legend className="l">Possible duplicate of {cands.length > 1 ? `${count(cands.length, 'record')}` : 'another record'}</legend>
-          <small className="t3">Same account, type and terms. It may be one transaction recorded twice, or two real identical trades.</small>
-          {cands.map((c) => { const ce = R.effective(c), eligible = R.statusOf(c, ws.records) === 'included' && !c.duplicateOf; return (
-            <label key={c.key} className={cx('choice', dupTarget === c.key && 'on')} style={eligible ? undefined : { opacity: 0.6 }} title={eligible ? undefined : 'Only an included record can be the original'}><input type="radio" name="dup" disabled={!eligible} checked={dupTarget === c.key} onChange={() => setDupTarget(c.key)} />
-              <span>{c.key}, {SOURCE_LABEL[c.source]}{c.batchId ? `, batch ${c.batchId}` : ''}<small>{when(ce.time)}, {ce.quantity != null ? `${qty(ce.quantity)} @ ${ce.price?.toFixed(2)}` : ce.amount != null ? fmt(ce.amount, 2) : '—'}, {R.STATUS_LABEL[R.statusOf(c, ws.records)]}</small></span></label>
-          ) })}
-          <div className="row" style={{ flexWrap: 'wrap' }}>
-            <Button size="sm" disabled={!dupTarget} onClick={() => { const n = R.markDuplicate(ws.records, r.key, dupTarget); if (n) onChange(`Marked ${r.key} as a duplicate of ${dupTarget}`, n) }}>Duplicate of {dupTarget || '…'}</Button>
-            <Button size="sm" onClick={() => run('distinct', `Kept ${r.key} as a separate transaction`)}>Separate transactions</Button>
-          </div>
-        </fieldset>
-      )}
-      <div className="drawer-actions" style={{ justifyContent: 'flex-start' }}>
-        {st !== 'excluded' && <Button size="sm" onClick={() => run('exclude', `Excluded ${r.key}`)}>Exclude</Button>}
-        {(st === 'excluded' || st === 'review') && <Button size="sm" onClick={() => run('include', `Included ${r.key}`)}>Include</Button>}
-        {r.membership && <Button size="sm" variant="ghost" onClick={() => run('restore', `Restored membership of ${r.key}`)}>Restore membership</Button>}
-        {r.duplicateOf && <Button size="sm" variant="ghost" onClick={() => run('reset_duplicate', `Removed duplicate link on ${r.key}`)}>Reset duplicate link</Button>}
-        {r.identity && <Button size="sm" variant="ghost" onClick={() => run('reset_identity', `Reset identity decision on ${r.key}`)}>Reset identity decision</Button>}
-        {editable && !edit && <Button size="sm" variant="ghost" icon="edit" onClick={() => setEdit({ quantity: e.quantity == null ? '' : String(e.quantity), price: e.price == null ? '' : String(e.price), fee: e.fee == null ? '' : String(e.fee), unknownFee: e.fee == null })}>Correct values…</Button>}
-        {r.correction && <Button size="sm" variant="ghost" onClick={() => run('reset_correction', `Reset correction on ${r.key}`)}>Reset correction</Button>}
-      </div>
-      {!editable && <small className="t3">Provider records can’t be edited: exclude them, or add a manual record to the same account.</small>}
-      {edit && parsed && (
-        <fieldset className="setup-f drawer-sec"><legend className="l">Correct this record <span className="t3">(original values are kept)</span></legend>
-          {trade && <label className="add-field"><span className="l">Quantity</span><input className="num-input" inputMode="decimal" value={edit.quantity} aria-invalid={parsed.q.state === 'invalid'} onChange={(ev) => setEdit({ ...edit, quantity: ev.target.value })} aria-label="Corrected quantity" /></label>}
-          {trade && <label className="add-field"><span className="l">Price</span><input className="num-input" inputMode="decimal" value={edit.price} aria-invalid={parsed.p.state === 'invalid'} onChange={(ev) => setEdit({ ...edit, price: ev.target.value })} aria-label="Corrected price" /></label>}
-          {trade && <><label className="check"><input type="checkbox" checked={edit.unknownFee} onChange={(ev) => setEdit({ ...edit, unknownFee: ev.target.checked })} />Fee unknown</label>
-            {!edit.unknownFee && <label className="add-field"><span className="l">Fee</span><input className="num-input" inputMode="decimal" value={edit.fee} aria-invalid={parsed.f.state === 'invalid'} onChange={(ev) => setEdit({ ...edit, fee: ev.target.value })} aria-label="Corrected fee" /></label>}</>}
-          <div className="row"><Button size="sm" variant="ghost" onClick={() => setEdit(null)}>Cancel</Button>
-            <Button size="sm" variant="primary" disabled={!okEdit} onClick={() => {
-              const v = (x: ReturnType<typeof parseShares>) => (x.state === 'ok' ? x.value : null)
-              onChange(`Corrected ${r.key}`, R.correct(ws.records, r.key, trade ? { quantity: v(parsed.q), price: v(parsed.p), fee: edit.unknownFee ? null : v(parsed.f) } : {})); setEdit(null)
-            }}>Save correction</Button></div>
-        </fieldset>
-      )}
-    </Drawer>
-  )
-}
-
 /* ── Imports & reconciliation ─────────────────────────────── */
 function Imports({ ws, reviewCount, onImport }: { ws: Workspace; reviewCount: number; onImport: (file?: string, accountId?: string) => void }) {
   const nav = useNavigate()
@@ -470,68 +407,6 @@ function ImportFlow({ ws, preset, onClose, onDone }: { ws: Workspace; preset: { 
   )
 }
 
-/* ── Manual records ───────────────────────────────────────── */
-const CATALOG = SAMPLE_MARKET_EVENTS.flatMap((e) => e.markets.map((m) => ({ id: m.marketId, title: m.marketTitle, venue: e.provider })))
-function ManualRecord({ ws, preset, onClose, onAdd }: { ws: Workspace; preset: string; onClose: () => void; onAdd: (ws: Workspace, label: string) => void }) {
-  const [acct, setAcct] = useState(preset && ws.accounts.some((a) => a.id === preset) ? preset : ws.accounts[0]?.id ?? 'new')
-  const [newLabel, setNewLabel] = useState('Manual records'), [newVenue, setNewVenue] = useState<Platform>('pm')
-  const venue = acct === 'new' ? newVenue : ws.accounts.find((a) => a.id === acct)?.venue ?? 'pm'
-  const [type, setType] = useState<RecordType>('buy')
-  const [when_, setWhen] = useState('2026-11-20T12:00')
-  const [mkMode, setMkMode] = useState<'Catalog market' | 'Local name'>('Catalog market')
-  const [marketId, setMarketId] = useState(''), [local, setLocal] = useState('')
-  const [outcome, setOutcome] = useState<Outcome | ''>('')
-  const [q, setQ] = useState(''), [p, setP] = useState(''), [amt, setAmt] = useState(''), [fee, setFee] = useState('0'), [feeUnknown, setFeeUnknown] = useState(false)
-  const [newId_] = useState(() => ({ acc: newId('acc'), rec: newId('manual') }))
-  const trade = type === 'buy' || type === 'sell'
-  const markets = CATALOG.filter((m) => m.venue === venue)
-  const pq = parseShares(q), pp = parsePrice(p), pa = parseMoney(amt), pf = parseMoney(fee)
-  const instrument = mkMode === 'Catalog market' ? markets.find((m) => m.id === marketId)?.title ?? '' : local.trim()
-  const errs = [
-    !when_ || Number.isNaN(Date.parse(`${when_}:00Z`)) ? 'Enter a date and time' : '',
-    acct === 'new' && !newLabel.trim() ? 'Name the new account' : '',
-    trade && !instrument ? 'Choose a market' : '', trade && !outcome ? 'Choose an outcome' : '',
-    trade && pq.state !== 'ok' ? 'Enter a quantity' : '', trade && pp.state !== 'ok' ? 'Enter a price between 0.01 and 0.99' : '',
-    trade && pp.state === 'ok' && (pp.value < 0.01 || pp.value > 0.99) ? 'Enter a price between 0.01 and 0.99' : '',
-    !trade && pa.state !== 'ok' ? 'Enter an amount' : '', trade && !feeUnknown && pf.state !== 'ok' ? 'Enter the fee, or mark it unknown' : '',
-  ].filter(Boolean)
-  const add = () => {
-    const accounts = acct === 'new' ? [...ws.accounts, { id: newId_.acc, venue: newVenue, label: newLabel.trim(), kind: 'manual' as const, sources: ['manual' as const], openingDeclared: false, inAnalytics: false, lastObserved: null }] : ws.accounts.map((a) => (a.id === acct && !a.sources.includes('manual') ? { ...a, sources: [...a.sources, 'manual' as const] } : a))
-    const accountId = acct === 'new' ? newId_.acc : acct
-    const rec: FinRecord = { key: newId_.rec, accountId, source: 'manual', batchId: null, sourceRef: newId_.rec, time: new Date(`${when_}:00Z`).toISOString(), type,
-      instrument: trade ? instrument : null, marketId: trade && mkMode === 'Catalog market' ? marketId : null, side: trade ? (outcome as Outcome) : null,
-      quantity: trade && pq.state === 'ok' ? pq.value : null, price: trade && pp.state === 'ok' ? pp.value : null, amount: !trade && pa.state === 'ok' ? pa.value : null,
-      fee: trade ? (feeUnknown || pf.state !== 'ok' ? null : pf.value) : null }
-    onAdd({ ...ws, accounts, records: [...ws.records, ...R.fromRecords([rec])] }, `Added a manual ${R.TYPE_LABEL[type].toLowerCase()} to ${acct === 'new' ? newLabel.trim() : ws.accounts.find((a) => a.id === acct)?.label}`)
-  }
-  return (
-    <Modal title="Add a record" onClose={onClose} width={560}
-      footer={<><small className="t3" style={{ marginRight: 'auto' }}>{errs[0] ?? ''}</small><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" disabled={errs.length > 0} onClick={add}>Add record</Button></>}>
-      <label className="add-field"><span className="l">Account</span><select data-autofocus className="select" style={{ maxWidth: 'none' }} value={acct} onChange={(e) => { setAcct(e.target.value); setMarketId('') }} aria-label="Record account">{ws.accounts.map((a) => <option key={a.id} value={a.id}>{a.label} on {PLATFORM_NAME[a.venue]}</option>)}<option value="new">New manual account…</option></select></label>
-      {acct === 'new' && <div className="row" style={{ flexWrap: 'wrap', alignItems: 'flex-end' }}>
-        <label className="add-field"><span className="l">Venue</span><Seg label="Venue" options={['Polymarket', 'Kalshi'] as const} value={PLATFORM_NAME[newVenue] as 'Polymarket'} onChange={(v) => { setNewVenue(v === 'Kalshi' ? 'ks' : 'pm'); setMarketId('') }} /></label>
-        <label className="add-field" style={{ flex: 1 }}><span className="l">Account name</span><input className="text-input" value={newLabel} maxLength={60} onChange={(e) => setNewLabel(e.target.value)} aria-label="New account name" /></label></div>}
-      <div className="row" style={{ flexWrap: 'wrap' }}>
-        <label className="add-field"><span className="l">Type</span><select className="select" value={type} onChange={(e) => setType(e.target.value as RecordType)} aria-label="Record type">{(['buy', 'sell', 'deposit', 'withdrawal', 'fee'] as RecordType[]).map((t) => <option key={t} value={t}>{R.TYPE_LABEL[t]}</option>)}</select></label>
-        <label className="add-field"><span className="l">Date and time (UTC)</span><input className="text-input" type="datetime-local" value={when_} onChange={(e) => setWhen(e.target.value)} aria-label="Record date and time" /></label>
-      </div>
-      {trade ? <>
-        <Seg label="Market source" options={['Catalog market', 'Local name'] as const} value={mkMode} onChange={setMkMode} />
-        {mkMode === 'Catalog market'
-          ? <label className="add-field"><span className="l">Market ({PLATFORM_NAME[venue]}, sample catalog)</span><select className="select" style={{ maxWidth: 'none' }} value={marketId} onChange={(e) => setMarketId(e.target.value)} aria-label="Market"><option value="">Choose a market…</option>{markets.map((m) => <option key={m.id} value={m.id}>{m.title}</option>)}</select></label>
-          : <label className="add-field"><span className="l">Market name (local instrument, not matched to a venue market)</span><input className="text-input" value={local} maxLength={120} onChange={(e) => setLocal(e.target.value)} aria-label="Local market name" /></label>}
-        <fieldset className="setup-f"><legend className="l">Outcome</legend><Seg label="Outcome" options={['YES', 'NO'] as const} value={(outcome || 'none') as 'YES'} onChange={(v) => setOutcome(v)} /></fieldset>
-        <div className="row" style={{ flexWrap: 'wrap' }}>
-          <label className="add-field"><span className="l">Quantity</span><input className="num-input" inputMode="decimal" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Quantity" aria-invalid={pq.state === 'invalid'} /></label>
-          <label className="add-field"><span className="l">Price</span><input className="num-input" inputMode="decimal" value={p} onChange={(e) => setP(e.target.value)} aria-label="Price" aria-invalid={pp.state === 'invalid'} /></label>
-          <label className="add-field"><span className="l">Fee</span><input className="num-input" inputMode="decimal" value={feeUnknown ? '' : fee} disabled={feeUnknown} onChange={(e) => setFee(e.target.value)} aria-label="Fee" aria-invalid={!feeUnknown && pf.state === 'invalid'} /></label>
-        </div>
-        <label className="check"><input type="checkbox" checked={feeUnknown} onChange={(e) => setFeeUnknown(e.target.checked)} />Fee unknown (kept as unknown, not $0)</label>
-      </> : <label className="add-field"><span className="l">Amount</span><input className="num-input" inputMode="decimal" value={amt} onChange={(e) => setAmt(e.target.value)} aria-label="Amount" aria-invalid={pa.state === 'invalid'} /></label>}
-    </Modal>
-  )
-}
-
 /* ── Data coverage ────────────────────────────────────────── */
 function Coverage({ ws }: { ws: Workspace }) {
   const { HISTORY_START, TODAY, account, accountsOn, coverage, sourceOf } = useFinance()
@@ -570,14 +445,4 @@ function Coverage({ ws }: { ws: Workspace }) {
           <p className="t3 chart-note">These records don’t feed the figures above. <Link to="/portfolio/imports">Imports & reconciliation →</Link></p></div></Card>
     </div>
   </>)
-}
-
-/** Why a duplicate link doesn't hold (shown on a record that needs review). */
-function linkProblem(r: R.ManagedRecord, all: R.ManagedRecord[]) {
-  const t = all.find((x) => x.key === r.duplicateOf)
-  if (!t) return `its original (${r.duplicateOf}) no longer exists`
-  if (t.duplicateOf) return `its original (${t.key}) is itself marked as a duplicate`
-  const st = R.statusOf(t, all)
-  if (st !== 'included') return `its original (${t.key}) is ${R.STATUS_LABEL[st].toLowerCase()}`
-  return `its original (${t.key}) has changed since you linked it`
 }

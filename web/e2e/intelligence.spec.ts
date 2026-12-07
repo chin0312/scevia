@@ -18,7 +18,7 @@ test('workspaces: Sample, Demo and own portfolios are distinct; switching keeps 
   await expect(menu.getByRole('menuitemradio', { name: /Sample portfolio/ })).toHaveAttribute('aria-checked', 'true')
   await expect(menu).toContainText('Fictional markets and records')
   await expect(menu).toContainText('Real markets, virtual capital')
-  await expect(menu).toContainText('My portfolios')
+  await expect(menu).toContainText('Portfolios')
   await expect(menu.getByRole('menuitem', { name: /Create portfolio/ })).toBeDisabled()
   await expect(menu).toContainText('Polymarket USDC')
   await expect(menu).toContainText('Kalshi USD')

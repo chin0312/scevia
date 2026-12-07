@@ -366,7 +366,8 @@ test('hand-offs keep existing adjustments untouched', async ({ page }) => {
   await page.goto('/overview')
   const row = page.getByRole('row', { name: `${POS_BY_ID.fedk.market}: open details` })
   await row.hover()
-  await row.getByRole('button', { name: 'Simulate' }).click()
+  await row.getByRole('button', { name: `Actions for ${POS_BY_ID.fedk.market}` }).click()
+  await page.getByRole('menuitem', { name: 'Explore in Scenario Lab' }).click()
   const add = page.getByRole('dialog', { name: 'Add to a scenario' })
   await add.getByLabel('Target scenario').selectOption({ label: 'Trim crypto, add to Fed (3 positions)' })
   await expect(add.getByText('Already in this scenario: left as it is')).toBeVisible()
@@ -552,7 +553,7 @@ test('paste link: only supported links resolve, against sample data, and the use
   for (const [url, text] of [
     ['not a link', 'doesn’t look like a link'],
     ['https://example.com/event/x', 'aren’t supported'],
-    ['https://polymarket.com/event/some-real-market', 'Live link lookup isn’t connected'],
+    ['https://polymarket.com/event/some-real-market', 'No Polymarket market found for this reference'],
     ['https://kalshi.com/markets/kxdelisted-26', 'market data is unavailable'],
   ] as const) {
     await box.fill(url); await find.click()
@@ -930,21 +931,41 @@ test('imports: the same file into two accounts keeps both; importing it again in
 
 test('manual records: explicit outcome, any account (including a connected one), unknown fee stays unknown', async ({ page }) => {
   await fresh(page, '/portfolio/transactions')
-  await page.getByRole('button', { name: 'Add record…' }).click()
-  const dlg = page.getByRole('dialog', { name: 'Add a record' })
-  await dlg.getByLabel('Record account').selectOption({ label: 'Main account on Kalshi' })
-  await dlg.getByLabel('Market', { exact: true }).selectOption({ label: 'Fed cuts rates at Dec 2026 FOMC' })
-  await expect(dlg.getByRole('button', { name: 'Add record' })).toBeDisabled() // no outcome yet
-  await dlg.getByRole('radiogroup', { name: 'Outcome' }).getByRole('radio', { name: 'NO' }).click()
+  await page.getByRole('button', { name: 'Add transaction…' }).click()
+  const dlg = page.getByRole('dialog', { name: 'Add transaction' })
+  await dlg.getByLabel('Search markets').fill('Fed cuts rates at Dec 2026')
+  await dlg.getByRole('button', { name: /Select Fed cuts rates at Dec 2026 FOMC NO/ }).first().click()
+  await expect(dlg.getByRole('group', { name: 'Chosen market' })).toContainText('Fed cuts rates at Dec 2026 FOMC')
+  await expect(dlg.getByLabel('Execution price')).toHaveValue('') // the current reference is context, never the price paid
+  await dlg.getByLabel('Account').selectOption({ label: 'Main account on Kalshi' })
   await dlg.getByLabel('Quantity').fill('250')
-  await dlg.getByLabel('Price').fill('0.70')
+  await dlg.getByLabel('Execution price').fill('0.70')
+  await expect(dlg.getByRole('button', { name: 'Review' })).toBeDisabled() // the fee is entered or marked unknown
   await dlg.getByText('Fee unknown').click()
-  await dlg.getByRole('button', { name: 'Add record' }).click()
+  await dlg.getByRole('button', { name: 'Review' }).click()
+  const review = page.getByRole('dialog', { name: 'Review transaction' })
+  await review.getByRole('button', { name: 'Save transaction' }).click()
   const row = page.locator('.rec-table tbody tr', { hasText: 'Manual' }).first()
   await expect(row).toContainText('Fed cuts rates at Dec 2026 FOMC')
   await expect(row).toContainText('NO')
   await expect(row).toContainText('Main account')
-  await expect(row).toContainText('Unknown')
+  await expect(row).toContainText('not reported')
+})
+
+test('holdings: the row menu records against the holding, filters its transactions and hands off to the Lab', async ({ page }) => {
+  await fresh(page, '/overview')
+  const name = POS_BY_ID.fedk.market
+  const row = page.getByRole('row', { name: `${name}: open details` })
+  await row.hover()
+  await row.getByRole('button', { name: `Actions for ${name}` }).click()
+  const menu = page.getByRole('menu', { name: `Actions for ${name}` })
+  for (const item of ['View position details', 'View related transactions', 'Explore in Scenario Lab']) await expect(menu.getByRole('menuitem', { name: item })).toBeVisible()
+  // A connected account's quantities come from its source: it offers review, not an edit.
+  await expect(menu.getByRole('menuitem', { name: 'Review records' })).toBeVisible()
+  await expect(menu.getByRole('menuitem', { name: 'Record sale' })).toHaveCount(0)
+  await menu.getByRole('menuitem', { name: 'View related transactions' }).click()
+  await expect(page).toHaveURL(/\/portfolio\/transactions\?q=/)
+  await expect(page.locator('.rec-table tbody tr').first()).toContainText(name)
 })
 
 for (const vp of [{ width: 375, height: 812 }, { width: 768, height: 1024 }, { width: 1100, height: 900 }, { width: 1440, height: 900 }]) {

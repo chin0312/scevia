@@ -68,6 +68,36 @@ export const FIXTURE_E: PortfolioData = (() => {
   }
 })()
 
+/** Paper fixture: an isolated development presentation of a paper portfolio (no backend paper mode exists yet). Virtual
+ *  capital per native bucket, positions opened at inception with the inception price, no history before inception and
+ *  no closed trades. It validates the paper presentation only; it is not a paper ledger and nothing is persisted. */
+export const PAPER_INCEPTION = '2026-11-10'
+export const FIXTURE_PAPER: PortfolioData = (() => {
+  const pick = [...SAMPLE_PORTFOLIO.openPositions.filter((p) => p.platform === 'pm').slice(0, 2), ...SAMPLE_PORTFOLIO.openPositions.filter((p) => p.platform === 'ks').slice(0, 2)]
+  return {
+    asOf: SAMPLE_PORTFOLIO.asOf, historyStart: PAPER_INCEPTION, lastVisit: PAPER_INCEPTION, isSample: true,
+    accounts: [
+      { id: 'paper-pm', venue: 'pm', label: 'Virtual USDC', kind: 'manual', sources: ['manual'], denomination: 'USDC' },
+      { id: 'paper-ks', venue: 'ks', label: 'Virtual USD', kind: 'manual', sources: ['manual'], denomination: 'USD' },
+    ],
+    cashFlows: [{ date: PAPER_INCEPTION, platform: 'pm', amount: 5000 }, { date: PAPER_INCEPTION, platform: 'ks', amount: 5000 }],
+    openPositions: pick.map((p) => ({ ...p, id: `paper-${p.id}`, accountId: p.platform === 'pm' ? 'paper-pm' : 'paper-ks', markAtLastVisit: p.markAtLastVisit,
+      fills: [{ date: PAPER_INCEPTION, shares: Math.max(100, Math.round(p.fills.reduce((a, f) => a + f.shares, 0) / 8 / 10) * 10), price: p.markAtLastVisit, fee: 0 }] })),
+    closedTrades: [],
+    events: SAMPLE_PORTFOLIO.events.filter((e) => pick.some((p) => p.eventId === e.id)),
+    relations: [],
+    sources: { pm: { label: 'Polymarket', asOf: SAMPLE_PORTFOLIO.asOf, stale: false }, ks: { label: 'Kalshi', asOf: SAMPLE_PORTFOLIO.asOf, stale: false } },
+  }
+})()
+export const PAPER_SUMMARY: WorkspaceSummary = { id: 'dev-paper', name: 'Thesis tracker (fixture)', mode: 'paper', blurb: 'Development fixture, virtual capital', accountCount: 2,
+  paper: { inceptionAt: `${PAPER_INCEPTION}T00:00:00Z`, funding: [{ venue: 'pm', asset: 'USDC', amount: '5000' }, { venue: 'ks', asset: 'USD', amount: '5000' }], sourceScenario: null } }
+const seedPaper = () => ({ accounts: FIXTURE_PAPER.accounts.map((a) => ({ id: a.id, venue: a.venue, label: a.label, kind: a.kind, sources: [...a.sources], openingDeclared: true, inAnalytics: true, lastObserved: null })),
+  records: [...FIXTURE_PAPER.accounts.map((a) => ({ key: `paper-capital-${a.id}`, accountId: a.id, source: 'manual' as const, batchId: null, sourceRef: `paper-capital-${a.id}`, time: `${PAPER_INCEPTION}T00:00:00Z`, type: 'deposit' as const,
+    instrument: null, marketId: null, side: null, quantity: null, price: null, amount: 5000, fee: null, initial: 'included' as const, membership: null, identity: null, duplicateOf: null, duplicateFp: null, correction: null })),
+  ...FIXTURE_PAPER.openPositions.map((p, i) => ({ key: `paper-${i}`, accountId: p.accountId, source: 'manual' as const, batchId: null, sourceRef: `paper-${i}`, time: `${PAPER_INCEPTION}T12:00:00Z`, type: 'buy' as const,
+    instrument: p.market, marketId: p.marketId, side: p.side, quantity: p.fills[0].shares, price: p.fills[0].price, amount: null, fee: 0, initial: 'included' as const, membership: null, identity: null, duplicateOf: null, duplicateFp: null, correction: null }))],
+  batches: [] })
+
 const SUM = (id: string, name: string, blurb: string): WorkspaceSummary => ({ id, name, mode: 'fixture', blurb, accountCount: 1 })
 const B = SUM('dev-b', 'Development fixture B', 'Development fixture, slow to load')
 const C = SUM('dev-fail', 'Development fixture C', 'Development fixture, fails to load')
@@ -80,8 +110,9 @@ export function devWorkspaceService(): WorkspaceService {
   const base = bundledService({ latencyMs: 50 })
   const now = () => new Date().toISOString()
   return {
-    async list() { return [...await base.list(), B, C, D, E] },
+    async list() { return [...await base.list(), B, C, D, E, PAPER_SUMMARY] },
     async load(id) {
+      if (id === 'dev-paper') { await wait(50); return staticSnapshot(PAPER_SUMMARY, FIXTURE_PAPER, now(), seedPaper) }
       if (id === 'dev-b') { await wait(1200); return staticSnapshot(B, FIXTURE_B, now(), seedB) }
       if (id === 'dev-fail') { await wait(100); throw new Error('load_failed') }
       if (id === 'dev-flaky') { await wait(50); return staticSnapshot(D, FIXTURE_B, now(), seedB) }

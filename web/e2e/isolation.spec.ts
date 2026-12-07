@@ -108,9 +108,9 @@ test('discovery: markets beyond the local catalog, links and ids, partial eviden
   await expect(dlg.getByText('ECB holds rates in Jan 2027')).toBeVisible()
   // Scoped to the market's own row: only that market is found but not priced.
   const hold = dlg.locator('.addpos-market', { hasText: 'ECB holds rates in Jan 2027' })
-  await expect(hold).toContainText('No price yet')
+  await expect(hold).toContainText('No current price')
   await expect(hold.getByRole('button', { name: 'Select ECB holds rates in Jan 2027 YES' })).toContainText('no price')
-  await expect(dlg.locator('.addpos-market', { hasText: 'ECB cuts rates in Jan 2027' })).not.toContainText('No price yet')
+  await expect(dlg.locator('.addpos-market', { hasText: 'ECB cuts rates in Jan 2027' })).not.toContainText('No current price')
   // Only results for the current query are shown: nothing from the earlier (empty or "slow fed") queries.
   await expect(dlg.locator('.addpos-market')).toHaveCount(2)
   await expect(dlg.getByRole('button', { name: /^Deselect/ })).toHaveCount(0)
@@ -130,7 +130,7 @@ test('discovery: markets beyond the local catalog, links and ids, partial eviden
   await expect(dlg.getByText('ECB holds rates in Jan 2027')).toBeVisible()
   await dlg.getByLabel('Market link').fill('https://kalshi.com/markets/kxdown')
   await dlg.getByRole('button', { name: 'Find market' }).click()
-  await expect(dlg.getByText('Market data is temporarily unavailable for this link.')).toBeVisible()
+  await expect(dlg.getByText(/Market data is temporarily unavailable for this reference./)).toBeVisible()
 })
 
 test('independent simulation: a scratch scenario and a replay stay in the collection across portfolios', async ({ page }) => {

@@ -127,3 +127,36 @@
 .rp-kpi b { overflow-wrap: anywhere; }
 .rp-na { font-size: var(--font-size-xs); margin-top: var(--space-2); }
 .rp-native.solo { grid-template-columns: minmax(0, 1fr); margin-top: 0; }
+
+/* ── Overview sidebar: Data sources quick add, Transaction history ── */
+.side-card .side-h { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: 24px; }
+.side-card .side-add { width: 24px; height: 24px; border-radius: var(--radius-sm); }
+.tx-list { list-style: none; margin: 0 calc(-1 * var(--space-2)); padding: 0; display: flex; flex-direction: column; }
+.tx-row { all: unset; box-sizing: border-box; width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--space-2); row-gap: 2px; padding: var(--space-2); border-radius: var(--radius-md); cursor: pointer; }
+.tx-row:hover { background: var(--color-bg-hover); }
+.tx-row:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; }
+.tx-row.is-excluded { opacity: 0.6; }
+.tx-t { display: flex; align-items: center; gap: var(--space-1); min-width: 0; overflow: hidden; color: var(--color-text-primary); white-space: nowrap; }
+.tx-type { font-weight: var(--font-weight-medium); overflow: hidden; text-overflow: ellipsis; }
+.tx-a { text-align: right; white-space: nowrap; color: var(--color-text-primary); }
+.tx-m { display: flex; align-items: center; gap: var(--space-1); min-width: 0; color: var(--color-text-secondary); }
+.tx-m > span:not(.plat) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tx-m .plat { flex: none; }
+.tx-d { text-align: right; white-space: nowrap; }
+.tx-s { grid-column: 1 / -1; }
+.side-card .side-h b { white-space: nowrap; }
+.tx-skel { height: 32px; margin-bottom: var(--space-1); }
+.tx-empty { display: flex; flex-direction: column; gap: var(--space-1); color: var(--color-text-tertiary); }
+/* Below the tablet breakpoint the rail cards are hidden: the history moves into the page. */
+.tx-narrow { display: none; margin-top: var(--space-6); }
+@media (max-width: 1100px) { .tx-narrow { display: flex; } }
+
+/* ── Add transaction ── */
+.tx-pick { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--color-border-subtle); border-radius: var(--radius-md); background: var(--color-bg-raised); }
+.tx-pick-t { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.tx-pick-t b { overflow-wrap: anywhere; }
+.tx-find { display: flex; flex-direction: column; gap: var(--space-2); }
+.tx-fields { flex-wrap: wrap; align-items: flex-end; }
+.addpos-title { overflow-wrap: anywhere; }
+/* A menu opened from the sticky rail must paint above the page beside it. */
+.rail:has(.menu) { z-index: var(--z-dropdown); }

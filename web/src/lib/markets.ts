@@ -14,6 +14,10 @@ export type MarketStatus = 'open' | 'closed' | 'resolved'
  *  Kalshi ticker side) when the market service supplies it; null for the fictional sample (never invented). */
 export interface CatalogOutcome {
   outcome: Outcome; refPrice: number | null; nativeId?: string | null
+  /** Best bid and ask of the market service's current reference, when it reports book depth (null = not reported). */
+  bestBid?: number | null; bestAsk?: number | null
+  /** A stale reference keeps its last known price apart from the current one (which is then null, never this). */
+  lastKnownPrice?: number | null
   /** The market service's canonical instrument (outcome) UUID, when established. Carried into instruments, scenarios and
    *  reference lookups; never derived from a title or a native id. */
   canonicalOutcomeId?: string | null
@@ -58,6 +62,12 @@ export interface CatalogMarket {
   /** Fields on which acquisition providers disagreed when merged. Those fields are left unavailable (never decided by
    *  response order) until the backend's normalized result settles them. */
   conflicts?: string[]
+  /** True while the service hasn't identified the exact market yet (search results and event choices): its outcomes
+   *  have no canonical ids or prices until `MarketCatalog.identify` is called for the chosen market. */
+  needsIdentification?: boolean
+  /** The venue a venue-intermediated market refers to (e.g. a Jupiter market on a Polymarket question), as reported by
+   *  the service. It stays a separate instrument: no equivalence is implied. */
+  upstream?: string | null
 }
 
 /** The market's economic identity: the service's canonical id, else venue + native market id. Never the title. */
@@ -104,12 +114,12 @@ export function mergeCatalogEvents(lists: CatalogEvent[][]): CatalogEvent[] {
   }
   return [...events.values()]
 }
-export type EvidenceState = 'available' | 'partial' | 'unavailable' | 'loading'
+export type EvidenceState = 'available' | 'partial' | 'unavailable' | 'loading' | 'unchecked'
 export interface MarketEvidence { price: EvidenceState; history: EvidenceState; fee: EvidenceState; resolution: EvidenceState | 'not-resolved' }
 /** Evidence a market carries: explicit when the service reports it, otherwise derived from the fields present. */
 export function evidenceOf(m: CatalogMarket): MarketEvidence {
   return m.evidence ?? {
-    price: m.outcomes.every((o) => o.refPrice != null) ? 'available' : m.outcomes.some((o) => o.refPrice != null) ? 'partial' : 'unavailable',
+    price: m.needsIdentification ? 'unchecked' : m.outcomes.every((o) => o.refPrice != null) ? 'available' : m.outcomes.some((o) => o.refPrice != null) ? 'partial' : 'unavailable',
     history: 'unavailable', fee: m.fee ? 'available' : 'unavailable',
     resolution: m.resolution ? 'available' : m.status === 'resolved' ? 'unavailable' : 'not-resolved',
   }
@@ -126,6 +136,12 @@ export type LinkResolution =
   | { status: 'unsupported-market'; provider: Platform; reason: string }
   /** The market service couldn't answer right now / isn't accessible in this build; never replaced by other data. */
   | { status: 'temporarily-unavailable' | 'access-unavailable'; provider?: Platform }
+  /** The venue's links can't identify a market: its native market id is needed (e.g. Jupiter, Hyperliquid). */
+  | { status: 'native-id-required'; provider: Platform }
+  /** A bare id that could belong to several venues: the venue has to be chosen. */
+  | { status: 'venue-required' }
+  /** The service found conflicting identities for this market and won't pick one. */
+  | { status: 'identity-conflict'; provider?: Platform }
 
 export interface MarketCatalog {
   /** Shown wherever results appear, e.g. "Sample market data". */
@@ -133,8 +149,16 @@ export interface MarketCatalog {
   /** True only for a live provider-backed implementation. */
   readonly live: boolean
   search(query: string, opts?: { provider?: Platform }): Promise<CatalogEvent[]>
-  /** Resolve a supported provider URL or a provider-native market id / ticker (never an internal database id). */
-  resolveLink(url: string): Promise<LinkResolution>
+  /** Resolve a supported provider URL or a provider-native market id / ticker (never an internal database id). A bare
+   *  id can name its venue with `provider`. */
+  resolveLink(url: string, opts?: { provider?: Platform }): Promise<LinkResolution>
+  /** Identify one market found by search or an event link (canonical outcome ids and current references). Catalogs
+   *  whose results are already identified don't need it. */
+  identify?(market: CatalogMarket, event: CatalogEvent): Promise<LinkResolution>
+  /** Search with each venue's own coverage status (disabled, unavailable, filter unsupported), when the service reports it. */
+  searchCoverage?(query: string, opts?: { provider?: Platform }): Promise<{ events: CatalogEvent[]; venues: { provider: Platform; status: string }[] }>
+  /** Venues whose bare market ids can be resolved, for the venue choice next to a pasted id. */
+  readonly idVenues?: Platform[]
 }
 
 /** Recognise a supported provider from a pasted link without fetching it. */

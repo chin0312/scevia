@@ -144,3 +144,46 @@ test('the evidence tables remain reachable until the pages are verified against 
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Analytics evidence')
   await expect(page.locator('.tile', { hasText: 'Maximum drawdown' }).locator('.v')).toHaveText('−0.8%') // not −0.0078%
 })
+
+const RECORD = (key: string, type: string, ts: string, extra: object = {}) => ({
+  key, acquisition: 'demo', inclusion: 'included', originalReason: null, dimensions: {}, duplicateLinkStatus: null, source: { kind: 'provider', providerAccountId: 'acct-1' },
+  adjusted: { type, timestamp: ts, venue: 'hyperliquid', account: 'acct-1', asset: 'USDC', quantity: null, price: null, amount: '100', fee: null, feeAsset: null, ...extra },
+})
+const RECORDS = [
+  RECORD('r-buy', 'buy', '2026-11-20T10:00:00Z', { canonicalInstrumentId: 'inst-1', quantity: '25', price: '0.3199', amount: null }),
+  RECORD('r-dep', 'deposit', '2026-11-19T10:00:00Z'),
+  RECORD('r-mark', 'mark', '2026-11-21T10:00:00Z'),
+]
+
+test('records: Overview history and Portfolio › Transactions read backend records, filtered and paged on the server', async ({ page }) => {
+  const calls = await backend(page, (path, q) => {
+    if (!path.endsWith('/accounting/records')) return undefined
+    const type = q.get('type')
+    const items = type ? RECORDS.filter((r) => r.adjusted.type === type) : RECORDS
+    return { body: { offset: Number(q.get('offset') ?? 0), limit: Number(q.get('limit') ?? 25), total: items.length, items } }
+  })
+  await openDemo(page)
+  const history = page.locator('.rail .tx-card')
+  await expect(history.getByRole('button', { name: /^Buy:/ })).toBeVisible()
+  await expect(history.getByRole('button', { name: /^Deposit:/ })).toBeVisible()
+  await expect(history).not.toContainText('Mark') // a market mark isn't a transaction
+  await expect(history.getByRole('button', { name: 'Add transaction' })).toBeDisabled() // Demo records are curated
+  await history.getByRole('button', { name: /View all transactions/ }).click()
+  await expect(page).toHaveURL(/\/portfolio\/transactions/)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Transactions')
+  await expect(page.locator('main')).toContainText('hypothetical demo records')
+  await page.getByLabel('Type').selectOption('buy')
+  await expect(page.locator('.rec-table tbody tr')).toHaveCount(1)
+  expect(calls.some((c) => c.includes('/accounting/records?') && c.includes('type=buy'))).toBe(true)
+  await page.locator('.rec-table tbody tr').first().getByRole('button').click()
+  const drawer = page.getByRole('dialog')
+  await expect(drawer).toContainText('Not reported (unknown, not 0)')
+})
+
+test('records: a failed records request is named with a retry, never an empty list', async ({ page }) => {
+  await backend(page, (path) => (path.endsWith('/accounting/records') ? { status: 503, body: { error: { code: 'backend_unavailable' } } } : undefined))
+  await openDemo(page, '/portfolio/transactions')
+  await expect(page.locator('main')).toContainText('Records couldn’t be loaded.')
+  await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible()
+  await expect(page.locator('main')).not.toContainText('No records yet')
+})

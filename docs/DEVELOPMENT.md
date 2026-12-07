@@ -431,6 +431,39 @@ With `VITE_SCEVIA_NATIVE=1` in development, a backend portfolio (the Demo, or an
 
 **Remaining for Phase 10B.** Bind Scenario Lab and Historical Replay to the simulations client (and forward exactly those routes) in place of the local engines; show contract history (`POST /market-references/history`, paginated) and underlying context in discovery; serve the backend catalog to Scenario Lab's Add position; per-position and closed-trade evidence for the gated research views; run every workflow above against a running backend with the Demo. **Phase 11** (identity, authorization, release) is separate.
 
+### Unified portfolio management, market discovery and paper portfolios (this round)
+
+Capability status: **operational** = bound to a PR #11 route through the restricted development proxy; **contract-fixture verified** = tested against recorded PR #11 response shapes only (no live backend run); **isolated dev presentation** = development fixture, labelled; **awaiting a backend contract** = presented and disabled with its reason.
+
+| Capability | Frontend | Backend route | Status |
+| --- | --- | --- | --- |
+| Portfolio selector (Portfolios · Paper portfolios · Demo · Sample) and *Create portfolio* | `components/Workspace.tsx`, `liveWorkspace.create` | `POST /portfolios` | Contract-fixture verified (unit) |
+| Overview *Data sources* quick-add | `PortfolioSidebar.tsx` | (connections follow `/providers` account methods; none enabled) | Connect: awaiting a backend contract. CSV: Sample only |
+| Overview *Transaction history* and Portfolio › Transactions / Accounts | `PortfolioSidebar.tsx`, `pages/live/Records.tsx`, `data/live/records.ts` | `GET /portfolios/:id/accounting/records` (search, type, source, inclusion; ≤ 100 per page), `GET /portfolios/:id/sources` | Contract-fixture verified |
+| Market discovery by search, link or native id (four venues) | `data/live/marketCatalog.ts`, `components/MarketPicker.tsx` | `GET /market-catalog`, `POST /market-catalog/resolve`, `GET /market-references` | Contract-fixture verified |
+| Manual transaction (actual) with review and stable `clientId` | `components/AddTransaction.tsx` | `POST /portfolios/:id/accounting/accounts`, `POST …/accounting/manual-records` | Contract-fixture verified |
+| Holdings actions | `components/HoldingActions.tsx` | (uses the routes above) | Sample operational; backend Overview has none yet |
+| Paper portfolio (selector, Overview wording, virtual capital) | `data/devWorkspaces.ts` (`dev-paper`) | none | Isolated dev presentation |
+| Scenario Lab *Save as paper…* conversion review | `pages/lab/SaveAsPaper.tsx` | none | Awaiting a backend contract (confirm disabled) |
+| JUPUSD settlement asset | `data/venues.ts`, `data/types.ts` | catalog `denomination` | Contract-fixture verified |
+| Scenario Lab and Replay on the backend | `data/live/simulations.ts` (typed client) | `/simulations/:id/…` | Awaiting binding: the Lab and Replay still run the local engines; Replay keeps its own picker for replay eligibility |
+
+Two catalog clients exist: `data/live/catalog.ts` (`market-evidence`, used by `MarketDiscovery`) and `data/live/marketCatalog.ts` (`market-catalog`, used by entry and Add position on backend portfolios). Merge them once discovery moves to `market-catalog` only.
+
+The development proxy (`vite.config.ts`) now also forwards exactly: `GET market-catalog`, `GET portfolios/:id/sources`, `GET portfolios/:id/accounting/records`, `POST market-catalog/resolve`, `POST portfolios`, `POST portfolios/:id/accounting/accounts`, `POST portfolios/:id/accounting/manual-records`. Nothing else, and no external URL is fetched from the browser.
+
+#### Paper portfolio backend handoff
+
+A paper portfolio is hypothetical capital tracked forward from an inception date. The frontend presentation contract is `WorkspaceSummary.mode = 'paper'` with `paper: { inceptionAt, funding[], sourceScenario }` (`data/workspace.ts`). The backend has no paper mode (`GET /portfolios` modes are `actual`, `demo`, `fixture`). Needed, none of which this PR implements:
+
+1. **Portfolio mode** `paper` on `POST /portfolios` and in `GET /portfolios`, kept out of every actual-portfolio aggregate.
+2. **Virtual funding**: per account and asset, the amount and inception time (recorded as virtual deposits, not real money; never converted into an actual balance).
+3. **Hypothetical records**: buys and sells on paper accounts at a declared price, with the price's provenance (reference price at a time, or user-declared), fee explicitly unknown or estimated through the fee model.
+4. **Conversion from a scenario**: `POST /simulations/:id/scenarios/:sid/paper` (or equivalent) taking the frozen evaluation and producing the inception records atomically, idempotent by a client operation id; the scenario stays unchanged.
+5. **Results**: the same valuation, performance and exposure read models as actual portfolios, labelled hypothetical, so the existing pages bind without a second engine.
+
+Until then *Create paper portfolio* and the conversion confirm stay disabled with their reason; nothing is stored in the browser as a paper ledger.
+
 ### Backend dependencies (remaining)
 
 | Need | Backend owner | Frontend seam |

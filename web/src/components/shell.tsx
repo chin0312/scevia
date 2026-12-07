@@ -14,6 +14,7 @@ import { FinanceProvider } from '../lib/financeContext'
 import { ReportingProvider } from '../lib/reporting'
 import { devCatalog, devEvidence, devFx, devService } from '../data/devWorkspaces'
 import { MarketCatalogProvider } from '../lib/marketContext'
+import { liveMarketCatalog } from '../data/live/marketCatalog'
 import { MarketEvidenceProvider } from '../lib/evidenceContext'
 import { accountName, emptyRecords, initialWorkspace, notifyRecords, setActiveRecords, useWorkspaceSnapshot } from '../lib/useWorkspace'
 import { AccountMenu, PrivacyDialog } from './Account'
@@ -178,10 +179,18 @@ function WorkspaceFromSettings({ children }: { children: ReactNode }) {
   const { settings } = useSettings()
   // The pages are keyed by reporting currency so every figure is shown again in the new currency (presentation only).
   // The workspace itself is not: a preference change never reloads or re-initializes it.
-  return <ReportingProvider currency={settings.reportingCurrency} prefs={settings.fx} fx={devFx()}><WorkspaceProvider autoRefreshMin={settings.autoRefresh} service={devService()}><MarketEvidenceProvider evidence={devEvidence()}><ActiveFinance><MarketCatalogProvider catalog={devCatalog()}><Fragment key={settings.reportingCurrency}>{children}</Fragment></MarketCatalogProvider></ActiveFinance></MarketEvidenceProvider></WorkspaceProvider></ReportingProvider>
+  return <ReportingProvider currency={settings.reportingCurrency} prefs={settings.fx} fx={devFx()}><WorkspaceProvider autoRefreshMin={settings.autoRefresh} service={devService()}><MarketEvidenceProvider evidence={devEvidence()}><ActiveFinance><ActiveCatalog><Fragment key={settings.reportingCurrency}>{children}</Fragment></ActiveCatalog></ActiveFinance></MarketEvidenceProvider></WorkspaceProvider></ReportingProvider>
 }
 /* Binds the read model to the selected workspace. A workspace without data (loading, unavailable, failed) gets an
    empty portfolio, never another workspace's data. Detail panels are reset when the workspace changes. */
+/* Backend portfolios discover markets through the backend market catalog (search, links and native ids, resolved
+   server-side); the Sample portfolio and development fixtures keep the bundled, labelled catalog. */
+function ActiveCatalog({ children }: { children: ReactNode }) {
+  const { snapshot: s } = useActiveWorkspace()
+  const catalog = s.live ? liveMarketCatalog() : devCatalog()
+  return <MarketCatalogProvider catalog={catalog}>{children}</MarketCatalogProvider>
+}
+
 function ActiveFinance({ children }: { children: ReactNode }) {
   const { snapshot: s } = useActiveWorkspace()
   const id = s.summary.id, data = hasData(s) ? s.data : null

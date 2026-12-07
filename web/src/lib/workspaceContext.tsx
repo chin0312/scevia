@@ -17,6 +17,8 @@ interface Ctx {
   refresh: () => Promise<{ changed: boolean; failed?: boolean } | null>
   /** Result of the last refresh in this tab, for "Checked · no new data". */
   lastRefresh: { at: string; changed: boolean; failed?: boolean } | null
+  /** Create an actual portfolio and open it; absent when the service can't create portfolios. */
+  create?: (name: string) => Promise<void>
 }
 
 const placeholder = (s: WorkspaceSummary): WorkspaceSnapshot => ({
@@ -88,7 +90,15 @@ export function WorkspaceProvider({ children, service: given, autoRefreshMin = 0
     return () => clearInterval(t)
   }, [autoRefreshMin, refresh])
 
-  const value = useMemo(() => ({ list, snapshot, select, refresh, lastRefresh }), [list, snapshot, select, refresh, lastRefresh])
+  const create = useMemo(() => (service.create ? async (name: string) => {
+    const made = await service.create!(name)
+    setList((l) => [...l.filter((x) => x.id !== made.id), made])
+    writeStored(WORKSPACE_KEY, made.id)
+    setLastRefresh(null)
+    setSnapshot(placeholder(made))
+    load(made.id)
+  } : undefined), [service, load])
+  const value = useMemo(() => ({ list, snapshot, select, refresh, lastRefresh, create }), [list, snapshot, select, refresh, lastRefresh, create])
   return <WorkspaceCtx.Provider value={value}>{children}</WorkspaceCtx.Provider>
 }
 

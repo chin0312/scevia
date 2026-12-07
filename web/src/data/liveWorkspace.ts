@@ -155,6 +155,11 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
   }
   return {
     list: () => summaries().catch(() => bundled.list()), load,
+    async create(name) {
+      const r = await request('portfolios', { name }) as { id?: unknown; name?: unknown }
+      if (typeof r?.id !== 'string' || typeof r.name !== 'string') throw new BackendError('invalid_response', 'invalid_portfolio')
+      return { id: r.id, name: r.name, mode: 'actual', blurb: 'No accounts yet', accountCount: 0 }
+    },
     async refresh(current) {
       const snapshot = await load(current.summary.id, true)
       return { snapshot, changed: snapshot.financialRevision !== current.financialRevision || snapshot.marketRevision !== current.marketRevision

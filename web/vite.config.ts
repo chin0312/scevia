@@ -6,8 +6,10 @@ import { defineConfig } from 'vitest/config'
 const designSystem = fileURLToPath(new URL('../design-system', import.meta.url))
 const prefix = '/scevia-local/v1'
 // Only the routes the integrated pages use. Query strings are validated by the backend; the path must match exactly.
-const readRoutes = /^\/(?:portfolios|demo|providers|market-references|market-evidence\/hyperliquid|portfolios\/[0-9a-f-]+\/(?:tracking\/valuation|analytics\/(?:exposure|performance|scope|denominations)))$/
-const writeRoutes = /^\/(?:demo|demo\/refresh|market-evidence)$/
+const readRoutes = /^\/(?:portfolios|demo|providers|market-references|market-catalog|market-evidence\/hyperliquid|portfolios\/[0-9a-f-]+\/(?:tracking\/valuation|sources|accounting\/records|analytics\/(?:exposure|performance|scope|denominations)))$/
+// Writes: Demo initialization and refresh, market identification (shared market data, no financial effect), and the
+// owner's own portfolio and record declarations: creating a portfolio, a manual account and a user-declared record.
+const writeRoutes = /^\/(?:demo|demo\/refresh|market-evidence|market-catalog\/resolve|portfolios|portfolios\/[0-9a-f-]+\/accounting\/(?:accounts|manual-records))$/
 
 export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), '')

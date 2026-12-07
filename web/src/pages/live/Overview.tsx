@@ -1,6 +1,7 @@
 /* Overview for a backend portfolio (Demo or your own): the established Overview composition (hero value and chart,
    summary, tiles, allocation, upcoming resolutions, holdings) bound to the backend's valuation, performance and
    exposure. Amounts stay in their own asset; the reporting currency uses the backend's FX reference only. */
+import { DataSourcesCard, TransactionHistory } from '../../components/PortfolioSidebar'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Donut } from '../../components/charts'
@@ -48,10 +49,10 @@ export default function LiveOverview() {
   return (
     <div className="shell">
       <SectionRail title="Overview" sections={RAIL}>
-        <div className="rail-card">
-          <b>Data sources</b>
+        <DataSourcesCard>
           {[...new Set(v.cash.map((c) => c.venue))].map((venue) => <div className="row" key={venue}><PlatformBadge p={venue} />{venueName(venue)}<span>{day(v.asOf, { month: 'short', day: 'numeric' })}</span></div>)}
-        </div>
+        </DataSourcesCard>
+        <TransactionHistory />
       </SectionRail>
       <main>
         <PageHead title="Portfolio overview" caption={control ? `${asset} holdings` : undefined} actions={control} />
@@ -196,6 +197,7 @@ export default function LiveOverview() {
           </table></div>
           <div className="foot"><span>{live.denominations.ok ? `${count(live.denominations.value.groups.length, 'native asset')}${live.denominations.value.groups.some((g) => !g.complete) ? ', some partially covered' : ''}` : 'Native asset coverage unavailable'}</span><span>Coverage: {rep.valuation?.reporting.coverage.replaceAll('_', ' ') ?? '—'}</span></div>
         </Card>
+        <TransactionHistory className="tx-narrow" />
       </main>
     </div>
   )

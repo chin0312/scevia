@@ -27,7 +27,7 @@ export function AccountMenu({ onPrivacy }: { onPrivacy: () => void }) {
 /** What this build can actually do. The dialog describes current behaviour from these and the selected portfolio,
  *  so the integrated product changes the flags (and the portfolio data), not the text. */
 const CAPABILITIES = { accounts: false, serverStorage: false, readUserFiles: false } as const
-const MODE_DESC: Record<WorkspaceMode, string> = { fixture: 'fictional sample data', demo: 'real market data, virtual capital', actual: 'your records' }
+const MODE_DESC: Record<WorkspaceMode, string> = { fixture: 'fictional sample data', demo: 'real market data, virtual capital', actual: 'your records', paper: 'virtual capital, tracked forward' }
 
 const GROUP_DESC: Record<DataGroup, string> = {
   preferences: 'Settings such as default scope, period, sizing, concentration limit and notification preferences.',

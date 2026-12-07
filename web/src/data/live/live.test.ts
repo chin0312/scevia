@@ -1,0 +1,139 @@
+/* Backend market discovery and record boundaries (PR #11 routes), against recorded response shapes. No request
+   leaves the test: a fake transport answers by route and records what was sent. */
+import { describe, expect, it } from 'vitest'
+import { backendMarketCatalog, idVenue } from './marketCatalog'
+import { addManualRecord, listAccounts, listRecords, readRecord } from './records'
+import { liveWorkspaceService } from '../liveWorkspace'
+
+type Route = { status?: number; body: unknown }
+function fake(routes: Record<string, Route | ((body: unknown) => Route)>) {
+  const sent: { path: string; method: string; body: unknown }[] = []
+  const transport = (async (url: string, init?: RequestInit) => {
+    const path = url.replace('/scevia-local/v1/', '')
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined
+    sent.push({ path, method: init?.method ?? 'GET', body })
+    const key = Object.keys(routes).find((k) => path.startsWith(k))
+    if (!key) return new Response(JSON.stringify({ error: { code: 'not_found' } }), { status: 404 })
+    const r = typeof routes[key] === 'function' ? (routes[key] as (b: unknown) => Route)(body) : routes[key] as Route
+    return new Response(JSON.stringify(r.body), { status: r.status ?? 200 })
+  }) as unknown as typeof fetch
+  return { transport, sent }
+}
+
+const IDENTIFIED = {
+  status: 'identified', provider: 'kalshi', marketId: 'mkt-1',
+  outcomes: [{ id: 'inst-yes', nativePosition: 'yes', denomination: 'USD', outcome: 'YES' }, { id: 'inst-no', nativePosition: 'no', denomination: 'USD', outcome: 'NO' }],
+  metadata: { title: 'Fed cuts in March', lifecycle: 'active', closeTime: '2027-03-20T18:00:00Z' },
+}
+const REFS = { references: [
+  { instrumentId: 'inst-yes', price: '0.41', lastKnownPrice: '0.41', availability: 'available', observedAt: '2026-12-07T10:00:00Z', source: 'kalshi', liquidity: { bestBid: '0.40', bestAsk: '0.42' } },
+  { instrumentId: 'inst-no', price: null, lastKnownPrice: '0.60', availability: 'unavailable', observedAt: null, source: 'kalshi' },
+] }
+
+describe('backend market catalog', () => {
+  it('identifies a market by native id with its exact outcomes; a missing price stays unavailable', async () => {
+    const { transport, sent } = fake({ 'market-catalog/resolve': { body: IDENTIFIED }, 'market-references': { body: REFS } })
+    const r = await backendMarketCatalog(transport).resolveLink('kxfed-27mar', { provider: 'ks' })
+    expect(sent[0]).toMatchObject({ path: 'market-catalog/resolve', method: 'POST', body: { provider: 'kalshi', market: 'KXFED-27MAR' } })
+    expect(r.status).toBe('resolved')
+    if (r.status !== 'resolved') return
+    const m = r.event.markets[0]
+    expect(m.marketTitle).toBe('Fed cuts in March')
+    expect(m.denomination).toBe('USD')
+    expect(m.outcomes.map((o) => [o.outcome, o.refPrice, o.canonicalOutcomeId])).toEqual([['YES', 0.41, 'inst-yes'], ['NO', null, 'inst-no']])
+    expect(m.outcomes[1].lastKnownPrice).toBe(0.6)
+    expect(m.evidence?.price).toBe('partial')
+  })
+  it('keeps a JUPUSD settlement asset, and leaves the asset unset when outcomes disagree', async () => {
+    const jup = { ...IDENTIFIED, provider: 'jupiter', outcomes: IDENTIFIED.outcomes.map((o) => ({ ...o, denomination: 'JUPUSD' })) }
+    let r = await backendMarketCatalog(fake({ 'market-catalog/resolve': { body: jup }, 'market-references': { body: REFS } }).transport).resolveLink('POLY-123', { provider: 'jupiter' })
+    expect(r.status === 'resolved' && r.event.markets[0].denomination).toBe('JUPUSD')
+    const mixed = { ...IDENTIFIED, outcomes: [IDENTIFIED.outcomes[0], { ...IDENTIFIED.outcomes[1], denomination: 'JUPUSD' }] }
+    r = await backendMarketCatalog(fake({ 'market-catalog/resolve': { body: mixed }, 'market-references': { body: REFS } }).transport).resolveLink('KXFED', { provider: 'ks' })
+    expect(r.status === 'resolved' && r.event.markets[0].denomination).toBeNull()
+  })
+  it('keeps every failure distinct', async () => {
+    const cases: [unknown, number, string][] = [
+      [{ status: 'native_identifier_required', provider: 'jupiter' }, 200, 'native-id-required'],
+      [{ status: 'unknown_market', provider: 'kalshi' }, 200, 'not-found'],
+      [{ status: 'market_identity_conflict', provider: 'kalshi' }, 200, 'identity-conflict'],
+      [{ status: 'provider_disabled', provider: 'kalshi' }, 200, 'access-unavailable'],
+      [{ error: { code: 'provider_temporarily_unavailable' } }, 502, 'temporarily-unavailable'],
+    ]
+    for (const [body, status, want] of cases) {
+      const { transport } = fake({ 'market-catalog/resolve': { status, body } })
+      expect((await backendMarketCatalog(transport).resolveLink('KXFED', { provider: 'ks' })).status).toBe(want)
+    }
+  })
+  it('sends links to the backend parser and asks for a venue when an id names none', async () => {
+    const { transport, sent } = fake({ 'market-catalog/resolve': { body: { status: 'native_identifier_required' } } })
+    const c = backendMarketCatalog(transport)
+    expect((await c.resolveLink('https://jup.ag/prediction/some-market')).status).toBe('venue-required')
+    expect(sent[0].body).toEqual({ url: 'https://jup.ag/prediction/some-market' })
+    expect((await c.resolveLink('fed-cut')).status).toBe('venue-required')
+    expect(sent).toHaveLength(1)
+  })
+  it('reads venue from unambiguous native id formats only', () => {
+    expect(idVenue('0x' + 'a'.repeat(64))).toBe('pm')
+    expect(idVenue('#123')).toBe('hyperliquid')
+    expect(idVenue('KXFED')).toBeNull()
+  })
+  it('lists search results as not yet identified, without prices', async () => {
+    const { transport, sent } = fake({ 'market-catalog': { body: { pages: [{ provider: 'kalshi', status: 'observed', source: 'kalshi', nextCursor: null, items: [
+      { provider: 'kalshi', market: 'KXFED-27MAR', event: 'KXFED', title: 'Fed cuts in March', eventTitle: 'Fed March', lifecycle: 'active', identityStatus: 'requires_exact_resolution', outcomes: ['YES', 'NO'] },
+    ] }], coverage: {} } } })
+    const events = await backendMarketCatalog(transport).search('fed', { provider: 'ks' })
+    expect(sent[0].path).toContain('q=fed')
+    expect(sent[0].path).toContain('provider=kalshi')
+    const m = events[0]?.markets[0]
+    expect(m?.needsIdentification).toBe(true)
+    expect(m?.outcomes.every((o) => o.refPrice == null)).toBe(true)
+  })
+})
+
+const RECORD = {
+  key: 'rec-1', acquisition: 'manual', inclusion: 'included', originalReason: null, dimensions: {}, duplicateLinkStatus: null, source: { kind: 'import', batchId: 'b-1' },
+  adjusted: { type: 'buy', timestamp: '2026-12-01T12:00:00Z', venue: 'kalshi', account: 'acct-1', canonicalInstrumentId: 'inst-yes', asset: 'USD', quantity: '10', price: '0.41', amount: '4.1', fee: null, feeAsset: null },
+}
+
+describe('backend records', () => {
+  it('reads a record; an unreported fee stays unknown, never 0', () => {
+    const r = readRecord(RECORD)
+    expect(r.values.fee).toBeNull()
+    expect(r.values.quantity).toBe(10)
+    expect(r.original).toEqual(r.values)
+    expect(r.batchId).toBe('b-1')
+  })
+  it('pages and filters on the server, bounded to 100 per page', async () => {
+    const { transport, sent } = fake({ 'portfolios/p%201/accounting/records': { body: { offset: 25, limit: 25, total: 26, items: [RECORD] } } })
+    const page = await listRecords('p 1', { offset: 25, limit: 500, search: ' fed ', type: 'buy', inclusion: 'unresolved' }, transport)
+    const q = new URLSearchParams(sent[0].path.split('?')[1])
+    expect(Object.fromEntries(q)).toEqual({ offset: '25', limit: '100', search: 'fed', type: 'buy', inclusion: 'unresolved' })
+    expect(page.total).toBe(26)
+  })
+  it('keeps the client id of a manual record so a retry is the same record', async () => {
+    const { transport, sent } = fake({ 'portfolios/p/accounting/manual-records': { body: { key: 'rec-9', batchId: 'b-9' } } })
+    const req = { accountId: 'a', clientId: '9d4a1b0e-0000-4000-8000-000000000000', instrumentId: 'inst-yes', event: { type: 'buy' as const, timestamp: '2026-12-01T12:00:00Z', asset: 'USD', quantity: '10', price: '0.41' } }
+    await addManualRecord('p', req, transport)
+    await addManualRecord('p', req, transport)
+    expect(sent.map((x) => (x.body as { clientId: string }).clientId)).toEqual([req.clientId, req.clientId])
+    expect((sent[0].body as { event: object }).event).not.toHaveProperty('fee')
+  })
+  it('marks only imported accounts as open to manual records', async () => {
+    const { transport } = fake({ 'portfolios/p/sources': { body: { items: [
+      { id: 'a1', providerCode: 'kalshi', label: 'Main', kind: 'authenticated_account' },
+      { id: 'a2', providerCode: 'kalshi', label: 'Manual', kind: 'file_import' },
+    ] } } })
+    expect((await listAccounts('p', transport)).map((a) => [a.id, a.manual])).toEqual([['a1', false], ['a2', true]])
+  })
+})
+
+describe('portfolio creation', () => {
+  it('creates an actual portfolio by name and rejects a malformed answer', async () => {
+    const ok = fake({ portfolios: { body: { id: 'p-new', name: 'Research' } } })
+    expect(await liveWorkspaceService(ok.transport).create!('Research')).toMatchObject({ id: 'p-new', name: 'Research', mode: 'actual' })
+    expect(ok.sent[0]).toMatchObject({ path: 'portfolios', method: 'POST', body: { name: 'Research' } })
+    const bad = fake({ portfolios: { body: { id: 7 } } })
+    await expect(liveWorkspaceService(bad.transport).create!('x')).rejects.toThrow()
+  })
+})

@@ -31,7 +31,7 @@ export interface AccountRef {
 }
 /** Native settlement and cash asset of an account. Combined reporting across them is indicative only. */
 /** Settlement assets this build supports. MANA is virtual: shown natively, never converted or added to real money. */
-export type Denomination = 'USD' | 'USDC' | 'PUSD' | 'MANA'
+export type Denomination = 'USD' | 'USDC' | 'PUSD' | 'JUPUSD' | 'MANA'
 
 export interface OpenPosition {
   id: string; market: string; eventId: string; category: Category; platform: Platform; side: Side

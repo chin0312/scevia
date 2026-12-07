@@ -119,6 +119,8 @@ export const scenarioVenues = (accounts: { venue: VenueId }[], funding: Record<s
  *  shown with a currency symbol, never converted, never added to another asset and never part of real portfolio value. */
 export const SETTLEMENT_ASSETS: Record<string, { label: string; kind: 'fiat' | 'stablecoin' | 'virtual' }> = {
   USD: { label: 'USD', kind: 'fiat' }, USDC: { label: 'USDC', kind: 'stablecoin' }, PUSD: { label: 'pUSD', kind: 'stablecoin' },
+  // Jupiter Prediction's own settlement token: never USDC and never assumed equal to USD (its rate comes from the backend).
+  JUPUSD: { label: 'JUPUSD', kind: 'stablecoin' },
   MANA: { label: 'MANA', kind: 'virtual' },
 }
 export const assetDisplay = (code: string) => SETTLEMENT_ASSETS[code]?.label ?? code

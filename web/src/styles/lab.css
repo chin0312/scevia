@@ -372,3 +372,6 @@ a.menu-i { text-decoration: none; }
 .rp-support[open] .rp-support-h::before { content: '▾'; }
 .rp-support-h:hover { background: var(--color-bg-hover); }
 .rp-support-h:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; border-radius: var(--radius-md); }
+
+/* Save as paper portfolio review */
+.paper-review { display: flex; flex-direction: column; gap: var(--space-4); }

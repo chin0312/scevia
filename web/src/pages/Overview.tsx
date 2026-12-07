@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react'
 import { useSettings } from '../lib/settings'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import type { ClosedTrade } from '../data/types'
 import { Donut, LineChart } from '../components/charts'
-import { useConnect } from '../components/ConnectSources'
+import { DataSourcesCard, TransactionHistory } from '../components/PortfolioSidebar'
+import { HoldingActions } from '../components/HoldingActions'
 import { Icon } from '../components/Icon'
 import { Drawer } from '../components/overlays'
 import { useDetails } from '../components/details'
@@ -16,6 +17,7 @@ import { PERIODS, fmtDate, tradeNet, type Period, type Position } from '../lib/f
 import { fmt, fmtPx, int, kfmt, pct, sfmt } from '../lib/format'
 import { useFinance } from '../lib/financeContext'
 import { DataIssues } from '../components/Workspace'
+import { useActiveWorkspace } from '../lib/workspaceContext'
 import { count, joinList, phrase } from '../lib/text'
 import { VenueFilter, useVenueFilter } from '../components/VenueFilter'
 import { orderCategories, venueColor } from '../data/venues'
@@ -33,9 +35,10 @@ type SortKey = 'market' | 'shares' | 'cost' | 'value' | 'upl' | 'days'
 export default function Overview() {
   const { ACCOUNTS, CLOSED_TRADES, LAST_VISIT, TODAY, account, accountsOn, allocation, sourceOf, exposures, netPnlAt, periodAvailable, periodRange, positionsFor, series } = useFinance()
   useHashScroll()
-  const nav = useNavigate()
-  const connect = useConnect()
   const { settings } = useSettings()
+  const { snapshot } = useActiveWorkspace()
+  // A paper portfolio uses the same pages; only the words where the distinction matters change.
+  const paper = snapshot.summary.mode === 'paper'
   const px = (v: number) => fmtPx(v, settings.priceDisplay)
   const vf = useVenueFilter(ACCOUNTS, settings.defaultScope)
   const plat = vf.label
@@ -120,17 +123,16 @@ export default function Overview() {
   return (
     <div className="shell">
       <SectionRail title="Overview" sections={RAIL}>
-        <div className="rail-card">
-          <b>Data sources</b>
+        <DataSourcesCard>
           {vf.venues.map((p) => (
             <div className="row" key={p}><PlatformBadge p={p} />{PLATFORM_NAME[p]}<span className={cx(sourceOf(p).stale && 'stale')}>{fmtDate(sourceOf(p).asOf)}</span></div>
           ))}
-          <button type="button" className="link" style={{ textAlign: 'left' }} onClick={() => connect()}>Manage data sources</button>
-        </div>
+        </DataSourcesCard>
+        <TransactionHistory />
       </SectionRail>
 
       <main>
-        <PageHead caption={f === 'all' ? undefined : `${plat} only`} title="Portfolio overview"
+        <PageHead caption={[paper && snapshot.summary.paper ? `Paper portfolio, tracked since ${fmtDate(snapshot.summary.paper.inceptionAt.slice(0, 10), { month: 'short', day: 'numeric', year: 'numeric' })}` : null, f === 'all' ? null : `${plat} only`].filter(Boolean).join(' · ') || undefined} title="Portfolio overview"
           actions={<VenueFilter venues={vf.venues} f={f} setF={vf.setF} counts={(x) => account(x).openCount} />} />
 
         <div className="grid g-21 ov-hero">
@@ -146,11 +148,11 @@ export default function Overview() {
                   <div style={{ marginTop: 'var(--space-2)' }}><HeroFigure value={chartTab === 'Value' ? acct.totalValue : periodChange} /></div>
                   <div className="hero-sub">
                     <Delta value={periodChange}>{periodChange >= 0 ? '▲' : '▼'} {sfmt(periodChange, 2)}</Delta>
-                    <span>{period} net P&amp;L. All time {sfmt(acct.netPnl, 2)} on {fmt(acct.netDeposits)} deposited.</span>
+                    <span>{period} net P&amp;L. All time {sfmt(acct.netPnl, 2)} on {fmt(acct.netDeposits)} {paper ? 'virtual capital' : 'deposited'}.</span>
                   </div>
                   {chartTab === 'Value' && <DataIssues stale={vf.venues.filter((p) => (f === 'all' || f === p) && sourceOf(p).stale).map((p) => ({ label: PLATFORM_NAME[p], asOf: sourceOf(p).asOf }))} denominations={vf.venues.filter((p) => f === 'all' || f === p).flatMap((p) => accountsOn(p).map((a) => a.denomination))} />}
                 </div>
-                {chartTab === 'Value' && <div style={{ marginTop: 'var(--space-6)' }}><Legend items={[{ label: 'Portfolio value', color: 'var(--color-gain-fg)', kind: 'ln' }, { label: 'Net deposits', kind: 'dash' }]} /></div>}
+                {chartTab === 'Value' && <div style={{ marginTop: 'var(--space-6)' }}><Legend items={[{ label: 'Portfolio value', color: 'var(--color-gain-fg)', kind: 'ln' }, { label: paper ? 'Virtual capital' : 'Net deposits', kind: 'dash' }]} /></div>}
               </div>
               <div className="hero-chart">
                 <LineChart fill label={`${chartTab === 'Value' ? 'Portfolio value' : 'Cumulative net P&L'}, ${scope}, ${range.label}: from ${fmt(chartSeries[chartSeries.length - 1].data[0])} to ${fmt(chartSeries[chartSeries.length - 1].data[n - 1])}`}
@@ -185,7 +187,7 @@ export default function Overview() {
           <Tile label="Realized P&L" info="Closed trades: shares × (exit − entry) − that trade’s fees. All time." value={sfmt(acct.realized, 2)} tone={acct.realized >= 0 ? 'gain' : 'loss'} foot={acct.closedCount ? <>{count(acct.closedCount, 'closed trade')}, after {fmt(acct.closedFees, 2)} fees{feeEstimateTrades.length > 0 && <>, <button type="button" className="link warn-fg" onClick={() => setFeeReview(true)}>{fmt(feeEstimateTrades.reduce((a, t) => a + t.fees, 0), 2)} estimated</button></>}</> : 'No closed trades yet'} />
           <Tile label="Unrealized P&L" info="Open positions at mark price minus cost basis. Cost basis includes fees paid on those purchases, so unrealized P&L is after acquisition fees." value={sfmt(acct.unrealized, 2)} tone={acct.unrealized >= 0 ? 'gain' : 'loss'} foot={`${acct.openCount} open positions, after ${fmt(acct.openFees, 2)} purchase fees`} />
           <Tile label="Capital committed" info="Cost basis of open positions, including purchase fees: what you’d lose if every open contract resolved against you." value={fmt(acct.committed)} foot={`${pct((acct.committed / acct.totalValue) * 100, 0)} of portfolio value`} />
-          <Tile label="Cash" info="Net deposits + realized P&L − cost and fees of open fills, per platform." value={fmt(acct.cash, 2)} foot={f === 'all' ? phrase(...vf.venues.map((p) => `${PLATFORM_NAME[p]} ${fmt(account(p).cash)}`)) : `${plat} balance`} />
+          <Tile label={paper ? 'Virtual cash' : 'Cash'} info="Net deposits + realized P&L − cost and fees of open fills, per platform." value={fmt(acct.cash, 2)} foot={f === 'all' ? phrase(...vf.venues.map((p) => `${PLATFORM_NAME[p]} ${fmt(account(p).cash)}`)) : `${plat} balance`} />
           <Tile label="Win rate" info="Resolved positions that settled in your favour ÷ all resolved positions (early exits excluded). Small samples are noisy." value={acct.resolved ? `${Math.round((acct.wins / acct.resolved) * 100)}%` : 'No data'} foot={acct.resolved ? `${acct.wins} of ${count(acct.resolved, 'resolved trade')}` : 'No resolved trades yet'} />
         </div>
 
@@ -281,7 +283,7 @@ export default function Overview() {
                           <span className="gain" style={{ fontSize: 'var(--font-size-xs)' }}>+{kfmt(p.ifWin).slice(1)}</span>
                         </div></td>
                         <td className="t2">{fmtDate(p.resolves)}</td>
-                        <td className="r"><span className="row-act" onClick={(e) => e.stopPropagation()}><Button size="sm" icon="flask" title="Open Scenario Lab and choose a scenario to add this position to" onClick={() => nav(handoffPath([p.id], `${p.market} on ${PLATFORM_NAME[p.platform]}`))}>Simulate</Button></span></td>
+                        <td className="r"><span className="row-act" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}><HoldingActions p={p} scope={f} /></span></td>
                       </tr>
                     )
                   })}
@@ -309,6 +311,7 @@ export default function Overview() {
           )}
         </Card>
 
+        <TransactionHistory className="tx-narrow" />
       </main>
 
       {feeReview && (

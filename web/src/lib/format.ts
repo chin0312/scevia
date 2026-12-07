@@ -77,3 +77,8 @@ export function pricePlaces(...vals: (string | number | null | undefined)[]): nu
 export const fmtContractPrice = (v: number, places: number, asset?: string | null) => (asset ? fmtNative(v, asset, places) : `${v < 0 ? '−' : ''}${Math.abs(v).toFixed(places)}`)
 /** A binary contract's market price, as a price (0.64) or as the market-implied probability (64%). Never a forecast. */
 export const fmtPx = (p: number, mode: 'price' | 'implied' = 'price') => (mode === 'implied' ? `${Math.round(p * 100)}%` : p.toFixed(2))
+
+/** A record's UTC day, e.g. "Dec 7". */
+export const day = (iso: string) => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
+/** A record's decimal as reported (up to 6 places), grouped from 1,000. */
+export const num = (v: number) => (Math.abs(v) >= 1000 ? Math.round(v).toLocaleString('en-US') : String(Number(v.toFixed(6))))

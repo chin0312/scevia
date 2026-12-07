@@ -10,15 +10,15 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { assetLabel } from '../lib/fx'
 import { useReporting } from '../lib/reporting'
 import { useMarketCatalog } from '../lib/marketContext'
-import { FIXTURE_ID, MODE_LABEL, type WorkspaceSnapshot } from '../data/workspace'
+import { FIXTURE_ID, MODE_LABEL, type WorkspaceSnapshot, type WorkspaceSummary } from '../data/workspace'
 import { PLATFORM_NAME } from '../data/labels'
 import { fmtDate } from '../lib/finance'
 import { STATE_LABEL, STATE_TONE, STREAM_LABEL, ago, summaryState } from '../lib/freshness'
 import { accountName } from '../lib/useWorkspace'
 import { hasData, useActiveWorkspace } from '../lib/workspaceContext'
 import { Icon, type IconName } from './Icon'
-import { Menu, useToast } from './overlays'
-import { Button, Chip, PlatformBadge, cx } from './ui'
+import { Menu, Modal, useToast } from './overlays'
+import { Button, Callout, Chip, PlatformBadge, cx } from './ui'
 import { assetsNeedingRates } from '../data/venues'
 import { FAILURE_TEXT, type FailureKind } from '../data/liveWorkspace'
 
@@ -47,40 +47,51 @@ const modeTag = (s: WorkspaceSnapshot) => (s.summary.mode !== 'actual' && !s.sum
 
 export function PortfolioSelector() {
   const nav = useNavigate()
-  const { list, snapshot: s, select } = useActiveWorkspace()
-  const mine = list.filter((x) => x.mode === 'actual')
-  return (
+  const { list, snapshot: s, select, create } = useActiveWorkspace()
+  const [creating, setCreating] = useState(false)
+  // Groups by kind, never by acquisition method: one portfolio can combine connected, imported and manual sources.
+  const groups: { label: string; items: typeof list; empty?: string }[] = [
+    { label: 'Portfolios', items: list.filter((x) => x.mode === 'actual'), empty: create ? 'None yet.' : 'Your own portfolios appear here once you have a Scevia account.' },
+    { label: 'Paper portfolios', items: list.filter((x) => x.mode === 'paper') },
+    { label: 'Demo', items: list.filter((x) => x.mode === 'demo') },
+    { label: list.some((x) => x.mode === 'fixture' && x.id !== FIXTURE_ID) ? 'Sample and development fixtures' : 'Sample', items: list.filter((x) => x.mode === 'fixture') },
+  ]
+  const icon = (m: WorkspaceSummary['mode']): IconName => (m === 'demo' ? 'spark' : m === 'fixture' ? 'flask' : m === 'paper' ? 'layers' : 'db')
+  const item = (w: WorkspaceSummary, close: () => void) => {
+    const on = w.id === s.summary.id
+    return (
+      <button key={w.id} type="button" role="menuitemradio" aria-checked={on} className={cx('menu-i ws-opt', on && 'on')} onClick={() => { close(); select(w.id) }}>
+        <Icon name={icon(w.mode)} />
+        <span className="ws-opt-t"><b>{w.name}</b><small className="t3">{w.blurb}</small></span>
+        {w.mode === 'paper' && <small className="ws-mode">Paper</small>}
+        {on && <Icon name="check" size={14} />}
+      </button>
+    )
+  }
+  return (<>
     <Menu label="Portfolio" width={360} trigger={(t) => (
-      <button type="button" className="chip accent chip-btn" aria-label={`Portfolio: ${s.summary.name}`} {...t}>
+      <button type="button" className={cx('chip accent chip-btn', s.summary.mode === 'paper' && 'is-paper')} aria-label={`Portfolio: ${s.summary.name}${s.summary.mode === 'paper' ? ' (paper)' : ''}`} {...t}>
+        {s.summary.mode === 'paper' && <Icon name="layers" size={12} />}
         <span className="chip-long">{s.summary.name}{modeTag(s) && <span className="chip-mode">{modeTag(s)}</span>}</span><span className="chip-short">{shortName(s)}</span>
         {s.valuationAsOf && <span className="chip-date">as of {fmtDate(s.valuationAsOf.slice(0, 10))}</span>}
       </button>)}>
       {(close) => (<>
-        <div className="menu-h">Portfolios</div>
-        {list.filter((x) => x.mode !== 'actual').map((w) => {
-          const on = w.id === s.summary.id
-          return (
-            <button key={w.id} type="button" role="menuitemradio" aria-checked={on} className={cx('menu-i ws-opt', on && 'on')} onClick={() => { close(); select(w.id) }}>
-              <Icon name={w.mode === 'demo' ? 'spark' : 'flask'} />
-              <span className="ws-opt-t"><b>{w.name}</b><small className="t3">{w.blurb}</small></span>
-              <small className="ws-mode">{MODE_LABEL[w.mode]}</small>
-              {on && <Icon name="check" size={14} />}
-            </button>
-          )
-        })}
-        <div className="menu-h ws-sub">My portfolios</div>
-        {mine.length === 0 && <div className="menu-row t3 menu-note">None yet. Your own portfolios from connected accounts, CSV imports and manual records appear here once you have a Scevia account.</div>}
-        {mine.map((w) => (
-          <button key={w.id} type="button" role="menuitemradio" aria-checked={w.id === s.summary.id} className={cx('menu-i ws-opt', w.id === s.summary.id && 'on')} onClick={() => { close(); select(w.id) }}>
-            <Icon name="db" /><span className="ws-opt-t"><b>{w.name}</b><small className="t3">{w.blurb}</small></span>
-          </button>
+        {groups.filter((g) => g.items.length || g.empty).map((g, i) => (
+          <div key={g.label} role="group" aria-label={g.label}>
+            <div className={cx('menu-h', i > 0 && 'ws-sub')}>{g.label}</div>
+            {g.items.length === 0 && <div className="menu-row t3 menu-note">{g.empty}</div>}
+            {g.items.map((w) => item(w, close))}
+          </div>
         ))}
-        <button type="button" role="menuitem" className="menu-i" disabled title="Creating portfolios needs a Scevia account"><Icon name="plus" />Create portfolio<small className="t3" style={{ marginLeft: 'auto' }}>needs an account</small></button>
+        <div className="menu-sep" />
+        <button type="button" role="menuitem" className="menu-i" disabled={!create} title={create ? undefined : 'Creating portfolios needs a Scevia account'} onClick={() => { close(); setCreating(true) }}><Icon name="plus" />Create portfolio{!create && <small className="t3" style={{ marginLeft: 'auto' }}>needs an account</small>}</button>
+        <button type="button" role="menuitem" className="menu-i" disabled title="Paper portfolios need the paper portfolio service"><Icon name="layers" />Create paper portfolio<small className="t3" style={{ marginLeft: 'auto' }}>not available</small></button>
+        {!list.some((x) => x.mode === 'demo' && x.id === s.summary.id) && list.some((x) => x.mode === 'demo') && <button type="button" role="menuitem" className="menu-i" onClick={() => { close(); select(list.find((x) => x.mode === 'demo')!.id) }}><Icon name="spark" />Explore Demo</button>}
         {s.accounts.length > 0 && <>
           <div className="menu-sep" />
           <div className="menu-h">Accounts in {s.summary.name}</div>
           {s.accounts.map((a) => (
-            <div className="menu-row acct-row" key={a.id}><span className="row"><PlatformBadge p={a.venue} size={18} /><span className="acct-name">{accountName(a.id, s.accounts)}</span></span><small className="t3">{PLATFORM_NAME[a.venue]} {assetLabel(a.denomination)}</small></div>
+            <div className="menu-row acct-row" key={a.id}><span className="row"><PlatformBadge p={a.venue} size={18} /><span className="acct-name">{accountName(a.id, s.accounts)}</span></span><small className="t3">{PLATFORM_NAME[a.venue] ?? a.venue} {assetLabel(a.denomination)}</small></div>
           ))}
         </>}
         <div className="menu-sep" />
@@ -88,6 +99,29 @@ export function PortfolioSelector() {
         {PORTFOLIO_SECTIONS.map((x) => <button key={x.id} type="button" role="menuitem" className="menu-i" onClick={() => { close(); nav(`/portfolio/${x.id}`) }}><Icon name={x.icon} />{x.label}<small className="t3" style={{ marginLeft: 'auto' }}>{x.sub}</small></button>)}
       </>)}
     </Menu>
+    {creating && create && <CreatePortfolio onClose={() => setCreating(false)} create={create} />}
+  </>)
+}
+
+/** Name a new portfolio. Its sources (wallets, accounts, CSV files, manual records) are added afterwards. */
+function CreatePortfolio({ onClose, create }: { onClose: () => void; create: (name: string) => Promise<void> }) {
+  const [name, setName] = useState('')
+  const [state, setState] = useState<'idle' | 'saving' | 'failed'>('idle')
+  const toast = useToast()
+  const submit = async () => {
+    if (!name.trim() || state === 'saving') return
+    setState('saving')
+    try { await create(name.trim()); toast(`Created ${name.trim()}`); onClose() } catch { setState('failed') }
+  }
+  return (
+    <Modal title="Create portfolio" onClose={onClose} width={440}
+      footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!name.trim() || state === 'saving'} onClick={() => void submit()}>{state === 'saving' ? 'Creating…' : 'Create portfolio'}</Button></>}>
+      <form onSubmit={(e) => { e.preventDefault(); void submit() }}>
+        <label className="add-field"><span className="l">Name</span><input data-autofocus className="text-input" value={name} maxLength={120} onChange={(e) => setName(e.target.value)} aria-label="Portfolio name" /></label>
+      </form>
+      <p className="t3">Add wallets, accounts, CSV files or manual records to it afterwards.</p>
+      {state === 'failed' && <Callout tone="warn" icon="alert">The portfolio couldn’t be created. Try again.</Callout>}
+    </Modal>
   )
 }
 

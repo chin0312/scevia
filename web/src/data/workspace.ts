@@ -1,10 +1,15 @@
 /**
  * Workspace boundary: which portfolio is being analyzed, what kind it is, and how current each of its data streams is.
  *
- * Three kinds are kept apart (backend `GET /v1/portfolios` → `mode`):
+ * Kinds are kept apart (backend `GET /v1/portfolios` → `mode`):
  * - `fixture`: the bundled fictional Sample portfolio (deterministic, for exploring and tests). Its markets are fictional.
  * - `demo`: the Demo portfolio — virtual capital and hypothetical records on approved real-market evidence (`/v1/demo`).
- * - `actual`: the user's own portfolios from connected accounts, CSV imports and manual records.
+ * - `actual`: the user's own portfolios. One portfolio combines any acquisition methods (connected wallets and
+ *   accounts, CSV imports, manual and market-link records); manual and connected are never separate portfolio kinds.
+ * - `paper`: a persistent hypothetical portfolio with virtual capital and its own ledger, tracked forward from its
+ *   inception. The reviewed backend has no paper mode yet: this is the frontend's presentation contract
+ *   (docs/DEVELOPMENT.md › Paper portfolio handoff). Only an isolated development fixture uses it today; the backend's
+ *   `actual`, `demo` and simulation collections are never relabelled as paper.
  *
  * Loading is asynchronous through `WorkspaceService`, so the bundled service can be replaced by an API client without
  * changing the pages. The bundled service knows only the fixture; the demo reports itself unavailable and there are no
@@ -14,8 +19,19 @@ import type { Denomination, Platform, PortfolioData } from './types'
 import type { StreamState, StreamStatus } from '../lib/freshness'
 import { PORTFOLIO } from './portfolio'
 
-export type WorkspaceMode = 'fixture' | 'demo' | 'actual'
-export const MODE_LABEL: Record<WorkspaceMode, string> = { fixture: 'Sample', demo: 'Demo', actual: 'My portfolio' }
+export type WorkspaceMode = 'fixture' | 'demo' | 'actual' | 'paper'
+export const MODE_LABEL: Record<WorkspaceMode, string> = { fixture: 'Sample', demo: 'Demo', actual: 'My portfolio', paper: 'Paper' }
+/** Hypothetical modes: their balances are virtual capital and never join actual totals. */
+export const isHypothetical = (m: WorkspaceMode) => m === 'paper' || m === 'demo' || m === 'fixture'
+
+/** What a paper portfolio is, as its authoritative service will describe it. Inception is when tracking began; a
+ *  source scenario's frozen evaluation time is a separate moment and never moves performance before inception. */
+export interface PaperMeta {
+  inceptionAt: string
+  /** Virtual capital per native funding bucket (decimal strings, as the backend reports amounts). */
+  funding: { venue: string; asset: string; amount: string }[]
+  sourceScenario: { id: string; revision: number; evaluatedAt: string } | null
+}
 
 export interface WorkspaceSummary {
   id: string
@@ -24,6 +40,8 @@ export interface WorkspaceSummary {
   /** One short line: what the data is. */
   blurb: string
   accountCount: number | null
+  /** Paper portfolios only. */
+  paper?: PaperMeta
 }
 
 /** Load lifecycle of the selected workspace. Data stays on screen while refreshing. */
@@ -64,6 +82,8 @@ export interface WorkspaceService {
   load(id: string): Promise<WorkspaceSnapshot>
   /** Ask the source for newer data. `changed` is true only when a revision moved. */
   refresh(current: WorkspaceSnapshot): Promise<RefreshResult>
+  /** Create an actual portfolio, when the service can (a backend owner's own portfolio). */
+  create?(name: string): Promise<WorkspaceSummary>
 }
 
 /* ───────────── Backend contract readers (PR #8) ─────────────
@@ -78,7 +98,8 @@ export function readDecimal(v: unknown): number | null {
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
-const isMode = (v: unknown): v is WorkspaceMode => v === 'fixture' || v === 'demo' || v === 'actual'
+// `paper` is accepted only as the documented future contract; the reviewed backend never returns it.
+const isMode = (v: unknown): v is WorkspaceMode => v === 'fixture' || v === 'demo' || v === 'actual' || v === 'paper'
 
 /** `GET /v1/portfolios` → summaries. Items with an unknown mode are dropped, never guessed. */
 export function readPortfolioList(raw: unknown): WorkspaceSummary[] | null {
@@ -87,7 +108,7 @@ export function readPortfolioList(raw: unknown): WorkspaceSummary[] | null {
     if (!isObj(it) || typeof it.id !== 'string' || typeof it.name !== 'string' || !isMode(it.mode)) return []
     const n = typeof it.providerAccountCount === 'number' ? it.providerAccountCount : null
     return [{ id: it.id, name: it.name, mode: it.mode, accountCount: n,
-      blurb: it.mode === 'demo' ? 'Real markets, virtual capital' : it.mode === 'fixture' ? 'Fictional markets and records' : `${n ?? 'Unknown'} account${n === 1 ? '' : 's'}` }]
+      blurb: it.mode === 'demo' ? 'Real markets, virtual capital' : it.mode === 'fixture' ? 'Fictional markets and records' : it.mode === 'paper' ? 'Virtual capital' : `${n ?? 'Unknown'} account${n === 1 ? '' : 's'}` }]
   })
 }
 
