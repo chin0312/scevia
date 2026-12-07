@@ -207,7 +207,7 @@ test('trading research: title and views share a line; filter and grouping sit to
   const card = page.locator('#patterns')
   await card.getByLabel('Include').selectOption({ index: 1 })
   await expect(card.locator('.tool-n')).toHaveText(/^\d+ of \d+ trades?$/)
-  await card.getByRole('tab', { name: 'Trade scatter' }).click()
+  await card.getByRole('tab', { name: 'Scatter' }).click()
   await expect(card.locator('.tool-n')).toBeVisible()
 })
 

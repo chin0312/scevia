@@ -114,6 +114,8 @@ function generateClosedTrades(): ClosedTrade[] {
   }
   // Two recent Kalshi settlements arrive without fee detail (shows the "estimated" state).
   out.filter((t) => t.platform === 'ks' && t.closed >= '2026-08-01' && t.outcome !== 'Closed early').slice(0, 2).forEach((t) => { t.feeKnown = false })
+  // Liquidity role of the opening fill, deterministic per trade id; about one in eight isn't reported by the venue.
+  out.forEach((t) => { const h = [...t.id].reduce((a, c) => (a * 33 + c.charCodeAt(0)) >>> 0, 5381) % 8; if (h !== 0) t.liquidity = h <= 3 ? 'maker' : 'taker' })
   return out
 }
 const CLOSED_TRADES: ClosedTrade[] = generateClosedTrades()

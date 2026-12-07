@@ -13,17 +13,18 @@ import { venueName } from '../../data/venues'
 import { useWidth } from '../../components/charts'
 import { Card, CardHeader, Chip, Seg, Tabs, cx } from '../../components/ui'
 import type { ClosedTrade } from '../../data/types'
-import { CALIBRATION_MIN, calibration, cohorts, holdingDays, notionalOf, type Cohort, type CohortDim } from '../../lib/analytics'
+import { CALIBRATION_MIN, calibration, holdingDays, notionalOf } from '../../lib/analytics'
 import { fmtDate, tradeNet } from '../../lib/finance'
-import { fmt, pct, sfmt } from '../../lib/format'
+import { pct, sfmt } from '../../lib/format'
 import { HELP } from '../../lib/help'
 import { count } from '../../lib/text'
 import { niceTicks } from '../../lib/timescale'
 import { PatternExplorer } from './sections'
+import { EntryPriceView, LiquidityRoleView, ResearchMatrix, SideView, TradeResultsView } from './researchViews'
 
 type Open = (title: string, trades: ClosedTrade[]) => void
 const spct = (v: number, d = 0) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${pct(Math.abs(v) * 100, d)}`
-const VIEWS = ['Cohorts', 'Trade scatter', 'Cohort matrix', 'Calibration'] as const
+const VIEWS = ['Cohorts', 'Scatter', 'Matrix', 'Entry price', 'Calibration', 'YES/NO', 'Maker/Taker', 'Trade results'] as const
 type View = (typeof VIEWS)[number]
 const price = (v: number) => v.toFixed(2)
 
@@ -55,9 +56,13 @@ export function TradingResearch({ trades, open, openOne, scope }: { trades: Clos
     <Card id="patterns" flush>
       <CardHeader title="Trading research" info={HELP.patterns} right={<Tabs label="Trading research view" options={VIEWS} value={view} onChange={setView} />} />
       {view === 'Cohorts' && <PatternExplorer trades={filtered} open={open} scope={scope} filterLabel={fLabel} lead={lead} />}
-      {view === 'Trade scatter' && <TradeScatter trades={filtered} openOne={openOne} open={openF} lead={lead} />}
-      {view === 'Cohort matrix' && <CohortMatrix trades={filtered} open={openF} lead={lead} />}
+      {view === 'Scatter' && <TradeScatter trades={filtered} openOne={openOne} open={openF} lead={lead} />}
+      {view === 'Matrix' && <ResearchMatrix trades={filtered} open={openF} lead={lead} />}
+      {view === 'Entry price' && <EntryPriceView trades={filtered} open={openF} lead={lead} />}
       {view === 'Calibration' && <Calibration trades={filtered} open={openF} lead={lead} />}
+      {view === 'YES/NO' && <SideView trades={filtered} open={openF} lead={lead} />}
+      {view === 'Maker/Taker' && <LiquidityRoleView trades={filtered} open={openF} lead={lead} />}
+      {view === 'Trade results' && <TradeResultsView trades={filtered} open={openF} openOne={openOne} lead={lead} />}
     </Card>
   )
 }
@@ -117,58 +122,6 @@ function TradeScatter({ trades, openOne, open, lead }: { trades: ClosedTrade[]; 
     </div>
   )
 }
-
-const MATRIX_DIMS: CohortDim[] = ['Entry price', 'Holding period', 'Category', 'Side', 'Platform', 'Exit type']
-const MATRIX_METRICS = ['Net P&L', 'Return on entry', 'Resolved win rate', 'Trades'] as const
-type MatrixMetric = (typeof MATRIX_METRICS)[number]
-const MIN_CELL = 5
-const metricOf = (c: Cohort, m: MatrixMetric) => (m === 'Net P&L' ? c.net : m === 'Return on entry' ? c.returnOnEntry : m === 'Resolved win rate' ? c.winRate : c.n)
-/** The sample a metric is computed from: resolved trades for win rate, every trade otherwise. */
-const sampleOf = (c: Cohort, m: MatrixMetric) => (m === 'Resolved win rate' ? c.resolved : c.n)
-const sampleNoun = (m: MatrixMetric) => (m === 'Resolved win rate' ? 'resolved trade' : 'trade')
-const fmtM = (v: number, m: MatrixMetric) => (m === 'Net P&L' ? sfmt(v) : m === 'Return on entry' ? spct(v) : m === 'Resolved win rate' ? pct(v * 100, 0) : String(v))
-
-function CohortMatrix({ trades, open, lead }: { trades: ClosedTrade[]; open: Open; lead?: ReactNode }) {
-  const [rowDim, setRow] = useState<CohortDim>('Entry price')
-  const [colDim, setCol] = useState<CohortDim>('Holding period')
-  const [metric, setMetric] = useState<MatrixMetric>('Net P&L')
-  const cols = useMemo(() => cohorts(trades, colDim), [trades, colDim])
-  const rows = useMemo(() => cohorts(trades, rowDim).map((r) => ({ r, cells: new Map(cohorts(r.trades, colDim).map((c) => [c.key, c])) })), [trades, rowDim, colDim])
-  const vals = rows.flatMap(({ cells }) => [...cells.values()].filter((c) => sampleOf(c, metric) >= MIN_CELL).map((c) => metricOf(c, metric)).filter((v): v is number => v != null))
-  const maxAbs = Math.max(1e-9, ...vals.map(Math.abs))
-  const signed = metric === 'Net P&L' || metric === 'Return on entry'
-  if (!trades.length) return <div className="research-view">{lead && <div className="res-tools">{lead}</div>}<div className="empty"><p>No trades closed in this period.</p></div></div>
-  return (
-    <div className="research-view">
-      <div className="res-tools">
-        {lead}
-        <label className="tool">Rows<select className="select" value={rowDim} onChange={(e) => setRow(e.target.value as CohortDim)}>{MATRIX_DIMS.filter((d) => d !== colDim).map((d) => <option key={d}>{d}</option>)}</select></label>
-        <label className="tool">Columns<select className="select" value={colDim} onChange={(e) => setCol(e.target.value as CohortDim)}>{MATRIX_DIMS.filter((d) => d !== rowDim).map((d) => <option key={d}>{d}</option>)}</select></label>
-        <Seg label="Matrix metric" options={MATRIX_METRICS} value={metric} onChange={setMetric} />
-      </div>
-      <div className="dt-wrap"><table className="dt matrix-t">
-        <thead><tr><th scope="col">{rowDim} \ {colDim}</th>{cols.map((c) => <th key={c.key} scope="col" className="r">{c.label}</th>)}</tr></thead>
-        <tbody>{rows.map(({ r, cells }) => (
-          <tr key={r.key}><th scope="row">{r.label}</th>{cols.map((c) => {
-            const cell = cells.get(c.key), v = cell ? metricOf(cell, metric) : null
-            if (!cell) return <td key={c.key} className="r mx-empty" aria-label="No trades">—</td>
-            const n = sampleOf(cell, metric), sparse = n < MIN_CELL
-            const tone = sparse || v == null || !signed ? null : v > 0 ? 'gain' : v < 0 ? 'loss' : null
-            return (
-              <td key={c.key} className={cx('r mx-cell', sparse && 'sparse')}>
-                <button type="button" className="mx-btn" onClick={() => open(`${rowDim}: ${r.label}, ${colDim}: ${c.label}`, cell.trades)}
-                  aria-label={`${r.label}, ${c.label}: ${v == null ? 'no eligible trades for this metric' : fmtM(v, metric)}, ${count(n, sampleNoun(metric))}${metric === 'Resolved win rate' ? ` of ${count(cell.n, 'trade')}` : ''}${sparse ? ', too few to compare' : ''}. View trades`}>
-                  {tone && <i className={cx('mx-fill', tone)} style={{ opacity: 0.25 + 0.75 * Math.min(1, Math.abs(v as number) / maxAbs) }} />}
-                  <b className={cx(tone)}>{v == null ? 'n/a' : fmtM(v, metric)}</b><small className="t3">{metric === 'Resolved win rate' ? `${n} of ${count(cell.n, 'trade')}` : count(cell.n, 'trade')}</small>
-                </button>
-              </td>)
-          })}</tr>))}</tbody>
-      </table></div>
-      <div className="foot"><span>{sparse(rows, metric) ? <Chip tone="warn">{`Cells under ${count(MIN_CELL, sampleNoun(metric))} aren’t colored`}</Chip> : null}</span><span className="t3">{fmt(trades.reduce((a, t) => a + tradeNet(t), 0))} across {count(trades.length, 'trade')}</span></div>
-    </div>
-  )
-}
-const sparse = (rows: { cells: Map<string, Cohort> }[], m: MatrixMetric) => rows.some(({ cells }) => [...cells.values()].some((c) => sampleOf(c, m) < MIN_CELL))
 
 /** Reliability of your own resolved trades: in each entry-price band, the average price you paid against how often the
  *  outcome you bought settled in your favour. Exits before resolution are a separate population and never enter. The

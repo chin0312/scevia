@@ -69,6 +69,8 @@ export interface ClosedTrade {
   outcome: ClosedOutcome
   /** For trades closed early: would holding to resolution have paid out? */
   heldWouldWin?: boolean
+  /** Liquidity role of the opening fill as the venue reported it; absent when not reported (never assumed). */
+  liquidity?: 'maker' | 'taker'
 }
 
 /** Where a venue's records come from. `label` names the venue's data; `provider` is the acquisition provider when it

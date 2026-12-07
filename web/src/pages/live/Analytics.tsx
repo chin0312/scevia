@@ -9,7 +9,8 @@ import { InfoTip } from '../../components/overlays'
 import { fmtRatio } from '../../lib/format'
 import { count } from '../../lib/text'
 import type { RatioMetric } from '../../data/live/contracts'
-import { TradeResearchCard, ReportingPerformanceCard } from './Research'
+import { ReportingPerformanceCard } from './Research'
+import { TradeResearchCard } from './TradeResearch'
 import { LiveComposition, TrackedAttributionCard } from './Composition'
 import { useReporting } from '../../lib/reporting'
 import { LiveNotices, QUALITY, QualityChip, Unavailable, instant, native, num, reasonText, useAsset, useLive , day, axis } from './common'
@@ -19,15 +20,13 @@ const RAIL: RailSection[] = [
   { id: 'composition', label: 'Portfolio composition', icon: 'grid' },
   { id: 'attribution', label: 'Attribution', icon: 'bars' },
   { id: 'costs', label: 'Trading costs', icon: 'table' },
-  { id: 'research', label: 'Trade results', icon: 'bars' },
+  { id: 'research', label: 'Trading research', icon: 'spark' },
   { id: 'reporting', label: 'All assets', icon: 'grid' },
   { id: 'more', label: 'More research', icon: 'flask' },
 ]
 /** Research views and the evidence each needs before it can be shown for a backend portfolio. */
 export const GATED_RESEARCH: { view: string; needs: string }[] = [
   { view: 'Attribution grouped by category, venue and event', needs: 'grouped tracked results from the backend; per-position attribution is above' },
-  { view: 'Calibration and Maker/Taker research', needs: 'resolved-outcome records and each fill’s liquidity role from the backend' },
-  { view: 'Trading patterns and cohorts', needs: 'closed-trade records with entry, exit, holding period and fees' },
   { view: 'Period comparison', needs: 'performance for two eligible periods at the same cutoff and revisions' },
 ]
 

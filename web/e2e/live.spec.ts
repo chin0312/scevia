@@ -107,18 +107,32 @@ test('Analytics: trade results grouped by the backend, exit fills paged on the s
   })
   await openDemo(page, '/analytics')
   const research = page.locator('#research')
+  await expect(research.getByRole('tab')).toHaveText(['Cohorts', 'Scatter', 'Matrix', 'Entry price', 'Calibration', 'YES/NO', 'Maker/Taker', 'Trade results'])
   await expect(research).toContainText('Hyperliquid')
   await expect(research).toContainText('27 (3 excluded)')
+  await research.getByRole('combobox', { name: 'Group by' }).selectOption('outcome')
+  await expect(research.getByRole('table', { name: 'Trade results by group' })).toBeVisible()
+  // Entry price keeps the backend's own bands and basis.
+  await research.getByRole('tab', { name: 'Entry price' }).click()
+  await research.getByRole('radiogroup', { name: 'Band basis' }).getByRole('radio', { name: 'Entry basis (with fees)' }).click()
+  await expect(research).toContainText('0.25 to 0.50')
+  expect(calls.some((c) => c.includes('groupBy=entryBasisBand'))).toBe(true)
+  // The matrix sends the second dimension as secondaryGroupBy and draws the backend's groups as a heatmap.
+  await research.getByRole('tab', { name: 'Matrix' }).click()
+  await research.getByRole('combobox', { name: 'Columns' }).selectOption('outcome')
+  await expect(research.getByRole('table', { name: /by Outcome/ })).toContainText('YES')
+  expect(calls.some((c) => c.includes('secondaryGroupBy=outcome'))).toBe(true)
+  // Views the backend can't support yet say what they need, never an estimate.
+  await research.getByRole('tab', { name: 'Calibration' }).click()
+  await expect(research).toContainText('positions held to settlement')
+  await research.getByRole('tab', { name: 'Maker/Taker' }).click()
+  await expect(research).toContainText('liquidity role')
+  // Trade results: the fills themselves, paged on the server.
+  await research.getByRole('tab', { name: 'Trade results' }).click()
   await expect(research.getByRole('table', { name: 'Exit fills' }).locator('tbody tr')).toHaveCount(25)
   await research.getByRole('button', { name: 'Next' }).click()
   await expect(research.getByRole('table', { name: 'Exit fills' }).locator('tbody tr')).toHaveCount(5)
   expect(calls.some((c) => c.includes('trade-research?') && c.includes('offset=25'))).toBe(true)
-  await research.getByRole('combobox', { name: 'Group by' }).selectOption('entryBasisBand')
-  await expect(research).toContainText('0.25 to 0.50')
-  // A second dimension makes a matrix: both labels per row, sent as secondaryGroupBy.
-  await research.getByRole('combobox', { name: 'Then by' }).selectOption('outcome')
-  await expect(research.getByRole('table', { name: 'Trade results by group' }).locator('tbody tr').first()).toContainText('YES')
-  expect(calls.some((c) => c.includes('secondaryGroupBy=outcome'))).toBe(true)
   await expect(page.locator('#reporting')).toContainText('Unavailable')
 })
 

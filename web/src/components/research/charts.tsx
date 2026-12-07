@@ -37,7 +37,9 @@ export function DonutLegend({ slices, center, onSelect, selected, label }: { sli
 }
 
 /* ---------- Heatmap ---------- */
-export interface HeatCell { value: number | null; n: number; display: string; sub?: string }
+export interface HeatCell { value: number | null; n: number; display: string; sub?: string
+  /** How the cell's sample is read aloud, e.g. "3 resolved trades of 7 trades"; defaults to "n unit". */
+  nText?: string }
 export interface HeatAxis { key: string; label: string }
 /** A genuine two-dimensional heatmap. Colour intensity is |value| / max |value| over qualified cells. Cells below `minN`
  *  are drawn faded and excluded from the scale; empty cells (no observations) say so instead of showing zero. */
@@ -55,7 +57,7 @@ export function Heatmap({ rows, cols, cell, scale, minN, onCell, label, rowHead,
   }
   return (
     <div className="hm">
-      <div className="dt-wrap"><table className={cx('matrix-t hm-t', compact && 'compact')} aria-label={label}>
+      <div className="dt-wrap"><table className={cx('dt matrix-t hm-t', compact && 'compact')} aria-label={label}>
         <thead><tr><th scope="col">{rowHead}</th>{cols.map((c) => <th key={c.key} scope="col" className="r">{c.label}</th>)}</tr></thead>
         <tbody>{rows.map((r) => (
           <tr key={r.key}><th scope="row">{r.label}</th>
@@ -66,7 +68,7 @@ export function Heatmap({ rows, cols, cell, scale, minN, onCell, label, rowHead,
               return (
                 <td key={c.key} className={cx('mx-cell', sparse && 'sparse')}>
                   <button type="button" className="mx-btn" onClick={() => onCell?.(r.key, c.key)}
-                    aria-label={`${r.label}, ${c.label}: ${valueLabel} ${x.display}, ${x.n} ${unit}${sparse ? ', below the minimum sample' : ''}. Open`}>
+                    aria-label={`${r.label}, ${c.label}: ${valueLabel} ${x.display}, ${x.nText ?? `${x.n} ${unit}`}${sparse ? ', below the minimum sample' : ''}. Open`}>
                     {!sparse && <span className="mx-fill" style={{ background: fill(x) }} />}
                     <b>{x.display}</b><small className="t3">{x.sub ?? `${x.n}`}</small>
                   </button>

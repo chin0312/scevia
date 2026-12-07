@@ -102,7 +102,7 @@ function stdev(xs: number[]) {
 }
 
 /* ───────────── Trade cohorts ───────────── */
-export const COHORT_DIMS = ['Entry price', 'Side', 'Category', 'Platform', 'Holding period', 'Position size', 'Exit type'] as const
+export const COHORT_DIMS = ['Entry price', 'Side', 'Category', 'Platform', 'Holding period', 'Position size', 'Exit type', 'Liquidity role'] as const
 export type CohortDim = (typeof COHORT_DIMS)[number]
 export interface Cohort {
   key: string; label: string; trades: ClosedTrade[]
@@ -143,6 +143,7 @@ function keyOf(t: ClosedTrade, d: CohortDim): [string, string, number] {
       const i = SIZE.findIndex(([lo, hi]) => v >= lo && v < hi), ai = asset ? Object.keys(SETTLEMENT_ASSETS).indexOf(asset) : 9
       return [`${asset ?? '?'}:${i}`, `${SIZE[i][2]} ${asset ? assetDisplay(asset) : '(asset unknown)'}`, (ai < 0 ? 8 : ai) * 10 + i]
     }
+    case 'Liquidity role': return t.liquidity ? [t.liquidity, t.liquidity === 'maker' ? 'Maker (added liquidity)' : 'Taker (took liquidity)', t.liquidity === 'maker' ? 0 : 1] : ['unknown', 'Role not reported', 9]
     case 'Exit type': return [t.outcome, t.outcome === 'Closed early' ? 'Sold before resolution' : t.outcome === 'Won' ? 'Resolved in your favour' : 'Resolved against you', ['Won', 'Lost', 'Closed early'].indexOf(t.outcome)]
   }
 }

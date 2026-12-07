@@ -687,7 +687,7 @@ test('research: the bridge reconciles, cohorts cross two attributes, and a trade
   const num = (label: string) => { const m = name.match(new RegExp(`${label} ([+−-]?\\$[\\d,]+)`)); return m ? Number(m[1].replace(/[$,+]/g, '').replace('−', '-')) : NaN }
   expect(num('Realized before fees') + num('Fees on closed trades') + num('Change in unrealized')).toBeCloseTo(num('Net P&L'), -1)
   const research = page.locator('#patterns')
-  await research.getByRole('tab', { name: 'Cohort matrix' }).click()
+  await research.getByRole('tab', { name: 'Matrix' }).click()
   await research.getByLabel('Columns').selectOption('Side')
   const cell = research.locator('.mx-btn').first()
   const label = (await cell.getAttribute('aria-label'))!
@@ -697,7 +697,7 @@ test('research: the bridge reconciles, cohorts cross two attributes, and a trade
   await expect(page.getByRole('dialog')).toContainText(/Entry price: .*, Side: (YES|NO)/)
   expect(n).toBeGreaterThan(0)
   await page.keyboard.press('Escape')
-  await research.getByRole('tab', { name: 'Trade scatter' }).click()
+  await research.getByRole('tab', { name: 'Scatter' }).click()
   const pt = research.locator('.sc-pt').first()
   const market = (await pt.getAttribute('aria-label'))!.split(':')[0]
   await pt.click()
@@ -778,14 +778,14 @@ test('time chart: keyboard inspection, Shift + arrows and Enter select a range, 
 test('research and risk polish: shared filter, per-metric matrix samples, statistics on request, like-for-like settlement range', async ({ page }) => {
   await fresh(page, '/analytics')
   const research = page.locator('#patterns')
-  await expect(research.getByRole('tab')).toHaveText(['Cohorts', 'Trade scatter', 'Cohort matrix', 'Calibration'])
+  await expect(research.getByRole('tab')).toHaveText(['Cohorts', 'Scatter', 'Matrix', 'Entry price', 'Calibration', 'YES/NO', 'Maker/Taker', 'Trade results'])
   await research.getByLabel('Include').selectOption({ label: 'YES trades' })
   await expect(research.locator('.tool-n')).toHaveText(/^\d+ of \d+ trades$/)
-  await research.getByRole('tab', { name: 'Cohort matrix' }).click()
+  await research.getByRole('tab', { name: 'Matrix' }).click()
   await expect(research.getByLabel('Include')).toHaveValue('side:YES')
   await research.getByRole('radiogroup', { name: 'Matrix metric' }).getByRole('radio', { name: 'Resolved win rate' }).click()
   await expect(research.locator('.mx-btn').first()).toHaveAttribute('aria-label', /resolved trades? of \d+ trades?|resolved trade/)
-  await research.getByRole('tab', { name: 'Trade scatter' }).click()
+  await research.getByRole('tab', { name: 'Scatter' }).click()
   expect((await research.locator('.scatter .axis text').allTextContents()).join(' ')).not.toContain('$')
   for (const label of await research.locator('.sc-pt').evaluateAll((ps) => ps.map((p) => p.getAttribute('aria-label')))) expect(label).not.toContain('entry $')
   // Statistics are collapsed until asked for.
