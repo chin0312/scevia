@@ -12,7 +12,7 @@ const DIM_LABEL: Record<AllocationDimension, string> = { byEvent: 'Event', byMar
 type Basis = 'value' | 'cashInclusive' | 'acquisition'
 const BASIS_LABEL: Record<Basis, string> = { value: 'Marked value', cashInclusive: 'Marked value with cash', acquisition: 'Cost basis' }
 
-const titleOf = (i: InstrumentRow) => `${i.title ?? 'Unnamed instrument'}${i.outcome ? ` · ${i.outcome.toUpperCase()}` : ''}`
+const titleOf = (i: InstrumentRow) => `${i.title ?? 'Unnamed instrument'}${i.outcome ? ` (${i.outcome.toUpperCase()})` : ''}`
 /** Which instruments a group of a dimension contains, for drill-down. */
 function members(exp: Exposure, dim: AllocationDimension, key: string): InstrumentRow[] {
   return exp.instruments.filter((i) => dim === 'byEvent' ? i.event === key : dim === 'byMarket' ? i.market === key : dim === 'byCategory' ? i.category === key
@@ -66,7 +66,7 @@ export function LiveComposition({ exp, asset }: { exp: Exposure | null; asset: s
       unavailable={view.unavailable ? <p className="unavailable">{view.unavailable}</p> : undefined}
       onOpen={(k) => setOpen((o) => (o === k ? null : k))} />
     {exp && open && <Card id="composition-positions" flush>
-      <CardHeader title="Positions in this group" sub={`${count(drill.length, 'position')} · ${BASIS_LABEL[basis]}`} right={<button type="button" className="link" onClick={() => setOpen(null)}>Close</button>} />
+      <CardHeader title="Positions in this group" sub={`${count(drill.length, 'position')}, ${BASIS_LABEL[basis].toLowerCase()}`} right={<button type="button" className="link" onClick={() => setOpen(null)}>Close</button>} />
       <div className="dt-wrap"><table className="dt" aria-label="Positions in this group">
         <thead><tr><th scope="col">Position</th><th scope="col">Venue</th><th scope="col" className="r">Quantity</th><th scope="col" className="r">Cost basis</th><th scope="col" className="r">Marked value</th></tr></thead>
         <tbody>{drill.map((i) => <tr key={`${i.account}|${i.instrument}`}><td className="mkt">{titleOf(i)}</td><td>{venueName(i.venue)}</td><td className="r tnum">{i.quantity}</td><td className="r">{native(i.basis, asset)}</td><td className="r">{native(i.knownMarketValue, asset)}</td></tr>)}</tbody>

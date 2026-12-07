@@ -144,8 +144,8 @@ export default function LiveRisk() {
  *  listed as is; no level is summed here, and none is added to another. Relationships the backend hasn't reviewed
  *  and venue comparison by event weight aren't returned yet, so those levels say what they need. */
 function liveOverlap(exp: Exposure, asset: string): OverlapLevel[] {
-  const name = (i: InstrumentRow) => `${i.title ?? 'Unnamed instrument'}${i.outcome ? ` · ${i.outcome.toUpperCase()}` : ''}`
-  const vals = (g: InstrumentRow[]) => g.map((i) => native(i.knownMarketValue, asset)).join(' · ')
+  const name = (i: InstrumentRow) => `${i.title ?? 'Unnamed instrument'}${i.outcome ? ` (${i.outcome.toUpperCase()})` : ''}`
+  const vals = (g: InstrumentRow[]) => g.map((i) => native(i.knownMarketValue, asset)).join(', ')
   const byInst = new Map<string, InstrumentRow[]>(), byEvent = new Map<string, InstrumentRow[]>()
   for (const i of exp.instruments) {
     byInst.set(i.instrument, [...(byInst.get(i.instrument) ?? []), i])
@@ -157,7 +157,7 @@ function liveOverlap(exp: Exposure, asset: string): OverlapLevel[] {
     { id: 'exact', title: 'Same instrument in several accounts', help: 'The same canonical instrument held in two or more accounts. Identity is account + instrument.', empty: 'No instrument is held in more than one account.',
       rows: exact.map((g) => ({ key: g[0].instrument, label: name(g[0]), detail: `${count(g.length, 'account')}: ${vals(g)}` })) },
     { id: 'event', title: 'Several positions on one event', help: 'Two or more instruments that settle on the same event.', empty: 'Every event has a single position.',
-      rows: events.map(([id, g]) => ({ key: id, label: g[0].title ?? 'Event', detail: <>{count(new Set(g.map((i) => i.instrument)).size, 'instrument')}{new Set(g.map((i) => i.outcome)).size > 1 && <> · <Chip tone="warn">opposing outcomes</Chip></>} · {vals(g)}</> })) },
+      rows: events.map(([id, g]) => ({ key: id, label: g[0].title ?? 'Event', detail: <>{count(new Set(g.map((i) => i.instrument)).size, 'instrument')}{new Set(g.map((i) => i.outcome)).size > 1 && <>, <Chip tone="warn">opposing outcomes</Chip></>}: {vals(g)}</> })) },
     { id: 'verified', title: 'Verified relationships', help: 'Settlement rules reviewed independently by the backend.', empty: '', rows: [],
       unavailable: exp.settlement.status === 'exact' ? null : `No verified settlement rule covers these holdings (${count(exp.settlement.unsupported, 'market')} unsupported).` },
     { id: 'thematic', title: 'Thematic (category)', help: 'Share of known marked value by category, from the backend. A shared theme isn’t a settlement link.', empty: 'No category metadata.',

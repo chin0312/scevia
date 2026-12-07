@@ -13,7 +13,7 @@ test('Analytics composition: dimension and basis change the denominator; a row o
   await expect(card).toContainText('Kalshi')
   await card.getByRole('combobox', { name: 'Basis' }).selectOption('value')
   await card.getByRole('button', { name: /Kalshi/ }).click()
-  await expect(page.getByRole('dialog')).toContainText('Platform · Market value')
+  await expect(page.getByRole('dialog')).toContainText('Platform, market value')
 })
 
 test('Risk overlap: levels shown separately with their own counts', async ({ page }) => {

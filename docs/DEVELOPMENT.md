@@ -474,7 +474,7 @@ Reviewed against PR #11 head `8058eec`. Categories: **bound** = the page calls t
 | Global search over shared market discovery | — | `GET /market-catalog` | Awaiting binding |
 | Connecting accounts and wallets | `PortfolioSidebar.tsx` | provider source routes | Awaiting provider authorization |
 
-The development proxy (`vite.config.ts`) forwards only these methods and exact paths (ids must be UUIDs): GET `portfolios`, `demo`, `providers`, `market-references`, `market-catalog`, `market-evidence/hyperliquid`, and per portfolio `tracking/valuation`, `sources`, `imports`, `scenarios`, `scenarios/:id`, `accounting/records`, `analytics/{exposure,performance,scope,denominations,trade-research,reporting-performance}`; POST `demo`, `demo/refresh`, `market-evidence`, `market-catalog/resolve`, `portfolios`, and per portfolio `accounting/{accounts,manual-records,adjustments/preview,adjustments/confirm}`, `imports/preview`, `imports/:id/confirm`, `scenarios`, `scenarios/{baseline,evaluate,compare}`; PATCH `portfolios/:id`, `portfolios/:id/accounts/:id`, `portfolios/:id/tracking/accounts/:id`. Writes need `content-type: application/json` and a loopback same-origin request. The token stays in the dev server; the browser never fetches a pasted URL.
+The development proxy (`vite.config.ts`) forwards only these methods and exact paths (ids must be UUIDs): GET `portfolios`, `demo`, `providers`, `market-references`, `market-catalog`, `market-evidence/hyperliquid`, and per portfolio `tracking/valuation`, `sources`, `imports`, `scenarios`, `scenarios/:id`, `accounting/records`, `analytics/{exposure,performance,scope,denominations,trade-research,reporting-performance}`; POST `demo`, `demo/refresh`, `market-evidence`, `market-catalog/resolve`, `portfolios`, and per portfolio `accounting/{accounts,manual-records,manual-records/preview,manual-records/confirm,adjustments/preview,adjustments/confirm}`, `imports/preview`, `imports/:id/confirm`, `scenarios`, `scenarios/{baseline,evaluate,compare}`; PATCH `portfolios/:id`, `portfolios/:id/accounts/:id`, `portfolios/:id/tracking/accounts/:id`. Writes need `content-type: application/json` and a loopback same-origin request. The token stays in the dev server; the browser never fetches a pasted URL.
 
 #### Paper portfolio backend handoff
 
@@ -577,3 +577,11 @@ Product and engineering decisions from PR #1:
 - **Best/worst cases come from feasible joint outcomes**, never post-hoc adjustment.
 - **Funding shortfalls are explorable.** Invalid input is excluded; the two are treated differently.
 - **No simulated onboarding.** Unavailable actions are disabled rather than faked.
+
+## Composition, overlap and research intelligence (this round)
+
+The inventory, A–E classification, backend handoff and remaining P0 work are in `docs/RESEARCH_INTELLIGENCE.md`. Summary:
+- Backend allocation dimensions and bases, tracked attribution, payoffs after basis and trade-research matrix grouping are parsed and shown.
+- Manual records are previewed by the backend and confirmed against that preview's revision. Opening positions declare the execution amount and fees separately.
+- Sample gains composition, overlap levels, calibration and trailing returns.
+- Independent scenarios, multi-denomination scenarios, rebase, underlying stress and Historical Replay remain unbound.

@@ -146,5 +146,5 @@ function SampleComposition({ f, by, basis, setBy, setBasis, compositionOf, asOf,
     denominator={c.denominator == null ? null : `${b.denom}: ${fmt(c.denominator)}${c.complete ? '' : ' (known values only)'}`}
     concentration={c.concentration && { largest: c.concentration.top[0]?.weight ?? null, hhi: c.concentration.hhi, effective: c.concentration.effective }}
     note={c.missing ? `${count(c.missing, 'position')} without a value excluded.` : undefined}
-    onOpen={(key) => { const r = c.rows.find((x) => x.key === key); if (r && r.ids.length) details.open({ kind: 'group', title: r.label, sub: `${COMP_DIM[by]} · ${b.label} · ${scope}`, ids: r.ids }) }} />
+    onOpen={(key) => { const r = c.rows.find((x) => x.key === key); if (r && r.ids.length) details.open({ kind: 'group', title: r.label, sub: `${COMP_DIM[by]}, ${b.label.toLowerCase()}, ${scope}`, ids: r.ids }) }} />
 }

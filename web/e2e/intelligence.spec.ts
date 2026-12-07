@@ -778,7 +778,7 @@ test('time chart: keyboard inspection, Shift + arrows and Enter select a range, 
 test('research and risk polish: shared filter, per-metric matrix samples, statistics on request, like-for-like settlement range', async ({ page }) => {
   await fresh(page, '/analytics')
   const research = page.locator('#patterns')
-  await expect(research.getByRole('tab')).toHaveText(['Cohorts', 'Trade scatter', 'Cohort matrix'])
+  await expect(research.getByRole('tab')).toHaveText(['Cohorts', 'Trade scatter', 'Cohort matrix', 'Calibration'])
   await research.getByLabel('Include').selectOption({ label: 'YES trades' })
   await expect(research.locator('.tool-n')).toHaveText(/^\d+ of \d+ trades$/)
   await research.getByRole('tab', { name: 'Cohort matrix' }).click()
