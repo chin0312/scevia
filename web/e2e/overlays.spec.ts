@@ -77,8 +77,10 @@ test('tip interaction: hover grace, keyboard focus, Escape, outside tap, scroll 
   const before = await tip.boundingBox(), tBefore = await trigger.boundingBox()
   await page.mouse.wheel(0, 120)
   await expect.poll(async () => Math.round((await trigger.boundingBox())!.y)).not.toBe(Math.round(tBefore!.y))
-  const dy = (await trigger.boundingBox())!.y - tBefore!.y
-  await expect.poll(async () => Math.round((await tip.boundingBox())!.y - before!.y)).toBe(Math.round(dy))
+  // Sample tip and trigger together: the wheel scroll can still be settling, so a trigger offset read once and compared
+  // later goes stale. The tip must move by exactly what its trigger moved, at the same moment.
+  await expect.poll(async () => { const t = await trigger.boundingBox(), p = await tip.boundingBox()
+    return Math.round((p!.y - before!.y) - (t!.y - tBefore!.y)) }).toBe(0)
   await page.setViewportSize({ width: 420, height: 800 })
   await trigger.scrollIntoViewIfNeeded()
   await trigger.click()

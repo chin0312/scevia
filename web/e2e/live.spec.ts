@@ -192,6 +192,27 @@ test('Risk: a response without liquidity or schedule blocks shows them as unavai
   await expect(page.locator('#calendar')).not.toContainText('No open positions with a scheduled date.')
 })
 
+test('notifications: the backend inbox for this portfolio only, marked read one item at a time', async ({ page }) => {
+  const mine = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', other = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+  const items = [
+    { id: mine, portfolioId: fx.PORTFOLIO, kind: 'upcoming_resolution_schedule_hint', accountId: null, marketId: 'm', occurredAt: '2026-12-06T10:00:00Z', readAt: null },
+    { id: other, portfolioId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', kind: 'sync_failed', accountId: 'a', marketId: null, occurredAt: '2026-12-06T09:00:00Z', readAt: null },
+  ]
+  const calls = await backend(page, (path) => path === 'notifications' ? { body: { items, limit: 50, offset: 0, total: 2, unread: 2 } }
+    : path.startsWith('notifications/') ? { body: { readAt: '2026-12-07T00:00:00Z' } } : undefined)
+  await openDemo(page, '/overview')
+  const bell = page.getByRole('button', { name: 'Notifications, 1 unread' })
+  await bell.click()
+  const menu = page.getByRole('menu', { name: 'Notifications' })
+  await expect(menu).toContainText('A held market is scheduled to resolve within 7 days')
+  await expect(menu).toContainText('not a verified resolution time')
+  await expect(menu).not.toContainText('An account sync failed') // another portfolio's item
+  await menu.getByRole('menuitem', { name: 'Mark all read' }).click()
+  await expect(page.getByRole('button', { name: 'Notifications', exact: true })).toBeVisible()
+  expect(calls).toContain(`POST notifications/${mine}/read`)
+  expect(calls.some((c) => c.includes('read-all') || c.includes(other))).toBe(false)
+})
+
 test('failures: each result fails on its own, named, and never falls back to Sample', async ({ page }) => {
   await backend(page, (path) => (path.endsWith('/analytics/exposure') ? { status: 500, body: { error: { code: 'internal' } } }
     : path.endsWith('/analytics/performance') ? { status: 422, body: { error: { code: 'analytics_range_limit' } } } : undefined))

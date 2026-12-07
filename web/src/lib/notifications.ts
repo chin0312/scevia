@@ -28,8 +28,9 @@ export interface Notif {
   /** What it is about: an event, a position, an account or the portfolio. */
   scope: 'event' | 'position' | 'account' | 'portfolio'
   detail?: Detail; to?: string
-  /** 'sample' = derived from the selected portfolio's data; 'local' = from something you did in this tab. */
-  origin: 'sample' | 'local'
+  /** 'sample' = derived from the selected portfolio's data; 'local' = from something you did in this tab;
+      'backend' = the portfolio's backend inbox. */
+  origin: 'sample' | 'local' | 'backend'
 }
 
 /** Notifications of one workspace, derived from that workspace's own read model (`F`) and its local events. */
