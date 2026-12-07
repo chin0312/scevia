@@ -91,3 +91,23 @@ export async function compareScenarios(portfolioId: string, ids: string[], trans
   if (!isObj(r) || !isObj(r.compatibility)) throw new ContractError('scenario_compare')
   return { compatibility: r.compatibility as Record<string, boolean | string>, items: arr(r.items).map((i) => ({ id: s(i.id) ?? '', name: s(i.name) ?? '', result: readEvaluation(i.result) })) }
 }
+
+/* ── Scenario to Paper: preview then confirm a new paper portfolio from a saved scenario's frozen result ──
+     POST /portfolios/:id/scenarios/:scenarioId/paper/preview  { name, inception, clientId, revision, refreshReferences? }
+     POST …/paper/confirm                                       (same body + previewDigest) → the new paper portfolio
+   With refreshReferences the backend takes fresh eligible venue quotes at a new inception; otherwise it uses the
+   scenario's eligible frozen references. The new portfolio's records are hypothetical_paper. */
+export interface PaperConversionRequest { name: string; inception: string; clientId: string; revision: number; refreshReferences?: boolean }
+export interface PaperConversionPreview { digest: string; inception: string; methodology: string; totals: { asset: string; cash: string; positions: string; value: string }[]; holdings: number }
+export async function previewScenarioPaper(portfolioId: string, scenarioId: string, req: PaperConversionRequest, transport: typeof fetch = fetch): Promise<PaperConversionPreview> {
+  const r = await backendRequest(`${base(portfolioId)}/${encodeURIComponent(scenarioId)}/paper/preview`, req, transport)
+  if (!isObj(r) || typeof r.previewDigest !== 'string' || r.previewDigest.length !== 64) throw new ContractError('paper_preview')
+  return { digest: r.previewDigest, inception: s(r.inception) ?? req.inception, methodology: s(r.methodology) ?? 'unknown', holdings: Array.isArray(r.holdings) ? r.holdings.length : 0,
+    totals: arr(r.nativeTotals).flatMap((t) => (s(t.asset) && s(t.cash) && s(t.positions) && s(t.value) ? [{ asset: s(t.asset)!, cash: s(t.cash)!, positions: s(t.positions)!, value: s(t.value)! }] : [])) }
+}
+export async function confirmScenarioPaper(portfolioId: string, scenarioId: string, req: PaperConversionRequest & { previewDigest: string }, transport: typeof fetch = fetch): Promise<{ id: string; name: string }> {
+  const r = await backendRequest(`${base(portfolioId)}/${encodeURIComponent(scenarioId)}/paper/confirm`, req, transport)
+  const p = isObj(r) && isObj(r.portfolio) ? r.portfolio : r
+  if (!isObj(p) || !s(p.id)) throw new ContractError('paper_confirm')
+  return { id: s(p.id)!, name: s(p.name) ?? req.name }
+}

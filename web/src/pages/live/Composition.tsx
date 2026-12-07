@@ -4,7 +4,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { CompositionExplorer, type CompositionViewRow, type HistoryInput } from '../../components/Composition'
 import { DIMENSIONS, DIMENSION_LABEL, HORIZONS, PRIMARY_DIMENSIONS, type Dimension } from '../../lib/classification'
-import { readAllocation, type AllocationHistory, type AllocationQuery, type HistoryDimension } from '../../data/live/allocationHistory'
+import { readAllocation, type AllocationHistory, type AllocationQuery, type HistoryBasis, type HistoryDimension } from '../../data/live/allocationHistory'
+import { useReporting } from '../../lib/reporting'
 import { FAILURE_TEXT, failureKind } from '../../data/liveWorkspace'
 import { Card, CardHeader, Seg, Tabs, cx } from '../../components/ui'
 import { LivePositionDetail } from './PositionDetail'
@@ -34,6 +35,13 @@ function labelOf(exp: Exposure, dim: AllocationDimension, key: string): string {
 
 type Basis = 'value' | 'cost'
 const BASIS_LABEL: Record<Basis, string> = { value: 'Market value', cost: 'Cost basis' }
+const HIST_BASES: { id: HistoryBasis; label: string; note: string }[] = [
+  { id: 'marked_value', label: 'Market value', note: 'The backend’s marked value of open positions at each cutoff.' },
+  { id: 'gross_acquisition_notional', label: 'Gross cost', note: 'Gross acquisition cost of the positions open at each cutoff, before fees.' },
+  { id: 'fee_inclusive_basis', label: 'Cost with fees', note: 'Acquisition cost including fees, of the positions open at each cutoff.' },
+  { id: 'position_count', label: 'Positions', note: 'The number of open positions in each group at each cutoff.' },
+  { id: 'cash_inclusive', label: 'Value with cash', note: 'Marked value with cash balances as their own group, a separate view from position-only allocation.' },
+]
 const NEEDS_METADATA = 'needs backend classification'
 /** Where each dimension's current groups come from: the exposure response, a one-cutoff allocation snapshot, or nowhere. */
 const EXPOSURE_DIM: Partial<Record<Dimension, AllocationDimension>> = { category: 'byCategory', platform: 'byVenue', account: 'byAccount' }
@@ -62,7 +70,13 @@ export function LiveComposition({ exp, asset, portfolioId, asOf, from }: { exp: 
   const fromExposure = basis === 'value' && EXPOSURE_DIM[dim] ? exp?.allocations[EXPOSURE_DIM[dim]!] : undefined
   const snapDim = !fromExposure && dim !== 'horizon' ? SNAPSHOT_DIM[dim] : undefined
   const snap = useAllocation(portfolioId, exp && snapDim ? { asset, asOf, from: asOf, dimension: snapDim, basis: basis === 'cost' ? 'fee_inclusive_basis' : 'marked_value', sampling: 'daily', limit: 1 } : null)
-  const hist = useAllocation(portfolioId, exp && from ? { asset, asOf, from, dimension: SNAPSHOT_DIM[histDim]!, basis: 'marked_value' } : null)
+  const { currency: reporting } = useReporting()
+  const [hBasis, setHBasis] = useState<HistoryBasis>('marked_value')
+  const [hUnit, setHUnit] = useState<'native' | 'reporting'>('native')
+  // Position counts have no currency; the backend refuses a reporting currency with them.
+  const inReporting = hUnit === 'reporting' && hBasis !== 'position_count'
+  const hist = useAllocation(portfolioId, exp && from ? { asset, ...(inReporting ? { currency: reporting } : {}), asOf, from, dimension: SNAPSHOT_DIM[histDim]!, basis: hBasis } : null)
+  const hFmt = (v: number) => (hBasis === 'position_count' ? count(v, 'position') : inReporting ? native(String(v), reporting) : native(String(v), asset))
   const labelFor = (d: Dimension, id: string) => !exp ? id : id === 'unmapped' ? 'Unclassified' : d === 'platform' ? venueName(id) : d === 'account' ? labelOf(exp, 'byAccount', id) : d === 'outcome' ? id.toUpperCase() : id
   const membersOf = (d: Dimension, id: string): InstrumentRow[] | null => !exp ? null
     : d === 'category' ? exp.instruments.filter((i) => i.category === id) : d === 'platform' ? members(exp, 'byVenue', id) : d === 'account' ? members(exp, 'byAccount', id)
@@ -123,6 +137,13 @@ export function LiveComposition({ exp, asset, portfolioId, asOf, from }: { exp: 
         values: h.items.map((it) => it.availability === 'unavailable' ? null : num(it.rows.find((r) => r.id === id)?.knownValue ?? '0')),
         weights: h.items.map((it) => it.availability === 'unavailable' ? null : it.rows.find((r) => r.id === id)?.weight ?? 0) })) }
   }, [hist, histDim]) // eslint-disable-line react-hooks/exhaustive-deps
+  const historyCoverage = useMemo(() => {
+    const h = hist && !('loading' in hist) ? hist.v : null
+    if (!h) return ''
+    const sum = (k: 'unmarkedPositions' | 'unmappedPositions' | 'missingConversions') => Math.max(0, ...h.items.map((it) => it[k] ?? 0))
+    const parts = [sum('unmarkedPositions') ? `up to ${count(sum('unmarkedPositions'), 'unmarked position')}` : '', sum('unmappedPositions') ? `up to ${count(sum('unmappedPositions'), 'unclassified position')}` : '', sum('missingConversions') ? `up to ${count(sum('missingConversions'), 'missing conversion')}` : ''].filter(Boolean)
+    return parts.length ? `Coverage: ${parts.join(', ')} at a cutoff, excluded there.` : ''
+  }, [hist])
   const drill = exp && open ? membersOf(dim, open) ?? [] : []
   return <>
     <CompositionExplorer sub={exp ? `Open positions, ${asset}` : undefined} loading={!exp}
@@ -135,9 +156,13 @@ export function LiveComposition({ exp, asset, portfolioId, asOf, from }: { exp: 
       fmtAmount={(v) => native(String(v), asset)}
       tree={{ hierarchies: HIERARCHIES, hierarchy: hier, onHierarchy: setHier, root: basis === 'value' ? root : null, onLeaf: (n) => n.leafId && setDeep(n.leafId),
         unavailable: basis === 'cost' ? 'The treemap uses the backend’s marked values; cost basis is shown in the donut and bars.' : exp && !root ? 'The backend didn’t return the allocation this hierarchy needs.' : null }}
-      history={{ dims: HIST_DIMS.map((d) => ({ id: d, label: DIMENSION_LABEL[d] })), dim: histDim, onDim: (d) => setHistDim(d as Dimension), fmt: (v) => native(String(v), asset), data: historyData,
+      history={{ dims: HIST_DIMS.map((d) => ({ id: d, label: DIMENSION_LABEL[d] })), dim: histDim, onDim: (d) => setHistDim(d as Dimension), fmt: hFmt, data: historyData,
+        controls: <>
+          <Seg label="History basis" options={HIST_BASES.map((b) => b.id)} value={hBasis} onChange={setHBasis} render={(o) => HIST_BASES.find((b) => b.id === o)!.label} />
+          <Seg label="History currency" options={['native', 'reporting'] as const} value={hBasis === 'position_count' ? 'native' : hUnit} onChange={setHUnit} disabled={(o) => (o === 'reporting' && hBasis === 'position_count' ? 'Position counts have no currency' : null)} render={(o) => (o === 'native' ? `${asset} only` : `All assets in ${reporting}`)} />
+        </>,
         loading: !!hist && 'loading' in hist, unavailable: !from ? 'Allocation history needs an eligible period opening.' : hist?.error ? `Allocation history couldn’t be loaded. ${hist.error}` : null,
-        note: 'The backend’s marked value at each cutoff, for the positions held then. Category uses the classification known at each cutoff.' }} />
+        note: <>{HIST_BASES.find((b) => b.id === hBasis)!.note} Each cutoff uses the positions held then and the classification known then. Shares are the backend’s, of its stated denominator; they aren’t rescaled to 100%.{historyCoverage ? ` ${historyCoverage}` : ''}</> }} />
     {deep && exp && <LivePositionDetail id={deep} exp={exp} asset={asset} onClose={() => setDeep(null)} />}
     {exp && open && <Card id="composition-positions" flush>
       <CardHeader title={`Positions in ${view.rows?.find((r) => r.key === open)?.label ?? 'this group'}`} sub={`${count(drill.length, 'position')}, ${BASIS_LABEL[basis].toLowerCase()}`} right={<button type="button" className="link" onClick={() => setOpen(null)}>Close</button>} />

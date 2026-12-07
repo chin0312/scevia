@@ -257,11 +257,14 @@ export function Modal({ title, sub, onClose, children, footer, width = 520 }: { 
   )
 }
 
-export function Drawer({ title, sub, onClose, children }: { title: string; sub?: string; onClose: () => void; children: ReactNode }) {
+/** Side panel on the shared layer stack. `size="research"` is the wide panel for event, market and position research
+ *  (about 650 to 860px on desktop, wider on large screens, full width on phones); the default stays narrow for record
+ *  inspection and simple management. `actions` sits in the identity header beside the title (e.g. the official link). */
+export function Drawer({ title, sub, onClose, children, size = 'standard', actions }: { title: string; sub?: string; onClose: () => void; children: ReactNode; size?: 'standard' | 'research'; actions?: ReactNode }) {
   return (
     <Layer onClose={onClose} kind="drawer" label={title}>
-      <aside className="drawer">
-        <div className="modal-h"><div><h3>{title}</h3>{sub && <p>{sub}</p>}</div><button type="button" className="icon-btn" aria-label="Close" onClick={onClose}><Icon name="x" size={16} /></button></div>
+      <aside className={size === 'research' ? 'drawer drawer-research' : 'drawer'}>
+        <div className="modal-h"><div className="drawer-id"><h3 title={title}>{title}</h3>{sub && <p>{sub}</p>}{actions && <div className="drawer-actions-h">{actions}</div>}</div><button type="button" className="icon-btn" aria-label="Close" onClick={onClose}><Icon name="x" size={16} /></button></div>
         <div className="drawer-b">{children}</div>
       </aside>
     </Layer>

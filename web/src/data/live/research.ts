@@ -76,14 +76,59 @@ export async function readReportingPerformance(portfolioId: string, q: { from: s
 /* ── Resolved positions (GET /portfolios/:id/analytics/resolved-positions) ──
    Posted settlement records with verified binary outcomes, a separate population from exit fills. The backend counts
    eligible records and wins; the frontend never re-derives a rate or bands entries. Rate limited (8 per minute). */
-export interface ResolvedSummary { sampleCount: number; eligibleCount: number; excludedCount: number; wins: number; winRate: number | null }
+export interface CalibrationBand { lower: number; upper: number; upperInclusive: boolean; n: number; meanReference: number | null; frequency: number | null; gap: number | null }
+export interface CalibrationSet { bins: CalibrationBand[]; n: number; brier: number | null }
+/** The backend's banded calibration over held-to-settlement records. The reference is the weighted gross acquisition
+ *  price (never the fee-inclusive basis); bands are fixed by the backend and empty bands stay empty. */
+export interface ResolvedCalibration {
+  referenceMethod: string; weighting: string; all: CalibrationSet; excluded: number
+  yes: CalibrationSet | null; no: CalibrationSet | null
+  matched: { yes: CalibrationSet; no: CalibrationSet } | null
+  distinct: (CalibrationSet & { repeatedPostings: number }) | null
+}
+export interface ResolvedSummary { sampleCount: number; eligibleCount: number; excludedCount: number; wins: number; winRate: number | null; calibration?: ResolvedCalibration | null }
+const unit = (v: unknown, f: string): number | null => {
+  if (v == null) return null
+  const x = typeof v === 'string' ? readDecimal(v) : null
+  if (x == null || x < -1 || x > 1) throw new ContractError(f)
+  return x
+}
+function readCalibrationSet(v: unknown, f: string): CalibrationSet | null {
+  if (!isObj(v) || !Array.isArray(v.bins)) return null
+  const bins = v.bins.filter(isObj).map((b, i): CalibrationBand => {
+    const lower = unit(b.lower, `${f}.bins[${i}].lower`), upper = unit(b.upper, `${f}.bins[${i}].upper`)
+    if (lower == null || upper == null || upper <= lower) throw new ContractError(`${f}.bins[${i}]`)
+    const n = b.sampleCount
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 0) throw new ContractError(`${f}.bins[${i}].sampleCount`)
+    return { lower, upper, upperInclusive: b.upperInclusive === true, n, meanReference: unit(b.meanReference, `${f}.meanReference`), frequency: unit(b.resolutionFrequency, `${f}.resolutionFrequency`), gap: unit(b.gap, `${f}.gap`) }
+  })
+  const n = typeof v.sampleCount === 'number' && Number.isInteger(v.sampleCount) && v.sampleCount >= 0 ? v.sampleCount : bins.reduce((a, b) => a + b.n, 0)
+  if (bins.reduce((a, b) => a + b.n, 0) !== n) throw new ContractError(`${f}.sampleCount`)
+  return { bins, n, brier: unit(v.brierScore, `${f}.brierScore`) }
+}
+export function readResolvedCalibration(v: unknown): ResolvedCalibration | null {
+  if (!isObj(v)) return null
+  const all = readCalibrationSet(v, 'calibration')
+  if (!all) return null
+  const mm = isObj(v.matchedMarkets) ? v.matchedMarkets : null
+  const my = mm && readCalibrationSet(mm.yes, 'matchedMarkets.yes'), mn = mm && readCalibrationSet(mm.no, 'matchedMarkets.no')
+  const df = isObj(v.distinctForecasts) ? v.distinctForecasts : null
+  const d = df && readCalibrationSet(df, 'distinctForecasts')
+  return {
+    referenceMethod: s(v.referenceMethod) ?? 'unknown', weighting: s(v.weighting) ?? 'unknown', all,
+    excluded: typeof v.excludedCount === 'number' && v.excludedCount >= 0 ? v.excludedCount : 0,
+    yes: readCalibrationSet(v.yes, 'calibration.yes'), no: readCalibrationSet(v.no, 'calibration.no'),
+    matched: my && mn ? { yes: my, no: mn } : null,
+    distinct: d ? { ...d, repeatedPostings: typeof df!.repeatedPostingCount === 'number' ? df!.repeatedPostingCount : 0 } : null,
+  }
+}
 export function readResolvedSummary(raw: unknown): ResolvedSummary {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new ContractError('resolvedPositions')
   const v = raw as Record<string, unknown>
   const n = (x: unknown, f: string) => { if (typeof x !== 'number' || !Number.isInteger(x) || x < 0) throw new ContractError(f); return x }
   const rate = v.resolutionWinRate == null ? null : typeof v.resolutionWinRate === 'string' ? readDecimal(v.resolutionWinRate) : null
   if (v.resolutionWinRate != null && (rate == null || rate < 0 || rate > 1)) throw new ContractError('resolutionWinRate')
-  const out = { sampleCount: n(v.sampleCount, 'sampleCount'), eligibleCount: n(v.eligibleCount, 'eligibleCount'), excludedCount: n(v.excludedCount, 'excludedCount'), wins: n(v.wins, 'wins'), winRate: rate }
+  const out = { sampleCount: n(v.sampleCount, 'sampleCount'), eligibleCount: n(v.eligibleCount, 'eligibleCount'), excludedCount: n(v.excludedCount, 'excludedCount'), wins: n(v.wins, 'wins'), winRate: rate, ...('calibration' in v ? { calibration: readResolvedCalibration(v.calibration) } : {}) }
   if (out.wins > out.eligibleCount || out.eligibleCount > out.sampleCount) throw new ContractError('resolvedPositions.counts')
   return out
 }

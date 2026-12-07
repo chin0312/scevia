@@ -887,17 +887,23 @@ export function createFinance(P: PortfolioData) {
       regions: { a: region((k) => wa.has(k) && (!wb.has(k) || !comparableKey(k))), both: region((k) => wa.has(k) && wb.has(k) && comparableKey(k)), b: region((k) => wb.has(k) && (!wa.has(k) || !comparableKey(k))) },
       sameSource: a.kind === b.kind && a.id === b.id }
   }
-  /** Weight of each key within each source (columns), e.g. event weights per venue. Columns are separate denominators,
-   *  so a row is never summed across columns. */
-  function exposureMatrix(by: OverlapBy | RepeatLevel, across: 'venue' | 'account', basis: OverlapBasis) {
+  /** Weight of each key within each source (columns), e.g. event weights per venue. By default (`measure: 'column'`)
+   *  each column is its own denominator, so a row is never summed across columns. `measure: 'portfolio'` is the
+   *  separate option of each cell's share of the whole portfolio's known amount on the basis (one denominator). */
+  function exposureMatrix(by: OverlapBy | RepeatLevel, across: 'venue' | 'account', basis: OverlapBasis, measure: 'column' | 'portfolio' = 'column') {
     const ps = positionsFor('all')
     const cols = across === 'venue' ? orderVenues([...new Set(ps.map((p) => p.platform))]).map((v) => ({ key: v, label: venueName(v), src: { kind: 'venue', id: v } as OverlapSource }))
       : [...new Set(ps.map((p) => p.accountId))].map((id) => ({ key: id, label: accountOf(id)?.label ?? 'Account', src: { kind: 'account', id } as OverlapSource }))
     const level: OverlapBy = by === 'instrument' ? 'market' : by
     const comps = cols.map((c) => compositionOfPositions(sourcePositions(c.src), level, basis))
     const all = compositionOfPositions(ps, level, basis)
-    const cells = new Map(cols.flatMap((c, i) => comps[i].rows.map((r) => [`${r.key}|${c.key}`, { weight: r.weight, amount: r.amount, n: r.ids.length, ids: r.ids }] as const)))
-    return { rows: all.rows.map((r) => ({ key: r.key, label: r.label })), cols: cols.map(({ key, label }) => ({ key, label })), cell: (r: string, c: string) => cells.get(`${r}|${c}`) ?? null }
+    const total = all.denominator
+    const cells = new Map(cols.flatMap((c, i) => comps[i].rows.map((r) => [`${r.key}|${c.key}`, {
+      weight: measure === 'column' ? r.weight : r.amount == null || !total ? null : r.amount / total,
+      amount: r.amount, n: r.ids.length, ids: r.ids }] as const)))
+    const denominators = new Map(cols.map((c, i) => [c.key, measure === 'column' ? comps[i].denominator : total]))
+    return { rows: all.rows.map((r) => ({ key: r.key, label: r.label })), cols: cols.map(({ key, label }) => ({ key, label })), cell: (r: string, c: string) => cells.get(`${r}|${c}`) ?? null,
+      denominator: (c: string) => denominators.get(c) ?? null, complete: comps.every((x) => x.complete) }
   }
   /** Classification of a position's event for attribute comparison. Each value is the group key and label; an
    *  unrecorded value is the Unclassified group, which is never shared. */

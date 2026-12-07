@@ -15,7 +15,8 @@ function backend(override: Route = () => undefined, log: string[] = []) {
     const path = url.split('?')[0], q = new URLSearchParams(url.split('?')[1] ?? '')
     if (path.endsWith('/portfolios')) return Response.json({ items: [] })
     if (path.endsWith('/demo/refresh')) { refreshed = true; return Response.json({ ...fx.demo, refresh: [{ status: 'observed' }, { status: 'partial' }] }) }
-    if (path.endsWith('/demo')) return Response.json(method === 'GET' && !refreshed && !log.some((l) => l.startsWith('POST demo')) ? { status: 'initialization_required' } : fx.demo)
+    // The authoritative Sample is GET/POST /sample (POST initializes it); /demo is its alias.
+    if (path.endsWith('/sample') || path.endsWith('/demo')) return Response.json(method === 'GET' && !refreshed && !log.some((l) => l === 'POST sample' || l === 'POST demo') ? { status: 'initialization_required' } : fx.demo)
     if (path.endsWith('/tracking/valuation')) return Response.json(fx.valuation(q.get('currency') ?? 'USD', refreshed ? 'm2' : 'm1'))
     if (path.endsWith('/analytics/scope')) return Response.json(fx.scope)
     if (path.endsWith('/analytics/denominations')) return Response.json(fx.denominations)
@@ -28,14 +29,15 @@ function backend(override: Route = () => undefined, log: string[] = []) {
 const json = (status: number, code: string) => Response.json({ error: { code } }, { status })
 
 describe('live workspace service', () => {
-  it('initializes and refreshes the real Demo by its backend ID, keeping native values and revisions', async () => {
+  it('initializes and refreshes the authoritative Sample by its backend ID, keeping native values and revisions', async () => {
     const log: string[] = []
     const service = liveWorkspaceService(backend(undefined, log))
     const snap = await service.load('demo')
     expect(snap.data).toBeNull() // never the fixture read model
     expect(snap.live?.portfolioId).toBe(fx.PORTFOLIO)
     expect(snap.live?.valuation.cash[0]).toMatchObject({ asset: 'USDC', balance: '91.35431', portfolioValue: '99.221185' })
-    expect(log).toContain('POST demo')
+    expect(log).toContain('POST sample')
+    expect(log).toContain('GET sample')
     // Every analysis is requested at the valuation's own cutoff.
     expect(log.filter((l) => l.includes('/analytics/') && !l.includes('/scope')).every((l) => l.includes('asOf=' + encodeURIComponent(fx.AS_OF)))).toBe(true)
     const r = await service.refresh(snap)

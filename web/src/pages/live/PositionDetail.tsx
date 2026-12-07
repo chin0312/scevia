@@ -1,19 +1,97 @@
 /* Backend position detail on the shared PositionDeepDive. Every figure is the backend's (exposure instruments, tracked
-   performance, top-of-book liquidity, catalog schedule hints); anything it doesn't return is stated as unavailable.
-   Identity is account + instrument: `id` is `venue|account|instrument`. */
+   performance, top-of-book liquidity, market detail: lifecycle, trading window, verified resolution, reviewed
+   relationships and the official page); anything it doesn't return is stated as unavailable.
+   Identity is account + instrument: `id` is `venue|account|instrument`.
+   `LiveDetail` is the drawer stack: a group (several positions) lists its positions and each opens with a Back link. */
+import { useEffect, useState } from 'react'
 import { Drawer } from '../../components/overlays'
 import { Chip, PlatformBadge } from '../../components/ui'
+import { Icon } from '../../components/Icon'
+import { LineChart } from '../../components/charts'
+import { OfficialLinkAction } from '../../components/OfficialLink'
 import { PositionDeepDive, type DeepDiveModel } from '../../components/PositionDeepDive'
 import { horizonOf } from '../../lib/classification'
 import { count } from '../../lib/text'
+import { collectHistory, type HistoryPageDto, type HistoryResult } from '../../lib/references'
+import type { OfficialLinkState } from '../../lib/officialLink'
+import { backendRequest } from '../../data/liveWorkspace'
+import { readLiveEvent, readLiveMarket, type EventDetail, type MarketDetail } from '../../data/live/marketDetail'
 import type { Exposure, InstrumentRow } from '../../data/live/contracts'
-import { contract, instant, native, num, pricePlaces, venueName } from './common'
+import { colorAt } from '../../components/research/Treemap'
+import { contract, day, instant, native, num, pricePlaces, venueName } from './common'
 
 export const positionKey = (i: InstrumentRow) => `${i.venue}|${i.account}|${i.instrument}`
 export const positionTitle = (i: InstrumentRow) => `${i.title ?? 'Unnamed instrument'}${i.outcome ? ` (${i.outcome.toUpperCase()})` : ''}`
 
-export function LivePositionDetail({ id, exp, asset, onClose }: { id: string; exp: Exposure; asset: string; onClose: () => void }) {
+export type LiveOpen = { kind: 'position'; id: string } | { kind: 'group'; title: string; sub: string; ids: string[] }
+
+/** Detail drawer stack for backend portfolios. Groups open as a list; a position opened from a group gets Back. */
+export function LiveDetail({ open, exp, asset, onClose }: { open: LiveOpen; exp: Exposure; asset: string; onClose: () => void }) {
+  const [stack, setStack] = useState<LiveOpen[]>([open])
+  useEffect(() => setStack([open]), [open])
+  const top = stack[stack.length - 1]
+  const back = stack.length > 1 ? () => setStack((s) => s.slice(0, -1)) : undefined
+  if (top.kind === 'position') return <LivePositionDetail id={top.id} exp={exp} asset={asset} onClose={onClose} onBack={back} />
+  const rows = top.ids.map((id) => exp.instruments.find((x) => positionKey(x) === id)).filter((x): x is InstrumentRow => !!x)
+  return (
+    <Drawer title={top.title} sub={top.sub} onClose={onClose} size="research">
+      {back && <BackLink onBack={back} />}
+      {rows.length === 0 ? <div className="empty"><p>These positions are no longer in the portfolio.</p></div>
+        : <ul className="plain-list group-list">{rows.map((i) => (
+          <li key={positionKey(i)}><button type="button" className="list-row list-btn" onClick={() => setStack((s) => [...s, { kind: 'position', id: positionKey(i) }])}>
+            <span><b>{positionTitle(i)}</b><small className="t3" style={{ display: 'block' }}>{venueName(i.venue)}, {i.quantity} contracts</small></span>
+            <span className="r tnum">{native(i.knownMarketValue, asset)}</span>
+          </button></li>))}</ul>}
+      <p className="t3 dd-note">{count(rows.length, 'position')}. Amounts are the backend’s known marked values in {asset}.</p>
+    </Drawer>
+  )
+}
+
+const BackLink = ({ onBack }: { onBack: () => void }) => <button type="button" className="link back-link" onClick={onBack}><Icon name="arrowRight" size={12} className="flip" /> Back</button>
+
+/** Loads the backend's market and event detail for an instrument row. Failures leave the parts unavailable. */
+function useMarketContext(i: InstrumentRow | undefined) {
+  const [market, setMarket] = useState<MarketDetail | 'error' | null>(null)
+  const [event, setEvent] = useState<EventDetail | 'error' | null>(null)
+  useEffect(() => {
+    let live = true
+    setMarket(null); setEvent(null)
+    if (i?.market) readLiveMarket(i.market).then((m) => live && setMarket(m), () => live && setMarket('error')); else setMarket('error')
+    if (i?.event) readLiveEvent(i.event).then((e) => live && setEvent(e), () => live && setEvent('error')); else setEvent('error')
+    return () => { live = false }
+  }, [i?.market, i?.event])
+  return { market, event }
+}
+const linkState = (d: MarketDetail | EventDetail | 'error' | null, what: string): OfficialLinkState | null =>
+  d === null ? null : d === 'error' ? { status: 'missing', reason: `The backend’s ${what} detail isn’t available.` } : d.official
+
+/** Recorded reference history for one instrument over the 30 days before the cutoff. Observations only: nothing is
+ *  filled between them, and missing hourly closes are counted. */
+function MarketHistory({ instrument, asOf }: { instrument: string; asOf: string }) {
+  const [h, setH] = useState<HistoryResult | 'error' | null>(null)
+  useEffect(() => {
+    let live = true
+    const through = asOf, from = new Date(Date.parse(asOf) - 30 * 86_400_000).toISOString()
+    collectHistory({ instrumentId: instrument, from, through }, (body) => backendRequest('market-references/history', body) as Promise<HistoryPageDto>, 4)
+      .then((r) => live && setH(r), () => live && setH('error'))
+    return () => { live = false }
+  }, [instrument, asOf])
+  if (h === null) return <div className="skeleton" style={{ height: 120 }} aria-busy="true" />
+  if (h === 'error' || h.observations.length === 0) return <p className="unavailable">{h === 'error' ? 'The backend’s reference history isn’t available for this instrument.' : 'No recorded reference observations in the 30 days before the cutoff.'}</p>
+  const data = h.observations.map((o) => o.price)
+  const lo = Math.min(...data), hi = Math.max(...data), pad = Math.max(0.01, (hi - lo) * 0.15)
+  const ticks = [0, Math.floor((data.length - 1) / 2), data.length - 1].filter((v, k, a) => a.indexOf(v) === k)
+  return <>
+    <LineChart label="Recorded reference observations" h={140} series={[{ data, color: colorAt(0) }]} min={Math.max(0, lo - pad)} max={Math.min(1, hi + pad)}
+      yTicks={[Math.max(0, lo - pad), Math.min(1, hi + pad)]} yFmt={(v) => v.toFixed(2)} xTicks={ticks.map((k) => [k, day(h.observations[k].t, { month: 'short', day: 'numeric' })])}
+      tooltip={(k) => <><b>{h.observations[k].price}</b> <span className="t3">{instant(h.observations[k].observedAt)}, {h.observations[k].method.replaceAll('_', ' ')}</span></>} />
+    <p className="t3 dd-note">{count(h.observations.length, 'recorded observation')} from {instant(h.observed.from)} to {instant(h.observed.through)}. Lines join recorded observations; nothing is filled in.{h.missingHourlyCloses.length ? ` ${count(h.missingHourlyCloses.length, 'hourly close')} missing.` : ''}{h.partial || h.incomplete ? ' Partial coverage.' : ''}</p>
+  </>
+}
+
+export function LivePositionDetail({ id, exp, asset, onClose, onBack }: { id: string; exp: Exposure; asset: string; onClose: () => void; onBack?: () => void }) {
   const i = exp.instruments.find((x) => positionKey(x) === id)
+  const { market, event } = useMarketContext(i)
   if (!i) return <Drawer title="Position" onClose={onClose}><div className="empty"><p>This position is no longer in the portfolio.</p></div></Drawer>
   const t = i.tracked
   const same = i.event ? exp.instruments.filter((x) => x.event === i.event && positionKey(x) !== id) : []
@@ -22,14 +100,20 @@ export function LivePositionDetail({ id, exp, asset, onClose }: { id: string; ex
   const places = book ? pricePlaces(book.bestBid, book.bestAsk, book.absoluteSpread) : 2
   const signed = (d: string | null | undefined) => { const n = num(d); return n == null ? undefined : n > 0 ? 'gain' as const : n < 0 ? 'loss' as const : undefined }
   const horizon = horizonOf(i.resolvesAt, exp.asOf)
+  const md = market && market !== 'error' ? market : null
+  const ed = event && event !== 'error' ? event : null
+  const sample = md?.identity.kind === 'sample_capture'
+  const when = (x: { value: string | null; status: string }) => (x.value ? instant(x.value) : x.status === 'conflicting' ? 'Conflicting evidence' : 'Unavailable')
   const m: DeepDiveModel = {
-    header: <><PlatformBadge p={i.venue} />{i.outcome && <Chip>{i.outcome.toUpperCase()}</Chip>}<Chip>{i.quantity} contracts</Chip><span className="spacer" />
+    header: <><PlatformBadge p={i.venue} />{i.outcome && <Chip>{i.outcome.toUpperCase()}</Chip>}<Chip>{i.quantity} contracts</Chip>{sample && <Chip tone="info">Sample capture</Chip>}<span className="spacer" />
       <span className="t3">{i.markAt ? `Marked ${instant(i.markAt)}` : 'No mark'}{i.markStatus === 'stale' ? ' (stale)' : ''}</span></>,
     summary: { facts: [
       { label: 'Cost basis', value: native(i.basis, asset) },
       { label: `Marked value${i.mark ? ` at ${i.mark}` : ''}`, value: native(i.knownMarketValue, asset) },
       { label: 'Unrealized, after fees', value: native(t?.netUnrealized, asset), tone: signed(t?.netUnrealized) },
       { label: 'Weight of known marked value', value: weight == null ? 'Unavailable' : `${(weight * 100).toFixed(1)}%` },
+      { label: 'Lifecycle', value: md?.lifecycle ?? i.lifecycle },
+      { label: 'Scheduled resolution', value: i.resolvesAt ? day(i.resolvesAt) : 'Unavailable', foot: i.resolvesAt ? `${horizon.label.toLowerCase()}, a catalog hint` : undefined },
     ] },
     performance: !t ? 'The backend didn’t return tracked performance for this position.' : { facts: [
       { label: 'Unrealized, before fees', value: native(t.grossUnrealized, asset), tone: signed(t.grossUnrealized) },
@@ -43,20 +127,42 @@ export function LivePositionDetail({ id, exp, asset, onClose }: { id: string; ex
     market: { facts: [
       { label: 'Mark', value: i.mark ?? 'Unavailable', foot: i.markStatus === 'stale' ? 'stale reference' : undefined },
       { label: 'Marked at', value: i.markAt ? instant(i.markAt) : 'Unavailable' },
-      { label: 'Outcome', value: i.outcome?.toUpperCase() ?? 'Unavailable' },
-      { label: 'Lifecycle', value: i.lifecycle },
-    ] },
+      { label: 'Trading opens', value: md ? when(md.opensAt) : 'Unavailable' },
+      { label: 'Trading closes', value: md ? when(md.closesAt) : 'Unavailable' },
+      { label: 'Expected resolution', value: md?.expectedResolutionAt ? instant(md.expectedResolutionAt) : 'Unavailable' },
+      { label: 'Verified resolution', value: md?.resolution ? `Resolved${md.resolution.knownAt ? ` ${instant(md.resolution.knownAt)}` : ''}` : 'None verified', foot: md?.resolution ? 'independently verified evidence' : 'closing alone establishes no payout' },
+      { label: 'Native identity', value: md ? <span className="mono">{md.identity.nativeId}</span> : 'Unavailable' },
+      { label: 'Event', value: ed?.name ?? md?.event.name ?? 'Unavailable' },
+    ], body: <>
+      <h5 className="caps">Reference history</h5>
+      {/* History is recorded on catalog instruments: a Sample capture's outcome reads its canonical instrument's history. */}
+      {market === null ? <div className="skeleton" style={{ height: 120 }} aria-busy="true" />
+        : (() => { const id = !md ? null : md.identity.kind === 'canonical' ? i.instrument : md.outcomes.find((o) => o.id === i.instrument)?.canonicalInstrumentId ?? null
+          return id ? <MarketHistory instrument={id} asOf={exp.asOf} /> : <p className="unavailable">This holding has no catalog instrument with recorded reference history.</p> })()}
+      {(md?.settlementRules || md?.event.resolutionRules) && <details className="ov-evidence"><summary>Contract settlement rules</summary><p className="t2 dd-rules">{md.settlementRules ?? md.event.resolutionRules}</p></details>}
+      {ed && <div className="row dd-event"><span className="t3">Event page</span><OfficialLinkAction state={ed.official} /></div>}
+    </> },
     exposure: { facts: [
       { label: 'Category', value: i.category ?? 'Unclassified' },
       { label: 'Platform', value: venueName(i.venue) },
-    ], body: same.length === 0 ? <p className="t3 dd-note">No other position on this event.</p> : <>
-      <p className="t3 dd-note">{count(same.length, 'other position')} on the same event:</p>
-      <ul className="plain-list">{same.map((x) => <li key={positionKey(x)}>{positionTitle(x)}, {venueName(x.venue)}: {native(x.knownMarketValue, asset)}</li>)}</ul></> },
+      { label: 'Region, country, underlying', value: 'Not classified by the backend' },
+    ], body: <>
+      {same.length === 0 ? <p className="t3 dd-note">No other position on this event.</p> : <>
+        <p className="t3 dd-note">{count(same.length, 'other position')} on the same event:</p>
+        <ul className="plain-list">{same.map((x) => <li key={positionKey(x)}>{positionTitle(x)}, {venueName(x.venue)}: {native(x.knownMarketValue, asset)}</li>)}</ul></>}
+      <p className="t3 dd-note">{md?.relationships.length ? `${count(md.relationships.length, 'reviewed relationship')} on this event: ${md.relationships.map((r) => r.cls.replaceAll('_', ' ')).join(', ')}.` : 'No reviewed relationship on this event. A missing relationship isn’t independence.'}</p>
+    </> },
     settlement: { facts: [
-      { label: 'Scheduled resolution', value: i.resolvesAt ? instant(i.resolvesAt) : 'Unavailable', foot: i.resolvesAt ? `${horizon.label.toLowerCase()}, a catalog hint` : undefined },
       { label: 'Best bid / ask', value: book ? `${contract(book.bestBid, places, asset)} / ${book.bestAsk ? contract(book.bestAsk, places, asset) : 'no ask'}` : 'No observed book' },
       { label: 'Covered at top bid', value: book ? `${book.visibleBidQuantity} of ${book.quantity}` : 'Unavailable', foot: book ? 'indicative, not liquidation proceeds' : undefined },
+      { label: 'Book observed', value: book?.observedAt ? instant(book.observedAt) : 'Unavailable' },
     ], body: <p className="t3 dd-note">Payouts across outcomes, from verified settlement rules, are in Portfolio risk.</p> },
   }
-  return <Drawer title={positionTitle(i)} sub={`${venueName(i.venue)}${i.category ? `, ${i.category}` : ''}`} onClose={onClose}><PositionDeepDive m={m} /></Drawer>
+  return (
+    <Drawer title={positionTitle(i)} sub={`${venueName(i.venue)}${i.category ? `, ${i.category}` : ''}`} onClose={onClose} size="research"
+      actions={<OfficialLinkAction state={linkState(market, 'market')} />}>
+      {onBack && <BackLink onBack={onBack} />}
+      <PositionDeepDive m={m} />
+    </Drawer>
+  )
 }

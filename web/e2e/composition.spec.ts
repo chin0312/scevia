@@ -9,7 +9,8 @@ test('Analytics composition: primary dimensions, More menu, two bases, chart vie
   await expect(card).toContainText(fmt(value.denominator!))
   // Primary dimensions are a tab strip; Event, Market and Position aren't breakdown tabs; the rest sit under More.
   const strip = card.getByRole('tablist', { name: 'Group by' })
-  await expect(strip.getByRole('tab')).toHaveText(['Category', 'Underlying', 'Region', 'Country', 'Platform', 'Outcome'])
+  // Country isn't a primary dimension: it's reached from a Region (drill-down), the treemap, details and comparison.
+  await expect(strip.getByRole('tab')).toHaveText(['Category', 'Underlying', 'Region', 'Platform', 'Outcome'])
   await expect(card.getByRole('combobox', { name: 'More group by dimensions' })).toBeVisible()
   // Two bases only: no cash-inclusive or count basis, and no Table chart mode.
   await expect(card.getByRole('radiogroup', { name: 'Basis' }).getByRole('radio')).toHaveText(['Market value', 'Cost basis'])

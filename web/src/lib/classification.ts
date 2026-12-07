@@ -10,10 +10,15 @@
    Classifications are read from recorded metadata only; nothing here infers them from market titles. */
 import type { Geography } from '../data/types'
 
-export const PRIMARY_DIMENSIONS = ['category', 'underlying', 'region', 'country', 'platform', 'outcome'] as const
+/** Region is the one geographic breakdown in navigation. Country is kept as metadata: it is reached through a Region
+ *  drill-down, the geographic treemap hierarchy, event and market details and comparison attributes, never as a
+ *  second, near-duplicate primary view. */
+export const PRIMARY_DIMENSIONS = ['category', 'underlying', 'region', 'platform', 'outcome'] as const
 export const MORE_DIMENSIONS = ['subcategory', 'horizon', 'settlement', 'contract', 'account'] as const
 export const DIMENSIONS = [...PRIMARY_DIMENSIONS, ...MORE_DIMENSIONS] as const
-export type Dimension = (typeof DIMENSIONS)[number]
+/** Metadata dimensions that exist for drill-down and details but aren't navigation choices. */
+export const DETAIL_DIMENSIONS = ['country'] as const
+export type Dimension = (typeof DIMENSIONS)[number] | (typeof DETAIL_DIMENSIONS)[number]
 export const DIMENSION_LABEL: Record<Dimension, string> = {
   category: 'Category', underlying: 'Underlying', region: 'Region', country: 'Country', platform: 'Platform', outcome: 'Outcome',
   subcategory: 'Subcategory', horizon: 'Resolution horizon', settlement: 'Settlement asset', contract: 'Contract type', account: 'Account',
@@ -21,7 +26,7 @@ export const DIMENSION_LABEL: Record<Dimension, string> = {
 
 export const UNCLASSIFIED = { key: 'unclassified', label: 'Unclassified' } as const
 /** Group keys that say nothing about what is held: two positions in them don't share an exposure. */
-const OPAQUE = new Set(['unclassified', 'multiple', 'none'])
+const OPAQUE = new Set(['unclassified', 'unmapped', 'multiple', 'none'])
 export const comparableKey = (key: string) => !OPAQUE.has(key)
 type Group = { key: string; label: string }
 const one = (v: string): Group => ({ key: v, label: v })

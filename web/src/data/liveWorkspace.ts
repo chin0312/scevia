@@ -2,19 +2,20 @@
    token server-side). The backend is the engine: this file requests, validates and qualifies its results, and never
    calculates a financial figure. Each request has its own outcome, so one failed or ineligible view never empties the
    others, and a failure is never shown as empty data or replaced by the Sample. */
-import { bundledService, DEMO_ID, FIXTURE_ID, readDemo, readPortfolioList, type WorkspaceService, type WorkspaceSnapshot } from './workspace'
+import { bundledService, DEMO_ID, DEMO_SUMMARY, DEV_FIXTURE_SUMMARY, FIXTURE_ID, readDemo, readPortfolioList, type WorkspaceService, type WorkspaceSnapshot, type WorkspaceSummary } from './workspace'
 import { ContractError, readDenominations, readExposure, readPerformance, readScope, readValuation, revisionConflicts, scopeAssets,
   type Denomination, type Exposure, type Performance, type Valuation } from './live/contracts'
 
 export const liveEnabled = import.meta.env.DEV && import.meta.env.VITE_SCEVIA_NATIVE === '1'
 
 /** Why a backend result isn't shown. `not_eligible` is not a failure: the evidence doesn't support the view. */
-export type FailureKind = 'authorization' | 'not_found' | 'unavailable_evidence' | 'provider' | 'backend' | 'invalid_response' | 'network' | 'not_eligible'
+export type FailureKind = 'authorization' | 'not_found' | 'unavailable_evidence' | 'provider' | 'rate_limited' | 'backend' | 'invalid_response' | 'network' | 'not_eligible'
 export const FAILURE_TEXT: Record<FailureKind, string> = {
   authorization: 'Not authorized to read this portfolio.',
   not_found: 'The backend has no such portfolio.',
   unavailable_evidence: 'The evidence for this view isn’t available.',
   provider: 'The market data provider didn’t respond.',
+  rate_limited: 'Too many requests to the Scevia service just now. Try again in a minute.',
   backend: 'The backend couldn’t calculate this.',
   invalid_response: 'The backend returned a response Scevia couldn’t read.',
   network: 'The backend couldn’t be reached.',
@@ -31,6 +32,7 @@ export class BackendError extends Error {
 export function classify(status: number, code: string): FailureKind {
   if (status === 401 || status === 403) return 'authorization'
   if (status === 404) return 'not_found'
+  if (status === 429) return 'rate_limited'
   if (/^provider_|_provider_|upstream/.test(code) || status === 502 || status === 504) return 'provider'
   if (status === 422 || status === 409) return 'unavailable_evidence'
   return 'backend'
@@ -100,14 +102,23 @@ export interface LivePortfolio {
 export function liveWorkspaceService(transport: typeof fetch = fetch): WorkspaceService {
   const bundled = bundledService({ latencyMs: 0 })
   const request = (path: string, body?: object) => backendRequest(path, body, transport)
-  const summaries = async () => {
-    const fallback = await bundled.list()
+  // One user-facing Sample: the backend's /v1/sample workspace (its /v1/demo alias and earlier reset workspaces are
+  // not listed separately). Actual and Paper portfolios come from the owner's list, archived ones included and marked.
+  // The bundled fixture stays selectable as a labelled development fixture.
+  let sampleId: string | null = null
+  const summaries = async (): Promise<WorkspaceSummary[]> => {
     const portfolios = readPortfolioList(await request('portfolios'))
     if (!portfolios) throw new BackendError('invalid_response', 'invalid_portfolio_list')
-    return [...fallback, ...portfolios.filter((item) => item.mode === 'actual')]
+    if (!sampleId && portfolios.some((p) => p.mode === 'demo')) {
+      const d = readDemo(await request('sample').catch(() => null))
+      if (d.status === 'available') sampleId = d.portfolioId
+    }
+    const sample = portfolios.find((p) => p.id === sampleId)
+    return [{ ...DEMO_SUMMARY, ...(sampleId ? { backendId: sampleId } : {}), ...(sample ? { capabilities: sample.capabilities, accountCount: sample.accountCount } : {}) },
+      ...portfolios.filter((item) => item.mode === 'actual' || item.mode === 'paper'), DEV_FIXTURE_SUMMARY]
   }
   async function load(id: string, refresh = false): Promise<WorkspaceSnapshot> {
-    if (id === FIXTURE_ID) return bundled.load(id)
+    if (id === FIXTURE_ID) return { ...(await bundled.load(id)), summary: DEV_FIXTURE_SUMMARY }
     const list = await summaries()
     const summary = list.find((item) => item.id === id)
     if (!summary) throw new BackendError('not_found', 'workspace_not_found')
@@ -115,14 +126,17 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
     let portfolioId = id
     let refreshIssue: string | null = null
     if (id === DEMO_ID) {
-      let demo = readDemo(await request('demo'))
-      if (demo.status === 'initialization_required') demo = readDemo(await request('demo', {}))
+      // Resume the owner's Sample, or initialize it through the backend's own workflow. An unavailable Sample is its
+      // own state; the fixture is never put in its place.
+      let demo = readDemo(await request('sample'))
+      if (demo.status === 'initialization_required') demo = readDemo(await request('sample', {}))
       if (demo.status !== 'available' || demo.mode !== 'demo') {
         return { summary, status: 'unavailable', reason: demo.status === 'unavailable' ? demo.reason : 'real_demo_unavailable',
           financialRevision: null, marketRevision: null, valuationAsOf: null, historyStart: null,
           accounts: [], streams: [], checkedAt, data: null }
       }
       portfolioId = demo.portfolioId
+      sampleId = demo.portfolioId
       if (refresh) {
         const result = await request('demo/refresh', { portfolioId, revision: demo.revision }) as { refresh?: unknown }
         if (Array.isArray(result?.refresh) && result.refresh.some((row) => !row || typeof row !== 'object' || (row as { status?: unknown }).status !== 'observed')) refreshIssue = 'partial_market_refresh'
@@ -163,6 +177,12 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
       if (typeof r?.id !== 'string' || typeof r.name !== 'string') throw new BackendError('invalid_response', 'invalid_portfolio')
       return { id: r.id, name: r.name, mode: 'actual', blurb: 'No accounts yet', accountCount: 0 }
     },
+    async createPaper(input) { return (await import('./live/paper')).createPaperPortfolio(input, transport) },
+    async archive(id) {
+      const r = await request('portfolios/' + encodeURIComponent(id) + '/archive', {}) as { archivedAt?: unknown }
+      return typeof r?.archivedAt === 'string' ? r.archivedAt : new Date().toISOString()
+    },
+    async restore(id) { await request('portfolios/' + encodeURIComponent(id) + '/restore', {}) },
     async rename(id, name) {
       const r = await backendRequest('portfolios/' + encodeURIComponent(id), { name }, transport, 'PATCH') as { name?: unknown }
       if (typeof r?.name !== 'string') throw new BackendError('invalid_response', 'invalid_portfolio')

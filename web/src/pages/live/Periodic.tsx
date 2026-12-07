@@ -1,10 +1,11 @@
 /* Backend periodic returns and drawdown episode. Every return is the backend's (`periodicReturns.*[].twr`, quality and
    reason); this file only lays them out. A month the backend marks partial is labelled so; an unavailable return is
-   shown with its reason, never as 0%. Trailing and rolling windows aren't derived here: they need backend windows. */
-import { useState } from 'react'
+   shown with its reason, never as 0%. Trailing windows and the period comparison are the backend's too. */
+import { useEffect, useState } from 'react'
+import { backendRequest } from '../../data/liveWorkspace'
 import { Card, CardHeader, Chip, Seg, cx } from '../../components/ui'
 import { Heatmap } from '../../components/research/charts'
-import { PERIODICITIES, type Performance, type PeriodicReturn, type Periodicity } from '../../data/live/contracts'
+import { PERIODICITIES, readPerformance, type PeriodComparison, type Performance, type PeriodicReturn, type Periodicity } from '../../data/live/contracts'
 import { day, native, reasonText } from './common'
 import { count } from '../../lib/text'
 
@@ -78,5 +79,51 @@ function PeriodTable({ rows, asset }: { rows: PeriodicReturn[]; asset: string })
           <td className={cx('r', v != null && (v > 0 ? 'gain' : v < 0 ? 'loss' : undefined))}>{v == null ? <span className="t3" title={reasonText(r.twr.reason)}>Unavailable</span> : spct(v)}{r.twr.quality === 'carry_forward_reference_estimate' && <small className="t3" style={{ display: 'block' }}>estimate</small>}</td>
           <td className="r tnum">{r.fills ?? '—'}</td><td className="r">{native(r.netExecutionFees, asset)}</td></tr> })}</tbody>
     </table><p className="t3 comp-denom">{count(rows.length, 'period')}{rows.some((r) => r.partial) ? ', partial periods marked' : ''}.</p></div>
+  )
+}
+
+/** Trailing windows ending at the cutoff and a comparison with the preceding period of equal length, both computed by
+ *  the backend (`trailingReturns`, `periodComparison` with compareFrom/compareThrough). Rolling statistics aren't in
+ *  the backend contract, so they aren't shown. */
+const COVERAGE: Record<string, string> = {
+  eligible_exact_daily_window_unavailable: 'No eligible daily valuation at the window start',
+  eligible_exact_daily_window: 'Exact daily window',
+}
+export function ReturnWindowsCard({ perf, asset, portfolioId }: { perf: Performance | null; asset: string; portfolioId: string }) {
+  const [cmp, setCmp] = useState<{ key: string; v: PeriodComparison | null; error: string | null } | null>(null)
+  const key = perf ? `${portfolioId}|${asset}|${perf.from}|${perf.asOf}` : ''
+  const [on, setOn] = useState(false)
+  useEffect(() => {
+    if (!perf || !on) return
+    let live = true
+    const span = Date.parse(perf.asOf) - Date.parse(perf.from)
+    const compareFrom = new Date(Date.parse(perf.from) - span).toISOString()
+    backendRequest(`portfolios/${encodeURIComponent(portfolioId)}/analytics/performance?${new URLSearchParams({ asset, asOf: perf.asOf, from: perf.from, compareFrom, compareThrough: perf.from })}`)
+      .then((r) => live && setCmp({ key, v: readPerformance(r).comparison, error: null }), (e: unknown) => live && setCmp({ key, v: null, error: e && typeof e === 'object' && 'code' in e ? String((e as { code: unknown }).code) : 'failed' }))
+    return () => { live = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, on])
+  const c = cmp?.key === key ? cmp : null
+  const period = (p: PeriodComparison['current'], l: string) => <div><dt>{l}<small className="t3" style={{ display: 'block' }}>{day(p.from)} to {day(p.through)}</small></dt>
+    <dd>{p.twr == null ? <span className="t3">Unavailable{p.twrReason ? `: ${reasonText(p.twrReason).toLowerCase()}` : ''}</span> : spct(p.twr)}
+      <small className="t3" style={{ display: 'block' }}>{p.gain == null ? 'Gain unavailable' : `Gain ${native(p.gain, asset)}`}</small></dd></div>
+  return (
+    <Card id="windows">
+      <CardHeader title="Return windows" sub={perf ? `${asset}, time-weighted, from the backend` : undefined} info="Trailing windows end at the cutoff and need an eligible daily valuation at their start. The comparison uses the preceding period of the same length and is shown only when the backend finds both comparable." />
+      <div className="card-b">
+        {!perf ? <p className="unavailable">Performance for this scope is unavailable.</p> : <>
+          <div className="dt-wrap"><table className="dt compact" aria-label="Trailing returns"><thead><tr><th scope="col">Window</th><th scope="col">From</th><th scope="col" className="r">Return</th></tr></thead>
+            <tbody>{perf.trailing.map((t) => <tr key={t.days}><td>{t.days} days</td><td className="tnum">{t.from ? day(t.from) : <span className="t3">—</span>}</td>
+              <td className="r tnum">{t.value == null ? <span className="t3">{COVERAGE[t.coverage] ?? reasonText(t.coverage)}</span> : spct(t.value)}</td></tr>)}</tbody></table></div>
+          {perf.trailing.length === 0 && <p className="t3">The backend returned no trailing windows for this scope.</p>}
+          <h4 className="comp-h">Compared with the previous period</h4>
+          {!on ? <button type="button" className="btn btn-sm" onClick={() => setOn(true)}>Compare with the preceding {Math.round((Date.parse(perf.asOf) - Date.parse(perf.from)) / 86_400_000)} days</button>
+            : !c ? <p className="t3" aria-busy="true">Comparing periods…</p>
+            : c.error || !c.v ? <p className="unavailable">The comparison couldn’t be loaded ({(c.error ?? 'not returned').replaceAll('_', ' ')}).</p>
+            : <><dl className="conc-stats">{period(c.v.current, 'This period')}{period(c.v.comparison, 'Previous period')}
+                <div><dt>Difference</dt><dd>{c.v.comparable && c.v.difference != null ? spct(c.v.difference) : <span className="t3">Not comparable{c.v.reason ? `: ${reasonText(c.v.reason).toLowerCase()}` : ''}</span>}</dd></div></dl></>}
+        </>}
+      </div>
+    </Card>
   )
 }

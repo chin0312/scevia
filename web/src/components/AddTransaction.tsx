@@ -39,6 +39,14 @@ export type TxType = 'buy' | 'sell' | 'deposit' | 'withdrawal' | 'fee'
 export type Intent = 'holding' | 'transaction'
 export interface TxPreset { intent?: Intent; type?: TxType; accountId?: string; instrument?: InstrumentRef | null; find?: 'Search markets' | 'Paste link' }
 const TYPES: TxType[] = ['buy', 'sell', 'deposit', 'withdrawal', 'fee']
+/** Why the backend refused a paper trade: its own rules, stated plainly. */
+const PAPER_REFUSAL: Record<string, string> = {
+  paper_transactions_must_be_chronological: 'Paper trades are recorded in order: this time is before the portfolio’s latest paper record or its funding.',
+  paper_trading_window_unavailable: 'This market wasn’t open for trading at that time, so a paper trade can’t be placed then.',
+  paper_funding_or_inventory_unavailable: 'The paper funding bucket doesn’t have enough cash, or enough shares to sell, at that time.',
+  invalid_paper_transaction: 'Paper trades use the portfolio’s virtual funding bucket for this venue and asset, after its inception.',
+  paper_workflow_requires_virtual_records: 'A paper portfolio takes paper trades only; imports and adjustments aren’t available.',
+}
 const LABEL: Record<TxType, string> = { buy: 'Buy', sell: 'Sell', deposit: 'Deposit', withdrawal: 'Withdrawal', fee: 'Fee' }
 export const RECORDS_CHANGED = 'scevia-records-changed'
 const DEC_ERR = { 'too-precise': 'has too many decimal places', 'too-large': 'is too large', format: 'isn’t a number' } as const
@@ -48,8 +56,7 @@ export function useTransactionEntry(): { ok: true } | { ok: false; reason: strin
   const { snapshot } = useActiveWorkspace()
   const m = snapshot.summary.mode
   if (m === 'demo') return { ok: false, reason: 'Demo records are curated hypothetical records' }
-  if (m === 'paper') return { ok: false, reason: 'Paper transactions need the paper portfolio ledger' }
-  if (snapshot.live && m !== 'actual') return { ok: false, reason: 'Not available for this portfolio' }
+  if (snapshot.live && m !== 'actual' && m !== 'paper') return { ok: false, reason: 'Not available for this portfolio' }
   return { ok: true }
 }
 /** Whether a current holding can be added (backend actual portfolios: an opening-position record). */
@@ -58,6 +65,7 @@ export function useHoldingEntry(): { ok: true } | { ok: false; reason: string } 
   const { snapshot } = useActiveWorkspace()
   if (!tx.ok) return tx
   if (!snapshot.live) return { ok: false, reason: 'The Sample’s records are a fixed transaction history' }
+  if (snapshot.summary.mode === 'paper') return { ok: false, reason: 'A paper portfolio starts from its funding; positions come from paper trades' }
   return { ok: true }
 }
 
@@ -70,7 +78,10 @@ type Reviewed = { portfolioId: string | null; account: { id: string } | { create
 
 export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxPreset; onClose: () => void; onSaved?: (label: string) => void }) {
   const { snapshot, refresh } = useActiveWorkspace()
-  const live = snapshot.live && snapshot.summary.mode === 'actual' ? snapshot.live : null
+  // A paper portfolio records hypothetical trades against its virtual funding buckets through the same preview and
+  // confirm; the backend enforces chronology, funding, the market's trading window and explicit fees.
+  const paper = snapshot.summary.mode === 'paper'
+  const live = snapshot.live && (snapshot.summary.mode === 'actual' || paper) ? snapshot.live : null
   // The draft belongs to the portfolio it was opened in; a later switch blocks it instead of redirecting it.
   const [bound] = useState(() => ({ id: snapshot.summary.id, name: snapshot.summary.name, portfolioId: live?.portfolioId ?? null }))
   const moved = snapshot.summary.id !== bound.id
@@ -109,7 +120,7 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
   const choice: { kind: 'account'; a: Account } | { kind: 'new' } | { kind: 'choose' } | { kind: 'invalid' } =
     acct === 'new' ? { kind: 'new' }
     : acct ? (eligible.find((a) => a.id === acct) ? { kind: 'account', a: eligible.find((a) => a.id === acct)! } : { kind: 'invalid' })
-    : eligible.length === 1 ? { kind: 'account', a: eligible[0] } : eligible.length === 0 ? { kind: 'new' } : { kind: 'choose' }
+    : eligible.length === 1 ? { kind: 'account', a: eligible[0] } : eligible.length === 0 ? (paper ? { kind: 'invalid' } : { kind: 'new' }) : { kind: 'choose' }
   const accountVenue = scopeVenue ?? (choice.kind === 'account' ? choice.a.venue : cashVenue)
   const [newLabel, setNewLabel] = useState('')
   const label = newLabel.trim() || `Manual ${venueName(accountVenue)}`
@@ -163,7 +174,9 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
     holdingFeeRow && !feeUnknown && !pf.ok ? 'Enter the fees (0 if none), or mark them unknown' : '',
     holding && basis === 'price' && (!pp.ok || D.cmp(pp.text, '1') > 0) ? 'Enter the average price, or choose Unknown' : '',
     !trade && (!pa.ok || D.isZero(pa.text)) ? 'Enter the amount' : '',
-    trade && !holding && !feeUnknown && !pf.ok ? 'Enter the fee (0 if none), or mark it unknown' : '',
+    trade && !holding && !feeUnknown && !pf.ok ? (paper ? 'Enter the paper fee (0 if none)' : 'Enter the fee (0 if none), or mark it unknown') : '',
+    paper && !trade ? 'A paper portfolio’s cash comes from its funding; record buys and sells' : '',
+    paper && choice.kind === 'invalid' && eligible.length === 0 ? 'This paper portfolio has no funding bucket on this venue and asset' : '',
     bound.portfolioId && remote && 'error' in remote ? 'Accounts couldn’t be loaded' : '',
   ].filter(Boolean)
   const [step, setStep] = useState<'edit' | 'review'>('edit')
@@ -181,7 +194,7 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
     setPv({ digest: r.digest, loading: true })
     previewManualRecord(r.portfolioId, { accountId: r.account.id, clientId, ...(r.instrumentId ? { instrumentId: r.instrumentId } : {}), event: r.event })
       .then((v) => setPv((c) => (c && c.digest === r.digest ? { digest: r.digest, v } : c)),
-        (e) => setPv((c) => (c && c.digest === r.digest ? { digest: r.digest, error: e instanceof BackendError && e.status === 422 ? 'The backend didn’t accept these values for this market and account.' : FAILURE_TEXT[failureKind(e)] } : c)))
+        (e) => setPv((c) => (c && c.digest === r.digest ? { digest: r.digest, error: e instanceof BackendError && PAPER_REFUSAL[e.code] ? PAPER_REFUSAL[e.code] : e instanceof BackendError && e.status === 422 ? 'The backend didn’t accept these values for this market and account.' : FAILURE_TEXT[failureKind(e)] } : c)))
   }
   const preview0 = pv && reviewed && pv.digest === reviewed.digest && 'v' in pv ? pv.v : null
   const [saving, setSaving] = useState<'idle' | 'saving' | { error: string; conflict?: boolean; stale?: boolean }>('idle')
@@ -305,7 +318,7 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
         <div className="row tx-head">
           <Seg label="What to add" options={['Holding', 'Transaction'] as const} value={holding ? 'Holding' : 'Transaction'} onChange={(v) => setIntent(v === 'Holding' ? 'holding' : 'transaction')}
             disabled={(o) => (o === 'Holding' && !holdingOk ? 'Adding a current holding needs a backend portfolio' : null)} />
-          {!holding && <Seg label="Transaction type" options={TYPES.map((t) => LABEL[t])} value={LABEL[type]} onChange={(v) => setType(TYPES.find((t) => LABEL[t] === v)!)} />}
+          {!holding && <Seg label="Transaction type" options={(paper ? TYPES.filter((t) => t === 'buy' || t === 'sell') : TYPES).map((t) => LABEL[t])} value={LABEL[type]} onChange={(v) => setType(TYPES.find((t) => LABEL[t] === v)!)} />}
         </div>
         {trade && (pick ? (
           <div className="tx-pick" role="group" aria-label="Chosen market">
@@ -343,14 +356,14 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
         {trade && (!holding || holdingFeeRow) && <div className="row tx-fields">
           <label className="add-field"><span className="l">{holding ? 'Acquisition fees' : 'Fee'}</span><input className="num-input" inputMode="decimal" value={feeUnknown ? '' : fee} placeholder={feeUnknown ? 'Unknown' : '0'} disabled={feeUnknown} onChange={(e) => setFee(e.target.value)} aria-label="Fee" aria-invalid={!feeUnknown && !pf.ok && !pf.empty} /></label>
           {feeAssets.length > 1 && <label className="add-field"><span className="l">Fee asset</span><select className="select" aria-label="Fee asset" value={fAsset ?? ''} disabled={feeUnknown} onChange={(e) => setFeeAsset(e.target.value)}>{feeAssets.map((a) => <option key={a} value={a}>{assetLabel(a)}</option>)}</select></label>}
-          <label className="check"><input type="checkbox" checked={feeUnknown} onChange={(e) => setFeeUnknown(e.target.checked)} />{holding ? 'Fees unknown' : 'Fee unknown'}</label>
+          {!paper && <label className="check"><input type="checkbox" checked={feeUnknown} onChange={(e) => setFeeUnknown(e.target.checked)} />{holding ? 'Fees unknown' : 'Fee unknown'}</label>}
         </div>}
         <div className="row tx-fields">
           <label className="add-field"><span className="l">Account</span>
             <select className="select" value={choice.kind === 'account' ? choice.a.id : choice.kind === 'new' ? 'new' : ''} onChange={(e) => setAcct(e.target.value)} aria-label="Account" disabled={loading || (trade && !pick)}>
               {(choice.kind === 'choose' || choice.kind === 'invalid') && <option value="" disabled>Choose an account…</option>}
               {eligible.map((a) => <option key={a.id} value={a.id}>{a.label} on {venueName(a.venue)}</option>)}
-              <option value="new">New manual account on {venueName(accountVenue)}…</option>
+              {!paper && <option value="new">New manual account on {venueName(accountVenue)}…</option>}
             </select></label>
           {choice.kind === 'new' && <label className="add-field"><span className="l">New account name</span><input className="text-input" value={newLabel} placeholder={label} maxLength={60} onChange={(e) => setNewLabel(e.target.value)} aria-label="New account name" /></label>}
         </div>

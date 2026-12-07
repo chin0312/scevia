@@ -46,12 +46,14 @@ describe('workspace boundary', () => {
     expect(readDecimal('1e5')).toBeNull()
     expect(readDecimal('NaN')).toBeNull()
   })
-  it('loads asynchronously; the demo is unavailable and the fixture refresh reports no change', async () => {
+  it('loads asynchronously; without a backend the Sample is unavailable (never the fixture) and the fixture refresh reports no change', async () => {
     const svc = bundledService({ latencyMs: 0, now: () => '2026-11-24T12:00:00Z' })
-    expect((await svc.list()).map((x) => x.mode)).toEqual(['fixture', 'demo'])
+    // The bundled list is the development fixture only: the Sample needs the backend's /sample.
+    expect((await svc.list()).map((x) => x.mode)).toEqual(['fixture'])
     const demo = await svc.load(DEMO_ID)
     expect(demo.status).toBe('unavailable')
-    expect(demo.reason).toBe('authorized_demo_dataset_unavailable')
+    expect(demo.data).toBeNull()
+    expect(demo.reason).toBe('sample_service_unavailable')
     expect(demo.financialRevision).toBeNull()
     const fx = await svc.load(FIXTURE_ID)
     const r = await svc.refresh(fx)

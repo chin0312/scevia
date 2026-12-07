@@ -2,14 +2,15 @@
  * Workspace boundary: which portfolio is being analyzed, what kind it is, and how current each of its data streams is.
  *
  * Kinds are kept apart (backend `GET /v1/portfolios` → `mode`):
- * - `fixture`: the bundled fictional Sample portfolio (deterministic, for exploring and tests). Its markets are fictional.
- * - `demo`: the Demo portfolio — virtual capital and hypothetical records on approved real-market evidence (`/v1/demo`).
+ * - `fixture`: the bundled fictional portfolio (deterministic, for exploring and tests). Its markets are fictional. With
+ *   no backend it is the app's Sample portfolio; with a backend it is labelled as a development fixture.
+ * - `demo`: the authoritative Sample portfolio: hypothetical seed holdings on approved real-market evidence, through
+ *   `/v1/sample` (the backend's `/v1/demo` is an alias of the same owner workspace). The workspace id stays `demo` so
+ *   saved work keeps its key.
  * - `actual`: the user's own portfolios. One portfolio combines any acquisition methods (connected wallets and
  *   accounts, CSV imports, manual and market-link records); manual and connected are never separate portfolio kinds.
- * - `paper`: a persistent hypothetical portfolio with virtual capital and its own ledger, tracked forward from its
- *   inception. The reviewed backend has no paper mode yet: this is the frontend's presentation contract
- *   (docs/DEVELOPMENT.md › Paper portfolio handoff). Only an isolated development fixture uses it today; the backend's
- *   `actual`, `demo` and simulation collections are never relabelled as paper.
+ * - `paper`: a persistent hypothetical portfolio with virtual native funding and its own `hypothetical_paper` ledger,
+ *   tracked forward from its inception (`POST /v1/portfolios/paper`, or a frozen scenario's `/paper/confirm`).
  *
  * Loading is asynchronous through `WorkspaceService`, so the bundled service can be replaced by an API client without
  * changing the pages. The bundled service knows only the fixture; the demo reports itself unavailable and there are no
@@ -20,7 +21,7 @@ import type { StreamState, StreamStatus } from '../lib/freshness'
 import { PORTFOLIO } from './portfolio'
 
 export type WorkspaceMode = 'fixture' | 'demo' | 'actual' | 'paper'
-export const MODE_LABEL: Record<WorkspaceMode, string> = { fixture: 'Sample', demo: 'Demo', actual: 'My portfolio', paper: 'Paper' }
+export const MODE_LABEL: Record<WorkspaceMode, string> = { fixture: 'Sample', demo: 'Sample', actual: 'My portfolio', paper: 'Paper' }
 /** Hypothetical modes: their balances are virtual capital and never join actual totals. */
 export const isHypothetical = (m: WorkspaceMode) => m === 'paper' || m === 'demo' || m === 'fixture'
 
@@ -42,6 +43,14 @@ export interface WorkspaceSummary {
   accountCount: number | null
   /** Paper portfolios only. */
   paper?: PaperMeta
+  /** The backend portfolio id, when it differs from `id` (the Sample's workspace id is `demo`). */
+  backendId?: string
+  /** Archived portfolios keep their records, scenarios and replays; they're listed separately and can be restored. */
+  archivedAt?: string | null
+  /** What the backend allows for this portfolio (`GET /v1/portfolios` → capabilities). */
+  capabilities?: { financialRecords: string; sourceConnection: string; archiveRestore: boolean }
+  /** A Paper portfolio created from a frozen scenario keeps the scenario's identity and revision. */
+  paperSource?: { kind: string; id: string; revision: string | number | null } | null
 }
 
 /** Load lifecycle of the selected workspace. Data stays on screen while refreshing. */
@@ -86,6 +95,12 @@ export interface WorkspaceService {
   create?(name: string): Promise<WorkspaceSummary>
   /** Rename an owner's actual portfolio (never a Demo or hypothetical one); returns the saved name. */
   rename?(id: string, name: string): Promise<string>
+  /** Archive a portfolio the backend allows it for. Records, scenarios and replays are kept; returns the archive time. */
+  archive?(id: string): Promise<string>
+  /** Restore an archived portfolio. */
+  restore?(id: string): Promise<void>
+  /** Create a Paper portfolio with virtual native funding. */
+  createPaper?(input: import('./live/paper').PaperInput): Promise<WorkspaceSummary>
 }
 
 /* ───────────── Backend contract readers (PR #8) ─────────────
@@ -109,8 +124,12 @@ export function readPortfolioList(raw: unknown): WorkspaceSummary[] | null {
   return raw.items.flatMap((it) => {
     if (!isObj(it) || typeof it.id !== 'string' || typeof it.name !== 'string' || !isMode(it.mode)) return []
     const n = typeof it.providerAccountCount === 'number' ? it.providerAccountCount : null
-    return [{ id: it.id, name: it.name, mode: it.mode, accountCount: n,
-      blurb: it.mode === 'demo' ? 'Real markets, virtual capital' : it.mode === 'fixture' ? 'Fictional markets and records' : it.mode === 'paper' ? 'Virtual capital' : `${n ?? 'Unknown'} account${n === 1 ? '' : 's'}` }]
+    const c = isObj(it.capabilities) ? it.capabilities : null
+    const ps = isObj(it.paperSource) ? it.paperSource : null
+    return [{ id: it.id, name: it.name, mode: it.mode, accountCount: n, archivedAt: typeof it.archivedAt === 'string' ? it.archivedAt : null,
+      capabilities: c && typeof c.financialRecords === 'string' && typeof c.sourceConnection === 'string' ? { financialRecords: c.financialRecords, sourceConnection: c.sourceConnection, archiveRestore: c.archiveRestore === true } : undefined,
+      paperSource: ps && typeof ps.id === 'string' ? { kind: typeof ps.kind === 'string' ? ps.kind : 'scenario', id: ps.id, revision: typeof ps.revision === 'string' || typeof ps.revision === 'number' ? ps.revision : null } : null,
+      blurb: it.mode === 'demo' ? 'Real markets, hypothetical holdings' : it.mode === 'fixture' ? 'Fictional markets and records' : it.mode === 'paper' ? 'Virtual capital' : `${n ?? 'Unknown'} account${n === 1 ? '' : 's'}` }]
   })
 }
 
@@ -157,7 +176,11 @@ export function demoStreams(d: Extract<DemoState, { status: 'available' }>, chec
 export const FIXTURE_ID = 'sample', DEMO_ID = 'demo'
 
 const FIXTURE_SUMMARY: WorkspaceSummary = { id: FIXTURE_ID, name: 'Sample portfolio', mode: 'fixture', blurb: 'Fictional markets and records', accountCount: PORTFOLIO.accounts.length }
-const DEMO_SUMMARY: WorkspaceSummary = { id: DEMO_ID, name: 'Demo portfolio', mode: 'demo', blurb: 'Real markets, virtual capital', accountCount: null }
+/** The authoritative Sample (backend `/v1/sample`). Without a backend it isn't listed: the bundled fixture is the only
+ *  Sample, and a saved `demo` selection loads as unavailable, never as the fixture. */
+export const DEMO_SUMMARY: WorkspaceSummary = { id: DEMO_ID, name: 'Sample portfolio', mode: 'demo', blurb: 'Real markets, hypothetical holdings', accountCount: null }
+/** With a backend, the bundled fixture stays available for development and tests under its own label. */
+export const DEV_FIXTURE_SUMMARY: WorkspaceSummary = { id: FIXTURE_ID, name: 'Development fixture', mode: 'fixture', blurb: 'Fictional markets and records, for development', accountCount: PORTFOLIO.accounts.length }
 
 /** The fixture snapshot. Its data never changes, so every stream is "Fixed sample" with the sample's own dates. */
 export function fixtureSnapshot(checkedAt: string | null = null): WorkspaceSnapshot { return staticSnapshot(FIXTURE_SUMMARY, PORTFOLIO, checkedAt) }
@@ -183,19 +206,20 @@ export function staticSnapshot(summary: WorkspaceSummary, data: PortfolioData, c
 }
 
 const unavailableDemo = (checkedAt: string): WorkspaceSnapshot => ({
-  summary: DEMO_SUMMARY, status: 'unavailable', reason: 'authorized_demo_dataset_unavailable',
+  summary: DEMO_SUMMARY, status: 'unavailable', reason: 'sample_service_unavailable',
   financialRevision: null, marketRevision: null, valuationAsOf: null, historyStart: null, accounts: [],
-  streams: (['market', 'account', 'valuation', 'history', 'fx', 'sync', 'sources'] as const).map((id) => ({ id, state: 'unavailable' as const, asOf: null, checkedAt, detail: 'The demo’s approved real-market data isn’t available.' })),
+  streams: (['market', 'account', 'valuation', 'history', 'fx', 'sync', 'sources'] as const).map((id) => ({ id, state: 'unavailable' as const, asOf: null, checkedAt, detail: 'The authoritative Sample needs the Scevia service.' })),
   checkedAt, data: null,
 })
 
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
-/** The service bundled with the app: the fixture, and a demo that is unavailable without approved market data. */
+/** The service bundled with the app: the fixture only. A saved selection of the authoritative Sample loads as
+ *  unavailable (it needs the backend), never as the fixture. */
 export function bundledService(opts: { latencyMs?: number; now?: () => string } = {}): WorkspaceService {
   const latency = opts.latencyMs ?? 250, now = opts.now ?? (() => new Date().toISOString())
   return {
-    async list() { return [FIXTURE_SUMMARY, DEMO_SUMMARY] },
+    async list() { return [FIXTURE_SUMMARY] },
     async load(id) {
       await wait(latency)
       if (id === FIXTURE_ID) return fixtureSnapshot(now())

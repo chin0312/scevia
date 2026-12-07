@@ -91,40 +91,90 @@ Classes:
 
 ## 3. Final consolidation: information architecture
 
-- **Composition**: *Breakdown* and *Allocation history* only (no *All positions*, no *Table* chart mode). Primary dimensions Category, Underlying, Region, Country, Platform, Outcome; *More*: Subcategory, Resolution horizon, Settlement asset, Contract type, Account. Bases: market value and cost basis (cash-inclusive removed). Concentration statistics moved to Risk. Historical allocation uses the holdings of each date (Sample) or the backend's `allocation-history` (backend portfolio); gaps stay gaps.
-- **Position DeepDive**: one six-tab layout (`PositionDeepDive`) for the Sample and backend portfolios, from Overview, Composition, Treemap, Overlap, Risk and scenario results.
-- **Overlap**: five views. Within portfolio is visual first (level selector, four metrics, repeated-versus-single donut, ranked groups, the exposure matrix, levels as collapsible evidence). Compare events and markets is one picker and matrix; unknown values are never shared. Compare portfolios shows genuine weighted-overlap donuts (each side on its own denominator) with Overlap / Composition / Exposure difference. Relationships adapt (rows when few, a triangular or directional matrix when many). Correlation lists coverage and the strongest pairs.
-- **Relationships engine**: `complementary` (exactly one YES) and directional `implies` (A YES ⇒ B YES) join equivalent, mutually exclusive, related and unknown. Only verified facts constrain; annotations never do.
-- **Trading research**: Cohorts, Scatter, Matrix, Calibration, Trade results. Entry price, YES/NO (matched bands) and Maker/Taker are Cohorts presets; each cohort shows a chart or a table. The separate Trade results card is merged into the research tab.
+- **Composition**: *Breakdown* and *Allocation history* only. Primary dimensions Category, Underlying, Region, Platform, Outcome; Country is reached from a Region (its group detail lists countries), the treemap, details and comparison; *More*: Subcategory, Resolution horizon, Settlement asset, Contract type, Account. Breakdown bases: market value and cost basis. Allocation history on a backend portfolio adds gross cost, cost with fees, position count and a separate value-with-cash view, in the native asset or the reporting currency. Shares are never rescaled to 100%.
+- **Position DeepDive**: one six-tab layout for the Sample and backend portfolios, in a research-width drawer (650–860px, wider on large screens, full width on phones), with the official market or event link in the header.
+- **Overlap**: five views. The exposure matrix defaults to per-column denominators with *Of portfolio* as an explicit option. Relationships are matrix-first at every size (Matrix / List), each cell a button that opens its evidence. Donuts have featured, compact, comparison and summary variants and stable colours across linked charts.
+- **Trading research**: Cohorts, Scatter, Matrix, Calibration, Trade results; backend calibration uses the backend's seven bands.
 
-## 4. Backend bindings
+## 4. Endpoint inventory (PR #11 at a48f296)
 
-Bound and covered by route-intercepted tests (not running-backend verified):
-- `GET /portfolios/:id/analytics/allocation-history` (Composition snapshot groupings and history);
-- `POST /portfolios/:id/analytics/overlap` (Overlap › Compare portfolios);
-- `GET /portfolios/:id/analytics/resolved-positions` (Trading research › Calibration: settled win rate overall and per side);
-- `/simulations` collection and `/simulations/:id/replays/evaluate` and save (Scenario Lab › Historical replay);
-- earlier this PR: periodic returns, drawdown episode, grouped tracked attribution, nullable exposure blocks, notifications inbox.
+Status per route, as the integrated frontend uses it. "Bound" means a typed client with contract tests and a page that uses it; the running-backend column records what section 6 actually exercised.
 
-Still needed from the backend, each the smallest contract that would unblock the frontend:
-1. **Classification:** subcategory, underlying (list), geography (`global`, `non_geographic` or regions and countries) and contract type per market, with provenance. Region, Country, Subcategory and Contract type stay unavailable for backend portfolios until then; nothing is inferred from titles.
-2. **Banded calibration:** resolved positions grouped by entry-price band (configurable boundaries), so the reliability plot needs no frontend banding.
-3. **Liquidity role:** `maker` / `taker` / `unknown` on fills.
-4. **Relationships list:** verified relationships between held events (class, direction, provenance) on the exposure result.
-5. **Overlap by underlying:** `byUnderlying` on `POST /analytics/overlap`.
-6. **Per-account composition on exposure:** so the backend exposure matrix can use per-column denominators.
+| Route | Status | Where |
+|---|---|---|
+| `GET/POST /sample` (`/demo` alias), `POST /demo/refresh` | Bound | Workspace (authoritative Sample; no fixture fallback) |
+| `GET /portfolios`, `POST /portfolios`, `PATCH /portfolios/:id` | Bound | Portfolio selector, rename |
+| `POST /portfolios/paper` | Bound | *Create paper portfolio* |
+| `POST /portfolios/:id/archive`, `/restore` | Bound | Selector (confirmation; Actual and Paper only) |
+| `PATCH /portfolios/:id/tracking/accounts/:id` `{paused}` / `{action: disconnect, reconnect}` | Bound | Portfolio › Accounts (confirmation) |
+| `GET …/tracking/valuation`, `…/analytics/scope`, `…/denominations`, `…/exposure`, `…/performance` | Bound | Overview, Analytics, Risk |
+| `…/analytics/performance?compareFrom&compareThrough`, `trailingReturns` | Bound | Analytics › Return windows |
+| `GET …/analytics/reporting-performance` | Bound | Analytics › All assets |
+| `GET …/analytics/allocation-history` (all bases, `currency`) | Bound | Composition |
+| `GET …/analytics/resolved-positions` (+ `calibration`) | Bound | Trading research › Calibration |
+| `GET …/analytics/trade-research` | Bound | Trading research |
+| `POST …/analytics/overlap` | Bound | Overlap › Compare portfolios (portfolios, platforms, accounts; asset or reporting currency) |
+| `GET /markets/:id`, `GET /market-events/:id` | Bound | Position detail (identity, window, resolution, rules, official link); Overlap › Relationships |
+| `POST /market-references/history` | Bound | Position detail › Market history |
+| `POST /market-references/aligned` | Bound | Overlap › Correlation |
+| `…/accounting/records`, `manual-records[/preview|/confirm]`, `adjustments/*`, `imports/*`, `accounting/accounts`, `sources` | Bound | Portfolio records (paper: trades only) |
+| `POST …/accounting/paper-settlements` | Bound | Portfolio › Accounts on a paper portfolio |
+| `…/scenarios` baseline, evaluate, save, list, get, compare | Bound | Scenario Lab (portfolio scenarios) |
+| `POST …/scenarios/:id/paper/preview|confirm` | Bound | Scenario Lab › *Create paper portfolio…* |
+| `/simulations`, `…/replays` evaluate, save, list, get, duplicate, compare | Bound | Scenario Lab › Historical replay |
+| `GET /notifications`, `POST /notifications/:id/read` | Bound | Notifications |
+| `/simulations/:id/scenarios/*` (independent scenarios) | Incomplete frontend interaction | Client exists; the Lab still builds from a portfolio baseline |
+| `…/scenarios/denomination-scenarios/*`, `evaluate-denominations` (bundles) and bundle-to-Paper | Incomplete frontend interaction | Not in the Lab UI |
+| `…/scenarios/:id/rebase`, `/refresh-references`, `/instruments`, `baseline/instruments` | Incomplete frontend interaction | Not in the Lab UI |
+| `POST …/analytics/conditional-settlement` | Incomplete frontend interaction | Not in the Lab UI |
+| `POST /market-references/calibration` | Incomplete frontend interaction | Market comparison doesn't call it yet |
+| `PATCH/DELETE …/replays/:id` | Incomplete frontend interaction | Rename and delete of saved replays aren't offered |
+| Underlying stress | Missing backend capability | No route at a48f296 (OpenAPI lists none) |
+| Region, country, subcategory, contract type for backend markets | Missing backend capability | Backend classification has none; shown as *Not classified by the backend* |
+| Liquidity role (maker / taker) on fills | Missing backend capability | Maker/Taker preset unavailable |
+| Rolling return statistics | Missing backend capability | Not in the performance contract |
+| Direct official market or event URLs | Insufficient evidence | `navigation` is venue-level unless a Sample capture carries `publicLink`; this capture has none |
+| Live marks for the Sample and live `/market-references` | Authorization or release limits | Provider refresh needs authorization flags that are off in acceptance |
+| Source connection routes (`sources/polymarket|jupiter|hyperliquid|dflow`) | Authorization or release limits | Not offered from the frontend in this release |
 
-## 5. Remaining P0 work in the frontend
+## 5. Remaining work
 
-These PR #11 routes are not bound in this round:
-- independent simulation scenarios under `/simulations/:collectionId/scenarios` (the client exists; the Lab UI still uses portfolio scenarios);
-- `POST /scenarios/evaluate-denominations` and `/denomination-scenarios`;
-- scenario rebase preview and confirm, and `POST /scenarios/baseline/instruments`;
-- `/analytics/underlying-stress`;
-- `POST /market-references/aligned` (backend correlation) and `POST /market-references/calibration`;
-- replay compare and readback lists; Paper portfolio creation from a scenario;
-- `compareFrom` / `compareThrough` and backend trailing and rolling windows.
+Frontend interactions not bound in this round (all rows marked *Incomplete frontend interaction* above): independent Scenario Lab collections (from scratch, external markets, virtual capital buckets, multi-denomination bundles, duplicate, compare, rebase, reference refresh, conditional settlement), bundle-to-Paper, market-reference calibration in event and market comparison, replay rename and delete, and a backend replay builder beyond held instruments (external markets, exits, knowledge mode; the backend replay here enters held instruments on one date, retrospective mode).
 
 ## 6. Running-backend acceptance
 
-Not performed. It needs an isolated Postgres and PR #11 checked out in a separate worktree, with its migrations and seed. No result here is described as running-backend verified; the `live-contracts` Playwright project intercepts requests and verifies presentation only.
+Performed against an isolated stack: PR #11 at `a48f296` in its own worktree, its migrations and seed on a separate Postgres, served on `127.0.0.1:3001` and reached through the dev proxy (`/scevia-local/v1`, allowlisted routes only). Nothing was intercepted. The spec is `web/acceptance/real-backend.spec.ts` (`npx playwright test -c playwright.acceptance.config.ts`); it is not part of `npm run check` or `test:e2e`, and it writes to whichever backend it is pointed at, so run it only against an isolated one.
+
+**Result: 21 of 21 workflows pass** (two passed on rerun: the DeepDive workflow first timed out while the backend rate-limited, and Replay was first blocked by two frontend bugs, both fixed below). Each row records the backend calls and their status codes.
+
+| # | Workflow | Result |
+|---|---|---|
+| 1 | Sample from `/sample` | pass |
+| 2 | Overview with native values | pass |
+| 3 | Asset and reporting currency | pass |
+| 4 | Performance windows and comparison | pass |
+| 5 | Allocation history (all bases, currency) | pass |
+| 6 | Calibration | pass (empty: no settled positions) |
+| 7 | Within-portfolio overlap and matrix | pass |
+| 8 | Weighted overlap across portfolios | pass (value unavailable, see below) |
+| 9 | Reviewed relationships | pass |
+| 10 | Aligned correlation | pass |
+| 11 | Position DeepDive and official link | pass (rerun) |
+| 12 | Notifications | pass |
+| 13 | Scenario Lab baseline and evaluate | pass |
+| 14 | Replay evaluate, save, reopen | pass (rerun) |
+| 15 | Paper portfolio records | pass |
+| 16 | Paper trade preview | pass |
+| 17 | Paper Overview and Analytics | pass |
+| 18 | Create paper portfolio | pass |
+| 19 | Archive and restore | pass |
+| 20 | Sample is read-only | pass |
+| 21 | No fixture fallback (Sample service down) | pass |
+
+**Bugs the running backend found, fixed in this change:** Record transaction was disabled on paper portfolios; paper venue names were shown lowercase; Overview said "No USD reference for USD" and repeated assets; Replay sent an entry on its window start (`replay_operation_outside_range`) and alias instruments (`unverified_replay_instrument`); market history used the alias instrument (422); a 429 was shown as "couldn't calculate" and is now its own `rate_limited` state.
+
+**Honest unavailable states observed (backend data, not frontend defects):** Sample marks are stale and no FX reference is authorised, so portfolio values are unavailable; trailing windows have no eligible daily valuation; weighted overlap reports that a side has no known amount; calibration has no settled positions; official links are venue-level only (the capture has no `publicLink`); replay summary values are unavailable (no reference history). These are shown as unavailable, never zero.
+
+**Rate limit:** the backend allows about 100 requests a minute per client. A single page visit with research tabs can use a large share of it, so the spec paces workflows (`ACCEPTANCE_PACE_MS`, default 25 s). Product-wise, the frontend should batch or cache more reads before launch.
+
+**Visual review:** `web/acceptance/widths.spec.ts` captured Overview, Analytics, Risk and Scenario Lab for the Sample and a Paper portfolio at 375, 768, 1024, 1280, 1440 and 1920 px (48 captures). None had horizontal page overflow or a control outside its card. One 375 px overflow (overlap matrix controls) was found earlier by the e2e suite and fixed. Captures taken while rate-limited show the `rate_limited` message, not data.

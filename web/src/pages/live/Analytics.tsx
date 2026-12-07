@@ -1,7 +1,7 @@
 /* Analytics for a backend portfolio: the established performance highlights and charts bound to the backend's
    performance result, trade results from the backend's posted exit fills, and all assets consolidated in the
-   reporting currency. Research views that need evidence the backend doesn't provide yet are shown as unavailable,
-   with what each one needs, instead of being estimated from aggregates. */
+   reporting currency, trailing return windows and a period comparison from the backend. Nothing is estimated from
+   aggregates; a window the backend can't establish keeps its reason. */
 import { TimeChart } from '../../components/TimeChart'
 import { SectionRail, useHashScroll, type RailSection } from '../../components/shell'
 import { Card, CardHeader, PageHead, cx } from '../../components/ui'
@@ -11,7 +11,7 @@ import { count } from '../../lib/text'
 import type { RatioMetric } from '../../data/live/contracts'
 import { ReportingPerformanceCard } from './Research'
 import { TradeResearchCard } from './TradeResearch'
-import { PeriodicReturnsCard } from './Periodic'
+import { PeriodicReturnsCard, ReturnWindowsCard } from './Periodic'
 import { LiveComposition, TrackedAttributionCard } from './Composition'
 import { useReporting } from '../../lib/reporting'
 import { LiveNotices, QUALITY, QualityChip, Unavailable, instant, native, num, reasonText, useAsset, useLive , day, axis } from './common'
@@ -23,12 +23,7 @@ const RAIL: RailSection[] = [
   { id: 'costs', label: 'Trading costs', icon: 'table' },
   { id: 'research', label: 'Trading research', icon: 'spark' },
   { id: 'reporting', label: 'All assets', icon: 'grid' },
-  { id: 'more', label: 'More research', icon: 'flask' },
-]
-/** Research views and the evidence each needs before it can be shown for a backend portfolio. */
-export const GATED_RESEARCH: { view: string; needs: string }[] = [
-  { view: 'Trailing and rolling returns', needs: 'return windows from the backend; periodic returns are above' },
-  { view: 'Period comparison', needs: 'performance for two eligible periods at the same cutoff and revisions' },
+  { id: 'windows', label: 'Return windows', icon: 'flask' },
 ]
 
 function Metric({ label, m, help, signed }: { label: string; m: RatioMetric; help: string; signed?: boolean }) {
@@ -113,15 +108,7 @@ export default function LiveAnalytics() {
 
         <TradeResearchCard portfolioId={live.portfolioId} asset={asset} asOf={live.valuation.asOf} from={from} />
         <ReportingPerformanceCard portfolioId={live.portfolioId} asOf={live.valuation.asOf} from={from} currency={currency} />
-        <Card id="more">
-          <CardHeader title="More research" sub="Return windows and period comparison" />
-          <div className="card-b">
-            <p className="t2">These views aren’t available for this portfolio yet. Each needs evidence the backend doesn’t provide, and none is estimated from the totals above.</p>
-            <div className="gated" role="list">
-              {GATED_RESEARCH.map((g) => <div className="list-row" role="listitem" key={g.view}><span><b>{g.view}</b><small className="t3" style={{ display: 'block' }}>Needs {g.needs}.</small></span><span className="t3 r">Unavailable</span></div>)}
-            </div>
-          </div>
-        </Card>
+        <ReturnWindowsCard perf={perf} asset={asset} portfolioId={live.portfolioId} />
       </main>
     </div>
   )

@@ -10,7 +10,7 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { Card, CardHeader, Chip, Seg, Tabs, Tile, cx } from '../../components/ui'
 import { InfoTip } from '../../components/overlays'
-import { DonutLegend, Heatmap, PairedBars, Venn, type LegendSlice, type VennRegion } from '../../components/research/charts'
+import { DonutLegend, Heatmap, PairedBars, Venn, stableColors, type LegendSlice, type VennRegion } from '../../components/research/charts'
 import { colorAt } from '../../components/research/Treemap'
 import { RankedBars, type CompositionViewRow } from '../../components/Composition'
 import { useDetails } from '../../components/details'
@@ -147,27 +147,36 @@ export function RepeatedView({ level, m, basis, noun }: { level: RepeatLevel; m:
     <div className="ov-split">
       <div><h4 className="comp-h">Repeated and single exposure</h4>
         {m.split.repeated == null ? <p className="unavailable">Some positions have no {basis}, so shares are unavailable.</p>
-          : <DonutLegend label="Repeated and single exposure" slices={slices} center={<><b>{p1(m.share)}</b><small className="t3">repeated</small></>} />}</div>
+          : <DonutLegend variant="compact" label="Repeated and single exposure" slices={slices} center={<><b>{p1(m.share)}</b><small className="t3">repeated</small></>} />}</div>
       <div><h4 className="comp-h">Most repeated {LEVEL_LABEL[level].toLowerCase()} groups</h4>
         {m.rows.length === 0 ? <p className="t3">No {LEVEL_LABEL[level].toLowerCase()} is repeated in {noun}.</p> : <RankedBars rows={m.rows} onOpen={m.onOpen} label="Repeated groups" />}</div>
     </div>
   </>
 }
 
-/** Exposure matrix: rows are the level's groups, columns platforms or accounts; each column is its own denominator. */
-export function ExposureMatrix({ rows, cols, cell, onCell, rowHead, across, onAcross, basis, accountsAvailable = true }: {
-  rows: { key: string; label: string }[]; cols: { key: string; label: string }[]; rowHead: string; basis: string
+/** Exposure matrix: rows are the level's groups, columns platforms or accounts. By default each cell is the group's
+ *  share of its own column (each column its own denominator); "Of portfolio" is a separate, explicit measure with one
+ *  denominator for every cell. Column headers carry their denominator, and `coverage` qualifies a known subset. */
+export type MatrixMeasure = 'column' | 'portfolio'
+export function ExposureMatrix({ rows, cols, cell, onCell, rowHead, across, onAcross, basis, accountsAvailable = true, measure, onMeasure, coverage }: {
+  rows: { key: string; label: string }[]; cols: { key: string; label: string; denominator?: string | null }[]; rowHead: string; basis: string
   cell: (r: string, c: string) => { weight: number | null; amount: string | null; n: number } | null; onCell?: (r: string, c: string) => void
   across: 'Platform' | 'Account'; onAcross: (a: 'Platform' | 'Account') => void; accountsAvailable?: boolean
+  measure: MatrixMeasure; onMeasure: (m: MatrixMeasure) => void; coverage?: string | null
 }) {
+  const unit = across.toLowerCase()
   return (
     <section className="report-sec" aria-labelledby="ov-matrix">
-      <div className="report-h"><h3 id="ov-matrix">Exposure matrix <InfoTip text={`Each column is its own denominator: a cell is the group’s share of that ${across.toLowerCase()}’s ${basis}. Columns aren’t added together.`} label="About the exposure matrix" /></h3>
-        <Seg label="Columns" options={['Platform', 'Account'] as const} value={across} onChange={onAcross} disabled={(o) => (o === 'Account' && !accountsAvailable ? 'Needs more than one account on a platform' : null)} /></div>
-      <Heatmap label={`${rowHead} weight by ${across.toLowerCase()}`} rowHead={rowHead} valueLabel="weight" scale="sequential" minN={1} empty="Not held" unit="positions"
-        rows={rows} cols={cols}
+      <div className="report-h"><h3 id="ov-matrix">Exposure matrix <InfoTip text={measure === 'column' ? `Each cell is the group’s share of that ${unit}’s ${basis}. Each column is its own denominator, so columns aren’t added together.` : `Each cell is the group’s share of the whole portfolio’s ${basis}, one denominator for every cell.`} label="About the exposure matrix" /></h3>
+        <div className="row mx-controls">
+          <Seg label="Cell share" options={['column', 'portfolio'] as const} value={measure} onChange={onMeasure} render={(o) => (o === 'column' ? `Of ${unit}` : 'Of portfolio')} />
+          <Seg label="Columns" options={['Platform', 'Account'] as const} value={across} onChange={onAcross} disabled={(o) => (o === 'Account' && !accountsAvailable ? 'Needs more than one account on a platform' : null)} />
+        </div></div>
+      <Heatmap label={`${rowHead} weight by ${unit}`} rowHead={rowHead} valueLabel={measure === 'column' ? `share of ${unit}` : 'share of portfolio'} scale="sequential" minN={1} empty="Not held" unit="positions"
+        rows={rows} cols={cols.map((c) => ({ key: c.key, label: c.denominator === undefined ? c.label : `${c.label} (${c.denominator ?? 'unavailable'})` }))}
         cell={(r, c) => { const x = cell(r, c); return x ? { value: x.weight, n: x.n, display: x.weight == null ? 'Unavailable' : pct(x.weight * 100), sub: x.amount ?? 'Unavailable' } : null }}
         onCell={onCell} />
+      <p className="t3 comp-denom">{measure === 'column' ? `Denominator: each ${unit}’s ${basis}, shown in its column header.` : `Denominator: the portfolio’s ${basis}.`}{coverage ? ` ${coverage}` : ''}</p>
     </section>
   )
 }
@@ -179,13 +188,14 @@ export interface OverlapRow { key: string; label: string; a: number | null; b: n
  *  Percentages from the two sides are never put in one pie. */
 export function OverlapDonuts({ rows, overlap, a, b, selected, onSelect }: { rows: OverlapRow[]; overlap: number; a: string; b: string; selected?: string | null; onSelect?: (k: string) => void }) {
   const shared = rows.filter((r) => (r.shared ?? 0) > 0).sort((x, y) => (y.shared ?? 0) - (x.shared ?? 0))
+  const colorOf = stableColors(rows.map((r) => r.key))
   // Legend: the group's own weight on this side, then the part both sides hold.
   const slices = (s: 'a' | 'b'): LegendSlice[] => [
-    ...shared.map((r, i) => ({ key: r.key, label: r.label, value: r.shared!, display: `holds ${p1(r[s])}`, share: r.shared, color: colorAt(i) })),
+    ...shared.map((r) => ({ key: r.key, label: r.label, value: r.shared!, display: `holds ${p1(r[s])}`, share: r.shared, color: colorOf.get(r.key) })),
     { key: '_rest', label: `Not matched by ${s === 'a' ? 'B' : 'A'}`, value: Math.max(0, 1 - overlap), display: '', share: Math.max(0, 1 - overlap), color: 'var(--color-border-strong)' },
   ]
   return <div className="ov-donuts">{[a, b].map((s, i) => <div key={i}><h4 className="comp-h">{i ? 'B' : 'A'}: {s}</h4>
-    <DonutLegend label={`${s}: shared and unmatched weight`} slices={slices(i ? 'b' : 'a')} selected={selected} onSelect={(k) => k !== '_rest' && onSelect?.(k)} center={<><b>{pct(overlap * 100)}</b><small className="t3">in common</small></>} />
+    <DonutLegend variant="comparison" label={`${s}: shared and unmatched weight`} slices={slices(i ? 'b' : 'a')} selected={selected} onSelect={(k) => k !== '_rest' && onSelect?.(k)} center={<><b>{pct(overlap * 100)}</b><small className="t3">in common</small></>} />
   </div>)}</div>
 }
 
@@ -198,32 +208,52 @@ const arrow = (cls: RelClass) => (cls === 'implies' ? '→' : '↔')
 export function RelationshipsView({ rels, events, onEvent, unclassifiedPairs }: { rels: RelRow[]; events: { id: string; label: string }[]; onEvent?: (id: string) => void; unclassifiedPairs: number }) {
   const linked = events.filter((e) => rels.some((r) => r.a === e.id || r.b === e.id))
   const by = (c: RelClass) => rels.filter((r) => r.cls === c).length
-  const compact = rels.length <= 8 || linked.length <= 5
+  const [view, setView] = useState<'Matrix' | 'List'>('Matrix')
+  const [pick, setPick] = useState<string | null>(null)
+  const keyOf = (r: RelRow) => `${r.a}|${r.b}`
+  const selected = rels.find((r) => keyOf(r) === pick) ?? null
   const cellOf = (a: string, b: string) => {
     const r = rels.find((x) => (x.a === a && x.b === b) || (x.a === b && x.b === a))
     if (!r) return null
+    // Implication is directional: the row event implies the column event, and the mirrored cell reads "implied by".
     if (r.cls === 'implies') return { r, text: r.a === a ? 'Implies →' : '← Implied by' }
     return { r, text: REL_TEXT[r.cls].short }
   }
+  const pairLabel = (r: RelRow) => <><b>{r.aLabel}</b> <span aria-label={r.cls === 'implies' ? 'implies' : 'and'} className="rel-arrow">{arrow(r.cls)}</span> <b>{r.bLabel}</b></>
+  const size = linked.length <= 3 ? 'rel-m-s' : linked.length <= 6 ? 'rel-m-m' : 'rel-m-l'
   return <>
-    <div className="rel-sum">{RELATION_ORDER.filter(by).map((c) => <Chip key={c} tone={REL_TEXT[c].tone}>{by(c)} {REL_TEXT[c].short.toLowerCase()}</Chip>)}<Chip>{count(unclassifiedPairs, 'unclassified pair')}</Chip></div>
-    <p className="t3 comp-denom">Settlement logic between held events. Only verified relationships constrain outcomes in Risk. An unclassified pair isn’t independent, and a shared category isn’t a relationship.</p>
+    <div className="report-h rel-head">
+      <div className="rel-sum">{RELATION_ORDER.filter(by).map((c) => <Chip key={c} tone={REL_TEXT[c].tone}>{by(c)} {REL_TEXT[c].short.toLowerCase()}</Chip>)}<Chip>{count(unclassifiedPairs, 'unclassified pair')}</Chip></div>
+      {rels.length > 0 && <Seg label="Relationship view" options={['Matrix', 'List'] as const} value={view} onChange={setView} />}
+    </div>
+    <p className="t3 comp-denom">Settlement logic between held events. Only verified relationships constrain outcomes in Risk. An empty cell or an unclassified pair isn’t independence, and a shared category isn’t a relationship.</p>
     {rels.length === 0 ? <p className="t3">No relationship is recorded between held events.</p>
-      : compact ? <div role="list" className="rel-rows">{rels.map((r) => {
-        const body = <><span className="rel-pair"><b>{r.aLabel}</b> <span aria-label={r.cls === 'implies' ? 'implies' : 'and'} className="rel-arrow">{arrow(r.cls)}</span> <b>{r.bLabel}</b>{r.note && <small className="t3" style={{ display: 'block' }}>{r.note}</small>}</span>
-          <span className="r row"><Chip tone={REL_TEXT[r.cls].tone}>{REL_TEXT[r.cls].label}</Chip><small className="t3">{PROVENANCE_TEXT[r.provenance]}</small></span></>
-        return r.onOpen ? <div role="listitem" key={`${r.a}|${r.b}`}><button type="button" className="list-btn list-row" onClick={r.onOpen}>{body}</button></div> : <div role="listitem" className="list-row" key={`${r.a}|${r.b}`}>{body}</div>
-      })}</div>
-      : <div className="dt-wrap"><table className="matrix-t rel-m" aria-label="Relationship matrix">
+      : view === 'List' ? <div role="list" className="rel-rows">{rels.map((r) => (
+        <div role="listitem" key={keyOf(r)}><button type="button" className={cx('list-btn list-row', pick === keyOf(r) && 'on')} aria-pressed={pick === keyOf(r)} onClick={() => setPick((x) => (x === keyOf(r) ? null : keyOf(r)))}>
+          <span className="rel-pair">{pairLabel(r)}{r.note && <small className="t3" style={{ display: 'block' }}>{r.note}</small>}</span>
+          <span className="r row"><Chip tone={REL_TEXT[r.cls].tone}>{REL_TEXT[r.cls].label}</Chip><small className="t3">{PROVENANCE_TEXT[r.provenance]}</small></span>
+        </button></div>))}</div>
+      : <div className={cx('rel-matrix', size)}><div className="dt-wrap"><table className="matrix-t rel-m" aria-label="Relationship matrix">
         <thead><tr><th scope="col">Event</th>{linked.map((e) => <th key={e.id} scope="col" title={e.label}><span className="rel-h">{e.label}</span></th>)}</tr></thead>
         <tbody>{linked.map((a, i) => <tr key={a.id}><th scope="row">{onEvent ? <button type="button" className="link" onClick={() => onEvent(a.id)}>{a.label}</button> : a.label}</th>
           {linked.map((b, j) => {
             const c = i === j ? null : cellOf(a.id, b.id)
             // Symmetric classes are drawn once, below the diagonal; implication shows its direction on both sides.
             const show = c && (c.r.cls === 'implies' || j < i)
-            return <td key={b.id} className={cx('rel-c', i === j && 'self', j > i && c?.r.cls !== 'implies' && 'upper')}>{show ? <Chip tone={REL_TEXT[c.r.cls].tone}>{c.text}</Chip> : ''}</td>
+            return <td key={b.id} className={cx('rel-c', i === j && 'self', j > i && c?.r.cls !== 'implies' && 'upper')}>
+              {show ? <button type="button" className={cx('rel-cell', pick === keyOf(c.r) && 'on')} aria-pressed={pick === keyOf(c.r)} onClick={() => setPick((x) => (x === keyOf(c.r) ? null : keyOf(c.r)))}
+                aria-label={`${a.label} and ${b.label}: ${REL_TEXT[c.r.cls].label}. Show evidence`}><Chip tone={REL_TEXT[c.r.cls].tone}>{c.text}</Chip></button>
+                : i === j || (c && !show) ? '' : <span className="t3" title="No recorded relationship. This isn’t independence.">·</span>}
+            </td>
           })}</tr>)}</tbody>
-      </table></div>}
+      </table></div></div>}
+    {selected ? <div className="rel-evidence" role="region" aria-label="Relationship evidence">
+      <div className="rel-pair">{pairLabel(selected)}</div>
+      <div className="row"><Chip tone={REL_TEXT[selected.cls].tone}>{REL_TEXT[selected.cls].label}</Chip><small className="t3">{PROVENANCE_TEXT[selected.provenance]}</small></div>
+      <p className="t2">{REL_TEXT[selected.cls].help ?? ''}{selected.cls === 'implies' ? ` Direction: ${selected.aLabel} resolving YES means ${selected.bLabel} resolves YES; not the reverse.` : ''}</p>
+      {selected.note && <p className="t3">{selected.note}</p>}
+      {selected.onOpen && <button type="button" className="link" onClick={selected.onOpen}>Show affected positions</button>}
+    </div> : rels.length > 0 && <p className="t3 comp-denom">Select a relationship to see its evidence and the positions it affects.</p>}
   </>
 }
 
@@ -257,12 +287,13 @@ function Within({ venues }: { venues: string[] }) {
   const [level, setLevel] = useState<RepeatLevel>('event')
   const [basisL, setBasisL] = useState<(typeof BASES)[number]>('Market value')
   const [across, setAcross] = useState<'Platform' | 'Account'>('Platform')
+  const [measure, setMeasure] = useState<MatrixMeasure>('column')
   const f: PlatformFilter = scope === 'All platforms' ? 'all' : venues.find((v) => venueName(v) === scope)!
   const basis = basisOf(basisL)
   const ov = useMemo(() => overlapOf(f, basis), [overlapOf, f, basis])
   const rep = useMemo(() => repeatedExposure(f, level, basis), [repeatedExposure, f, level, basis])
   const multiAccount = ACCOUNTS.some((a) => ACCOUNTS.filter((b) => b.venue === a.venue).length > 1)
-  const mx = useMemo(() => exposureMatrix(level, across === 'Account' && multiAccount ? 'account' : 'venue', basis), [exposureMatrix, level, across, multiAccount, basis])
+  const mx = useMemo(() => exposureMatrix(level, across === 'Account' && multiAccount ? 'account' : 'venue', basis, measure), [exposureMatrix, level, across, multiAccount, basis, measure])
   const amt = (v: { value: number; missing: number }) => (v.missing ? 'Unavailable' : fmt(v.value))
   const openEvent = (id: string) => details.open({ kind: 'event', id, scope: f })
   const openGroup = (key: string) => { const g = rep.groups.find((x) => x.key === key); if (g) details.open({ kind: 'group', title: g.label, sub: `Repeated ${LEVEL_LABEL[level].toLowerCase()} exposure`, ids: g.ids }) }
@@ -282,7 +313,8 @@ function Within({ venues }: { venues: string[] }) {
     <p className="t3 comp-denom">{LEVEL_HELP[level]}</p>
     <RepeatedView level={level} m={m} basis={basisL.toLowerCase()} noun={scope === 'All platforms' ? 'all platforms' : scope} />
     <ExposureMatrix rowHead={LEVEL_LABEL[level]} basis={basisL.toLowerCase()} across={across} onAcross={setAcross} accountsAvailable={multiAccount}
-      rows={mx.rows} cols={mx.cols}
+      measure={measure} onMeasure={setMeasure} coverage={mx.complete ? null : `Some positions have no ${basisL.toLowerCase()}: amounts are a known subset.`}
+      rows={mx.rows} cols={mx.cols.map((c) => ({ ...c, denominator: (() => { const d = mx.denominator(c.key); return d == null ? null : fmt(d) })() }))}
       cell={(r, c) => { const x = mx.cell(r, c); return x ? { weight: x.weight, amount: x.amount == null ? null : fmt(x.amount), n: x.n } : null }}
       onCell={(r, c) => { const x = mx.cell(r, c); if (x?.ids.length) details.open({ kind: 'group', title: mx.rows.find((y) => y.key === r)?.label ?? LEVEL_LABEL[level], sub: mx.cols.find((y) => y.key === c)?.label ?? '', ids: x.ids }) }} />
     {!multiAccount && <p className="t3 comp-denom">Account columns need more than one account on a platform. This portfolio has one account per platform.</p>}
@@ -360,7 +392,7 @@ function ComparePortfolios({ sources }: { sources: { id: string; label: string; 
   const rows = region ? c.rows.filter((r) => c.regions[region].keys.includes(r.key)) : c.rows
   const noun = BY_LABEL[by].toLowerCase()
   const plural = (n: number) => (n === 1 ? noun : by === 'category' ? 'categories' : `${noun}s`)
-  const colorOf = new Map(c.rows.map((r, i) => [r.key, colorAt(i)]))
+  const colorOf = stableColors(c.rows.map((r) => r.key))
   const slices = (side: 'a' | 'b') => (side === 'a' ? c.a : c.b).rows.map((r) => ({ key: r.key, label: r.label, value: r.amount ?? 0, display: r.amount == null ? 'Unavailable' : fmt(r.amount), share: r.weight, color: colorOf.get(r.key) }))
   const open = (key: string) => { const r = c.rows.find((x) => x.key === key); if (r?.ids.length) details.open({ kind: 'group', title: r.label, sub: `${A.label} and ${B.label}`, ids: r.ids }) }
   const opaque = c.rows.filter((r) => !r.comparable && r.a && r.b).length
@@ -386,7 +418,7 @@ function ComparePortfolios({ sources }: { sources: { id: string; label: string; 
         : view === 'Composition' ? <div className="ov-donuts">
           {(['a', 'b'] as const).map((s) => <div key={s}><h4 className="comp-h">{s === 'a' ? `A: ${A.label}` : `B: ${B.label}`}</h4>
             {(s === 'a' ? c.a : c.b).rows.length === 0 ? <p className="unavailable">No open positions.</p>
-              : <DonutLegend label={`${s.toUpperCase()} by ${noun}`} slices={slices(s)} selected={hot} onSelect={(k) => setHot((x) => (x === k ? null : k))} center={<><b>{(s === 'a' ? c.a : c.b).rows.length}</b><small className="t3">{plural((s === 'a' ? c.a : c.b).rows.length)}</small></>} />}
+              : <DonutLegend variant="comparison" label={`${s.toUpperCase()} by ${noun}`} slices={slices(s)} selected={hot} onSelect={(k) => setHot((x) => (x === k ? null : k))} center={<><b>{(s === 'a' ? c.a : c.b).rows.length}</b><small className="t3">{plural((s === 'a' ? c.a : c.b).rows.length)}</small></>} />}
           </div>)}
         </div>
         : <PairedBars mode="diverging" a={`A: ${A.label}`} b={`B: ${B.label}`} rows={rows.map((r) => ({ key: r.key, label: r.label, a: r.a, b: r.b }))} onRow={open} />}

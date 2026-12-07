@@ -50,6 +50,9 @@ export default function LiveOverview() {
   const held = v.holdings.filter((h) => h.asset === asset && (num(h.quantity) ?? 0) > 0).map((h) => ({ h, d: described.get(h.account + '|' + h.instrument) ?? null }))
   const manualAccounts = useManualAccounts(live.portfolioId)
   const component = rep.valuation?.reporting.components.find((c) => c.asset === asset)
+  // The assets whose reference is missing are what make the all-asset total unavailable; name those, not the selected
+  // asset when its own reference is fine (an identity or available reference).
+  const missingRefs = (rep.valuation?.reporting.components ?? []).filter((c) => c.availability !== 'identity' && c.availability !== 'available').map((c) => c.asset).filter((a, i, all) => all.indexOf(a) === i)
   const nativeTotal = cash.length === 1 ? cash[0].portfolioValue : null
   const open = exp?.instruments.filter((i) => i.lifecycle === 'open') ?? []
   const slices = (exp?.byEvent.rows ?? []).map((r, i) => ({ key: r.id, label: names.get(r.id) ?? 'Unmapped event', value: num(r.knownValue) ?? 0, weight: r.weight, raw: r.knownValue, color: COLORS[i % COLORS.length] }))
@@ -89,7 +92,7 @@ export default function LiveOverview() {
                     <span>{nativeTotal ? <>{native(nativeTotal, asset)} in {asset}. </> : null}Valued {instant(v.asOf)}. Not transferable at this value.</span>
                   </div>
                   {total == null && trackedValue != null && <p className="t3" role="status">Holdings with a current reference{tracked?.completeValue == null ? ' (some holdings have none and aren’t included)' : ''}. {cashUnknown ? 'Cash isn’t known yet, so this isn’t the whole account’s value.' : 'Cash isn’t included.'}</p>}
-                  {total == null && trackedValue == null && !rep.loading && <p className="stale" role="status">{rep.failed ? `The ${rep.currency} valuation couldn’t be read.` : `No ${rep.currency} reference for ${component?.asset ?? asset} (${component?.availability ?? 'missing'}). Amounts are shown in ${asset}.`}</p>}
+                  {total == null && trackedValue == null && !rep.loading && <p className="stale" role="status">{rep.failed ? `The ${rep.currency} valuation couldn’t be read.` : missingRefs.length ? `No ${rep.currency} reference for ${missingRefs.join(', ')}, so the value of all assets in ${rep.currency} is unavailable. Amounts are shown in ${asset}.` : `No ${rep.currency} reference for ${component?.asset ?? asset} (${component?.availability ?? 'missing'}). Amounts are shown in ${asset}.`}</p>}
                   {component?.rate && <p className="t3 hero-ref">1 {component.asset} = {component.rate} {rep.currency}{component.sources.length ? `, ${component.sources.join(', ').replaceAll('_', ' ')}` : ''}{component.rateAsOf ? `, observed ${instant(component.rateAsOf)}` : ''}{component.fallback ? ' (fallback source)' : ''}</p>}
                   {rep.moved && <p className="stale" role="status">The backend’s figures changed since this page loaded. Refresh to read them together.</p>}
                 </div>

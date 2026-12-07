@@ -8,15 +8,31 @@ const prefix = '/scevia-local/v1'
 // Only the routes the integrated pages use, each with its method. Query strings are validated by the backend; the path
 // must match exactly (ids are UUIDs).
 const id = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
-const readRoutes = new RegExp(`^/(?:portfolios|demo|providers|notifications|simulations|simulations/${id}/replays/${id}|market-references|market-catalog|market-evidence/hyperliquid|portfolios/${id}/(?:tracking/valuation|sources|imports|scenarios|scenarios/${id}|accounting/records|analytics/(?:exposure|performance|scope|denominations|trade-research|reporting-performance|allocation-history|resolved-positions)))$`)
-// Writes: Demo initialization and refresh, market identification (shared market data, no financial effect), and the
-// owner's own portfolio and record declarations: creating a portfolio, a manual account and a user-declared record,
-// previewing and confirming a CSV import, previewing and confirming record adjustments, and Scenario Lab drafts
-// (baseline, evaluate, save, compare: scenario-only results that never change the actual ledger), and marking one of
-// the owner's notifications read (the owner-wide read-all is deliberately not forwarded).
-const writeRoutes = new RegExp(`^/(?:demo|demo/refresh|simulations|simulations/${id}/replays|simulations/${id}/replays/evaluate|notifications/${id}/read|market-evidence|market-catalog/resolve|portfolios|portfolios/${id}/(?:accounting/(?:accounts|manual-records|manual-records/preview|manual-records/confirm|adjustments/preview|adjustments/confirm)|imports/preview|imports/${id}/confirm|scenarios|scenarios/(?:baseline|evaluate|compare)|analytics/overlap))$`)
-// Updates: a portfolio's name, an account's label, and pausing or resuming tracking of a connected account.
-const updateRoutes = new RegExp(`^/portfolios/${id}(?:/accounts/${id}|/tracking/accounts/${id})?$`)
+// Scenario routes exist for an owned portfolio and, identically, for an independent simulation collection.
+const scenarioBase = `(?:portfolios|simulations)/${id}/scenarios`
+const bundle = 'denomination-scenarios'
+// Reads: portfolio lists and read models, the Sample (and its Demo alias), notifications, simulation collections,
+// replays and scenarios, market and event detail, reference marks, and the catalog.
+const readRoutes = new RegExp(`^/(?:portfolios|sample|demo|providers|notifications|simulations|fx/reference|preferences/reporting`
+  + `|simulations/${id}/replays|simulations/${id}/replays/${id}|markets/${id}|market-events/${id}|market-references|market-catalog`
+  + `|market-evidence/hyperliquid|${scenarioBase}|${scenarioBase}/${id}|${scenarioBase}/${bundle}|${scenarioBase}/${bundle}/${id}`
+  + `|portfolios/${id}/(?:tracking|tracking/valuation|sources|imports|accounting/records|analytics/(?:exposure|performance|scope|denominations|trade-research|reporting-performance|allocation-history|resolved-positions)))$`)
+// Writes: Sample initialization and refresh, research reads posted as JSON (reference history, aligned history,
+// market calibration), market identification, and the owner's own declarations: creating an Actual or Paper
+// portfolio, archiving or restoring it, manual accounts and records, CSV imports, record adjustments, Paper
+// settlements, Scenario Lab and Replay drafts (scenario-only results that never change an actual ledger), and marking
+// one notification read. The owner-wide read-all, deletes and source connections are deliberately not forwarded.
+const writeRoutes = new RegExp(`^/(?:sample|demo|demo/refresh|simulations|notifications/${id}/read|market-evidence|market-catalog/resolve`
+  + `|market-references/(?:history|aligned|calibration)|portfolios|portfolios/paper`
+  + `|simulations/${id}/replays|simulations/${id}/replays/(?:evaluate|compare)|simulations/${id}/replays/${id}/duplicate`
+  + `|${scenarioBase}|${scenarioBase}/(?:baseline|baseline/instruments|evaluate|evaluate-denominations|compare)`
+  + `|${scenarioBase}/${id}/(?:duplicate|instruments|rebase|refresh-references|paper/preview|paper/confirm)`
+  + `|${scenarioBase}/${bundle}|${scenarioBase}/${bundle}/compare|${scenarioBase}/${bundle}/${id}/(?:duplicate|instruments|rebase|paper/preview|paper/confirm)`
+  + `|portfolios/${id}/(?:archive|restore|accounting/(?:accounts|manual-records|manual-records/preview|manual-records/confirm|adjustments/preview|adjustments/confirm|paper-settlements)`
+  + `|imports/preview|imports/${id}/confirm|analytics/(?:overlap|conditional-settlement)))$`)
+// Updates: a portfolio's name, an account's label, a scenario or replay draft, and pausing, resuming, disconnecting or
+// reconnecting tracking of a connected account.
+const updateRoutes = new RegExp(`^/(?:portfolios/${id}(?:/accounts/${id}|/tracking/accounts/${id})?|${scenarioBase}/${id}|${scenarioBase}/${bundle}/${id}|simulations/${id}/replays/${id})$`)
 
 export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), '')

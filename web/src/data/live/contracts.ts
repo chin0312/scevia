@@ -179,6 +179,32 @@ export interface Performance {
   trackedHoldings: TrackedTotals | null
   /** Per holding (account + instrument) tracked results at the opening and ending, and the change between them. */
   trackedAttribution: TrackedAttributionRow[]
+  /** The backend's trailing windows ending at the cutoff (7, 30, 90, 182, 365 days); a window without an exact
+   *  eligible daily boundary keeps its coverage reason and a null value. */
+  trailing: TrailingReturn[]
+  /** Present only when the request carried compareFrom/compareThrough. */
+  comparison: PeriodComparison | null
+}
+export interface TrailingReturn { days: number; from: string | null; through: string; value: number | null; coverage: string }
+export interface ComparedPeriod { from: string; through: string; twr: number | null; twrReason: string | null; gain: Dec | null; gainReason: string | null }
+export interface PeriodComparison { current: ComparedPeriod; comparison: ComparedPeriod; comparable: boolean; difference: number | null; reason: string | null }
+function trailing(v: unknown): TrailingReturn[] {
+  return (Array.isArray(v) ? v : []).filter(isObj).flatMap((t, i) => {
+    if (typeof t.windowDays !== 'number' || !optStr(t.through)) return []
+    const value = t.value == null ? null : ratio(t.value)?.value ?? null
+    if (t.value != null && value == null) throw new ContractError(`trailingReturns[${i}].value`)
+    return [{ days: t.windowDays, from: optStr(t.from), through: t.through as string, value, coverage: optStr(t.coverage) ?? 'unknown' }]
+  })
+}
+function comparedPeriod(v: unknown, f: string): ComparedPeriod {
+  const o = obj(v, f), twr = isObj(o.twr) ? o.twr : {}, gain = isObj(o.netInvestmentGain) ? o.netInvestmentGain : {}
+  return { from: str(o.from, f + '.from'), through: str(o.through, f + '.through'), twr: twr.value == null ? null : ratio(twr.value)?.value ?? null, twrReason: optStr(twr.reason),
+    gain: optDec(gain.value, f + '.netInvestmentGain.value'), gainReason: optStr(gain.reason) }
+}
+function periodComparison(v: unknown): PeriodComparison | null {
+  if (!isObj(v)) return null
+  return { current: comparedPeriod(v.current, 'periodComparison.current'), comparison: comparedPeriod(v.comparison, 'periodComparison.comparison'),
+    comparable: v.comparable === true, difference: v.twrDifference == null ? null : ratio(v.twrDifference)?.value ?? null, reason: optStr(v.reason) }
 }
 export interface TrackedSubtotal { knownSubtotal: Dec | null; eligiblePositions: number; unavailablePositions: number }
 /** A metric the backend didn't return is null (unavailable), never an empty subtotal with zero counts. */
@@ -235,6 +261,7 @@ export function readPerformance(raw: unknown): Performance {
     netExecutionFees: optDec(fees.netExecutionFees, 'fees.netExecutionFees'), unknownFeeEffects: fees.unknownEffects == null ? null : nat(fees.unknownEffects, 'fees.unknownEffects'),
     trackedHoldings: trackedTotals(isObj(v.ending) ? v.ending.trackedHoldings : null), trackedAttribution: trackedAttribution(v.trackedAttribution),
     periodicReturns: periodic(v.periodicReturns), trackedGroups: trackedGroups(v.trackedAttribution),
+    trailing: trailing(v.trailingReturns), comparison: periodComparison(v.periodComparison),
     drawdownEpisode: isObj(r.drawdownEpisode) && optStr(r.drawdownEpisode.peak) && optStr(r.drawdownEpisode.trough) ? { peak: r.drawdownEpisode.peak as string, trough: r.drawdownEpisode.trough as string, recovery: optStr(r.drawdownEpisode.recovery) } : null,
   }
 }

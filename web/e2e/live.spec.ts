@@ -17,7 +17,8 @@ async function backend(page: Page, override: Handler = () => undefined) {
     if (o) return reply(o.body, o.status)
     if (path === 'portfolios') return reply({ items: [] })
     if (path === 'demo/refresh') { refreshed = true; return reply({ ...fx.demo, refresh: [{ status: 'observed' }, { status: 'observed' }] }) }
-    if (path === 'demo') return reply(fx.demo)
+    // The authoritative Sample (GET /sample; /demo is its alias).
+    if (path === 'sample' || path === 'demo') return reply(fx.demo)
     if (path.endsWith('/tracking/valuation')) return reply(fx.valuation(q.get('currency') ?? 'USD', refreshed ? 'm2' : 'm1'))
     if (path.endsWith('/analytics/scope')) return reply(fx.scope)
     if (path.endsWith('/analytics/denominations')) return reply(fx.denominations)
@@ -62,7 +63,7 @@ test('reporting currency: backend FX per currency, unavailable without a referen
   const calls = await backend(page)
   await openDemo(page)
   await expect(page.locator('.hero-fig')).toHaveText('$99.21USD')
-  const loads = () => calls.filter((c) => c === 'GET demo' || /tracking\/valuation$/.test(c)).length
+  const loads = () => calls.filter((c) => c === 'GET sample' || /tracking\/valuation$/.test(c)).length
   const before = loads()
   await page.getByRole('button', { name: 'Settings' }).click()
   await page.getByLabel('Reporting currency').selectOption('EUR')
@@ -73,12 +74,12 @@ test('reporting currency: backend FX per currency, unavailable without a referen
   await page.getByLabel('Reporting currency').selectOption('GBP')
   await page.getByRole('button', { name: 'Done' }).click()
   await expect(page.locator('.hero-fig')).toHaveText('Unavailable')
-  await expect(page.locator('.hero-card')).toContainText('No GBP reference for USDC (missing)')
+  await expect(page.locator('.hero-card')).toContainText('No GBP reference for USDC, so the value of all assets in GBP is unavailable')
   await expect(page.locator('.hero-card')).toContainText('99.22 USDC') // native stays
   expect(loads()).toBe(before) // the workspace wasn't reloaded or re-initialized
 })
 
-test('Analytics: qualified ratios, unavailable TWR with its reason, and gated research views', async ({ page }) => {
+test('Analytics: qualified ratios, unavailable TWR with its reason, and the backend’s return windows', async ({ page }) => {
   await backend(page)
   await openDemo(page, '/analytics')
   const perf = page.locator('#value')
@@ -88,8 +89,11 @@ test('Analytics: qualified ratios, unavailable TWR with its reason, and gated re
   await expect(perf.locator('.hl-tile', { hasText: 'Maximum drawdown' })).toContainText('Estimate')
   await expect(page.locator('#costs')).toContainText('8.65 USDC')
   await expect(page.locator('#costs')).toContainText('2 fills had no reported fee')
-  await expect(page.locator('#more')).toContainText('Period comparison')
-  await expect(page.locator('#more')).toContainText('Trailing and rolling returns')
+  // The obsolete "needs the backend" gate is gone: return windows and the period comparison come from the backend.
+  await expect(page.locator('#more')).toHaveCount(0)
+  const windows = page.locator('#windows')
+  await expect(windows).toContainText('Return windows')
+  await expect(windows.getByRole('button', { name: /Compare with the preceding/ })).toBeEnabled()
 })
 
 test('Analytics: backend periodic returns with partial and unavailable months, drawdown episode, grouped attribution', async ({ page }) => {
@@ -192,8 +196,11 @@ test('Risk: distinct bid and ask, indicative depth per instrument, verified sett
   await expect(page.locator('.tile', { hasText: 'Effective events' }).locator('.v')).toHaveText('1.9')
 })
 
-test('Overlap: compare portfolios reads the backend weighted overlap; relationships and correlation say what they need', async ({ page }) => {
-  const calls = await backend(page, (path, _q, method) => (method === 'POST' && path.endsWith('/analytics/overlap')
+test('Overlap: compare portfolios reads the backend weighted overlap; relationships come from reviewed event detail', async ({ page }) => {
+  const calls = await backend(page, (path, _q, method) => path === `market-events/${fx.BTC.event}`
+    ? { body: { event: { id: fx.BTC.event, providerCode: 'hyperliquid', name: fx.BTC.title }, identity: { kind: 'canonical', nativeId: 'btc' }, navigation: { kind: 'venue', url: 'https://app.hyperliquid.xyz/' }, markets: [],
+      relationships: [{ eventAId: fx.BTC.event, eventBId: fx.HYPE.event, relationshipClass: 'mutually_exclusive', review: 'confirmed' }] } }
+    : (method === 'POST' && path.endsWith('/analytics/overlap')
     ? { body: { asOf: '2026-12-01T00:00:00Z', asset: 'USDC', dimension: 'byEvent', basis: 'selected_tracked_open_positions_native_marked_value_excluding_cash', ratio: '0.42', methodology: 'sum_minimum_weights_on_selected_marked_positions', coverage: 'comparable_known_subset',
       left: { markedDenominator: '10', unmarkedHoldings: 1, unmappedHoldings: 0, unmappedKnownValue: '0', unmatchedMappedWeight: '0.58' }, right: { markedDenominator: '20', unmarkedHoldings: 0, unmappedHoldings: 1, unmappedKnownValue: '2', unmatchedMappedWeight: '0.48' },
       rows: [{ id: 'e1', leftWeight: '0.42', rightWeight: '0.5', sharedWeight: '0.42' }] } } : undefined))
@@ -203,13 +210,20 @@ test('Overlap: compare portfolios reads the backend weighted overlap; relationsh
   // Underlying needs backend classification, so the level is disabled rather than guessed from titles.
   await expect(card.getByRole('radiogroup', { name: 'Overlap level' }).getByRole('radio', { name: 'Underlying' })).toBeDisabled()
   await card.getByRole('tab', { name: 'Compare portfolios' }).click()
-  await expect(card.locator('.ov-big')).toHaveText('42.0%')
+  await expect(card.locator('.ov-big').first()).toHaveText('42.0%')
   await expect(card).toContainText('Known subset')
   expect(calls.some((c) => c.startsWith('POST ') && c.includes('/analytics/overlap'))).toBe(true)
   await card.getByRole('tab', { name: 'Relationships' }).click()
   await expect(card).toContainText('isn’t independence')
+  // One event's detail was answered with a reviewed relationship; the other couldn't be read and stays unknown.
+  expect(calls.some((c) => c === `GET market-events/${fx.BTC.event}`)).toBe(true)
+  await expect(card).toContainText('couldn’t be checked for reviewed relationships')
+  await card.getByRole('button', { name: /Mutually exclusive|exclusive/i }).first().click()
+  await expect(card).toContainText('Maintainer-reviewed by the backend')
   await card.getByRole('tab', { name: 'Correlation' }).click()
-  await expect(card).toContainText('no carry-forward')
+  // The fixture's markets aren't catalog UUIDs, so no canonical instrument is known: nothing is compared or estimated.
+  await expect(card).toContainText('nothing is carried forward or interpolated')
+  await expect(card).toContainText('Choose at least two instruments')
 })
 
 test('Risk: a response without liquidity or schedule blocks shows them as unavailable, not empty', async ({ page }) => {
@@ -255,7 +269,7 @@ test('failures: each result fails on its own, named, and never falls back to Sam
 test('failures: authorization and invalid responses are named, not shown as empty', async ({ page }) => {
   await backend(page, (path) => (path.endsWith('/tracking/valuation') ? { status: 401, body: { error: { code: 'unauthorized' } } } : undefined))
   await openDemo(page)
-  await expect(page.locator('#ws-state-h')).toHaveText('Demo portfolio couldn’t be loaded')
+  await expect(page.locator('#ws-state-h')).toHaveText('Sample portfolio couldn’t be loaded')
   await expect(page.locator('.ws-state-card')).toContainText('Not authorized to read this portfolio.')
   await page.unrouteAll()
   await backend(page, (path) => (path.endsWith('/tracking/valuation') ? { body: { asOf: 1 } } : undefined))

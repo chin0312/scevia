@@ -22,7 +22,7 @@ const optDec = (v: unknown, f: string): Dec | null => (v == null ? null : dec(v,
 
 export const HISTORY_DIMENSIONS = ['byCategory', 'byVenue', 'byAccount', 'byOutcome', 'bySettlementAsset', 'byUnderlying', 'byEvent', 'byMarket', 'byInstrument', 'byPosition'] as const
 export type HistoryDimension = (typeof HISTORY_DIMENSIONS)[number]
-export type HistoryBasis = 'marked_value' | 'fee_inclusive_basis' | 'gross_acquisition_notional' | 'position_count'
+export type HistoryBasis = 'marked_value' | 'fee_inclusive_basis' | 'gross_acquisition_notional' | 'position_count' | 'cash_inclusive'
 export type Sampling = 'daily' | 'weekly' | 'monthly'
 export interface AllocationItem {
   asOf: string; availability: 'known_marked_scope' | 'known_subset' | 'unavailable'; reason: string | null
@@ -46,7 +46,7 @@ export function readAllocationHistory(raw: unknown): AllocationHistory {
         unmappedPositions: optNat(o.unmappedPositions, f + '.unmappedPositions'), missingConversions: optNat(o.missingConversions, f + '.missingConversions') } }) }
 }
 
-export interface AllocationQuery { asset: string; asOf: string; from: string; dimension: HistoryDimension; basis: HistoryBasis; sampling?: Sampling; limit?: number }
+export interface AllocationQuery { asset: string; currency?: string; asOf: string; from: string; dimension: HistoryDimension; basis: HistoryBasis; sampling?: Sampling; limit?: number }
 /** The sampling that keeps a range within one page (at most 31 cutoffs) without silently truncating it. */
 export function samplingFor(from: string, asOf: string): Sampling {
   const days = (Date.parse(asOf) - Date.parse(from)) / 86_400_000
@@ -55,7 +55,7 @@ export function samplingFor(from: string, asOf: string): Sampling {
 const cache = new Map<string, Promise<AllocationHistory>>()
 /** Cached per portfolio and full query (asset, cutoff, range, dimension, basis, sampling): the route is rate limited. */
 export function readAllocation(portfolioId: string, q: AllocationQuery, t: typeof fetch = fetch): Promise<AllocationHistory> {
-  const params = new URLSearchParams({ asset: q.asset, asOf: q.asOf, from: q.from, dimension: q.dimension, basis: q.basis, sampling: q.sampling ?? samplingFor(q.from, q.asOf), limit: String(q.limit ?? 31) })
+  const params = new URLSearchParams({ ...(q.currency ? { currency: q.currency } : { asset: q.asset }), asOf: q.asOf, from: q.from, dimension: q.dimension, basis: q.basis, sampling: q.sampling ?? samplingFor(q.from, q.asOf), limit: String(q.limit ?? 31) })
   const key = portfolioId + '?' + params
   let p = cache.get(key)
   if (!p) {

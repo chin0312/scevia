@@ -18,7 +18,7 @@ import { useActiveWorkspace } from '../../lib/workspaceContext'
 import { assetLabel } from '../../lib/fx'
 import { count } from '../../lib/text'
 import { venueName } from '../../data/venues'
-import { KIND_LABEL, confirmAdjustment, confirmImport, listAccounts, listImports, listRecords, pausable, previewAdjustment, previewImport, renameAccount, setAccountPaused, type AdjustAction, type AdjustPreview, type BackendRecord, type FinancialAccount, type ImportPreview, type RecordQuery } from '../../data/live/records'
+import { KIND_LABEL, confirmAdjustment, confirmImport, listAccounts, listImports, listRecords, pausable, previewAdjustment, previewImport, postPaperSettlements, renameAccount, setAccountConnection, setAccountPaused, type AdjustAction, type AdjustPreview, type BackendRecord, type FinancialAccount, type ImportPreview, type RecordQuery } from '../../data/live/records'
 import { VENUE_OF } from '../../data/live/marketCatalog'
 import { describeInstruments } from '../../data/live/instruments'
 import { BackendError, FAILURE_TEXT, failureKind } from '../../data/liveWorkspace'
@@ -57,7 +57,10 @@ export default function LiveRecords() {
         </section>
         {s === 'transactions' && <Transactions portfolioId={snapshot.live!.portfolioId} hypothetical={snapshot.summary.mode !== 'actual'} />}
         {s === 'accounts' && <Accounts portfolioId={snapshot.live!.portfolioId} editable={actual} />}
-        {s === 'imports' && (actual ? <Imports portfolioId={snapshot.live!.portfolioId} /> : <Callout icon="info">Demo records are curated, so files can’t be imported into the Demo. Create a portfolio to import your own records.</Callout>)}
+        {s === 'imports' && (actual ? <Imports portfolioId={snapshot.live!.portfolioId} />
+          : snapshot.summary.mode === 'paper' ? <Callout icon="info">A paper portfolio holds hypothetical trades only, so files and source connections can’t be added to it. Record paper trades with Record transaction.</Callout>
+          : <Callout icon="info">The Sample’s records are curated, so files can’t be imported into it. Create a portfolio to import your own records.</Callout>)}
+        {s === 'accounts' && snapshot.summary.mode === 'paper' && <PaperSettlements portfolioId={snapshot.live!.portfolioId} />}
         {s === 'unsupported' && <Callout icon="info">Data coverage for this portfolio is shown in Overview’s data status. Transactions, Accounts and Imports are available here.</Callout>}
       </main>
       {adding && <AddTransaction preset={adding} onClose={() => setAdding(null)} />}
@@ -163,12 +166,47 @@ function Transactions({ portfolioId, hypothetical }: { portfolioId: string; hypo
   </>)
 }
 
+/** Posts the settlement of paper positions whose markets have a verified resolution (the backend's replay decides
+ *  which; nothing is settled from a title or a price). Idempotent: already-posted settlements aren't posted again. */
+function PaperSettlements({ portfolioId }: { portfolioId: string }) {
+  const [state, setState] = useState<'idle' | 'busy' | { posted: number } | { error: string }>('idle')
+  const toast = useToast()
+  const run = async () => {
+    setState('busy')
+    try {
+      const posted = await postPaperSettlements(portfolioId)
+      setState({ posted }); toast(posted ? `Posted ${count(posted, 'paper settlement')}` : 'No paper settlement to post')
+      if (posted) window.dispatchEvent(new Event(RECORDS_CHANGED))
+    } catch (e) { setState({ error: e instanceof BackendError && e.code === 'paper_posting_scope_unavailable' ? 'Settlements can’t be posted for this portfolio now (archived, or its evidence is too large to replay).' : FAILURE_TEXT[failureKind(e)] }) }
+  }
+  return (
+    <Card id="paper-settlements">
+      <CardHeader title="Paper settlements" sub="Settle paper positions on markets with a verified resolution" />
+      <div className="card-b">
+        <p className="t2">Each paper position on a market the backend has verified as resolved is settled at the verified outcome, as a paper record. Markets without a verified resolution stay open.</p>
+        <div className="row"><Button size="sm" disabled={state === 'busy'} onClick={() => void run()}>{state === 'busy' ? 'Posting…' : 'Post verified settlements'}</Button>
+          {typeof state === 'object' && ('posted' in state ? <span className="t3" role="status">{state.posted ? `${count(state.posted, 'settlement')} posted.` : 'Nothing new to settle.'}</span> : <span className="t3 warn-t" role="status">{state.error}</span>)}</div>
+      </div>
+    </Card>
+  )
+}
+
 function Accounts({ portfolioId, editable }: { portfolioId: string; editable: boolean }) {
   const [res, reload] = useLoad(portfolioId, () => listAccounts(portfolioId))
   const [renaming, setRenaming] = useState<FinancialAccount | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [failed, setFailed] = useState<{ id: string; text: string } | null>(null)
+  const [connecting, setConnecting] = useState<{ a: FinancialAccount; action: 'disconnect' | 'reconnect' } | null>(null)
   const toast = useToast()
+  const connection = async (a: FinancialAccount, action: 'disconnect' | 'reconnect') => {
+    setBusy(a.id); setFailed(null)
+    try {
+      await setAccountConnection(portfolioId, a.id, action)
+      toast(action === 'disconnect' ? `Disconnected ${a.label}` : `Reconnected ${a.label}`)
+      window.dispatchEvent(new Event(RECORDS_CHANGED)); reload()
+      setConnecting(null)
+    } catch (e) { setFailed({ id: a.id, text: FAILURE_TEXT[failureKind(e)] }); setConnecting(null) } finally { setBusy(null) }
+  }
   const pause = async (a: FinancialAccount) => {
     if (busy) return
     setBusy(a.id); setFailed(null)
@@ -193,17 +231,24 @@ function Accounts({ portfolioId, editable }: { portfolioId: string; editable: bo
                 <td>{a.label}</td>
                 <td><span className="row"><PlatformBadge p={venueOf(a.venue)} size={16} />{venueName(venueOf(a.venue))}</span></td>
                 <td className="t2">{ACCOUNT_KIND[a.kind] ?? a.kind}</td>
-                <td>{!pausable(a) ? <span className="t3">Not tracked</span> : a.pausedAt ? <Chip tone="warn">Paused {day(a.pausedAt)}</Chip> : <span className="t2">Tracking</span>}
+                <td>{!pausable(a) ? <span className="t3">Not tracked</span> : a.disconnectedAt ? <Chip tone="warn">Disconnected {day(a.disconnectedAt)}</Chip> : a.pausedAt ? <Chip tone="warn">Paused {day(a.pausedAt)}</Chip> : <span className="t2">Tracking</span>}
                   {failed?.id === a.id && <small className="t3 warn-t" role="status" style={{ display: 'block' }}>Not changed. {failed.text}</small>}</td>
                 {editable && <td className="r"><span className="row" style={{ justifyContent: 'flex-end' }}>
                   <Button size="sm" variant="ghost" onClick={() => setRenaming(a)}>Rename</Button>
-                  {pausable(a) && <Button size="sm" variant="ghost" disabled={busy === a.id} onClick={() => void pause(a)}>{busy === a.id ? 'Saving…' : a.pausedAt ? 'Resume' : 'Pause'}</Button>}
+                  {pausable(a) && !a.disconnectedAt && <Button size="sm" variant="ghost" disabled={busy === a.id} onClick={() => void pause(a)}>{busy === a.id ? 'Saving…' : a.pausedAt ? 'Resume' : 'Pause'}</Button>}
+                  {pausable(a) && <Button size="sm" variant="ghost" disabled={busy === a.id} onClick={() => setConnecting({ a, action: a.disconnectedAt ? 'reconnect' : 'disconnect' })}>{a.disconnectedAt ? 'Reconnect…' : 'Disconnect…'}</Button>}
                 </span></td>}
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+      {connecting && <Modal title={connecting.action === 'disconnect' ? `Disconnect ${connecting.a.label}?` : `Reconnect ${connecting.a.label}?`} onClose={() => setConnecting(null)}
+        footer={<><Button variant="ghost" onClick={() => setConnecting(null)}>Cancel</Button><Button variant="primary" disabled={busy === connecting.a.id} onClick={() => void connection(connecting.a, connecting.action)}>{busy === connecting.a.id ? 'Saving…' : connecting.action === 'disconnect' ? 'Disconnect' : 'Reconnect'}</Button></>}>
+        <p className="t2">{connecting.action === 'disconnect'
+          ? 'Scevia stops collecting new records from this source. Records already received stay in the portfolio and in every figure. To collect again, reconnect it; resuming alone isn’t enough.'
+          : 'Scevia resumes collecting records from this source, subject to the venue’s eligibility. Nothing received earlier changes.'}</p>
+      </Modal>}
       {renaming && <RenameDialog title="Rename account" label="Account name" max={100} value={renaming.label} onClose={() => setRenaming(null)}
         save={async (label) => { await renameAccount(portfolioId, renaming.id, label); window.dispatchEvent(new Event(RECORDS_CHANGED)) }} />}
     </Card>

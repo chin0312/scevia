@@ -24,7 +24,7 @@ export type Detail =
   /** `scope` is the platform scope of the view the panel was opened from; figures start in that scope. */
   | { kind: 'position'; id: string; scope?: PlatformFilter }
   | { kind: 'event'; id: string; scope?: PlatformFilter }
-  | { kind: 'group'; title: string; sub: string; ids: string[] }
+  | { kind: 'group'; title: string; sub: string; ids: string[]; breakdown?: GroupBreakdown }
   | { kind: 'trades'; title: string; sub: string; trades: ClosedTrade[] }
 
 const Ctx = createContext<{ open: (d: Detail) => void; close: () => void }>({ open: () => {}, close: () => {} })
@@ -58,7 +58,7 @@ function DetailDrawer({ d, depth, onBack, onClose, open }: { d: Detail; depth: n
       {depth > 1 && <button type="button" className="link back-link" onClick={onBack}><Icon name="arrowRight" size={12} className="flip" /> Back</button>}
       {d.kind === 'position' && <PositionBody p={POS_BY_ID[d.id]} scope={d.scope ?? 'all'} open={open} close={onClose} />}
       {d.kind === 'event' && <EventBody key={d.id} id={d.id} scope={d.scope ?? 'all'} open={open} close={onClose} />}
-      {d.kind === 'group' && <GroupBody ids={d.ids} open={open} />}
+      {d.kind === 'group' && <GroupBody ids={d.ids} open={open} breakdown={d.breakdown} />}
       {d.kind === 'trades' && <TradesBody trades={d.trades} />}
     </Drawer>
   )
@@ -202,7 +202,9 @@ function EventFigures({ e, committed, scopeLabel, open }: { e: EventExposure; co
   </>)
 }
 
-function GroupBody({ ids, open }: { ids: string[]; open: (d: Detail) => void }) {
+/** A drill-down's sub-groups inside the group (e.g. countries within a region), on the group's own denominator. */
+export interface GroupBreakdown { label: string; rows: { key: string; label: string; amount: string | null; share: number | null; count: number }[] }
+function GroupBody({ ids, open, breakdown }: { ids: string[]; open: (d: Detail) => void; breakdown?: GroupBreakdown }) {
   const { POS_BY_ID } = useFinance()
   const ps = ids.map((i) => POS_BY_ID[i]).filter(Boolean).sort((a, b) => b.value - a.value)
   if (!ps.length) return <div className="empty"><p>No open positions in this group.</p></div>
@@ -213,6 +215,10 @@ function GroupBody({ ids, open }: { ids: string[]; open: (d: Detail) => void }) 
       <div><span className="t3">Value at mark</span><b>{fmt(value)}</b></div>
       <div><span className="t3">Capital committed</span><b>{fmt(cost)}</b></div>
     </div>
+    {breakdown && breakdown.rows.length > 0 && <section aria-label={`By ${breakdown.label.toLowerCase()}`}>
+      <h5 className="caps">By {breakdown.label.toLowerCase()}</h5>
+      <ul className="plain-list breakdown-list">{breakdown.rows.map((r) => <li key={r.key} className="list-row"><span>{r.label} <small className="t3">{count(r.count, 'position')}</small></span><span className="r tnum">{r.amount ?? 'Unavailable'}</span><span className="t3 tnum">{r.share == null ? '' : pct(r.share * 100, 1)}</span></li>)}</ul>
+    </section>}
     <PosList ps={ps} open={open} right={(p) => <><b>{fmt(p.value)} <span className="t3">· {pct((p.value / value) * 100, 0)}</span></b><small className="loss">{sfmt(p.ifLose)} if against</small></>} />
   </>)
 }

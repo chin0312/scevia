@@ -8,7 +8,9 @@ import { Callout, Card, CardHeader, PageHead, PlatformBadge, Tile } from '../../
 import { fmtRatio } from '../../lib/format'
 import { count } from '../../lib/text'
 import { BUCKETS, type LiquidityRow } from '../../data/live/contracts'
-import { LiveOverlap } from './Overlap'
+import { LiveOverlap, type ComparablePortfolio } from './Overlap'
+import { useActiveWorkspace } from '../../lib/workspaceContext'
+import { useMemo } from 'react'
 import { BUCKET_LABEL, LiveNotices, Unavailable, contract, instant, native, pricePlaces, reasonText, useAsset, useEventNames, useLive, venueName } from './common'
 
 const RAIL: RailSection[] = [
@@ -23,6 +25,13 @@ const RAIL: RailSection[] = [
 export default function LiveRisk() {
   useHashScroll()
   const live = useLive()
+  const { list } = useActiveWorkspace()
+  // Other owned portfolios to compare against: backend Actual and Paper portfolios and the Sample (by its backend id).
+  const portfolios = useMemo((): ComparablePortfolio[] => list.flatMap((w) => {
+    if (w.archivedAt || w.mode === 'fixture') return []
+    const id = w.mode === 'demo' ? w.backendId : w.id
+    return id ? [{ id, label: w.name, mode: w.mode }] : []
+  }), [list])
   const { scope, control } = useAsset(live)
   const asset = scope?.asset ?? ''
   const exp = scope?.exposure.ok ? scope.exposure.value : null
@@ -75,7 +84,7 @@ export default function LiveRisk() {
           </div>
         </Card>
 
-        <LiveOverlap exp={exp} asset={asset} portfolioId={live.portfolioId} asOf={exp?.asOf ?? live.valuation.asOf} />
+        <LiveOverlap exp={exp} asset={asset} portfolioId={live.portfolioId} asOf={exp?.asOf ?? live.valuation.asOf} portfolios={portfolios} />
 
         <Card id="settlement">
           <CardHeader title="Settlement outcomes" info="Payouts across every jointly possible outcome, using verified settlement rules only. Hypothetical relationships belong to scenarios and never change this view." />

@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from 'react'
 import { PeriodControl, isCustom, type PeriodValue } from '../components/PeriodControl'
 import { PerformanceReport } from './analytics/performance'
 import { useSettings } from '../lib/settings'
-import { useDetails } from '../components/details'
+import { useDetails, type GroupBreakdown } from '../components/details'
 import { SectionRail, useHashScroll, type RailSection } from '../components/shell'
 import { Button, Delta, PageHead } from '../components/ui'
 import { PLATFORM_NAME } from '../data/labels'
@@ -152,6 +152,13 @@ function SampleComposition({ f, by, basis, setBy, setBasis, asOf, scope }: { f: 
   // Treemap on the same basis as the other charts; switching chart never changes the basis.
   const root = useMemo(() => toTree(hierarchyOf(f, HIERARCHIES.find((h) => h.id === hier)!.levels, basis)), [hierarchyOf, f, hier, basis])
   const hist = useMemo(() => allocationHistory(f, histBy), [allocationHistory, f, histBy])
+  // Region drill-down: the region's countries on the same basis (country is metadata, not a primary dimension).
+  const countryBreakdown = (region: string): GroupBreakdown | undefined => {
+    const node = hierarchyOf(f, ['region', 'country'], basis).children?.find((n) => n.key === region)
+    if (!node?.children) return undefined
+    const total = node.children.reduce((s, n) => s + n.value, 0)
+    return { label: 'Country', rows: node.children.map((n) => ({ key: n.key, label: n.label, amount: fmt(n.value), share: total ? n.value / total : null, count: n.ids.length })) }
+  }
   // Account is a separate dimension only where it differs from platform (more than one account on a platform).
   const multiAccount = new Set(ACCOUNTS.map((a) => a.venue)).size < ACCOUNTS.length
   return <CompositionExplorer sub={`Open positions on ${fmtDate(asOf, { month: 'short', day: 'numeric', year: 'numeric' })}, ${scope}`}
@@ -162,7 +169,7 @@ function SampleComposition({ f, by, basis, setBy, setBasis, asOf, scope }: { f: 
     center={c.denominator == null ? undefined : <><b>{fmt(c.denominator)}</b><small className="t3">{b.label.toLowerCase()}</small></>}
     note={c.missing ? `${count(c.missing, 'position')} without a value excluded.` : undefined}
     fmtAmount={fmt}
-    onOpen={(key) => { const r = c.rows.find((x) => x.key === key); if (r && r.ids.length) details.open({ kind: 'group', title: r.label, sub: `${DIMENSION_LABEL[by]}, ${b.label.toLowerCase()}, ${scope}`, ids: r.ids }) }}
+    onOpen={(key) => { const r = c.rows.find((x) => x.key === key); if (r && r.ids.length) details.open({ kind: 'group', title: r.label, sub: `${DIMENSION_LABEL[by]}, ${b.label.toLowerCase()}, ${scope}`, ids: r.ids, breakdown: by === 'region' ? countryBreakdown(key) : undefined }) }}
     tree={{ hierarchies: HIERARCHIES, hierarchy: hier, onHierarchy: setHier, root, onLeaf: (n) => n.leafId && details.open({ kind: 'position', id: n.leafId, scope: f }) }}
     history={{ dims: HISTORY_BY.map((d) => ({ id: d, label: HIST_DIM[d], unavailable: d === 'account' && !multiAccount ? 'one account per platform' : null })), dim: histBy, onDim: (d) => setHistBy(d as HistoryBy), fmt,
       data: { dates: hist.dates, labels: hist.dates.map((d) => fmtDate(d, { month: 'short', day: 'numeric' })), series: hist.series },

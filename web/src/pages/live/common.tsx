@@ -17,7 +17,7 @@ export const native = (d: string | null | undefined, asset: string, places = 2) 
 export const contract = (d: string | null | undefined, places: number, asset: string) => { const n = num(d); return n == null ? 'Unavailable' : fmtContractPrice(n, places, asset) }
 export { pricePlaces }
 
-const VENUE: Record<string, string> = { polymarket: 'Polymarket', kalshi: 'Kalshi', manifold: 'Manifold', hyperliquid: 'Hyperliquid' }
+const VENUE: Record<string, string> = { polymarket: 'Polymarket', kalshi: 'Kalshi', manifold: 'Manifold', hyperliquid: 'Hyperliquid', jupiter: 'Jupiter', dflow: 'DFlow' }
 export const venueName = (v: string) => VENUE[v] ?? v
 /** A backend timestamp or date as a UTC calendar date ("Dec 6, 2026"). */
 export const day = (t: string | null, opts: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', year: 'numeric' }) => (t && Number.isFinite(Date.parse(t)) ? new Date(t).toLocaleDateString('en-US', { ...opts, timeZone: 'UTC' }) : 'Unavailable')

@@ -33,7 +33,7 @@ export interface CompositionProps {
   fmtAmount: (v: number) => string
   /** Treemap on the selected basis; `unavailable` says why it can't be drawn on that basis (never switched silently). */
   tree?: { hierarchies: CompositionChoice[]; hierarchy: string; onHierarchy: (id: string) => void; root: TreeNode | null; unavailable?: string | null; onLeaf?: (n: TreeNode) => void }
-  history?: { dims: CompositionChoice[]; dim: string; onDim: (id: string) => void; data: HistoryInput | null; loading?: boolean; unavailable?: string | null; fmt: (v: number) => string; note?: ReactNode }
+  history?: { dims: CompositionChoice[]; dim: string; onDim: (id: string) => void; data: HistoryInput | null; loading?: boolean; unavailable?: string | null; fmt: (v: number) => string; note?: ReactNode; controls?: ReactNode }
 }
 
 const VIEWS = ['Breakdown', 'Allocation history'] as const
@@ -140,6 +140,7 @@ function History({ h }: { h: CompositionProps['history'] }) {
       <Tabs label="History by" options={h.dims.filter((d) => !d.unavailable).map((d) => d.label)} value={dim?.label ?? h.dims[0].label} onChange={(l) => { const d = h.dims.find((x) => x.label === l)!; h.onDim(d.id) }} />
       <Seg label="Scale" options={['Share', 'Amount'] as const} value={abs} onChange={setAbs} />
     </div>
+    {h.controls && <div className="comp-bar">{h.controls}</div>}
     {h.loading ? <div className="skeleton" style={{ height: 240 }} /> : h.unavailable ? <p className="unavailable">{h.unavailable}</p> : dim?.unavailable ? <p className="unavailable">{dim.label} is unavailable: {dim.unavailable}</p> : !h.data || n === 0 ? <p className="unavailable">No history to show.</p> : <>
       <StackedArea dates={h.data.labels} series={h.data.series} percent={abs === 'Share'} picked={at} onPick={setPicked} fmt={h.fmt} partial={h.data.partial} label="Allocation history. Use the arrow keys to choose a date" />
       {h.data.partial?.some(Boolean) && <p className="t3 comp-denom"><i className="dl-sw sa-partial-sw" aria-hidden="true" />{h.data.partial.filter(Boolean).length} of {n} dates cover known values only (a position was unmarked, unmapped or unconverted); their shares are of the known subset.</p>}

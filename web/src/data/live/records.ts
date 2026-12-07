@@ -80,13 +80,15 @@ export async function listRecords(portfolioId: string, opts: RecordQuery = {}, t
 
 export interface FinancialAccount { id: string; venue: string; label: string; kind: string; manual: boolean
   /** When tracking was paused; null while tracked. Only connected accounts and public wallets can be paused. */
-  pausedAt?: string | null }
+  pausedAt?: string | null
+  /** When the source was disconnected; a disconnected account must be reconnected before tracking resumes. */
+  disconnectedAt?: string | null }
 /** Only connected accounts and public wallets are tracked, so only they can be paused. */
 export const pausable = (a: FinancialAccount) => a.kind === 'public_wallet' || a.kind === 'authenticated_account'
 export async function listAccounts(portfolioId: string, transport: typeof fetch = fetch): Promise<FinancialAccount[]> {
   const raw = await backendRequest(`${base(portfolioId)}/sources?limit=100&offset=0`, undefined, transport)
   if (!isObj(raw) || !Array.isArray(raw.items)) throw new ContractError('sources')
-  return raw.items.filter(isObj).flatMap((a) => (s(a.id) && s(a.providerCode) ? [{ id: s(a.id)!, venue: s(a.providerCode)!, label: s(a.label) ?? s(a.providerCode)!, kind: s(a.kind) ?? 'unknown', manual: a.kind === 'file_import', pausedAt: s(a.disabledAt) }] : []))
+  return raw.items.filter(isObj).flatMap((a) => (s(a.id) && s(a.providerCode) ? [{ id: s(a.id)!, venue: s(a.providerCode)!, label: s(a.label) ?? s(a.providerCode)!, kind: s(a.kind) ?? 'unknown', manual: a.kind === 'file_import', pausedAt: s(a.disabledAt), disconnectedAt: s(a.disconnectedAt) }] : []))
 }
 export async function createManualAccount(portfolioId: string, venue: string, label: string, transport: typeof fetch = fetch): Promise<FinancialAccount> {
   const r = await backendRequest(`${base(portfolioId)}/accounting/accounts`, { venue, label }, transport)
@@ -152,10 +154,18 @@ export async function renameAccount(portfolioId: string, accountId: string, labe
   if (!isObj(r) || !s(r.label)) throw new ContractError('account')
   return s(r.label)!
 }
-export async function setAccountPaused(portfolioId: string, accountId: string, paused: boolean, transport: typeof fetch = fetch): Promise<'paused' | 'enabled'> {
-  const r = await backendRequest(`${base(portfolioId)}/tracking/accounts/${encodeURIComponent(accountId)}`, { paused }, transport, 'PATCH')
-  if (!isObj(r) || (r.status !== 'paused' && r.status !== 'enabled')) throw new ContractError('tracking')
+export type TrackingStatus = 'paused' | 'enabled' | 'disconnected'
+const trackingStatus = (r: unknown): TrackingStatus => {
+  if (!isObj(r) || (r.status !== 'paused' && r.status !== 'enabled' && r.status !== 'disconnected')) throw new ContractError('tracking')
   return r.status
+}
+export async function setAccountPaused(portfolioId: string, accountId: string, paused: boolean, transport: typeof fetch = fetch): Promise<TrackingStatus> {
+  return trackingStatus(await backendRequest(`${base(portfolioId)}/tracking/accounts/${encodeURIComponent(accountId)}`, { paused }, transport, 'PATCH'))
+}
+/** Disconnect stops collection and marks the source disconnected (records already received stay); reconnect clears it.
+ *  A disconnected account can't simply be resumed: the backend answers 409 account_disconnected. */
+export async function setAccountConnection(portfolioId: string, accountId: string, action: 'disconnect' | 'reconnect', transport: typeof fetch = fetch): Promise<TrackingStatus> {
+  return trackingStatus(await backendRequest(`${base(portfolioId)}/tracking/accounts/${encodeURIComponent(accountId)}`, { action }, transport, 'PATCH'))
 }
 
 /* ── CSV imports: preview (an expiring batch with a review revision), then confirm that exact revision ── */
@@ -212,4 +222,12 @@ export async function previewAdjustment(portfolioId: string, req: AdjustRequest,
 export async function confirmAdjustment(portfolioId: string, req: AdjustRequest, revision: string, transport: typeof fetch = fetch): Promise<number> {
   const r = await backendRequest(`${base(portfolioId)}/accounting/adjustments/confirm`, { ...req, revision }, transport)
   return isObj(r) && typeof r.applied === 'number' ? r.applied : 0
+}
+
+/** POST /portfolios/:id/accounting/paper-settlements → { posted }: settlement records for paper positions whose markets
+ *  have a verified resolution. Paper portfolios only (409 paper_posting_scope_unavailable otherwise). */
+export async function postPaperSettlements(portfolioId: string, transport: typeof fetch = fetch): Promise<number> {
+  const r = await backendRequest(`${base(portfolioId)}/accounting/paper-settlements`, {}, transport)
+  if (!isObj(r) || typeof r.posted !== 'number' || !Number.isInteger(r.posted) || r.posted < 0) throw new ContractError('paper_settlements')
+  return r.posted
 }

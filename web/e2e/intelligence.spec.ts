@@ -8,7 +8,7 @@ const fresh = async (page: Page, path: string) => {
 }
 const portfolioMenu = async (page: Page) => { await page.getByRole('button', { name: /^Portfolio:/ }).click(); return page.getByRole('menu', { name: 'Portfolio' }) }
 
-test('workspaces: Sample, Demo and own portfolios are distinct; switching keeps other work', async ({ page }) => {
+test('workspaces: without the Scevia service only the development fixture is listed; the Sample is never replaced by it', async ({ page }) => {
   await fresh(page, '/scenario-lab')
   await page.getByRole('button', { name: 'Modify current portfolio' }).click()
   await page.keyboard.press('Enter')
@@ -17,35 +17,27 @@ test('workspaces: Sample, Demo and own portfolios are distinct; switching keeps 
   const menu = await portfolioMenu(page)
   await expect(menu.getByRole('menuitemradio', { name: /Sample portfolio/ })).toHaveAttribute('aria-checked', 'true')
   await expect(menu).toContainText('Fictional markets and records')
-  await expect(menu).toContainText('Real markets, virtual capital')
+  // The real-market Sample comes only from the backend's /sample: no Demo entry, and no fixture standing in for it.
+  await expect(menu).not.toContainText('Real markets')
+  await expect(menu.getByRole('menuitemradio', { name: /Demo/ })).toHaveCount(0)
+  await expect(menu.getByRole('menuitem', { name: /Explore Demo/ })).toHaveCount(0)
   await expect(menu).toContainText('Portfolios')
   await expect(menu.getByRole('menuitem', { name: /Create portfolio/ })).toBeDisabled()
+  await expect(menu.getByRole('menuitem', { name: /Create paper portfolio/ })).toBeDisabled()
   await expect(menu).toContainText('Polymarket USDC')
   await expect(menu).toContainText('Kalshi USD')
-  await menu.getByRole('menuitemradio', { name: /Demo portfolio/ }).click()
-
-  // The Scenario Lab collection is the user's, not the portfolio's: the scenario stays, on its frozen Sample start.
-  await expect(page.getByRole('heading', { level: 1 })).toContainText('Untitled scenario')
-  await expect(page.getByText(/Starts from Sample portfolio as of Nov 24\. That portfolio isn’t selected now/)).toBeVisible()
-  await page.getByRole('option', { name: /All scenarios/ }).click()
-  await expect(page.getByRole('button', { name: 'Modify current portfolio' })).toBeDisabled()
-  await expect(page.getByRole('button', { name: 'Build from scratch' })).toBeEnabled()
-  await expect(page.getByRole('button', { name: 'Data status: Unavailable' })).toBeVisible()
-  await page.getByRole('button', { name: /^Notifications/ }).click()
-  await expect(page.getByRole('menu', { name: 'Notifications' })).toContainText('No notifications for this portfolio.')
-  await page.keyboard.press('Escape')
-  await page.keyboard.press('ControlOrMeta+k')
-  await page.getByRole('combobox', { name: 'Search Scevia' }).fill('bitcoin')
-  await expect(page.getByRole('listbox', { name: 'Results' })).not.toContainText('Bitcoin above')
   await page.keyboard.press('Escape')
 
-  // The demo has no approved real-market data here: an explicit state, never the fictional sample in its place.
-  await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Overview' }).click()
-  await expect(page.getByRole('heading', { name: 'Demo portfolio isn’t available' })).toBeVisible()
-  await page.getByRole('button', { name: 'Open Sample portfolio' }).click()
+  // A stored selection of the Sample gets an explicit unavailable state, never the fictional fixture in its place.
+  await page.evaluate(() => sessionStorage.setItem('scevia-workspace', JSON.stringify('demo')))
+  await page.goto('/overview')
+  await expect(page.getByRole('heading', { name: 'Sample portfolio isn’t available' })).toBeVisible()
+  await expect(page.locator('main')).toContainText('runs on the Scevia service')
+  await page.getByRole('button', { name: /^Open Sample portfolio/ }).click()
   await expect(page.getByRole('heading', { name: 'Portfolio overview' })).toBeVisible()
+  // The Scenario Lab collection is the user's, not the portfolio's: the scenario made earlier is still there.
   await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Scenario Lab' }).click()
-  await expect(page.getByRole('button', { name: 'Open Untitled scenario' })).toBeVisible()
+  await expect(page.getByText('Untitled scenario').first()).toBeVisible()
 })
 
 test('data status: streams are reported separately; refresh keeps filters and inputs', async ({ page }) => {
@@ -193,8 +185,9 @@ test('historical replay: virtual funding, trading-close validation, funding stat
 
 test('simulation without any portfolio: scratch and replay work with virtual capital only', async ({ page }) => {
   await fresh(page, '/scenario-lab')
-  await page.getByRole('button', { name: /^Portfolio:/ }).click()
-  await page.getByRole('menuitemradio', { name: /Demo portfolio/ }).click()
+  // The Sample without its service: no portfolio to start from, so only virtual capital is available.
+  await page.evaluate(() => sessionStorage.setItem('scevia-workspace', JSON.stringify('demo')))
+  await page.goto('/scenario-lab')
   await expect(page.getByRole('button', { name: 'Modify current portfolio' })).toBeDisabled()
   await page.getByLabel('Starting capital on Kalshi').fill('500')
   await page.getByRole('button', { name: 'Build from scratch' }).click()

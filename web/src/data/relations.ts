@@ -10,13 +10,13 @@
 import type { RelClass, RelProvenance } from './types'
 
 export type { RelClass, RelProvenance }
-export const REL_TEXT: Record<RelClass, { label: string; short: string; tone: 'yes' | 'info' | 'warn' | 'accent' }> = {
-  equivalent: { label: 'Equivalent settlement', short: 'Equivalent', tone: 'yes' },
-  complementary: { label: 'Complementary, exactly one YES', short: 'Complementary', tone: 'yes' },
-  mutex: { label: 'Mutually exclusive outcomes', short: 'Mutually exclusive', tone: 'accent' },
-  implies: { label: 'Implication, one direction', short: 'Implies', tone: 'accent' },
-  related: { label: 'Related, no constraint', short: 'Related', tone: 'info' },
-  unknown: { label: 'Unknown', short: 'Unknown', tone: 'warn' },
+export const REL_TEXT: Record<RelClass, { label: string; short: string; tone: 'yes' | 'info' | 'warn' | 'accent'; help?: string }> = {
+  equivalent: { label: 'Equivalent settlement', short: 'Equivalent', tone: 'yes', help: 'Both settle the same way: YES on one means YES on the other.' },
+  complementary: { label: 'Complementary, exactly one YES', short: 'Complementary', tone: 'yes', help: 'Exactly one of the two resolves YES.' },
+  mutex: { label: 'Mutually exclusive outcomes', short: 'Mutually exclusive', tone: 'accent', help: 'At most one of the two resolves YES; both may resolve NO.' },
+  implies: { label: 'Implication, one direction', short: 'Implies', tone: 'accent', help: 'One direction only.' },
+  related: { label: 'Related, no constraint', short: 'Related', tone: 'info', help: 'Related subjects. This removes no outcome combination.' },
+  unknown: { label: 'Unknown', short: 'Unknown', tone: 'warn', help: 'The relationship hasn’t been established. It isn’t independence.' },
 }
 export const PROVENANCE_TEXT: Record<RelProvenance, string> = {
   verified: 'verified',

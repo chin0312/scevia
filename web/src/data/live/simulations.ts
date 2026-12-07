@@ -78,3 +78,25 @@ const saved = (raw: unknown): SavedReplay => { const v = obj(raw, 'replay'); if 
   return { id: str(v.id, 'id'), name: str(v.name, 'name'), revision: v.revision, summary: replaySummary(obj(v.result, 'result')) } }
 export const saveReplay = async (c: string, name: string, previewToken: string, t: typeof fetch = fetch) => saved(await backendRequest(replays(c), { name, previewToken }, t))
 export const readReplay = async (c: string, id: string, t: typeof fetch = fetch) => saved(await backendRequest(`${replays(c)}/${encodeURIComponent(id)}`, undefined, t))
+
+export interface ReplayListItem { id: string; name: string; revision: number; updatedAt: string | null }
+export async function listReplays(c: string, t: typeof fetch = fetch): Promise<ReplayListItem[]> {
+  const v = obj(await backendRequest(replays(c), undefined, t), 'replays')
+  if (!Array.isArray(v.items)) throw new ContractError('replays.items')
+  return v.items.filter(isObj).flatMap((r) => (typeof r.id === 'string' && typeof r.name === 'string' && typeof r.revision === 'number'
+    ? [{ id: r.id, name: r.name, revision: r.revision, updatedAt: typeof r.updatedAt === 'string' ? r.updatedAt : null }] : []))
+}
+export const duplicateReplay = async (c: string, id: string, name: string, t: typeof fetch = fetch) => saved(await backendRequest(`${replays(c)}/${encodeURIComponent(id)}/duplicate`, { name }, t))
+export interface ReplayComparison {
+  compatible: boolean; dimensions: Record<string, boolean>
+  items: { id: string; name: string; summary: ReplaySummary; normalized: { asOf: string; index: number | null }[] }[]
+}
+/** The backend decides comparability per dimension (period, reporting, methodology, fees, shared evidence, grid,
+ *  coverage); a normalized index is returned only when every dimension is comparable. */
+export async function compareReplays(c: string, ids: string[], t: typeof fetch = fetch): Promise<ReplayComparison> {
+  const v = obj(await backendRequest(`${replays(c)}/compare`, { replayIds: ids }, t), 'replay_comparison')
+  if (!isObj(v.dimensions) || !Array.isArray(v.items)) throw new ContractError('replay_comparison')
+  return { compatible: v.compatible === true, dimensions: Object.fromEntries(Object.entries(v.dimensions).map(([k, x]) => [k, x === true])),
+    items: v.items.filter(isObj).map((it) => ({ id: str(it.id, 'items.id'), name: str(it.name, 'items.name'), summary: replaySummary({ summary: it.summary } as Obj),
+      normalized: (Array.isArray(it.normalized) ? it.normalized : []).filter(isObj).map((p) => ({ asOf: str(p.asOf, 'normalized.asOf'), index: typeof p.index === 'string' ? Number(p.index) : typeof p.index === 'number' ? p.index : null })) })) }
+}

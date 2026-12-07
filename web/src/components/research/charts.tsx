@@ -10,28 +10,52 @@ const pct = (v: number) => `${(v * 100).toFixed(1)}%`
 
 /* ---------- Donut with legend ---------- */
 export interface LegendSlice { key: string; label: string; value: number; display: string; share: number | null; color?: string }
-/** Donut beside a ranked legend. The donut is sized from the card (never a small fixed chart in a wide card) and the
-    pair stacks on narrow cards; long legends scroll within a bounded list. Hover on either highlights the slice;
-    selecting either calls `onSelect` (drill-down). */
-export function DonutLegend({ slices, center, onSelect, selected, label }: { slices: LegendSlice[]; center: ReactNode; onSelect?: (k: string) => void; selected?: string | null; label: string }) {
+/** Where a donut sits decides how much of its card it takes. One chart implementation and one set of semantics; each
+ *  context only sets the chart size, ring and legend layout.
+ *  - featured: Portfolio Composition. The donut grows with the card and the legend takes the rest of the row.
+ *  - compact: a supporting split (repeated and single exposure). Small and secondary to the figures beside it.
+ *  - comparison: one of a pair (portfolio or scenario comparison); sized to its half of the row.
+ *  - summary: Overview allocation. */
+export type DonutVariant = 'featured' | 'compact' | 'comparison' | 'summary'
+export const DONUT_LAYOUT: Record<DonutVariant, { min: number; max: number; share: number; ring: number; stackBelow: number }> = {
+  featured: { min: 200, max: 340, share: 0.36, ring: 7, stackBelow: 600 },
+  compact: { min: 112, max: 156, share: 0.3, ring: 9, stackBelow: 360 },
+  comparison: { min: 144, max: 208, share: 0.4, ring: 8, stackBelow: 460 },
+  summary: { min: 160, max: 208, share: 0.4, ring: 10, stackBelow: 420 },
+}
+export const donutSize = (variant: DonutVariant, width: number) => {
+  const l = DONUT_LAYOUT[variant], stacked = width < l.stackBelow
+  const size = Math.round(Math.max(l.min, Math.min(l.max, stacked ? width * 0.62 : width * l.share)))
+  return { size, thickness: Math.max(10, Math.round(size / l.ring)), stacked }
+}
+/** Stable colours for groups that appear in more than one chart (both sides of a comparison): the colour follows the
+ *  group key in one shared order, never each chart's own ranking. */
+export function stableColors(keys: string[]): Map<string, string> {
+  return new Map([...new Set(keys)].map((k, i) => [k, colorAt(i)]))
+}
+/** Donut beside a ranked legend, laid out for its context (`variant`). Hover on either highlights the slice;
+    selecting either calls `onSelect` (drill-down). Amounts and percentages sit in aligned columns. */
+export function DonutLegend({ slices, center, onSelect, selected, label, variant = 'featured' }: { slices: LegendSlice[]; center: ReactNode; onSelect?: (k: string) => void; selected?: string | null; label: string; variant?: DonutVariant }) {
   const [hot, setHot] = useState<string | null>(null)
   const [ref, w] = useWidth<HTMLDivElement>(640)
-  const stacked = w < 520
-  const size = Math.round(Math.max(144, Math.min(220, stacked ? w * 0.6 : w * 0.3)))
+  const { size, thickness, stacked } = donutSize(variant, w)
   const parts = slices.filter((s) => s.value > 0).map((s, i) => ({ key: s.key, value: s.value, color: s.color ?? colorAt(i) }))
   const colorOf = new Map(parts.map((p) => [p.key, p.color]))
   const active = hot ?? selected ?? null
+  // A featured legend with many groups uses two columns when the row is wide enough, instead of a long scrolling list.
+  const columns = variant === 'featured' && !stacked && slices.length > 8 && w - size > 640 ? 2 : 1
   return (
-    <div ref={ref} className={cx('dl', stacked && 'dl-stack')} role="group" aria-label={label}>
-      <div className="dl-chart" aria-hidden="true"><Donut parts={parts} size={size} thickness={Math.round(size / 8)} center={center} active={active} onHover={setHot} onSelect={onSelect} /></div>
-      <ul className={cx('dl-legend', slices.length > 9 && 'dl-scroll')}>
+    <div ref={ref} className={cx('dl', `dl-${variant}`, stacked && 'dl-stack')} role="group" aria-label={label}
+      style={stacked ? undefined : { gridTemplateColumns: `${size}px minmax(0, 1fr)` }}>
+      <div className="dl-chart" aria-hidden="true"><Donut parts={parts} size={size} thickness={thickness} center={center} active={active} onHover={setHot} onSelect={onSelect} /></div>
+      <ul className={cx('dl-legend', columns === 2 && 'dl-cols')}>
         {slices.map((s) => (
           <li key={s.key}>
             <button type="button" className={cx('dl-item', active === s.key && 'hot')} aria-pressed={selected === s.key}
               onPointerEnter={() => setHot(s.key)} onPointerLeave={() => setHot(null)} onFocus={() => setHot(s.key)} onBlur={() => setHot(null)} onClick={() => onSelect?.(s.key)}>
               <i className="dl-sw" style={{ background: colorOf.get(s.key) ?? 'var(--color-border-strong)' }} />
-              <span className="dl-l">{s.label}</span>
-              <span className="tnum">{s.display}</span>
+              <span className="dl-l" title={s.label}>{s.label}</span>
+              <span className="tnum dl-v">{s.display}</span>
               <span className="tnum t3 dl-p">{s.share == null ? '—' : pct(s.share)}</span>
             </button>
           </li>
@@ -158,9 +182,9 @@ export function PairedBars({ rows, mode, a, b, onRow, fmt = pct }: { rows: PairR
 }
 
 /* ---------- Stacked area (allocation history) ---------- */
-export interface AreaSeries { key: string; label: string; values: (number | null)[]; color?: string }
-/** Stacked area over time. `percent` normalises each timestamp to its known total; a timestamp with no known total
- *  is a gap. The selected timestamp is reported through `onPick` (click or arrow keys). */
+/** `weights`, when given, are the source's own shares of its stated denominator: the percent view draws them as they
+ *  are (a sum under 100% means something outside these groups, such as cash or unmapped positions, holds the rest). */
+export interface AreaSeries { key: string; label: string; values: (number | null)[]; weights?: (number | null)[]; color?: string }
 /** Stacked allocation over time. A value of 0 is a confirmed zero; null is a missing observation. A date where any group
  *  is missing is a gap, never zero-filled and renormalised. `partial` marks dates whose source covers known values only
  *  (they're drawn on the known subset and flagged below the axis). */
@@ -171,7 +195,8 @@ export function StackedArea({ dates, series, percent, picked, onPick, fmt, label
   const svg = useRef<SVGSVGElement>(null)
   const H = 240, P = { l: 52, r: 12, t: 10, b: 24 }, n = dates.length
   const totals = dates.map((_, i) => { const v = series.map((s) => s.values[i]); return v.some((x) => x == null) ? null : v.reduce<number>((a, x) => a + x!, 0) })
-  const val = (s: AreaSeries, i: number) => { const t = totals[i]; if (t == null) return null; const v = s.values[i]!; return percent ? (t > 0 ? v / t : null) : v }
+  const own = percent && series.length > 0 && series.every((s) => s.weights)
+  const val = (s: AreaSeries, i: number) => { const t = totals[i]; if (t == null) return null; const v = s.values[i]!; return percent ? (own ? s.weights![i] ?? null : t > 0 ? v / t : null) : v }
   const top = percent ? 1 : Math.max(1e-9, ...totals.map((t) => t ?? 0))
   const x = (i: number) => P.l + (n <= 1 ? 0 : (i / (n - 1)) * (w - P.l - P.r))
   const y = (v: number) => P.t + (1 - v / top) * (H - P.t - P.b)

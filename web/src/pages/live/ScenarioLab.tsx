@@ -10,13 +10,15 @@ import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { SectionRail, useHashScroll, type RailSection } from '../../components/shell'
 import { Button, Callout, Card, CardHeader, Chip, PageHead, Tile, cx } from '../../components/ui'
-import { useToast } from '../../components/overlays'
+import { Modal, useToast } from '../../components/overlays'
+import { useActiveWorkspace } from '../../lib/workspaceContext'
+import { operationId } from '../../data/live/records'
 import { readHandoff } from '../../lib/handoff'
 import { parseDecimal } from '../../lib/decimal'
 import { count } from '../../lib/text'
 import { BackendError, FAILURE_TEXT, failureKind } from '../../data/liveWorkspace'
 import { describeInstruments, type InstrumentInfo } from '../../data/live/instruments'
-import { compareScenarios, emptyInput, evaluateDraft, evaluateSaved, listScenarios, previewBaseline, saveScenario, type Baseline, type Comparison, type Evaluation, type Fee, type OpKind, type Operation, type SavedScenario } from '../../data/live/scenarios'
+import { compareScenarios, confirmScenarioPaper, previewScenarioPaper, type PaperConversionPreview, emptyInput, evaluateDraft, evaluateSaved, listScenarios, previewBaseline, saveScenario, type Baseline, type Comparison, type Evaluation, type Fee, type OpKind, type Operation, type SavedScenario } from '../../data/live/scenarios'
 import { ReplayCard } from './Replay'
 import { LiveNotices, contract, instant, native, num, pricePlaces, useAsset, useLive, venueName } from './common'
 
@@ -110,6 +112,7 @@ export default function LiveScenarioLab() {
   }
   const [picked, setPicked] = useState<string[]>([])
   const [view, setView] = useState<{ kind: 'one'; id: string; v: Evaluation | null; error: string | null } | { kind: 'compare'; v: Comparison | null; error: string | null } | null>(null)
+  const [toPaper, setToPaper] = useState<SavedScenario | null>(null)
   const open = async (s: SavedScenario) => {
     setView({ kind: 'one', id: s.id, v: null, error: null })
     try { const v = await evaluateSaved(live.portfolioId, s.id); setView((x) => (x?.kind === 'one' && x.id === s.id ? { ...x, v } : x)) }
@@ -180,6 +183,7 @@ export default function LiveScenarioLab() {
           </div>
         </Card>
 
+        {toPaper && <ScenarioToPaper portfolioId={live.portfolioId} scenario={toPaper} onClose={() => setToPaper(null)} />}
         <Card id="saved" flush>
           <CardHeader title="Saved scenarios" sub="Each keeps its own frozen baseline; reopening it doesn’t use newer prices." right={<Button size="sm" variant="ghost" disabled={picked.length < 2 || picked.length > 8} onClick={() => void compare()}>Compare {picked.length >= 2 ? picked.length : ''}</Button>} />
           <div className="dt-wrap">
@@ -192,7 +196,8 @@ export default function LiveScenarioLab() {
                 {saved.v?.map((s) => <tr key={s.id} className={cx(view?.kind === 'one' && view.id === s.id && 'on')}>
                   <td><input type="checkbox" aria-label={`Compare ${s.name}`} checked={picked.includes(s.id)} onChange={(e) => setPicked((p) => (e.target.checked ? [...p, s.id] : p.filter((x) => x !== s.id)))} /></td>
                   <td>{s.name}</td><td className="t2">{s.updatedAt ? instant(s.updatedAt) : '—'}</td>
-                  <td className="r"><Button size="sm" variant="ghost" onClick={() => void open(s)}>Open</Button></td></tr>)}
+                  <td className="r"><span className="row" style={{ justifyContent: 'flex-end' }}><Button size="sm" variant="ghost" onClick={() => void open(s)}>Open</Button>
+                    <Button size="sm" variant="ghost" onClick={() => setToPaper(s)}>Create paper portfolio…</Button></span></td></tr>)}
               </tbody>
             </table>
           </div>
@@ -204,7 +209,7 @@ export default function LiveScenarioLab() {
           </div>}
         </Card>
 
-        <ReplayCard holdings={live.valuation.holdings} asset={asset} asOf={live.valuation.asOf} names={name} />
+        <ReplayCard holdings={live.valuation.holdings} asset={asset} asOf={live.valuation.asOf} names={name} markets={scope?.exposure.ok ? new Map(scope.exposure.value.instruments.flatMap((i) => (i.market ? [[i.instrument, i.market] as const] : []))) : undefined} />
       </main>
     </div>
   )
@@ -256,4 +261,49 @@ function errorText(e: unknown) {
   if (e instanceof BackendError && /baseline_preview_(expired|unavailable)/.test(e.code)) return 'The frozen baseline expired. Recapture it to continue.'
   if (e instanceof BackendError && e.status === 422) return `The backend refused this draft (${e.code.replaceAll('_', ' ')}).`
   return FAILURE_TEXT[failureKind(e)]
+}
+
+/** A saved scenario's result as a new paper portfolio: the backend previews the opening (funding and positions at an
+ *  inception, from the scenario's eligible frozen references or, if chosen, fresh venue quotes), and confirm creates
+ *  exactly that preview. The source scenario and this portfolio don't change. */
+function ScenarioToPaper({ portfolioId, scenario, onClose }: { portfolioId: string; scenario: SavedScenario; onClose: () => void }) {
+  const { select, refresh } = useActiveWorkspace()
+  const [name, setName] = useState(`${scenario.name} (paper)`.slice(0, 120))
+  const [fresh, setFresh] = useState(false)
+  const [clientId] = useState(operationId)
+  const [inception] = useState(() => new Date().toISOString())
+  const [pv, setPv] = useState<{ key: string; v?: PaperConversionPreview; error?: string } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const req = { name: name.trim(), inception, clientId, revision: scenario.revision, ...(fresh ? { refreshReferences: true } : {}) }
+  const key = JSON.stringify(req)
+  const cur = pv?.key === key ? pv : null
+  const preview = async () => {
+    setPv({ key })
+    try { setPv({ key, v: await previewScenarioPaper(portfolioId, scenario.id, req) }) } catch (e) { setPv({ key, error: paperError(e) }) }
+  }
+  const confirm = async () => {
+    if (!cur?.v || busy) return
+    setBusy(true)
+    try { const p = await confirmScenarioPaper(portfolioId, scenario.id, { ...req, inception: cur.v.inception, previewDigest: cur.v.digest }); await refresh(); select(p.id); onClose() }
+    catch (e) { setPv({ key, error: paperError(e) }) } finally { setBusy(false) }
+  }
+  return <Modal title="Create a paper portfolio from this scenario" sub={scenario.name} onClose={onClose}
+    footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button>{cur?.v ? <Button disabled={busy} onClick={() => void confirm()}>{busy ? 'Creating…' : 'Create paper portfolio'}</Button> : <Button disabled={!req.name || (!!cur && !cur.error)} onClick={() => void preview()}>{cur && !cur.error ? 'Previewing…' : 'Preview'}</Button>}</>}>
+    <label className="add-field"><span className="l">Paper portfolio name</span><input className="text-input" maxLength={120} value={name} onChange={(e) => setName(e.target.value)} /></label>
+    <label className="check"><input type="checkbox" checked={fresh} onChange={(e) => setFresh(e.target.checked)} />Use fresh venue quotes at a new inception (otherwise the scenario’s eligible frozen references)</label>
+    {cur?.error && <Callout tone="warn" icon="alert">{cur.error}</Callout>}
+    {cur?.v && <dl className="conc-stats">
+      <div><dt>Inception</dt><dd>{instant(cur.v.inception)}</dd></div>
+      <div><dt>Opening positions</dt><dd>{count(cur.v.holdings, 'position')}</dd></div>
+      {cur.v.totals.map((t) => <div key={t.asset}><dt>{t.asset}</dt><dd>{native(t.value, t.asset)}<small className="t3" style={{ display: 'block' }}>cash {native(t.cash, t.asset)}, positions {native(t.positions, t.asset)} at cost</small></dd></div>)}
+    </dl>}
+    <p className="t3">The new portfolio is hypothetical (paper). Its opening uses {fresh ? 'fresh eligible quotes' : 'eligible frozen references'}; positions without an eligible reference aren’t opened.</p>
+  </Modal>
+}
+const paperError = (e: unknown) => {
+  const code = e instanceof BackendError ? e.code : ''
+  return code === 'paper_conversion_refresh_unavailable' ? 'Fresh quotes aren’t available from this server. Use the frozen references instead.'
+    : code === 'paper_conversion_refresh_scope_unsupported' ? 'Fresh quotes work for up to 12 positions on Polymarket, Kalshi, Jupiter or Hyperliquid catalog markets.'
+    : e instanceof BackendError && e.status === 409 ? 'The scenario changed since this preview. Preview again.'
+    : FAILURE_TEXT[failureKind(e)]
 }

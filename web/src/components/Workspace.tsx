@@ -1,6 +1,7 @@
 /* Portfolio selector, data status and the workspace gate.
-   - PortfolioSelector (top bar chip): which portfolio is analyzed — Sample (fictional), Demo (real markets, virtual
-     capital) or your own — its accounts with native denominations, and links to Portfolio management.
+   - PortfolioSelector (top bar chip): which portfolio is analyzed: your own (Actual), Paper (virtual capital) or the
+     Sample (real markets, hypothetical holdings); archived portfolios are listed apart and can be restored. Its
+     accounts with native denominations, and links to Portfolio management.
    - DataStatus (status pill beside it): each data stream's own freshness, a Refresh action and a link to Data
      coverage. There is no single "Live" light: the pill shows the least current of market, account and valuation.
    - WorkspaceGate: shows loading, unavailable and error states for a workspace without figures, instead of the page.
@@ -21,6 +22,8 @@ import { Menu, Modal, useToast } from './overlays'
 import { Button, Callout, Chip, PlatformBadge, cx } from './ui'
 import { assetsNeedingRates } from '../data/venues'
 import { FAILURE_TEXT, type FailureKind } from '../data/liveWorkspace'
+import { VENUE_OF } from '../data/live/marketCatalog'
+import { PAPER_FUNDING, paperIssues, type PaperFunding, type PaperInput } from '../data/live/paper'
 
 const failureText = (reason: string | null) => (reason && reason in FAILURE_TEXT ? FAILURE_TEXT[reason as FailureKind] : 'Something went wrong while loading.')
 
@@ -43,19 +46,24 @@ function useNow() {
  *  own name. The full name is the button's accessible name and is shown in the menu. */
 const shortName = (s: WorkspaceSnapshot) => (s.summary.mode === 'actual' ? s.summary.name.split(/\s+/)[0] : MODE_LABEL[s.summary.mode])
 /** The data mode next to the name when the name itself doesn't say it (names can be changed). */
-const modeTag = (s: WorkspaceSnapshot) => (s.summary.mode !== 'actual' && !s.summary.name.toLowerCase().includes(MODE_LABEL[s.summary.mode].toLowerCase()) ? MODE_LABEL[s.summary.mode] : null)
+const modeTag = (s: WorkspaceSnapshot) => (s.summary.archivedAt ? 'Archived' : s.summary.mode !== 'actual' && !s.summary.name.toLowerCase().includes(MODE_LABEL[s.summary.mode].toLowerCase()) ? MODE_LABEL[s.summary.mode] : null)
 
 export function PortfolioSelector() {
   const nav = useNavigate()
-  const { list, snapshot: s, select, create } = useActiveWorkspace()
+  const { list, snapshot: s, select, create, createPaper, archive, restore } = useActiveWorkspace()
   const [creating, setCreating] = useState(false)
+  const [creatingPaper, setCreatingPaper] = useState(false)
+  const [lifecycle, setLifecycle] = useState<'archive' | 'restore' | null>(null)
   // Groups by kind, never by acquisition method: one portfolio can combine connected, imported and manual sources.
+  // The authoritative Sample comes first in its group; a development fixture is labelled as one.
+  const active = list.filter((x) => !x.archivedAt)
   const groups: { label: string; items: typeof list; empty?: string }[] = [
-    { label: 'Portfolios', items: list.filter((x) => x.mode === 'actual'), empty: create ? 'None yet.' : 'Your own portfolios appear here once you have a Scevia account.' },
-    { label: 'Paper portfolios', items: list.filter((x) => x.mode === 'paper') },
-    { label: 'Demo', items: list.filter((x) => x.mode === 'demo') },
-    { label: list.some((x) => x.mode === 'fixture' && x.id !== FIXTURE_ID) ? 'Sample and development fixtures' : 'Sample', items: list.filter((x) => x.mode === 'fixture') },
+    { label: 'Portfolios', items: active.filter((x) => x.mode === 'actual'), empty: create ? 'None yet.' : 'Your own portfolios appear here once you have a Scevia account.' },
+    { label: 'Paper portfolios', items: active.filter((x) => x.mode === 'paper') },
+    { label: active.some((x) => x.mode === 'fixture' && (x.id !== FIXTURE_ID || active.some((y) => y.mode === 'demo'))) ? 'Sample and development fixtures' : 'Sample', items: [...active.filter((x) => x.mode === 'demo'), ...active.filter((x) => x.mode === 'fixture')] },
+    { label: 'Archived', items: list.filter((x) => x.archivedAt) },
   ]
+  const canArchive = !!s.summary.capabilities?.archiveRestore && (s.summary.mode === 'actual' || s.summary.mode === 'paper')
   const icon = (m: WorkspaceSummary['mode']): IconName => (m === 'demo' ? 'spark' : m === 'fixture' ? 'flask' : m === 'paper' ? 'layers' : 'db')
   const item = (w: WorkspaceSummary, close: () => void) => {
     const on = w.id === s.summary.id
@@ -63,7 +71,7 @@ export function PortfolioSelector() {
       <button key={w.id} type="button" role="menuitemradio" aria-checked={on} className={cx('menu-i ws-opt', on && 'on')} onClick={() => { close(); select(w.id) }}>
         <Icon name={icon(w.mode)} />
         <span className="ws-opt-t"><b>{w.name}</b><small className="t3">{w.blurb}</small></span>
-        {w.mode === 'paper' && <small className="ws-mode">Paper</small>}
+        {w.archivedAt ? <small className="ws-mode">Archived</small> : w.mode === 'paper' && <small className="ws-mode">Paper</small>}
         {on && <Icon name="check" size={14} />}
       </button>
     )
@@ -85,8 +93,7 @@ export function PortfolioSelector() {
         ))}
         <div className="menu-sep" />
         <button type="button" role="menuitem" className="menu-i" disabled={!create} title={create ? undefined : 'Creating portfolios needs a Scevia account'} onClick={() => { close(); setCreating(true) }}><Icon name="plus" />Create portfolio{!create && <small className="t3" style={{ marginLeft: 'auto' }}>needs an account</small>}</button>
-        <button type="button" role="menuitem" className="menu-i" disabled title="Paper portfolios need the paper portfolio service"><Icon name="layers" />Create paper portfolio<small className="t3" style={{ marginLeft: 'auto' }}>not available</small></button>
-        {!list.some((x) => x.mode === 'demo' && x.id === s.summary.id) && list.some((x) => x.mode === 'demo') && <button type="button" role="menuitem" className="menu-i" onClick={() => { close(); select(list.find((x) => x.mode === 'demo')!.id) }}><Icon name="spark" />Explore Demo</button>}
+        <button type="button" role="menuitem" className="menu-i" disabled={!createPaper} title={createPaper ? undefined : 'Paper portfolios need the Scevia service'} onClick={() => { close(); setCreatingPaper(true) }}><Icon name="layers" />Create paper portfolio{!createPaper && <small className="t3" style={{ marginLeft: 'auto' }}>needs the Scevia service</small>}</button>
         {s.accounts.length > 0 && <>
           <div className="menu-sep" />
           <div className="menu-h">Accounts in {s.summary.name}</div>
@@ -97,10 +104,74 @@ export function PortfolioSelector() {
         <div className="menu-sep" />
         <div className="menu-h">Manage portfolio</div>
         {PORTFOLIO_SECTIONS.map((x) => <button key={x.id} type="button" role="menuitem" className="menu-i" onClick={() => { close(); nav(`/portfolio/${x.id}`) }}><Icon name={x.icon} />{x.label}<small className="t3" style={{ marginLeft: 'auto' }}>{x.sub}</small></button>)}
+        {canArchive && (s.summary.archivedAt ? restore : archive) && <button type="button" role="menuitem" className="menu-i" onClick={() => { close(); setLifecycle(s.summary.archivedAt ? 'restore' : 'archive') }}><Icon name={s.summary.archivedAt ? 'reset' : 'download'} />{s.summary.archivedAt ? 'Restore portfolio…' : 'Archive portfolio…'}</button>}
       </>)}
     </Menu>
     {creating && create && <CreatePortfolio onClose={() => setCreating(false)} create={create} />}
+    {creatingPaper && createPaper && <CreatePaperPortfolio onClose={() => setCreatingPaper(false)} create={createPaper} />}
+    {lifecycle && <ArchiveDialog action={lifecycle} name={s.summary.name} onClose={() => setLifecycle(null)} run={() => (lifecycle === 'archive' ? archive!(s.summary.id) : restore!(s.summary.id))} />}
   </>)
+}
+
+/** Archive or restore, confirmed first. Archiving keeps every record, scenario and replay; it stops background
+ *  acquisition for the portfolio's own holdings and lists it under Archived. Nothing is deleted. */
+function ArchiveDialog({ action, name, onClose, run }: { action: 'archive' | 'restore'; name: string; onClose: () => void; run: () => Promise<void> }) {
+  const [state, setState] = useState<'idle' | 'saving' | 'failed'>('idle')
+  const toast = useToast()
+  const go = async () => {
+    if (state === 'saving') return
+    setState('saving')
+    try { await run(); toast(action === 'archive' ? `Archived ${name}` : `Restored ${name}`); onClose() } catch { setState('failed') }
+  }
+  return (
+    <Modal title={action === 'archive' ? `Archive ${name}?` : `Restore ${name}?`} onClose={onClose} width={460}
+      footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" disabled={state === 'saving'} onClick={() => void go()}>{state === 'saving' ? (action === 'archive' ? 'Archiving…' : 'Restoring…') : action === 'archive' ? 'Archive portfolio' : 'Restore portfolio'}</Button></>}>
+      {action === 'archive' ? <p className="t2">The portfolio moves to Archived. Its records, saved scenarios and replays are kept and stay readable, and it no longer drives background tracking of its holdings. You can restore it at any time. Nothing is deleted.</p>
+        : <p className="t2">The portfolio returns to your list and its holdings are tracked again.</p>}
+      {state === 'failed' && <Callout tone="warn" icon="alert">That didn’t work. Nothing changed. Try again.</Callout>}
+    </Modal>
+  )
+}
+
+/** Paper portfolio: virtual native funding per venue and asset, from an inception date. Amounts are sent exactly as
+ *  typed; the backend validates them. One client id per form makes a retry safe. */
+function CreatePaperPortfolio({ onClose, create }: { onClose: () => void; create: (i: PaperInput) => Promise<void> }) {
+  const [name, setName] = useState('')
+  const [inception, setInception] = useState(() => new Date().toISOString().slice(0, 10))
+  const [rows, setRows] = useState<PaperFunding[]>([{ venue: 'kalshi', asset: 'USD', cash: '' }])
+  const [clientId] = useState(() => crypto.randomUUID())
+  const [state, setState] = useState<'idle' | 'saving' | 'failed'>('idle')
+  const toast = useToast()
+  const input: PaperInput = { name, clientId, inception: inception ? `${inception}T00:00:00.000Z` : '', funding: rows }
+  const issues = paperIssues(input)
+  const submit = async () => {
+    if (issues.length || state === 'saving') return
+    setState('saving')
+    try { await create(input); toast(`Created ${name.trim()}`); onClose() } catch { setState('failed') }
+  }
+  const set = (i: number, patch: Partial<PaperFunding>) => setRows((r) => r.map((x, j) => (j === i ? { ...x, ...patch } : x)))
+  return (
+    <Modal title="Create paper portfolio" onClose={onClose} width={520}
+      footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!!issues.length || state === 'saving'} onClick={() => void submit()}>{state === 'saving' ? 'Creating…' : 'Create paper portfolio'}</Button></>}>
+      <form onSubmit={(e) => { e.preventDefault(); void submit() }} className="paper-form">
+        <label className="add-field"><span className="l">Name</span><input data-autofocus className="text-input" value={name} maxLength={120} onChange={(e) => setName(e.target.value)} aria-label="Paper portfolio name" /></label>
+        <label className="add-field"><span className="l">Inception</span><input className="text-input" type="date" value={inception} max={new Date().toISOString().slice(0, 10)} onChange={(e) => setInception(e.target.value)} aria-label="Inception date" /></label>
+        <fieldset className="paper-funding"><legend className="l">Virtual funding</legend>
+          {rows.map((r, i) => (
+            <div className="row" key={i}>
+              <select className="select" aria-label={`Venue ${i + 1}`} value={r.venue} onChange={(e) => set(i, { venue: e.target.value, asset: PAPER_FUNDING[e.target.value][0] })}>{Object.keys(PAPER_FUNDING).map((v) => <option key={v} value={v}>{PLATFORM_NAME[VENUE_OF[v] ?? v] ?? v[0].toUpperCase() + v.slice(1)}</option>)}</select>
+              <select className="select" aria-label={`Asset ${i + 1}`} value={r.asset} onChange={(e) => set(i, { asset: e.target.value })}>{PAPER_FUNDING[r.venue].map((a) => <option key={a} value={a}>{assetLabel(a)}</option>)}</select>
+              <input className="text-input" inputMode="decimal" maxLength={40} placeholder="Amount" aria-label={`Cash ${i + 1}`} value={r.cash} onChange={(e) => set(i, { cash: e.target.value.trim() })} />
+              {rows.length > 1 && <button type="button" className="icon-btn" aria-label={`Remove funding ${i + 1}`} onClick={() => setRows((x) => x.filter((_, j) => j !== i))}><Icon name="x" size={14} /></button>}
+            </div>))}
+          {rows.length < 6 && <button type="button" className="link" onClick={() => setRows((r) => [...r, { venue: 'polymarket', asset: 'USDC', cash: '' }])}>Add funding</button>}
+        </fieldset>
+      </form>
+      <p className="t3">Virtual capital in each venue’s own asset. Hypothetical trades use real markets with explicit fees, and never connect to a real account.</p>
+      {issues.length > 0 && (name || rows.some((r) => r.cash)) && <ul className="t3 plain-list">{issues.map((x) => <li key={x}>{x}</li>)}</ul>}
+      {state === 'failed' && <Callout tone="warn" icon="alert">The paper portfolio couldn’t be created. Trying again won’t create a duplicate.</Callout>}
+    </Modal>
+  )
 }
 
 /** Name a new portfolio. Its sources (wallets, accounts, CSV files, manual records) are added afterwards. */
@@ -181,11 +252,11 @@ export function WorkspaceGate({ children }: { children: ReactNode }) {
         <h1 id="ws-state-h">{s.status === 'error' ? `${s.summary.name} couldn’t be loaded` : `${s.summary.name} isn’t available`}</h1>
         {demo ? <>
           {s.status === 'error' ? <p className="t2" role="status">{failureText(s.reason)}</p>
-            : <p className="t2">The Demo portfolio tracks virtual capital in real, currently listed markets, using the same calculations as your own portfolios. It needs Scevia’s approved real-market data, which isn’t available right now, so there are no figures to show.</p>}
-          <p className="t3">Nothing is substituted: the Sample portfolio’s fictional markets are never shown as the demo. Your Sample portfolio, scenarios and settings are unchanged.</p>
+            : <p className="t2">{s.reason === 'sample_service_unavailable' ? 'The Sample portfolio holds hypothetical positions in real markets and runs on the Scevia service, which isn’t connected here.' : s.reason === 'authorized_demo_dataset_unavailable' ? 'The Sample portfolio holds hypothetical positions in real markets. Its approved market data isn’t available right now, so there are no figures to show.' : `The Sample portfolio isn’t available (${s.reason ?? 'unknown reason'}).`}</p>}
+          <p className="t3">Nothing is substituted: fictional fixture data is never shown in its place. Your other portfolios, scenarios and settings are unchanged.</p>
         </> : <p className="t2">{s.status === 'error' ? `${failureText(s.reason)} Your other portfolios, scenarios and settings are unchanged.` : 'This portfolio has no data to show yet.'}</p>}
         <div className="row" style={{ gap: 'var(--space-2)', flexWrap: 'wrap' }}>
-          {list.some((x) => x.id === FIXTURE_ID) && <Button variant="primary" icon="flask" onClick={() => select(FIXTURE_ID)}>Open Sample portfolio</Button>}
+          {list.some((x) => x.id === FIXTURE_ID) && s.summary.id !== FIXTURE_ID && <Button variant="primary" icon="flask" onClick={() => select(FIXTURE_ID)}>Open {list.find((x) => x.id === FIXTURE_ID)!.name}</Button>}
           <Button icon="reset" onClick={() => select(s.summary.id)}>Try again</Button>
         </div>
       </div>

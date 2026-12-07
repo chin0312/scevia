@@ -21,6 +21,11 @@ interface Ctx {
   create?: (name: string) => Promise<void>
   /** Rename an actual portfolio; absent when the service can't. */
   rename?: (id: string, name: string) => Promise<void>
+  /** Create a Paper portfolio and open it. */
+  createPaper?: (input: import('../data/live/paper').PaperInput) => Promise<void>
+  /** Archive or restore a portfolio the backend allows it for; records, scenarios and replays are kept. */
+  archive?: (id: string) => Promise<void>
+  restore?: (id: string) => Promise<void>
 }
 
 const placeholder = (s: WorkspaceSummary): WorkspaceSnapshot => ({
@@ -105,7 +110,25 @@ export function WorkspaceProvider({ children, service: given, autoRefreshMin = 0
     setList((l) => l.map((x) => (x.id === id ? { ...x, name: saved } : x)))
     setSnapshot((cur) => (cur.summary.id === id ? { ...cur, summary: { ...cur.summary, name: saved } } : cur))
   } : undefined), [service])
-  const value = useMemo(() => ({ list, snapshot, select, refresh, lastRefresh, create, rename }), [list, snapshot, select, refresh, lastRefresh, create, rename])
+  const createPaper = useMemo(() => (service.createPaper ? async (input: import('../data/live/paper').PaperInput) => {
+    const made = await service.createPaper!(input)
+    setList((l) => [...l.filter((x) => x.id !== made.id), made])
+    writeStored(WORKSPACE_KEY, made.id)
+    setLastRefresh(null)
+    setSnapshot(placeholder(made))
+    load(made.id)
+  } : undefined), [service, load])
+  const archive = useMemo(() => (service.archive ? async (id: string) => {
+    const at = await service.archive!(id)
+    setList((l) => l.map((x) => (x.id === id ? { ...x, archivedAt: at } : x)))
+    setSnapshot((cur) => (cur.summary.id === id ? { ...cur, summary: { ...cur.summary, archivedAt: at } } : cur))
+  } : undefined), [service])
+  const restore = useMemo(() => (service.restore ? async (id: string) => {
+    await service.restore!(id)
+    setList((l) => l.map((x) => (x.id === id ? { ...x, archivedAt: null } : x)))
+    setSnapshot((cur) => (cur.summary.id === id ? { ...cur, summary: { ...cur.summary, archivedAt: null } } : cur))
+  } : undefined), [service])
+  const value = useMemo(() => ({ list, snapshot, select, refresh, lastRefresh, create, rename, createPaper, archive, restore }), [list, snapshot, select, refresh, lastRefresh, create, rename, createPaper, archive, restore])
   return <WorkspaceCtx.Provider value={value}>{children}</WorkspaceCtx.Provider>
 }
 

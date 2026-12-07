@@ -27,3 +27,5 @@ dist-ssr
 /test-results/
 /playwright-report/
 /blob-report/
+acceptance/screens/
+acceptance/*.jsonl

@@ -1,13 +1,14 @@
 /* Backend trading research: the same five views and cohort presets as the Sample portfolio, over the backend's exit fills (sales) after
    the period opening. Groups, bands and counts are the backend's (`groupBy`, `secondaryGroupBy`); bands are kept as the
    backend defines them (four price bands, lower bound included) and never re-derived. Views that need data the backend
-   doesn't return (resolved outcomes for calibration, liquidity role) say what they need. */
+   doesn't return (liquidity role) say what they need. Calibration uses the backend's resolved-positions bands. */
+import { ReliabilityChart, type ReliabilityBin } from '../../components/research/Reliability'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Button, Callout, Card, CardHeader, Chip, Seg, Tabs, Tile, cx } from '../../components/ui'
 import { Heatmap } from '../../components/research/charts'
 import { count } from '../../lib/text'
 import { FAILURE_TEXT, failureKind } from '../../data/liveWorkspace'
-import { RESEARCH_GROUPS, readResolved, readTradeResearch, type ResolvedSummary, type ExitFill, type ResearchGroup, type TradeResearch } from '../../data/live/research'
+import { RESEARCH_GROUPS, readResolved, readTradeResearch, type CalibrationBand, type CalibrationSet, type ResolvedSummary, type ExitFill, type ResearchGroup, type TradeResearch } from '../../data/live/research'
 import { day, native, num, venueName } from './common'
 import { COHORT_PRESETS, type CohortPreset } from '../analytics/researchViews'
 
@@ -210,15 +211,30 @@ function Results({ q, asset }: { q: Q; asset: string }) {
 }
 
 /** Positions held to settlement, from the backend's resolved-positions population (never mixed with exit fills). The
- *  backend reports wins among records with a verified binary outcome, overall and per side; entry-price bands need the
- *  backend's banded calibration, so they aren't derived here. */
+ *  backend reports wins per side and its banded calibration: the weighted gross acquisition price against how often
+ *  the held outcome occurred, in seven fixed bands, with a Brier score. Nothing is re-banded or re-derived here. */
+const CAL_VIEWS = ['All', 'YES and NO', 'Matched markets', 'Distinct forecasts'] as const
+const band = (b: CalibrationBand) => `${b.lower.toFixed(1)}–${b.upper.toFixed(1)}`
+const toBins = (set: CalibrationSet, side?: string): ReliabilityBin[] => set.bins.map((b) => ({ key: `${side ?? 'all'}:${b.lower}`, label: band(b), side, n: b.n, avgEntry: b.meanReference, observed: b.frequency, gap: b.gap, limited: b.n > 0 && b.n < MIN }))
 function Calibration({ q }: { q: Q }) {
   const read = () => Promise.all([readResolved(q.portfolioId, q), readResolved(q.portfolioId, { ...q, side: 'yes' }), readResolved(q.portfolioId, { ...q, side: 'no' })])
   const { cur, retry } = useRead<ResolvedSummary[]>(JSON.stringify(['resolved', q]), read)
+  const [view, setView] = useState<(typeof CAL_VIEWS)[number]>('All')
   const rate = (s: ResolvedSummary) => (s.winRate == null ? 'Unavailable' : `${(s.winRate * 100).toFixed(0)}%`)
   if (!cur) return <div className="card-b"><div className="skeleton" style={{ height: 120 }} /></div>
   if (cur.error || !cur.v) return <div className="card-b"><Callout tone="warn" icon="alert">Resolved positions couldn’t be loaded. {cur.error} <button type="button" className="link" onClick={retry}>Try again</button></Callout></div>
   const [all, yes, no] = cur.v
+  const cal = all.calibration ?? null
+  const views = CAL_VIEWS.filter((v) => v === 'All' || (v === 'YES and NO' ? cal?.yes && cal.no : v === 'Matched markets' ? cal?.matched : cal?.distinct))
+  const set = (): { bins: ReliabilityBin[]; n: number; brier: { label: string; v: number | null }[] } | null => {
+    if (!cal) return null
+    if (view === 'YES and NO' && cal.yes && cal.no) return { bins: [...toBins(cal.yes, 'YES'), ...toBins(cal.no, 'NO')], n: cal.yes.n + cal.no.n, brier: [{ label: 'YES', v: cal.yes.brier }, { label: 'NO', v: cal.no.brier }] }
+    if (view === 'Matched markets' && cal.matched) return { bins: [...toBins(cal.matched.yes, 'YES'), ...toBins(cal.matched.no, 'NO')], n: cal.matched.yes.n + cal.matched.no.n, brier: [{ label: 'YES', v: cal.matched.yes.brier }, { label: 'NO', v: cal.matched.no.brier }] }
+    if (view === 'Distinct forecasts' && cal.distinct) return { bins: toBins(cal.distinct), n: cal.distinct.n, brier: [{ label: 'Distinct', v: cal.distinct.brier }] }
+    return { bins: toBins(cal.all), n: cal.all.n, brier: [{ label: 'All', v: cal.all.brier }] }
+  }
+  const shown = set()
+  const sided = view === 'YES and NO' || view === 'Matched markets'
   return <div className="card-b">
     {all.sampleCount === 0 ? <div className="empty"><p>No position settled in this period.</p></div> : <>
       <div className="tiles">
@@ -226,7 +242,19 @@ function Calibration({ q }: { q: Q }) {
           <Tile key={l} label={l} value={rate(s)} foot={`${s.wins} of ${count(s.eligibleCount, 'verified settlement')}${s.eligibleCount < MIN && s.eligibleCount ? ', small sample' : ''}`} />)}
       </div>
       {all.excludedCount > 0 && <p className="t3 comp-denom">{count(all.excludedCount, 'settlement')} without a verified outcome or posted record {all.excludedCount === 1 ? 'is' : 'are'} excluded, not counted as losses.</p>}
+      {!cal ? <p className="unavailable">The backend didn’t return banded calibration for this scope.</p> : <>
+        <div className="comp-bar"><Seg label="Calibration view" options={views} value={views.includes(view) ? view : 'All'} onChange={setView} />
+          {shown && <span className="t3">Brier score {shown.brier.map((b) => `${b.label === 'All' || b.label === 'Distinct' ? '' : b.label + ' '}${b.v == null ? 'unavailable' : b.v.toFixed(3)}`).join(' · ')}</span>}</div>
+        {shown && shown.n === 0 ? <p className="unavailable">No settlement in this view has a known acquisition price, so there is nothing to band.</p>
+          : shown && <ReliabilityChart bins={shown.bins} showSide={sided} label="Calibration by acquisition price" bandLabel="Acquisition price" nLabel="Settled" xLabel="Avg. price" yLabel="Occurred" unit="settlement" />}
+        <p className="t3 comp-denom">
+          {view === 'Matched markets' ? 'Only markets where both YES and NO were held in this scope, so each side is compared on the same markets. '
+            : view === 'Distinct forecasts' ? `One sample per market outcome, so repeated entries into the same outcome count once${cal.distinct?.repeatedPostings ? ` (${count(cal.distinct.repeatedPostings, 'repeated posting')} merged)` : ''}. `
+            : 'One sample per settlement record. '}
+          Price is the weighted gross acquisition price, never the fee-inclusive basis. {cal.excluded > 0 ? `${count(cal.excluded, 'settlement')} without a known acquisition price ${cal.excluded === 1 ? 'is' : 'are'} excluded. ` : ''}Bands under {MIN} settlements are marked limited.
+        </p>
+      </>}
     </>}
-    <p className="t3 comp-denom">Share of positions held to settlement whose outcome occurred, from verified settlements. Comparing it with entry prices by band needs the backend’s banded calibration, which this view doesn’t derive. A past rate isn’t a forecast.</p>
+    <p className="t3 comp-denom">How often the held outcome occurred against the price paid, from verified settlements. A past rate isn’t a forecast.</p>
   </div>
 }
