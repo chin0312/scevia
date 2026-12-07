@@ -16,7 +16,7 @@ import type { Database } from '../db/client.js'
 import { events, instrumentUpstreamReferences, instruments, marketInstrumentMappings, marketLifecycleEvidence, type TrackedResolution, marketResearch, markets, marketTracking, sharedMarketObservations, users } from '../db/schema.js'
 import { normalizedRecordSchema } from '../domain/model.js'
 import { upsertMarket } from '../ingestion/persistence.js'
-import type { PolymarketMarketDataService } from '../providers/polymarket/market-data.js'
+import { PublicMarketError, type PolymarketMarketDataService } from '../providers/polymarket/market-data.js'
 import type { KalshiMarketDataService } from '../providers/kalshi/market-data.js'
 import { conflictingResolution } from './lifecycle.js'
 import { digest } from '../accounting/decisions.js'
@@ -601,7 +601,7 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
       return { ...result, provider: parsed.provider, selectionRequired: true }
     } catch (error) {
       if (error instanceof IdentityConflict) return { status: 'market_identity_conflict' }
-      if (error instanceof OutcomeNotListed || error && typeof error === 'object' && 'status' in error && error.status === 404) {
+      if (error instanceof OutcomeNotListed || error instanceof PublicMarketError && error.httpStatus === 404) {
         return { status: 'unknown_market' }
       }
       return reply.code(502).send({ status: 'provider_temporarily_unavailable' })

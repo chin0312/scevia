@@ -4019,10 +4019,10 @@ it('tracks catalog-backed manual records and derives exact posted exit-fill rese
   expect((await record('702', { type: 'sell', timestamp: '2026-11-25T03:00:00Z', quantity: '6.86',
     price: '0.71', declaredNotional: '4.870123', fee: '0.2' })).statusCode).toBe(200)
   const research = await app.inject({ method: 'GET', url: prefix + '/analytics/trade-research?' + new URLSearchParams({
-    asset: 'USD', accounts: accountId, from: '2026-11-25T00:00:00Z', asOf: '2026-11-25T06:00:00Z', groupBy: 'event', side: 'yes',
+    asset: 'USD', accounts: accountId, from: '2026-11-25T00:00:00Z', asOf: '2026-11-25T06:00:00Z', groupBy: 'entryBasisBand', secondaryGroupBy: 'positionSizeBand', side: 'yes',
   }), headers })
   expect(research.statusCode, research.body).toBe(200)
-  expect(research.json()).toMatchObject({ sampleCount: 1, postedCount: 1, items: [{ executionNotional: '4.870123',
+  expect(research.json()).toMatchObject({ sampleCount: 1, postedCount: 1, groups: [{ id: '0.50_to_0.75', secondaryId: 'under_10', eligibleCount: 1 }], items: [{ executionNotional: '4.870123',
     notionalBasis: 'user_declared', costBasis: '4.664798', realized: '0.005325' }] })
 })
 

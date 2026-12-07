@@ -716,6 +716,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     } }
   }
 
+  const researchDimension = z.enum(['market', 'event', 'outcome', 'venue', 'account', 'entryBasisBand', 'positionSizeBand'])
   app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/trade-research', {
     config: { rateLimit: { max: 12, timeWindow: '1 minute' } },
   }, async (request, reply) => {
@@ -723,10 +724,12 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
     const parsed = analyticsQuery.extend({ from: z.iso.datetime({ offset: true }),
       side: z.enum(['yes', 'no', 'up', 'down']).optional(),
-      groupBy: z.enum(['market', 'event', 'outcome', 'venue', 'account']).default('venue'),
+      groupBy: researchDimension.default('venue'), secondaryGroupBy: researchDimension.optional(),
       offset: z.coerce.number().int().min(0).max(5000).default(0),
       limit: z.coerce.number().int().min(1).max(100).default(50) }).strict().safeParse(request.query)
-    if (!parsed.success) return reply.code(422).send({ error: { code: 'invalid_trade_research_scope' } })
+    if (!parsed.success || parsed.data.secondaryGroupBy === parsed.data.groupBy) {
+      return reply.code(422).send({ error: { code: 'invalid_trade_research_scope' } })
+    }
     const query = parsed.data
     const from = new Date(query.from).toISOString(), asOf = new Date(query.asOf).toISOString()
     if (from >= asOf) return reply.code(422).send({ error: { code: 'invalid_analytics_range' } })
@@ -750,29 +753,37 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         const quantity = new AnalyticalDecimal(event.quantity!)
         const basis = leg?.basisDelta == null ? null : new AnalyticalDecimal(leg.basisDelta).abs()
         const notional = event.verifiedNotional ?? event.declaredNotional
+        const unitBasis = basis?.div(quantity) ?? null
+        const entryBasisBand = unitBasis === null ? null : unitBasis.lt('0.25') ? '0_to_0.25'
+          : unitBasis.lt('0.50') ? '0.25_to_0.50' : unitBasis.lt('0.75') ? '0.50_to_0.75' : '0.75_or_more'
+        const positionSizeBand = quantity.lt(10) ? 'under_10' : quantity.lt(100) ? '10_to_100'
+          : quantity.lt(1000) ? '100_to_1000' : '1000_or_more'
         return [{ id: event.economicId, at: event.timestamp, venue: event.venue, account: event.account,
           market: instrument?.market ?? null, event: instrument?.event ?? null, outcome: instrument?.outcome ?? null,
           title: instrument?.title ?? null, instrument: event.instrument, quantity: quantity.toFixed(),
           executionNotional: notional ?? quantity.mul(event.price!).toFixed(),
           notionalBasis: event.verifiedNotional ? 'verified' : event.declaredNotional ? 'user_declared' : 'quantity_times_price',
           posted: Boolean(leg), fee: leg?.feeEffect?.amount ?? null, realized: leg?.realized ?? null,
-          costBasis: basis?.toFixed() ?? null, basisPerContract: basis?.div(quantity).toFixed() ?? null,
+          costBasis: basis?.toFixed() ?? null, basisPerContract: unitBasis?.toFixed() ?? null, entryBasisBand, positionSizeBand,
           realizedReturn: basis?.gt(0) && leg?.realized != null ? new AnalyticalDecimal(leg.realized).div(basis).toFixed() : null }]
       }).sort((a, b) => b.at.localeCompare(a.at) || a.id.localeCompare(b.id))
-      const groups = new Map<string | null, typeof rows>()
+      const groups = new Map<string, { id: string | null; secondaryId: string | null; rows: typeof rows }>()
       for (const row of rows) {
-        const key = row[query.groupBy]
-        if (!groups.has(key)) groups.set(key, [])
-        groups.get(key)!.push(row)
+        const id = row[query.groupBy], secondaryId = query.secondaryGroupBy ? row[query.secondaryGroupBy] : null
+        const key = JSON.stringify([id, secondaryId])
+        const group = groups.get(key) ?? { id, secondaryId, rows: [] }
+        group.rows.push(row)
+        groups.set(key, group)
       }
       return { from, asOf, asset: query.asset, methodology: 'posted_weighted_average_exit_fills', groupBy: query.groupBy,
+        secondaryGroupBy: query.secondaryGroupBy ?? null, cohortBoundaries: 'inclusive_lower_exclusive_upper',
         evidenceRevision: selected.context.evidenceRevision, availability: input.truncated ? 'work_limit' : 'available_evidence',
         sampleCount: rows.length, postedCount: rows.filter((row) => row.posted).length,
         missingBasis: rows.filter((row) => row.costBasis === null).length, missingFee: rows.filter((row) => row.fee === null).length,
-        groups: [...groups].map(([id, group]) => {
+        groups: [...groups.values()].map(({ id, secondaryId, rows: group }) => {
           const eligible = group.filter((row) => row.realized !== null)
           const wins = eligible.filter((row) => new AnalyticalDecimal(row.realized!).gt(0)).length
-          return { id, sampleCount: group.length, eligibleCount: eligible.length, winningCount: wins,
+          return { id, secondaryId, sampleCount: group.length, eligibleCount: eligible.length, winningCount: wins,
             excludedCount: group.length - eligible.length, winRate: eligible.length ? new AnalyticalDecimal(wins).div(eligible.length).toFixed() : null,
             knownNetRealized: eligible.length ? eligible.reduce((total, row) => total.plus(row.realized!), new AnalyticalDecimal(0)).toFixed() : null }
         }),

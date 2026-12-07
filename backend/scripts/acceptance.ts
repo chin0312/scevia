@@ -16,7 +16,7 @@
 import { randomUUID } from 'node:crypto'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
-import { parseArgs } from 'node:util'
+import { isDeepStrictEqual, parseArgs } from 'node:util'
 import { Decimal } from 'decimal.js'
 import { config as loadEnv } from 'dotenv'
 
@@ -583,7 +583,7 @@ async function fourVenueScenarioBundles() {
         ...payload, name: 'Acceptance four-venue ' + mode, previewDigest: preview.previewDigest,
       })
       const readback = await v1('GET', path + '/denomination-scenarios/' + saved.id)
-      check(readback.result?.reporting?.endingValue === ending && same(readback.result.components, preview.components), 'saved bundle differs from preview')
+      check(readback.result?.reporting?.endingValue === ending && isDeepStrictEqual(readback.result.components, preview.components), 'saved bundle differs from preview')
       return { venues, assets: preview.components.map((row: Json) => row.asset), reportingEnding: ending, reportingCurrency: plan.currency }
     })
 }

@@ -1023,6 +1023,23 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       return reply.code(201).send(portfolio)
     })
 
+    privateApi.patch('/portfolios/:portfolioId/accounts/:accountId', async (request, reply) => {
+      const params = z.object({ portfolioId: z.uuid(), accountId: z.uuid() }).safeParse(request.params)
+      const body = z.object({ label: z.string().trim().min(1).max(100) }).strict().safeParse(request.body)
+      if (!params.success || !body.success) return reply.code(422).send(errorBody(request.id, 'invalid_account_update', 'Enter a valid account label.'))
+      const result = await options.database.transaction(async (tx) => {
+        const [portfolio] = await tx.select({ id: portfolios.id }).from(portfolios)
+          .where(and(eq(portfolios.id, params.data.portfolioId), eq(portfolios.ownerId, request.principalId!),
+            eq(portfolios.simulationOnly, false), isNull(portfolios.demo))).for('update').limit(1)
+        if (!portfolio) return null
+        const [account] = await tx.update(providerAccounts).set({ label: body.data.label })
+          .where(and(eq(providerAccounts.id, params.data.accountId), eq(providerAccounts.portfolioId, portfolio.id)))
+          .returning({ id: providerAccounts.id, label: providerAccounts.label })
+        return account
+      })
+      return result ?? reply.code(404).send(errorBody(request.id, 'not_found', 'The requested account was not found.'))
+    })
+
     privateApi.patch('/portfolios/:portfolioId', async (request, reply) => {
       const params = z.object({ portfolioId: z.uuid() }).safeParse(request.params)
       const body = z.object({ name: z.string().trim().min(1).max(120) }).strict().safeParse(request.body)
