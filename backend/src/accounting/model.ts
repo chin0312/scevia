@@ -15,6 +15,8 @@ export interface FinancialObservation {
   amount: string | null
   verifiedNotional?: string
   declaredNotional?: string
+  openingAcquisitionNotional?: string
+  openingAcquisitionFees?: string
   fee: string | null
   feeAsset: string | null
   terminalMarketReference?: true

@@ -46,7 +46,7 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
     || (a.sequence ?? 0) - (b.sequence ?? 0) || a.economicId.localeCompare(b.economicId))
   const positions = new Map<string, {
     venue: string; account: string; asset: string; instrument: string
-    quantity: Decimal; basis: Decimal | null; grossBasis: Decimal | null; grossRealized: Decimal | null; netRealized: Decimal | null; observedInventory: boolean; declaredOpening: boolean; entitlements: Map<string, { quantity: Decimal; rate: Decimal }>; pendingQuantity: Decimal; pending: Decimal
+    quantity: Decimal; basis: Decimal | null; grossBasis: Decimal | null; acquisitionFees: Decimal | null; grossRealized: Decimal | null; netRealized: Decimal | null; observedInventory: boolean; declaredOpening: boolean; entitlements: Map<string, { quantity: Decimal; rate: Decimal }>; pendingQuantity: Decimal; pending: Decimal
     marketTerminalAt?: string; resolvedAt?: string; settledAt?: string; mark: Decimal | null; markAt: string | null; markSources: EvidenceReference[]; marketReference?: Evidence['marketReference']
   }>()
   const cash = new Map<string, {
@@ -55,7 +55,7 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
   }>()
   type FeeEffect = { kind: 'execution' | 'standalone' | 'funding'; amount: string | null }
   const ledger: Array<{
-    eventId: string; asset: string; instrument?: string; cashDelta: string; quantityDelta: string; basisDelta: string | null; entitlementDelta: string; realized: string | null; feeEffect?: FeeEffect
+    eventId: string; asset: string; instrument?: string; cashDelta: string; quantityDelta: string; basisDelta: string | null; entitlementDelta: string; realized: string | null; grossRealized?: string | null; grossBasisReleased?: string | null; quantityBeforeExit?: string; feeEffect?: FeeEffect
   }> = []
   const getCash = (event: FinancialObservation, asset = event.asset) => {
     const key = JSON.stringify([event.venue, event.account, asset])
@@ -72,7 +72,7 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
     let holding = positions.get(key)
     if (!holding) {
       holding = { venue: event.venue, account: event.account, asset: event.asset, instrument,
-        quantity: zero(), basis: zero(), grossBasis: zero(), grossRealized: zero(), netRealized: zero(), observedInventory: false, declaredOpening: false, entitlements: new Map(),
+        quantity: zero(), basis: zero(), grossBasis: zero(), acquisitionFees: zero(), grossRealized: zero(), netRealized: zero(), observedInventory: false, declaredOpening: false, entitlements: new Map(),
         pendingQuantity: zero(), pending: zero(), mark: null, markAt: null, markSources: [] }
       positions.set(key, holding)
     }
@@ -158,6 +158,7 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
     let basisDelta: Decimal | null = zero()
     let entitlementDelta = zero()
     let realized: Decimal | null = null
+    let exitEvidence: { grossRealized: string | null; grossBasisReleased: string | null; quantityBeforeExit: string } | undefined
     if (event.type === 'history_complete') {
       if (!event.coveredThrough || money.coverageFrom !== null) { reject('history_declaration_conflict'); continue }
       money.coverageFrom = event.timestamp
@@ -239,6 +240,7 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
         holding.basis = holding.quantity.isZero() ? zero()
           : holding.basis === null || cost === null ? null : holding.basis.plus(cost)
         holding.grossBasis = holding.quantity.isZero() ? zero() : null
+        holding.acquisitionFees = holding.quantity.isZero() ? zero() : null
         if (!split) { holding.grossRealized = null; holding.netRealized = null }
         released = released === null || cost === null ? null : released.minus(cost)
         ledger.push({ eventId: event.economicId, asset: event.asset, instrument: holding.instrument, cashDelta: '0',
@@ -302,10 +304,14 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
         quantityDelta = quantity
         const notional = event.type === 'buy'
           ? new Money(event.verifiedNotional ?? event.declaredNotional ?? quantity.mul(price).toFixed())
-          : quantity.isZero() ? zero() : null
+          : quantity.isZero() ? zero() : event.openingAcquisitionNotional === undefined ? null : new Money(event.openingAcquisitionNotional)
         holding.quantity = holding.quantity.plus(quantity)
         const cost = event.type === 'opening_position' ? (event.amount === null && !quantity.isZero() ? null : amount)
           : event.fee === null || !sameAsset ? null : notional!.plus(fee)
+        const openingFees = event.openingAcquisitionFees === undefined ? null : new Money(event.openingAcquisitionFees)
+        const knownFees = event.type === 'buy' ? event.fee === null || !sameAsset ? null : fee
+          : quantity.isZero() ? zero() : openingFees ?? (cost !== null && notional !== null ? cost.minus(notional) : null)
+        holding.acquisitionFees = holding.acquisitionFees === null || knownFees === null ? null : holding.acquisitionFees.plus(knownFees)
         basisDelta = cost
         holding.grossBasis = holding.grossBasis === null || notional === null ? null : holding.grossBasis.plus(notional)
         holding.basis = holding.basis === null || cost === null ? null : holding.basis.plus(cost)
@@ -316,7 +322,10 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
           ? holding.basis : holding.basis.mul(quantity).div(holding.quantity)
         const grossReleased = holding.grossBasis === null ? null : quantity.eq(holding.quantity)
           ? holding.grossBasis : holding.grossBasis.mul(quantity).div(holding.quantity)
+        const quantityBeforeExit = holding.quantity.toFixed()
         basisDelta = released?.negated() ?? null
+        holding.acquisitionFees = holding.quantity.eq(quantity) ? zero() : holding.acquisitionFees === null
+          ? null : holding.acquisitionFees.mul(holding.quantity.minus(quantity)).div(holding.quantity)
         holding.quantity = holding.quantity.minus(quantity)
         quantityDelta = quantity.negated()
         holding.basis = holding.quantity.isZero() ? zero() : released === null ? null : holding.basis!.minus(released)
@@ -339,7 +348,10 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
           delta = gross.minus(sameAsset ? fee : zero())
           realized = released === null || event.fee === null || !sameAsset ? null : delta.minus(released)
         }
-        holding.grossRealized = holding.grossRealized === null || grossReleased === null ? null : holding.grossRealized.plus(gross.minus(grossReleased))
+        const grossGain = grossReleased === null ? null : gross.minus(grossReleased)
+        if (event.type === 'sell') exitEvidence = { quantityBeforeExit,
+          grossRealized: grossGain?.toFixed() ?? null, grossBasisReleased: grossReleased?.toFixed() ?? null }
+        holding.grossRealized = holding.grossRealized === null || grossGain === null ? null : holding.grossRealized.plus(grossGain)
         holding.netRealized = holding.netRealized === null || realized === null ? null : holding.netRealized.plus(realized)
         if (realized === null) money.pnlIncomplete = true
       }
@@ -363,7 +375,7 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
     if (realized !== null) money.realized = money.realized.plus(realized)
     ledger.push({ eventId: event.economicId, asset: event.asset,
       ...(event.instrument && !event.completeSet ? { instrument: event.instrument } : {}), cashDelta: delta.toFixed(), quantityDelta: quantityDelta.toFixed(),
-      basisDelta: basisDelta?.toFixed() ?? null, entitlementDelta: entitlementDelta.toFixed(), realized: realized?.toFixed() ?? null, ...(feeEffect ? { feeEffect } : {}) })
+      basisDelta: basisDelta?.toFixed() ?? null, entitlementDelta: entitlementDelta.toFixed(), realized: realized?.toFixed() ?? null, ...exitEvidence, ...(feeEffect ? { feeEffect } : {}) })
   }
   const affectedScopes = new Set(discrepancies.filter((issue) => issue.reason !== 'same_time_marks_conflict').flatMap(({ scope }) => [...new Set([scope.asset, scope.feeAsset].filter(Boolean))]
     .map((asset) => JSON.stringify([scope.venue, scope.account, asset]))))
@@ -466,7 +478,7 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
             availability: conflicted ? 'unresolved_evidence' : value === null ? 'mark_unavailable'
               : entry.grossBasis === null ? 'execution_notional_unavailable' : entry.basis === null ? 'fee_inclusive_basis_unavailable' : 'available',
             acquisitionNotional: conflicted ? null : entry.grossBasis?.toFixed() ?? null,
-            acquisitionFees: conflicted || entry.grossBasis === null || entry.basis === null ? null : entry.basis.minus(entry.grossBasis).toFixed(),
+            acquisitionFees: conflicted ? null : entry.acquisitionFees?.toFixed() ?? null,
             feeInclusiveBasis: conflicted ? null : entry.basis?.toFixed() ?? null,
             averageExecutionPrice: conflicted || entry.quantity.isZero() ? null : entry.grossBasis?.div(entry.quantity).toFixed() ?? null,
             averageFeeInclusiveBasis: conflicted || entry.quantity.isZero() ? null : entry.basis?.div(entry.quantity).toFixed() ?? null,
@@ -476,8 +488,8 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
             grossRealized: conflicted ? null : entry.grossRealized?.toFixed() ?? null,
             netRealized: conflicted ? null : entry.netRealized?.toFixed() ?? null,
           },
-          quantityStatus: entry.declaredOpening || cash.get(JSON.stringify([entry.venue, entry.account, entry.asset]))?.inventoryOpeningAt
-            ? positionAffected(entry) ? 'partial' : 'reconstructed_from_declaration' : 'known_event_component',
+          quantityStatus: conflicted ? 'partial' : entry.declaredOpening || cash.get(JSON.stringify([entry.venue, entry.account, entry.asset]))?.inventoryOpeningAt
+            ? 'reconstructed_from_declaration' : 'known_event_component',
           basisAvailability: entry.basis === null ? 'unavailable' : positionAffected(entry) ? 'known_component'
             : entry.declaredOpening || cash.get(JSON.stringify([entry.venue, entry.account, entry.asset]))?.inventoryOpeningAt
               ? 'selected_events_only' : 'known_component',

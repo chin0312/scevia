@@ -1,7 +1,7 @@
 import { Decimal } from 'decimal.js'
 import { analyzePerformance, drawdowns, linkedReturn } from '../analytics/performance.js'
 import type { Evidence } from '../accounting/model.js'
-import { reportAmounts, type FxMode, type FxOptions, type loadFx } from './reference.js'
+import { convertAmount, reportAmounts, type FxMode, type FxOptions, type loadFx } from './reference.js'
 
 type Rates = Awaited<ReturnType<typeof loadFx>>
 const D = Decimal.clone({ precision: 60 })
@@ -26,7 +26,24 @@ export function consolidatePerformance(evidence: Evidence[], rates: Rates, asset
     const points = native.map(({ asset, points }) => ({ asset, point: financialKnown(time) ? points.get(time) : undefined }))
     const completeFinancial = !unsupportedScope && points.length > 0 && points.every(({ point }) => point?.value != null)
     const amounts = reportAmounts(rates, points.map(({ asset, point }) => ({ asset, value: point?.value ?? point?.knownValue ?? null })), currency, time, { ...preference, mode }, replay?.assumedUsdPerUnit)
-    return { asOf: time, ...amounts, completeValue: completeFinancial ? amounts.completeValue : null,
+    const tracked = (metric: 'markedValue' | 'grossUnrealized' | 'netUnrealized' | 'grossRealized' | 'netRealized') => {
+      const values = points.flatMap(({ asset, point }) => {
+        const subtotal = point?.trackedHoldings[metric]
+        return subtotal && (subtotal.eligiblePositions || subtotal.unavailablePositions) ? [{ asset, subtotal }] : []
+      })
+      if (!values.length) return null
+      const references = values.map(({ asset, subtotal }) => {
+        const reference = amounts.components.find((component) => component.asset === asset)!.reference
+        return { asset, value: subtotal.knownSubtotal, reference, reportingValue: convertAmount(subtotal.knownSubtotal, reference.rate) }
+      })
+      const known = references.flatMap((row) => row.reportingValue === null ? [] : [row.reportingValue])
+      return { knownSubtotal: known.length ? known.reduce((total, value) => total.plus(value), new D(0)).toFixed() : null, references,
+        unavailablePositions: values.reduce((total, { subtotal }) => total + subtotal.unavailablePositions, 0) }
+    }
+    return { asOf: time, ...amounts, ...(!replay ? { trackedHoldings: {
+      scope: 'selected_tracked_inventory', markedValue: tracked('markedValue'), grossUnrealized: tracked('grossUnrealized'),
+      netUnrealized: tracked('netUnrealized'), grossRealized: tracked('grossRealized'), netRealized: tracked('netRealized'),
+    } } : {}), completeValue: completeFinancial ? amounts.completeValue : null,
       financialCoverage: completeFinancial ? 'selected_complete' : 'partial_or_unavailable',
       fxCoverage: points.length && amounts.components.every((item) => item.reportingValue !== null) ? 'eligible' : 'partial_or_unavailable',
       eligible: completeFinancial && amounts.completeValue !== null && points.every(({ point }) => point?.returnEligible),

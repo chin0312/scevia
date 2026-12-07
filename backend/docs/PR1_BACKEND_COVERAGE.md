@@ -23,12 +23,20 @@ The isolated normal-server rerun passed steps 1–27, including a genuine Kalshi
 
 For every canonical holding in accounting detail and current tracking valuation, `trackedPerformance.scope` is `selected_tracked_inventory`. The block reports the remaining execution notional, acquisition fees where known, fee-inclusive basis, average execution price, and gross and net realized and unrealized metrics. Returns are ratios. This block describes the selected operations on that instrument and account. Use the existing cash, portfolio value and performance coverage fields for whole-portfolio cards. Missing cash history does not prevent holding valuation or gross position performance. Unknown fees leave net metrics unavailable, and an opening position's declared basis alone does not establish its gross execution notional.
 
+Native performance history exposes `trackedHoldings` and opening/ending `trackedAttribution`. Converted performance and current valuation expose reporting-currency known subtotals separately from account NAV and return metrics. Realized values in the tracked snapshots accumulate since the first selected event. Exit-fill research distinguishes the released execution cost from the fee-inclusive basis, the position size immediately before exit from the exit quantity, and gross realized gain from the existing net realized field.
+
+Reviewed Risk includes identified and internally consistent tracked positions in top-of-book liquidity and conditional payouts. Quantity conflicts exclude affected positions. Bounds after execution cost and fee-inclusive basis are separately qualified. Cash-inclusive Risk retains complete-inventory and cash-coverage requirements. Scenario actual-mode baselines can preserve consistent tracked holdings and their mark and performance snapshot with actual cash unavailable.
+
+Manual record preview and confirm are available at `POST /accounting/manual-records/preview` and `/confirm` under the portfolio. Preview returns the normalized proposal and canonical before/after cash and holdings. Confirmation supplies the same payload and the preview revision. It rejects intervening financial changes in the account and returns the existing receipt when an identical confirmed client request is retried.
+
+Manual opening positions accept `openingAcquisitionNotional` and `openingAcquisitionFees` independently. `amount` is still the optional fee-inclusive basis. The API validates a supplied total against declared components, and never derives a missing gross acquisition notional from the total.
+
 Current tracking valuation also includes `reporting.trackedHoldings`, a reporting-currency conversion of eligible marked open positions. Its `completeValue` is scoped to selected tracked holdings. Only the outer `reporting.completeValue` describes a supported complete portfolio value. Market observations retain their quote qualification.
 
 ## Remaining integration work against the current frontend
 
 - Paper Portfolio creation, isolated virtual funding and management, and revision-bound Scenario-to-Paper preview and confirmation.
 - Jupiter and Hyperliquid share-link coverage, full event choice expansion, and uniform provider-backed discovery filters and continuation.
-- Manual transaction preview/confirm, remaining supported record families, source and portfolio lifecycle actions, and complete history read models.
+- Remaining supported manual record families, source and portfolio lifecycle actions, and complete history read models.
 - Advanced research dimensions and holding-period methodology, reviewed event relationships, and richer Scenario and Replay interoperability.
 - Persisted notification and operational workflows, mode-by-mode parity, and integrated acceptance for the outstanding capabilities.

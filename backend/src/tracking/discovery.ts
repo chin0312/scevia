@@ -558,7 +558,15 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
           items: catalog.markets.filter((row) => !q || row.title.toLowerCase().includes(q) || row.id === q)
             .map((row) => ({ ...row, nativeMarket: row.id, nativeEvent: row.id, settlementAsset: 'USDC',
               lifecycle: 'catalog_candidate', identityStatus: 'requires_exact_resolution', currentReferenceStatus: 'requires_read' })) }
-      } catch { return empty('provider_temporarily_unavailable') }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : ''
+        const failure = error instanceof z.ZodError ? 'invalid_provider_response'
+          : signal.aborted || (error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name)) ? 'provider_timeout'
+            : /budget_exceeded|rate_limited|(?:^|\D)429(?:$|\D)/i.test(message) ? 'provider_rate_limit'
+              : /(?:^|\D)(?:401|403)(?:$|\D)/.test(message) ? 'provider_access_rejected'
+                : error instanceof TypeError && message === 'fetch failed' ? 'provider_transport_failure' : 'provider_request_failed'
+        return { ...empty('provider_temporarily_unavailable'), failure }
+      }
     }))
     return { pages, coverage: 'bounded_provider_pages' }
   })

@@ -408,14 +408,14 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     return reply.code(201).send(account)
   })
 
-  app.post<{ Params: { portfolioId: string }; Body: { accountId: string; clientId: string; instrumentId?: string; event: Record<string, unknown> } }>(prefix + '/accounting/manual-records', {
+  for (const mode of ['direct', 'preview', 'confirm'] as const) app.post<{ Params: { portfolioId: string }; Body: { accountId: string; clientId: string; instrumentId?: string; revision?: string; event: Record<string, unknown> } }>(prefix + '/accounting/manual-records' + (mode === 'direct' ? '' : '/' + mode), {
     bodyLimit: 8192, schema: { ...auth, tags: ['accounting'], summary: 'Add one user-declared record to an imported account',
-      params: portfolioParams, body: { type: 'object', additionalProperties: false, required: ['accountId', 'clientId', 'event'],
-        properties: { accountId: uuid, clientId: uuid, instrumentId: uuid, event: { type: 'object' } } } },
+      params: portfolioParams, body: { type: 'object', additionalProperties: false, required: ['accountId', 'clientId', 'event', ...(mode === 'confirm' ? ['revision'] : [])],
+        properties: { accountId: uuid, clientId: uuid, instrumentId: uuid, ...(mode === 'confirm' ? { revision: { type: 'string', pattern: '^[a-f0-9]{64}$' } } : {}), event: { type: 'object' } } } },
   }, async (request, reply) => {
     const { portfolioId } = request.params
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
-    const { accountId, clientId, instrumentId, event } = request.body
+    const { accountId, clientId, instrumentId, event, revision } = request.body
     const [account] = await database.select({ venue: providerAccounts.providerCode }).from(providerAccounts)
       .where(and(eq(providerAccounts.portfolioId, portfolioId), eq(providerAccounts.id, accountId), eq(providerAccounts.kind, 'file_import')))
     if (!account) return reply.code(404).send(missing)
@@ -436,11 +436,35 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     }
     catch { return reply.code(422).send({ error: { code: 'invalid_manual_record' } }) }
     const hash = digest(['manual', accountId, clientId])
+    const manualPlan = async (read: AccountingRead) => {
+      const asOf = new Date().toISOString()
+      const input = await loadEvidence(portfolioId, asOf, undefined, read, undefined, [accountId])
+      if (input.truncated || input.tracking.truncated || observation.timestamp > asOf) return null
+      const evidence = input.evidence.filter(({ observation: row }) => row.account === accountId)
+      const proposal = { batchId: 'manual-preview', row: 2, observation }
+      const newMarks = instrumentId ? await sharedTrackingEvidence(read, [proposal], asOf, undefined) : null
+      if (newMarks?.truncated) return null
+      const added = newMarks?.evidence ?? []
+      const financial = [...evidence, ...added].filter(({ observation: row }) => row.type !== 'mark' || row.terminalMarketReference)
+      return { asOf, evidence, proposal, added, revision: digest([portfolioId, observation, financial.map(({ observation: row, unresolvedReason }) =>
+        [row, unresolvedReason ?? null]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))]) }
+    }
+    if (mode === 'preview') {
+      const plan = await database.transaction(manualPlan, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+      if (!plan) return reply.code(422).send({ error: { code: 'manual_preview_unavailable' } })
+      const before = replayAccounting(plan.evidence, plan.asOf)
+      // The existing opening cash and inventory requirements apply to account totals only.
+      const after = replayAccounting([...plan.evidence, plan.proposal, ...plan.added], plan.asOf)
+      return { revision: plan.revision, asOf: plan.asOf, observation, before: { cash: before.cash, holdings: before.holdings },
+        after: { cash: after.cash, holdings: after.holdings },
+        discrepancies: after.discrepancies.filter((row) => row.sources.some((source) => 'batchId' in source && source.batchId === plan.proposal.batchId)) }
+    }
     const result = await database.transaction(async (tx) => {
       await tx.select({ id: portfolios.id }).from(portfolios).where(eq(portfolios.id, portfolioId)).for('update')
       const [repeat] = await tx.select().from(batches)
         .where(and(eq(batches.portfolioId, portfolioId), eq(batches.contentHash, hash))).limit(1)
       if (repeat) return digest(repeat.observations[0]) === digest(observation) && !repeat.supersededAt ? repeat : null
+      if (mode === 'confirm' && (await manualPlan(tx))?.revision !== revision) return null
       const [capacity] = await tx.select({ total: count() }).from(batches)
         .where(and(eq(batches.portfolioId, portfolioId), eq(batches.manual, true)))
       if ((capacity?.total ?? 0) >= 5000) return null
@@ -449,7 +473,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         observations: [observation], confirmedAt: now, expiresAt: now, manual: true }).returning()
       return created
     })
-    if (!result) return reply.code(409).send({ error: { code: 'manual_record_conflict_or_limit' } })
+    if (!result) return reply.code(409).send({ error: { code: mode === 'confirm' ? 'manual_preview_stale_or_conflicted' : 'manual_record_conflict_or_limit' } })
     if (instrumentId) {
       try { await reconcilePortfolioDemand(portfolioId) }
       catch { request.log.warn('Manual holding tracking demand will be reconciled by the worker') }
@@ -716,7 +740,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     } }
   }
 
-  const researchDimension = z.enum(['market', 'event', 'outcome', 'venue', 'account', 'entryBasisBand', 'positionSizeBand'])
+  const researchDimension = z.enum(['market', 'event', 'outcome', 'venue', 'account', 'entryBasisBand', 'positionSizeBand', 'preExitPositionSizeBand', 'exitQuantityBand'])
   app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/trade-research', {
     config: { rateLimit: { max: 12, timeWindow: '1 minute' } },
   }, async (request, reply) => {
@@ -756,15 +780,21 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         const unitBasis = basis?.div(quantity) ?? null
         const entryBasisBand = unitBasis === null ? null : unitBasis.lt('0.25') ? '0_to_0.25'
           : unitBasis.lt('0.50') ? '0.25_to_0.50' : unitBasis.lt('0.75') ? '0.50_to_0.75' : '0.75_or_more'
-        const positionSizeBand = quantity.lt(10) ? 'under_10' : quantity.lt(100) ? '10_to_100'
-          : quantity.lt(1000) ? '100_to_1000' : '1000_or_more'
+        const sizeBand = (size: Decimal) => size.lt(10) ? 'under_10' : size.lt(100) ? '10_to_100'
+          : size.lt(1000) ? '100_to_1000' : '1000_or_more'
+        const exitQuantityBand = sizeBand(quantity)
+        const positionSize = leg?.quantityBeforeExit == null ? null : new AnalyticalDecimal(leg.quantityBeforeExit)
+        const grossBasis = leg?.grossBasisReleased == null ? null : new AnalyticalDecimal(leg.grossBasisReleased)
         return [{ id: event.economicId, at: event.timestamp, venue: event.venue, account: event.account,
           market: instrument?.market ?? null, event: instrument?.event ?? null, outcome: instrument?.outcome ?? null,
           title: instrument?.title ?? null, instrument: event.instrument, quantity: quantity.toFixed(),
           executionNotional: notional ?? quantity.mul(event.price!).toFixed(),
           notionalBasis: event.verifiedNotional ? 'verified' : event.declaredNotional ? 'user_declared' : 'quantity_times_price',
           posted: Boolean(leg), fee: leg?.feeEffect?.amount ?? null, realized: leg?.realized ?? null,
-          costBasis: basis?.toFixed() ?? null, basisPerContract: unitBasis?.toFixed() ?? null, entryBasisBand, positionSizeBand,
+          costBasis: basis?.toFixed() ?? null, basisPerContract: unitBasis?.toFixed() ?? null, entryBasisBand, positionSizeBand: exitQuantityBand, exitQuantityBand,
+          positionSizeBeforeExit: positionSize?.toFixed() ?? null, preExitPositionSizeBand: positionSize ? sizeBand(positionSize) : null,
+          grossRealized: leg?.grossRealized ?? null, grossCostBasis: grossBasis?.toFixed() ?? null,
+          averageEntryExecutionPrice: grossBasis?.div(quantity).toFixed() ?? null,
           realizedReturn: basis?.gt(0) && leg?.realized != null ? new AnalyticalDecimal(leg.realized).div(basis).toFixed() : null }]
       }).sort((a, b) => b.at.localeCompare(a.at) || a.id.localeCompare(b.id))
       const groups = new Map<string, { id: string | null; secondaryId: string | null; rows: typeof rows }>()
@@ -1059,7 +1089,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     const ids = [...new Set([...canonicalHoldings, ...snapshots]
       .map((row) => row.instrument).concat(selected).filter((id) => z.uuid().safeParse(id).success))]
     if (ids.length > 2000) throw new ScenarioError('analytics_instrument_limit')
-    const held = canonicalHoldings.filter((row) => row.quantityStatus === 'reconstructed_from_declaration').map((row) => row.instrument)
+    const held = canonicalHoldings.filter((row) => row.quantityStatus !== 'partial').map((row) => row.instrument)
     const recentSnapshotIds = snapshots.filter((row) => new AnalyticalDecimal(row.quantity).gt(0)
       && Date.parse(asOf) - row.observedAt.getTime() <= 86_400_000).map((row) => row.instrument)
     const catalog = await loadExposureCatalog(tx, asOf, asset, ids, held, recentSnapshotIds, selected)
@@ -1206,8 +1236,8 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const candidateMark = row.markStatus === 'estimated' ? row.mark : null
       baselineInstruments.set(id, { id, mark: null, ...baselineInstruments.get(id), ...(identity ? metadataFor(identity) : {}) })
       return { bucket: bucketKey(row), instrument: id, quantity: row.quantity,
-        quantityKnown: row.quantityStatus === 'reconstructed_from_declaration', basis: row.basisAvailability === 'selected_events_only' ? row.basis : null,
-        originalInstrument: row.instrument, mark: candidateMark, markAt: row.markAt }
+        quantityKnown: row.quantityStatus !== 'partial', basis: row.trackedPerformance.feeInclusiveBasis,
+        originalInstrument: row.instrument, mark: candidateMark, markAt: row.markAt, trackedPerformance: row.trackedPerformance }
     })
     if (useObserved) {
       for (const row of actual!.response.reportedExposure.rows) {
@@ -1696,18 +1726,21 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         currency, asOf, preference)
       const trackedHoldings = state.holdings.filter((row) => new Decimal(row.quantity).gt(0))
       const trackedHoldingsReporting = trackedHoldings.length ? reportAmounts(rates,
-        trackedHoldings.map((row) => ({ asset: row.asset, value: row.marketValue })), currency, asOf, preference) : null
+        trackedHoldings.map((row) => ({ asset: row.asset, value: row.quantityStatus === 'partial' ? null : row.marketValue })), currency, asOf, preference) : null
+      const trackedGains = Object.fromEntries((['grossUnrealized', 'netUnrealized', 'grossRealized', 'netRealized'] as const)
+        .map((metric) => [metric, state.holdings.length ? reportAmounts(rates,
+          state.holdings.map((row) => ({ asset: row.asset, value: row.trackedPerformance[metric] })), currency, asOf, preference) : null]))
       const independentlyObserved = exposure && query.data.asset ? reportAmounts(rates,
         [{ asset: query.data.asset, value: exposure.reportedExposure.knownCombinedSubtotal }], currency, asOf, preference) : null
       const result = { status: state.status, cash: state.cash, holdings: state.holdings,
         reporting: { ...qualified, reconstructedKnownSubtotal: known.knownSubtotal,
           observedSelectedAssetSubtotal: independentlyObserved?.knownSubtotal ?? null,
-          trackedHoldings: trackedHoldingsReporting },
+          trackedHoldings: trackedHoldingsReporting, trackedGains },
         fxRevision: reporting.revision,
         ...(exposure ? { exposure, accountFreshness: input.coverage, demoMarketCoverage: input.demoCapture?.trackingCoverage ?? [] } : {}) }
       const exposureDigest = exposure ? { ...exposure, context: { ...exposure.context, asOf: null } } : null
       const revision = digest([financialRevision, marketRevision, state.status, state.cash, state.holdings,
-        qualified, known.revision, known.knownSubtotal, trackedHoldingsReporting, independentlyObserved, exposureDigest, exposure ? input.coverage : null, exposure ? input.demoCapture?.trackingCoverage : null])
+        qualified, known.revision, known.knownSubtotal, trackedHoldingsReporting, trackedGains, independentlyObserved, exposureDigest, exposure ? input.coverage : null, exposure ? input.demoCapture?.trackingCoverage : null])
       reply.header('etag', '"' + revision + '"').header('cache-control', 'private, no-cache')
       if (request.headers['if-none-match'] === '"' + revision + '"') return reply.code(304).send()
       return { asOf, financialRevision, marketRevision, revision, ...result }

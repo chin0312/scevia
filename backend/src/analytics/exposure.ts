@@ -26,14 +26,15 @@ export function analyzeExposure(state: Replay, asset: string, accounts: string[]
     const identity = identityFor(holding)
     const event = identity?.event ?? 'unmapped'
     const aggregate = grouped.get(event) ?? { knownValue: new D(0), unavailableMarks: 0, holdings: 0 }
-    if (holding.marketValue !== null) aggregate.knownValue = aggregate.knownValue.plus(holding.marketValue)
+    const knownMarketValue = holding.quantityStatus === 'partial' ? null : holding.marketValue
+    if (knownMarketValue !== null) aggregate.knownValue = aggregate.knownValue.plus(knownMarketValue)
     else aggregate.unavailableMarks += 1
     aggregate.holdings += 1
     grouped.set(event, aggregate)
     return { account: holding.account, venue: holding.venue, instrument: holding.instrument, market: identity?.market ?? null,
       event: identity?.event ?? null, outcome: identity?.outcome ?? null, category: identity?.category ?? null, title: identity?.title ?? null,
       lifecycle: identity?.lifecycle ?? 'unknown', quantity: holding.quantity, quantityStatus: holding.quantityStatus, basis: holding.basis,
-      mark: holding.mark, markAt: holding.markAt, markStatus: holding.markStatus, knownMarketValue: holding.marketValue,
+      trackedPerformance: holding.trackedPerformance, mark: holding.mark, markAt: holding.markAt, markStatus: holding.markStatus, knownMarketValue,
       resolvesAt: identity?.resolvesAt?.toISOString() ?? null }
   })
   function allocate(key: (row: typeof instrumentRows[number]) => string | null) {
@@ -70,7 +71,7 @@ export function analyzeExposure(state: Replay, asset: string, accounts: string[]
     const reference = positions[0]?.marketReference
     const book = reference?.liquidity
     if (!book || !reference || positions.some((row) => row.markStatus !== 'estimated' || !row.marketReference
-      || row.marketReference.revision !== reference.revision || row.quantityStatus !== 'reconstructed_from_declaration')) return []
+      || row.marketReference.revision !== reference.revision || row.quantityStatus === 'partial')) return []
     const quantity = positions.reduce((sum, row) => sum.plus(row.quantity), new D(0))
     const visibleBidQuantity = D.min(book.bidQuantity, quantity)
     return [{ instrument, source: reference.source, revision: reference.revision, observedAt: reference.observedAt,
@@ -78,7 +79,7 @@ export function analyzeExposure(state: Replay, asset: string, accounts: string[]
       visibleBidValue: visibleBidQuantity.mul(book.bestBid).toFixed(),
       unpricedBeyondTopBid: quantity.minus(visibleBidQuantity).toFixed() }]
   })
-  const unmarkedPositions = holdings.filter((row) => row.marketValue === null).length
+  const unmarkedPositions = instrumentRows.filter((row) => row.knownMarketValue === null).length
   const eventAllocation = [...grouped].map(([event, group]) => ({ event, holdings: group.holdings,
     knownValue: group.knownValue.toFixed(), unavailableMarks: group.unavailableMarks }))
   const supported = new Set<string>()
@@ -88,7 +89,7 @@ export function analyzeExposure(state: Replay, asset: string, accounts: string[]
     && metadata.filter((identity) => identity.market === rule.market).length === 2)
     .flatMap((rule) => {
       const legs = holdings.filter((holding) => [rule.yes, rule.no].includes(holding.instrument) && identityFor(holding)?.market === rule.market
-        && holding.quantityStatus === 'reconstructed_from_declaration')
+        && holding.quantityStatus !== 'partial')
         .map((holding) => ({ instrument: holding.instrument, account: holding.account, venue: holding.venue, quantity: holding.quantity,
           mark: holding.markStatus === 'estimated' ? holding.mark : null }))
       if (!legs.length && !graph.has(rule.market)) return []
@@ -100,7 +101,7 @@ export function analyzeExposure(state: Replay, asset: string, accounts: string[]
   const eligibleRules = rules.filter((rule) => feasibleIds.has(rule.market))
   const applied = edges.filter((edge) => graph.has(edge.left) && graph.has(edge.right) && edge.evidence.trim())
   const unsupported = instrumentRows.filter((row) => row.market === null || !supported.has(row.market)
-    || row.quantityStatus !== 'reconstructed_from_declaration')
+    || row.quantityStatus === 'partial')
   const result = graphLimit ? { status: 'unavailable' as const, reason: 'reviewed_graph_limit' }
     : groups.every((group) => group.legs.length === 0) ? { status: 'unavailable' as const, reason: 'no_supported_groups' }
       : settlementRisk(groups, applied, [...graph].filter((market) => !feasibleIds.has(market)))
@@ -134,6 +135,12 @@ export function analyzeExposure(state: Replay, asset: string, accounts: string[]
     ? { scope: 'selected_evidence', openingCash: confirmedCash.toFixed(), pendingEntitlements: pending.toFixed(),
       worst: confirmedCash.plus(pending).plus(result.worst.payout).toFixed(),
       best: confirmedCash.plus(pending).plus(result.best.payout).toFixed() } : null
+  const payoffAfterBasis = (basis: 'acquisitionNotional' | 'feeInclusiveBasis') => {
+    if (result.status !== 'exact' || unsupported.length || instrumentRows.some((row) => row.trackedPerformance[basis] === null)) return null
+    const total = instrumentRows.reduce((sum, row) => sum.plus(row.trackedPerformance[basis]!), new D(0))
+    return { basis: total.toFixed(), worst: new D(result.worst.payout).minus(total).toFixed(),
+      best: new D(result.best.payout).minus(total).toFixed() }
+  }
   return {
     asset, otherObservedAssets: [...new Set(state.cash.filter((row) => row.asset !== asset).map((row) => row.asset))], exposure: { instruments: instrumentRows, byEvent: eventAllocation },
     allocation: { denominatorScope: 'known_marked_open_positions_excluding_cash', unmarkedPositions,
@@ -142,7 +149,7 @@ export function analyzeExposure(state: Replay, asset: string, accounts: string[]
       byEvent: allocate((row) => row.event),
       byVenue: allocate((row) => row.venue), byAccount: allocate((row) => JSON.stringify([row.venue, row.account])),
     },
-    liquidity: { methodology: 'observed_top_of_book_known_subset', measuredInstruments: liquidity.length,
+    liquidity: { scope: 'identified_tracked_positions', methodology: 'observed_top_of_book_known_subset', measuredInstruments: liquidity.length,
       openInstruments: new Set(instrumentRows.map((row) => row.instrument)).size, rows: liquidity },
     allocationBases: {
       cashInclusive: { scope: 'selected_marked_positions_cash_and_pending', denominator: cashWeights?.denominator ?? null, availability: cashWeights ? 'calculated' : 'unavailable',
@@ -159,6 +166,8 @@ export function analyzeExposure(state: Replay, asset: string, accounts: string[]
       .map(({ account, venue, instrument, pending, settlementAvailability, entitlements }) =>
         ({ account, venue, instrument, pending, settlementAvailability, entitlements })),
     settlement: { scope: unsupported.length ? 'supported_subset' : 'supported_selected_positions',
+      inventoryScope: 'identified_tracked_positions', grossPayoff: payoffAfterBasis('acquisitionNotional'),
+      feeInclusivePayoff: payoffAfterBasis('feeInclusiveBasis'),
       payoutBasis: 'gross_contractual_excluding_cash_fees_and_pending_entitlements',
       unsupported, evidenceTier: 'independently_reviewed_rule', rules: eligibleRules, constraints: applied, cashInclusive, result },
     timeline: instrumentRows.filter((row) => row.resolvesAt !== null).sort((a, b) => a.resolvesAt!.localeCompare(b.resolvesAt!)),

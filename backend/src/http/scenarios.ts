@@ -107,7 +107,7 @@ function comparisonDimensions(rows: Array<{ baseline: ScenarioBaseline; input: S
   const same = (project: (row: typeof rows[number]) => unknown) => rows.every((row) => digest(project(row)) === digest(project(rows[0]!)))
   return {
     sameFinancialBaseline: same(({ baseline }) => [baseline.mode, baseline.asOf, baseline.asset, baseline.buckets,
-      baseline.holdings.map(({ mark: _mark, markAt: _markAt, ...holding }) => holding)]),
+      baseline.holdings.map(({ mark: _mark, markAt: _markAt, trackedPerformance: _trackedPerformance, ...holding }) => holding)]),
     sameAccountScope: same(({ baseline, input }) => [baseline.buckets.map(({ id, venue, account }) => [id, venue, account]),
       (input.hypotheticalBuckets ?? []).map(({ id, venue, account, asset }) => [id, venue, account, asset])]),
     sameActualValuationReferences: same(({ baseline }) => baseline.holdings.map((row) => {

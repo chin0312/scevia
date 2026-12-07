@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseFinancialCsv } from '../src/accounting/csv.js'
+import { normalizeManualEvent, parseFinancialCsv } from '../src/accounting/csv.js'
 import { replayAccounting } from '../src/accounting/ledger.js'
 
 const header = 'venue,account,id,timestamp,sequence,type,instrument,asset,quantity,price,amount,fee,fee_asset'
@@ -51,6 +51,26 @@ describe('weighted-average replay', () => {
     expect(replayAccounting(rows, time(5)).holdings).toMatchObject([{ quantity: '0', trackedPerformance: {
       grossRealized: '26', netRealized: null, grossReturn: null, netReturn: null,
     } }])
+  })
+
+  it('preserves independently declared gross cost and fees for opening holdings', () => {
+    const base = { venue: 'fixture', account: 'wallet', id: 'opening', timestamp: time(1),
+      type: 'opening_position', instrument: 'A', asset: 'USDC', quantity: '200' }
+    const mark = evidence([row('mark', 2, 'mark', { instrument: 'A', price: '0.55' })])
+    const tracked = (input: Record<string, string>) => replayAccounting([
+      { batchId: 'opening', row: 1, observation: normalizeManualEvent({ ...base, ...input }) }, ...mark,
+    ], time(2)).holdings[0]?.trackedPerformance
+    expect(tracked({ openingAcquisitionNotional: '80', openingAcquisitionFees: '2' })).toMatchObject({
+      acquisitionNotional: '80', acquisitionFees: '2', feeInclusiveBasis: '82', grossUnrealized: '30', netUnrealized: '28',
+    })
+    expect(tracked({ amount: '82' })).toMatchObject({
+      acquisitionNotional: null, acquisitionFees: null, feeInclusiveBasis: '82', grossUnrealized: null, netUnrealized: '28',
+    })
+    expect(tracked({ openingAcquisitionFees: '2' })).toMatchObject({
+      acquisitionNotional: null, acquisitionFees: '2', feeInclusiveBasis: null,
+    })
+    expect(() => normalizeManualEvent({ ...base, openingAcquisitionNotional: '80', openingAcquisitionFees: '2', amount: '83' }))
+      .toThrow('inconsistent_opening_basis')
   })
 
   it('posts exact verified buy and sell notionals despite rounded execution prices', () => {

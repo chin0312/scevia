@@ -3996,6 +3996,78 @@ it('stores routed Kalshi prices and history under the venue identity and gates u
 
 })
 
+it('uses holdings-first values across manual entry, Analytics, and reviewed Risk without opening cash', async () => {
+  const { reviewedBinaryRules } = await import('../src/db/schema.js')
+  const app = await buildApp({ database, config: testConfig() })
+  openApps.push(app)
+  const headers = { authorization: `Bearer ${TOKEN}` }
+  const post = (url: string, payload: object) => app.inject({ method: 'POST', url, headers, payload })
+  const get = (url: string) => app.inject({ method: 'GET', url, headers })
+  const portfolio = await post('/v1/portfolios', { name: 'Holdings-first fixture' })
+  expect(portfolio.statusCode, portfolio.body).toBe(201)
+  const root = '/v1/portfolios/' + portfolio.json().id
+  const account = await post(root + '/accounting/accounts', { venue: 'hyperliquid', label: 'Manual' })
+  const [event] = await database.insert(events).values({ providerCode: 'hyperliquid', externalId: 'holdings-first-event', name: 'Tracked event' }).returning()
+  const [market] = await database.insert(markets).values({ providerCode: 'hyperliquid', eventId: event!.id, externalId: 'holdings-first-market',
+    title: 'Tracked market', settlementAssetCode: 'USDC', lifecycle: 'open' }).returning()
+  const legs = await database.insert(instruments).values(['yes', 'no'].map((outcome) => ({
+    marketId: market!.id, externalId: 'holding-first-' + outcome, outcomeName: outcome, outcomeType: outcome, settlementAssetCode: 'USDC',
+  }))).returning()
+  const yes = legs.find((row) => row.outcomeType === 'yes')!
+  const no = legs.find((row) => row.outcomeType === 'no')!
+  const stamp = new Date()
+  const from = new Date(stamp.getTime() - 100_000).toISOString()
+  await database.insert(reviewedBinaryRules).values({ marketId: market!.id, yesInstrumentId: yes.id, noInstrumentId: no.id,
+    assetCode: 'USDC', evidence: 'Fixture with mutually exclusive binary payouts of one USDC', reviewedAt: new Date(from) })
+  await database.insert(marketLifecycleEvidence).values({ revision: 'holdings-first-open', marketId: market!.id,
+    source: 'hyperliquid_outcome_catalog', retrievedAt: stamp, lifecycle: 'open', tradingClosesAt: new Date(stamp.getTime() + 86_400_000) })
+  await database.insert(sharedMarketObservations).values({ instrumentId: yes.id, asset: 'USDC', method: 'book_midpoint',
+    price: '0.55', effectiveAt: stamp, observedAt: stamp, retrievedAt: stamp, source: 'hyperliquid_outcome_book', revision: 'holdings-first-book',
+    liquidity: { bestBid: '0.54', bestAsk: '0.56', bidQuantity: '100', askQuantity: '300', absoluteSpread: '0.02', relativeSpread: '0.036363636364' } })
+  const record = { accountId: account.json().id, instrumentId: yes.id,
+    clientId: '00000000-0000-4000-8000-000000000715', event: { asset: 'USDC', type: 'buy',
+      timestamp: new Date(stamp.getTime() - 60_000).toISOString(), quantity: '200', price: '0.4', declaredNotional: '80' } }
+  const preview = await post(root + '/accounting/manual-records/preview', record)
+  expect(preview.statusCode, preview.body).toBe(200)
+  expect(preview.json()).toMatchObject({ before: { holdings: [] }, after: { holdings: [
+    { quantity: '200', trackedPerformance: { acquisitionNotional: '80', grossUnrealized: '30' } },
+  ] }, discrepancies: [] })
+  const confirmation = { ...record, revision: preview.json().revision }
+  const confirm = () => post(root + '/accounting/manual-records/confirm', confirmation)
+  const buy = await confirm()
+  expect(buy.statusCode, buy.body).toBe(200)
+  expect((await confirm()).json()).toEqual(buy.json())
+  const query = new URLSearchParams({ asset: 'USDC', asOf: new Date().toISOString(), from })
+  const analytics = await get(root + '/analytics/performance?' + query)
+  expect(analytics.statusCode, analytics.body).toBe(200)
+  expect(analytics.json()).toMatchObject({ ending: { value: null, returnEligible: false, trackedHoldings: {
+    markedValue: { knownSubtotal: '110' }, grossUnrealized: { knownSubtotal: '30' }, netUnrealized: { knownSubtotal: null },
+  } }, trackedAttribution: { instruments: [{ ending: { acquisitionNotional: '80', grossReturn: '0.375' } }] } })
+  const scenario = await post(root + '/scenarios/baseline', { mode: 'actual', asset: 'USDC',
+    accounts: [account.json().id], asOf: query.get('asOf') })
+  expect(scenario.statusCode, scenario.body).toBe(200)
+  expect(scenario.json()).toMatchObject({ buckets: [{ cash: null, inventoryComplete: false }],
+    holdings: [{ instrument: yes.id, quantity: '200', quantityKnown: true, mark: '0.55',
+      basis: null, trackedPerformance: { grossUnrealized: '30' } }] })
+  query.delete('from')
+  const risk = await get(root + '/analytics/exposure?' + query)
+  expect(risk.statusCode, risk.body).toBe(200)
+  expect(risk.json()).toMatchObject({ allocation: { byEvent: { denominator: '110' } },
+    liquidity: { scope: 'identified_tracked_positions', rows: [{ visibleBidValue: '54', unpricedBeyondTopBid: '100' }] },
+    settlement: { result: { worst: { payout: '0' }, best: { payout: '200' } },
+      grossPayoff: { basis: '80', worst: '-80', best: '120' }, feeInclusivePayoff: null, cashInclusive: null } })
+  const withdrawal = { accountId: account.json().id, clientId: '00000000-0000-4000-8000-000000000716',
+    event: { asset: 'USDC', type: 'withdrawal', timestamp: new Date().toISOString(), amount: '1' } }
+  const proposed = await post(root + '/accounting/manual-records/preview', withdrawal)
+  expect(proposed.statusCode, proposed.body).toBe(200)
+  const other = await post(root + '/accounting/manual-records', { ...withdrawal,
+    clientId: '00000000-0000-4000-8000-000000000717', event: { ...withdrawal.event, type: 'deposit', amount: '2' } })
+  expect(other.statusCode, other.body).toBe(200)
+  const stale = await post(root + '/accounting/manual-records/confirm', { ...withdrawal, revision: proposed.json().revision })
+  expect(stale.statusCode, stale.body).toBe(409)
+
+})
+
 it('tracks catalog-backed manual records and derives exact posted exit-fill research', async () => {
   const app = await buildApp({ database, config: testConfig() })
   openApps.push(app)

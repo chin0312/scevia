@@ -1,3 +1,5 @@
+import { isLiveReferenceSource, liveReferenceWindowMs } from '../tracking/freshness.js'
+import { isQualifiedLastTrade, lastTradeMethodology } from '../tracking/last-trade.js'
 import { coversAccounts, type AccountIdentity } from './scope.js'
 import { Decimal } from 'decimal.js'
 import { replayAccounting } from '../accounting/ledger.js'
@@ -102,7 +104,7 @@ export function dailyVolatility(index: Array<{ asOf: string; index: string | nul
 
 type Replay = ReturnType<typeof replayAccounting>
 
-type ValuationReplay = Pick<Replay, 'asOf' | 'cash'> & { holdings: Pick<Replay['holdings'][number], 'asset' | 'quantity' | 'markAt'>[] }
+type ValuationReplay = Pick<Replay, 'asOf' | 'cash'> & { holdings: Pick<Replay['holdings'][number], 'asset' | 'quantity' | 'markAt' | 'marketValue' | 'trackedPerformance'>[] }
 
 function upperBound(sorted: readonly number[], cutoff: number) {
   let low = 0
@@ -115,6 +117,25 @@ function upperBound(sorted: readonly number[], cutoff: number) {
   return low
 }
 
+const trackedMetrics = ['grossUnrealized', 'netUnrealized', 'grossRealized', 'netRealized'] as const
+
+function trackedTotals(holdings: ValuationReplay['holdings']) {
+  function subtotal(values: Array<string | null>) {
+    const known = values.filter((value): value is string => value !== null)
+    return { knownSubtotal: known.length ? sum(known).toFixed() : null, eligiblePositions: known.length,
+      unavailablePositions: values.length - known.length }
+  }
+  return {
+    scope: 'selected_tracked_inventory' as const,
+    markedValue: subtotal(holdings.filter((row) => decimal(row.quantity).gt(0)).map((row) =>
+      row.trackedPerformance.availability === 'unresolved_evidence' ? null : row.marketValue)),
+    grossUnrealized: subtotal(holdings.map((row) => row.trackedPerformance.grossUnrealized)),
+    netUnrealized: subtotal(holdings.map((row) => row.trackedPerformance.netUnrealized)),
+    grossRealized: subtotal(holdings.map((row) => row.trackedPerformance.grossRealized)),
+    netRealized: subtotal(holdings.map((row) => row.trackedPerformance.netRealized)),
+  }
+}
+
 function valuation(replay: ValuationReplay, accounts: string[], asset: string, openingCutoff: string, scopes: Array<{ venue: string; account: string }>) {
   const balances = replay.cash.filter((bucket) => bucket.asset === asset)
   const complete = coversAccounts(balances, accounts, scopes) && balances.every((bucket) => bucket.referencePortfolioValue !== null)
@@ -122,6 +143,7 @@ function valuation(replay: ValuationReplay, accounts: string[], asset: string, o
     .map((row) => row.markAt!).sort()
   return {
     asOf: replay.asOf, accounts: balances.length,
+    trackedHoldings: trackedTotals(replay.holdings.filter((row) => row.asset === asset)),
     knownValue: balances.some((bucket) => bucket.referencePortfolioValue !== null)
       ? sum(balances.flatMap((bucket) => bucket.referencePortfolioValue ?? [])).toFixed() : null,
     value: complete ? sum(balances.map((bucket) => bucket.referencePortfolioValue!)).toFixed() : null,
@@ -178,7 +200,13 @@ export function analyzePerformance(evidence: Evidence[], accounts: string[], ass
     const times = rows.map((row) => Date.parse(row.observation.timestamp))
     const breakpoints = [...new Set(rows.flatMap((row, index) => {
       const time = times[index]!
+      const source = row.marketReference?.source
+      const age = isQualifiedLastTrade(row.marketReference) ? lastTradeMethodology.maxAgeMs
+        : source && isLiveReferenceSource(source) ? liveReferenceWindowMs(source) : dayMs
+      const markClock = row.marketReference?.observedAt
       return [time,
+        ...(row.observation.type === 'mark' ? [(markClock && source && (isQualifiedLastTrade(row.marketReference) || isLiveReferenceSource(source))
+          ? Date.parse(markClock) : time) + age + 1] : []),
         ...(row.observation.coveredThrough ? [Date.parse(row.observation.coveredThrough) + 1] : [])]
     }))].sort((a, b) => a - b)
     return { rows, times, breakpoints, projections: new Map<number, Omit<ValuationReplay, 'asOf'>>() }
@@ -202,8 +230,8 @@ export function analyzePerformance(evidence: Evidence[], accounts: string[], ass
         const state = replayAt(partition.rows.slice(0, prefix), asOf)
         projection = {
           cash: state.cash.filter((row) => row.asset === asset),
-          holdings: state.holdings.filter((row) => row.asset === asset && decimal(row.quantity).gt(0))
-            .map(({ asset, quantity, markAt }) => ({ asset, quantity, markAt })),
+          holdings: state.holdings.filter((row) => row.asset === asset)
+            .map(({ asset, quantity, markAt, marketValue, trackedPerformance }) => ({ asset, quantity, markAt, marketValue, trackedPerformance })),
         }
         partition.projections.set(interval, projection)
       }
@@ -340,6 +368,15 @@ export function analyzePerformance(evidence: Evidence[], accounts: string[], ass
     if ((!values.opening && !usable(initialState)) || (!values.ending && !usable(endingState))) continue
     unrealizedChange.set(key, (values.ending ?? decimal(0)).minus(values.opening ?? 0))
   }
+  const trackedAttribution = new Map<string, { opening?: Replay['holdings'][number]['trackedPerformance']; ending?: Replay['holdings'][number]['trackedPerformance'] }>()
+  for (const [state, side] of [[initialState, 'opening'], [endingState, 'ending']] as const) {
+    for (const holding of state.holdings.filter((row) => row.asset === asset)) {
+      const key = instrumentKey(holding.venue, holding.account, holding.instrument)
+      const item = trackedAttribution.get(key) ?? {}
+      item[side] = holding.trackedPerformance
+      trackedAttribution.set(key, item)
+    }
+  }
   const knownUnrealizedChange = sum([...unrealizedChange.values()].map((value) => value.toFixed()))
   const mwr = eligibleBridge && decimal(opening.value!).gt(0) ? annualizedMoneyWeightedReturn([
     { timestamp: from, amount: decimal(opening.value!).neg().toFixed() },
@@ -428,6 +465,16 @@ export function analyzePerformance(evidence: Evidence[], accounts: string[], ass
         investmentGainSinceOpening: opening.returnEligible && point.returnEligible && opening.value !== null && point.value !== null
           && !unclassifiedFlowTimes.some((time) => time <= point.asOf) ? decimal(point.value).minus(opening.value).minus(knownFlows).toFixed() : null }
     }),
+    trackedAttribution: { scope: 'selected_tracked_inventory', realizedBasis: 'cumulative_since_first_selected_event',
+      instruments: [...trackedAttribution].map(([identity, endpoints]) => {
+        const [venue, account, instrument] = JSON.parse(identity) as [string, string, string]
+        return { venue, account, instrument, opening: endpoints.opening ?? null, ending: endpoints.ending ?? null,
+          changes: Object.fromEntries(trackedMetrics.map((metric) => {
+            const before = endpoints.opening?.[metric]
+            const after = endpoints.ending?.[metric]
+            return [metric, before == null || after == null ? null : decimal(after).minus(before).toFixed()]
+          })) }
+      }) },
     attribution: { scope: 'known_posted_and_marked_components', knownRealized: realized.toFixed(),
       knownUnrealizedChange: knownUnrealizedChange.toFixed(),
       unrealizedAvailability: [...new Set([...unrealizedByInstrument.keys(), ...marksMissing])]

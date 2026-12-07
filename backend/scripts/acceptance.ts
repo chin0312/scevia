@@ -506,6 +506,19 @@ async function productJourneys() {
     const valuation = await v1('GET', root + '/tracking/valuation?currency=USD')
     check(valuation.cash.length === 1 && valuation.cash[0].balance === null
       && valuation.reporting.completeValue === null, 'missing opening cash was treated as known')
+    const asOf = new Date().toISOString()
+    const scope = new URLSearchParams({ asset: leg.denomination, asOf })
+    const performance = await v1('GET', root + '/analytics/performance?' + new URLSearchParams({
+      ...Object.fromEntries(scope), from: new Date(Date.parse(asOf) - 120_000).toISOString(),
+    }))
+    check(performance.ending.value === null && performance.ending.returnEligible === false
+      && new Decimal(performance.ending.trackedHoldings.grossUnrealized.knownSubtotal).eq(gross), 'Analytics did not preserve tracked gain and unavailable account returns')
+    const risk = await v1('GET', root + '/analytics/exposure?' + scope)
+    check(new Decimal(risk.allocation.byEvent.denominator).eq(value)
+      && risk.settlement.cashInclusive === null, 'Risk did not preserve tracked allocation and unavailable cash')
+    const baseline = await v1('POST', root + '/scenarios/baseline', { asOf, mode: 'actual', asset: leg.denomination, accounts: [account.id] })
+    check(baseline.buckets[0]?.cash === null && baseline.holdings.some((row: Json) => row.instrument === leg.id
+      && row.quantityKnown && row.quantity === '200'), 'Scenario baseline did not preserve tracked holdings with unknown cash')
     return { market: choice.market, asset: leg.denomination, mark: holding.mark, value: holding.marketValue,
       quantity: holding.quantity, grossUnrealized: holding.trackedPerformance.grossUnrealized, completeValue: valuation.reporting.completeValue }
   })
@@ -518,7 +531,8 @@ async function productJourneys() {
       asset: manual.asset, accounts: manual.accountId, from: new Date(Date.now() - 120_000).toISOString(), asOf: new Date().toISOString(),
     }))
     const exit = research.items.find((row: Json) => row.executionNotional === '4.560001')
-    check(research.postedCount === 1 && exit?.executionNotional === '4.560001' && exit.realized === '0.460001', 'exit did not preserve the declared notional')
+    check(research.postedCount === 1 && exit?.executionNotional === '4.560001' && exit.realized === '0.460001'
+      && exit.grossRealized === '0.560001' && exit.positionSizeBeforeExit === '200', 'exit did not preserve the declared notional and tracked size')
     return { asset: manual.asset, executionNotional: exit.executionNotional, realized: exit.realized, methodology: research.methodology }
   })
   if (!plan.jupiterAccount || !plan.jupiterPortfolio) skip(27, 'Pause and resume an approved tracked account', 'approved account missing from plan')

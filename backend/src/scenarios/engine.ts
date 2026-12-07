@@ -1,3 +1,4 @@
+import type { replayAccounting } from '../accounting/ledger.js'
 import { connectedMarkets } from '../analytics/exposure.js'
 import { Decimal } from 'decimal.js'
 import { concentration } from '../analytics/performance.js'
@@ -23,7 +24,7 @@ export interface ScenarioInstrument {
   latestPrice?: string | null; latestPriceAt?: string | null
   feeSchedule?: { version: 'polymarket-price-variance-v1'; rate: string; retrievedAt: string; source: 'gamma_market'; denomination: 'USDC' } | KalshiScenarioFeeSchedule
 }
-export interface ScenarioHolding { bucket: string; instrument: string; quantity: string; basis: string | null; quantityKnown?: boolean; mark?: string | null; markAt?: string | null; originalInstrument?: string; quantityObservation?: { sourceRecordId: string; asOf: string } }
+export interface ScenarioHolding { bucket: string; instrument: string; quantity: string; basis: string | null; quantityKnown?: boolean; mark?: string | null; markAt?: string | null; originalInstrument?: string; trackedPerformance?: ReturnType<typeof replayAccounting>['holdings'][number]['trackedPerformance']; quantityObservation?: { sourceRecordId: string; asOf: string } }
 export interface ScenarioBaseline {
   methodology: typeof methodology; mode: 'actual' | 'scratch'; asset: string; asOf: string
   buckets: FundingBucket[]; instruments: ScenarioInstrument[]; holdings: ScenarioHolding[]
