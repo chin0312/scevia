@@ -24,10 +24,10 @@ export const paperCreation = z.object({
 
 export const paperBucketIdentity = (asset: string) => 'paper:' + asset
 
-export type PaperOpening = { venue: string; asset: string; instrumentId: string; quantity: string; basis: string }
+export type PaperOpening = { venue: string; asset: string; instrumentId: string; quantity: string; basis: string; reference?: { price: string; revision: string; asOf: string; source: string } }
 type PaperTransaction = Parameters<Parameters<Database['transaction']>[0]>[0]
 export async function createPaperPortfolio(database: Database, ownerId: string, input: z.infer<typeof paperCreation>,
-  opening: PaperOpening[] = [], source?: { revision: string; stillCurrent: (tx: PaperTransaction) => Promise<boolean> }) {
+  opening: PaperOpening[] = [], source?: { revision: string; identity?: NonNullable<NonNullable<typeof portfolios.$inferSelect.paper>['source']>; stillCurrent: (tx: PaperTransaction) => Promise<boolean> }) {
   const inception = new Date(input.inception).toISOString()
   const funding = [...input.funding].sort((a, b) => a.venue.localeCompare(b.venue) || a.asset.localeCompare(b.asset))
   const revision = createHash('sha256').update(JSON.stringify([input.name, inception, funding, opening, source?.revision])).digest('hex')
@@ -49,7 +49,7 @@ export async function createPaperPortfolio(database: Database, ownerId: string, 
       watch.add(identity.marketId)
     }
     const portfolio = existing ?? (await tx.insert(portfolios).values({ ownerId, name: input.name,
-      paper: { clientId: input.clientId, inception, revision } }).returning())[0]!
+      paper: { clientId: input.clientId, inception, revision, ...(source?.identity ? { source: source.identity } : {}) } }).returning())[0]!
     if (!existing) for (const bucket of funding) {
       const [account] = await tx.insert(providerAccounts).values({ portfolioId: portfolio.id, providerCode: bucket.venue,
         externalAccountId: paperBucketIdentity(bucket.asset), label: bucket.venue + ' ' + bucket.asset + ' virtual',
@@ -64,7 +64,7 @@ export async function createPaperPortfolio(database: Database, ownerId: string, 
       for (const position of opening.filter((row) => row.venue === bucket.venue && row.asset === bucket.asset)) {
         observations.push({ ...initial, id: 'paper-opening:' + position.instrumentId, sequence: observations.length,
           type: 'opening_position', instrument: position.instrumentId, canonicalInstrumentId: position.instrumentId,
-          quantity: position.quantity, amount: position.basis, openingAcquisitionNotional: position.basis, openingAcquisitionFees: '0' })
+          quantity: position.quantity, amount: position.basis, openingAcquisitionNotional: position.basis, openingAcquisitionFees: '0', ...(position.reference ? { paperInceptionReference: position.reference } : {}) })
       }
       const now = new Date()
       await tx.insert(financialImportBatches).values({ portfolioId: portfolio.id, associatedAccountId: account!.id,
@@ -76,7 +76,7 @@ export async function createPaperPortfolio(database: Database, ownerId: string, 
     }
     const accounts = await tx.select({ id: providerAccounts.id, venue: providerAccounts.providerCode,
       identifier: providerAccounts.externalAccountId }).from(providerAccounts).where(eq(providerAccounts.portfolioId, portfolio.id))
-    return { id: portfolio.id, name: portfolio.name, mode: 'paper' as const, inception,
+    return { id: portfolio.id, name: portfolio.name, mode: 'paper' as const, inception, source: portfolio.paper?.source ?? null,
       funding: accounts.map(({ identifier, ...row }) => ({ ...row, asset: identifier.slice('paper:'.length) }))
         .sort((a, b) => a.venue.localeCompare(b.venue) || a.asset.localeCompare(b.asset)) }
   })

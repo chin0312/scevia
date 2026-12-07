@@ -81,7 +81,7 @@ export const portfolios = scevia.table(
     name: text('name').notNull(),
     simulationOnly: boolean('simulation_only').default(false).notNull(),
     archivedAt: timestamp('archived_at', { withTimezone: true }),
-    paper: jsonb('paper').$type<{ clientId: string; revision: string; inception: string }>(),
+    paper: jsonb('paper').$type<{ clientId: string; revision: string; inception: string; source?: { scenarioId: string; scenarioRevision: number; kind: 'single' | 'bundle' } }>(),
     demo: jsonb('demo').$type<{ revision: string; catalogRevision?: string; marketRetrievedAt?: Record<string, string>; dataset: import('../demo/dataset.js').DemoDataset; priorMarkets?: import('../demo/dataset.js').DemoDataset['markets'] }>(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -102,6 +102,7 @@ export const providerAccounts = scevia.table(
     kind: accountKindEnum('kind').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     disabledAt: timestamp('disabled_at', { withTimezone: true }),
+    disconnectedAt: timestamp('disconnected_at', { withTimezone: true }),
   },
   (table) => [
     uniqueIndex('provider_accounts_source_unique').on(

@@ -7,7 +7,8 @@ import { accountTracking, automaticMarketWatches, instruments, markets, marketLi
 import { isLiveReferenceSource, liveReferenceExpired } from './freshness.js'
 
 const portfolioParam = z.object({ portfolioId: z.uuid() })
-const accountLifecycle = z.object({ paused: z.boolean() }).strict()
+const accountLifecycle = z.union([z.object({ paused: z.boolean() }).strict(),
+  z.object({ action: z.enum(['disconnect', 'reconnect']) }).strict()])
 const watchBody = z.object({ markets: z.array(z.uuid()).max(20) }).strict()
 
 export function registerTrackingRoutes(app: FastifyInstance, db: Database, reconcile: (portfolioId: string) => Promise<void>,
@@ -22,7 +23,7 @@ export function registerTrackingRoutes(app: FastifyInstance, db: Database, recon
     const params = portfolioParam.safeParse(request.params)
     if (!params.success) return reply.code(422).send({ error: { code: 'invalid_tracking_scope' } })
     const { portfolioId } = params.data
-    const [portfolio] = await db.select({ id: portfolios.id }).from(portfolios).where(owner(portfolioId, request.principalId!))
+    const [portfolio] = await db.select({ id: portfolios.id, archivedAt: portfolios.archivedAt }).from(portfolios).where(owner(portfolioId, request.principalId!))
     if (!portfolio) return reply.code(404).send({ error: { code: 'not_found' } })
     const marketsStatus = await db.select(marketStatus).from(marketWatches)
       .innerJoin(marketTracking, eq(marketTracking.marketId, marketWatches.marketId))
@@ -32,7 +33,7 @@ export function registerTrackingRoutes(app: FastifyInstance, db: Database, recon
       .innerJoin(marketTracking, eq(marketTracking.marketId, automaticMarketWatches.marketId))
       .innerJoin(markets, eq(markets.id, automaticMarketWatches.marketId))
       .where(eq(automaticMarketWatches.portfolioId, portfolioId)).orderBy(asc(markets.id))
-    const accounts = await db.select({ accountId: providerAccounts.id, kind: providerAccounts.kind, disabledAt: providerAccounts.disabledAt,
+    const accounts = await db.select({ accountId: providerAccounts.id, kind: providerAccounts.kind, disabledAt: providerAccounts.disabledAt, disconnectedAt: providerAccounts.disconnectedAt,
       scope: accountTracking.scope, checkedAt: accountTracking.lastAttemptAt, refreshedAt: accountTracking.lastSuccessAt,
       nextAttemptAt: accountTracking.nextAttemptAt, failures: accountTracking.failures })
       .from(providerAccounts).leftJoin(accountTracking, eq(accountTracking.accountId, providerAccounts.id))
@@ -74,7 +75,7 @@ export function registerTrackingRoutes(app: FastifyInstance, db: Database, recon
     const runtime = operational()
     return { portfolioId, workerRunning: runtime.running, stream: runtime.stream, markets: marketsStatus.map(withCoverage), holdingsMarkets: holdingsMarkets.map(withCoverage), observations: qualified,
       observationCoverage: observations.length > 500 ? 'truncated' : 'selected',
-      accounts: accounts.map((row) => ({ ...row, active: runtime.running && row.scope !== null
+      accounts: accounts.map((row) => ({ ...row, active: !portfolio.archivedAt && runtime.running && row.scope !== null
         && row.disabledAt === null && runtime.accountIds.includes(row.accountId) })), valuation: { mechanism: 'read_through_accounting' } }
   })
   app.patch(path + '/accounts/:accountId', async (request, reply) => {
@@ -83,19 +84,26 @@ export function registerTrackingRoutes(app: FastifyInstance, db: Database, recon
     if (!params.success || !body.success) return reply.code(422).send({ error: { code: 'invalid_tracking_scope' } })
     const { portfolioId, accountId } = params.data
     const changed = await db.transaction(async (tx) => {
-      const [portfolio] = await tx.select({ id: portfolios.id }).from(portfolios).where(owner(portfolioId, request.principalId!)).for('update')
+      const [portfolio] = await tx.select({ id: portfolios.id, archivedAt: portfolios.archivedAt }).from(portfolios).where(owner(portfolioId, request.principalId!)).for('update')
       if (!portfolio) return null
+      if (portfolio.archivedAt) return 'archived'
       const [account] = await tx.select().from(providerAccounts).where(and(eq(providerAccounts.portfolioId, portfolioId),
         eq(providerAccounts.id, accountId))).for('update')
       if (!account) return null
       if (!['public_wallet', 'authenticated_account'].includes(account.kind)) return 'unsupported'
-      const disabledAt = body.data.paused ? account.disabledAt ?? new Date() : null
-      await tx.update(providerAccounts).set({ disabledAt }).where(eq(providerAccounts.id, accountId))
-      if (!disabledAt) await tx.update(accountTracking).set({ nextAttemptAt: new Date() })
+      const action = 'action' in body.data ? body.data.action : body.data.paused ? 'pause' : 'resume'
+      if (action === 'resume' && account.disconnectedAt) return 'requires_reconnect' as const
+      const timestamp = new Date()
+      const disconnectedAt = action === 'disconnect' ? account.disconnectedAt ?? timestamp
+        : action === 'reconnect' ? null : account.disconnectedAt
+      const disabledAt = action === 'pause' || action === 'disconnect' || disconnectedAt ? account.disabledAt ?? timestamp : null
+      await tx.update(providerAccounts).set({ disabledAt, disconnectedAt }).where(eq(providerAccounts.id, accountId))
+      if (!disabledAt) await tx.update(accountTracking).set({ nextAttemptAt: timestamp })
         .where(and(eq(accountTracking.accountId, accountId), isNull(accountTracking.leaseToken)))
-      return { accountId, status: disabledAt ? 'paused' : 'enabled', disabledAt }
+      return { accountId, status: disconnectedAt ? 'disconnected' : disabledAt ? 'paused' : 'enabled', disabledAt, disconnectedAt }
     })
     if (!changed) return reply.code(404).send({ error: { code: 'not_found' } })
+    if (changed === 'archived' || changed === 'requires_reconnect') return reply.code(409).send({ error: { code: changed === 'archived' ? 'portfolio_archived' : 'account_disconnected' } })
     if (changed === 'unsupported') return reply.code(422).send({ error: { code: 'account_tracking_unsupported' } })
     return changed
   })
@@ -137,7 +145,7 @@ export async function initializeTrackedAccounts(db: Database, ownerId: string, i
   if (ids?.length === 0) return []
   const rows = await db.select({ id: providerAccounts.id, provider: providerAccounts.providerCode, kind: providerAccounts.kind })
     .from(providerAccounts).innerJoin(portfolios, eq(portfolios.id, providerAccounts.portfolioId))
-    .where(and(eq(portfolios.ownerId, ownerId), eq(portfolios.simulationOnly, false), isNull(portfolios.demo),
+    .where(and(eq(portfolios.ownerId, ownerId), eq(portfolios.simulationOnly, false), isNull(portfolios.demo), isNull(portfolios.archivedAt),
       isNull(providerAccounts.disabledAt), ids ? inArray(providerAccounts.id, ids) : undefined))
     .orderBy(asc(providerAccounts.id))
   const authorized = rows.filter((row) => (row.provider === 'polymarket' && polymarket && row.kind === 'public_wallet')

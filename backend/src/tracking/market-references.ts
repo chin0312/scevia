@@ -1,3 +1,7 @@
+import { calibrateBinaryReferences } from '../analytics/calibration.js'
+import { lifecycleAt, verifiedBinaryResolution } from './lifecycle.js'
+import { Decimal } from 'decimal.js'
+import { alignedCorrelation } from '../analytics/correlation.js'
 import { lastTradeDescription, lastTradeMethodology } from './last-trade.js'
 import type { MarketRouter } from '../providers/market-router.js'
 import type { HyperliquidOutcomes } from '../providers/hyperliquid/outcomes.js'
@@ -17,6 +21,113 @@ const iso = z.iso.datetime({ offset: true }).transform((value) => new Date(value
 
 export function registerMarketReferences(app: FastifyInstance, db: Database,
   kalshi?: Pick<KalshiMarketDataService, 'historicalPrices'>, polymarket?: Pick<PolymarketMarketDataService, 'priceHistory'>, manifold?: ManifoldMarketData, hyperliquid?: HyperliquidOutcomes, router?: MarketRouter) {
+  app.post('/market-references/calibration', { bodyLimit: 8192, config: { rateLimit: { max: 5, timeWindow: '1 minute' } } }, async (request, reply) => {
+    const input = z.object({ instruments: z.array(z.uuid()).min(1).max(30), forecastAt: iso, resolvedThrough: iso,
+      method: z.enum(['historical_close', 'historical_sample']), evidenceMode: z.enum(['retrospective', 'knowledge']).default('retrospective'),
+      venue: z.enum(['kalshi', 'polymarket']).optional(), side: z.enum(['yes', 'no']).optional() }).strict().safeParse(request.body)
+    if (!input.success || input.data.forecastAt >= input.data.resolvedThrough || Date.parse(input.data.resolvedThrough) > Date.now()
+      || new Set(input.data.instruments).size !== input.data.instruments.length) {
+      return reply.code(422).send({ error: { code: 'invalid_calibration_scope' } })
+    }
+    const scope = input.data
+    return db.transaction(async (tx) => {
+      const catalog = await tx.select({ id: instruments.id, native: instruments.externalId, side: instruments.outcomeType,
+        asset: instruments.settlementAssetCode, market: markets.id, event: markets.eventId, venue: markets.providerCode })
+        .from(instruments).innerJoin(markets, eq(markets.id, instruments.marketId))
+        .where(and(inArray(instruments.id, scope.instruments), notLike(markets.externalId, 'simulation:%')))
+      const ids = [...new Set(catalog.map((row) => row.market))]
+      const history = await lifecycleAt(tx, ids, scope.resolvedThrough)
+      const counterparts = ids.length ? await tx.select().from(instruments).where(inArray(instruments.marketId, ids)) : []
+      const references = await tx.selectDistinctOn([quotes.instrumentId], { row: quotes }).from(quotes)
+        .innerJoin(instruments, and(eq(instruments.id, quotes.instrumentId), eq(instruments.settlementAssetCode, quotes.asset)))
+        .where(and(inArray(quotes.instrumentId, scope.instruments), eq(quotes.method, scope.method),
+          gte(quotes.effectiveAt, new Date(Date.parse(scope.forecastAt) - 86_400_000)), lte(quotes.effectiveAt, new Date(scope.forecastAt)),
+          scope.evidenceMode === 'knowledge' ? lte(quotes.retrievedAt, new Date(scope.forecastAt)) : undefined))
+        .orderBy(quotes.instrumentId, desc(quotes.effectiveAt), desc(quotes.retrievedAt), quotes.id)
+      const samples = []
+      const excluded = []
+      for (const id of scope.instruments) {
+        const row = catalog.find((entry) => entry.id === id)
+        const lifecycle = row ? history.get(row.market) ?? [] : []
+        const proof = row ? verifiedBinaryResolution(lifecycle, row.venue, scope.resolvedThrough) : null
+        const window = lifecycle.find((entry) => entry.tradingClosesAt && entry.tradingClosesAt.toISOString() <= scope.resolvedThrough)
+        const legs = counterparts.filter((entry) => entry.marketId === row?.market)
+        const reference = references.find((entry) => entry.row.instrumentId === id)?.row
+        const reason = !row || !['yes', 'no'].includes(row.side) || legs.length !== 2 || !legs.some((leg) => leg.outcomeType === 'yes')
+          || !legs.some((leg) => leg.outcomeType === 'no') ? 'unsupported_binary_instrument'
+          : scope.venue && scope.venue !== row.venue || scope.side && scope.side !== row.side ? 'outside_requested_scope'
+            : !proof?.resolution || !legs.some((leg) => leg.externalId === proof.resolution?.winningInstrument && leg.settlementAssetCode === row.asset)
+              ? 'verified_resolution_unavailable' : !window?.tradingClosesAt || scope.forecastAt >= window.tradingClosesAt.toISOString() || scope.forecastAt >= proof.resolution.knownAt
+                ? 'pre_resolution_trading_window_unverified' : !reference || new Decimal(reference.price).lt(0) || new Decimal(reference.price).gt(1)
+                  ? 'eligible_reference_unavailable' : null
+        if (reason) { excluded.push({ instrumentId: id, reason }); continue }
+        samples.push({ instrumentId: id, market: row!.market, event: row!.event, venue: row!.venue, side: row!.side,
+          referencePrice: new Decimal(reference!.price).toFixed(), selectedOutcomeOccurred: row!.native === proof!.resolution!.winningInstrument,
+          observedAt: reference!.observedAt, effectiveAt: reference!.effectiveAt, retrievedAt: reference!.retrievedAt, source: reference!.source,
+          referenceRevision: reference!.revision, resolutionRevision: proof!.revision })
+      }
+      return { ...calibrateBinaryReferences(samples), samples, excluded, forecastAt: scope.forecastAt, resolvedThrough: scope.resolvedThrough,
+        population: 'explicitly_selected_market_references_not_market_universe', referenceInterpretation: 'indicative_contract_price',
+        binning: 'lower_inclusive_upper_exclusive_final_includes_one', evidenceMode: scope.evidenceMode, method: scope.method }
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+  })
+
+  app.post('/market-references/aligned', { bodyLimit: 8192, config: { rateLimit: { max: 6, timeWindow: '1 minute' } } }, async (request, reply) => {
+    const query = z.object({ instruments: z.array(z.uuid()).min(2).max(8), from: iso, through: iso,
+      frequency: z.enum(['hourly', 'daily']), evidenceMode: z.enum(['retrospective', 'knowledge']).default('retrospective'),
+      method: z.enum(['historical_close', 'historical_sample']), source: z.string().regex(/^[a-z0-9_]{1,80}$/).optional(),
+      transformation: z.enum(['price_change', 'percentage_return']).default('price_change'),
+      offset: z.number().int().min(0).max(366).default(0), limit: z.number().int().min(1).max(60).default(30),
+    }).strict().safeParse(request.body)
+    if (!query.success) return reply.code(422).send({ error: { code: 'invalid_aligned_history_scope' } })
+    const scope = query.data
+    const ids = [...new Set(scope.instruments)]
+    const period = scope.frequency === 'hourly' ? 3_600_000 : 86_400_000
+    const from = Date.parse(scope.from), through = Date.parse(scope.through)
+    if (ids.length !== scope.instruments.length || from >= through || through > Date.now() ||
+      from % period || through % period || (through - from) / period > 366) {
+      return reply.code(422).send({ error: { code: 'invalid_aligned_history_grid' } })
+    }
+    return db.transaction(async (tx) => {
+      const catalog = await tx.select({ id: instruments.id, asset: instruments.settlementAssetCode }).from(instruments)
+        .innerJoin(markets, eq(markets.id, instruments.marketId))
+        .where(and(inArray(instruments.id, ids), notLike(markets.externalId, 'simulation:%')))
+      if (catalog.length !== ids.length) return reply.code(404).send({ error: { code: 'aligned_history_instrument_unavailable' } })
+      // A sample belongs to the period ending at its grid cutoff. Exact boundary candles stay in their completed period.
+      const step = sql.raw(String(period))
+      const end = sql<string>`(ceil(extract(epoch from ${quotes.effectiveAt}) * 1000 / ${step}::numeric) * ${step}::numeric)::text`
+      const observations = await tx.selectDistinctOn([quotes.instrumentId, end], {
+        instrumentId: quotes.instrumentId, cutoffMs: end, price: quotes.price, asset: quotes.asset, source: quotes.source, method: quotes.method,
+        observedAt: quotes.observedAt, retrievedAt: quotes.retrievedAt, effectiveAt: quotes.effectiveAt, revision: quotes.revision,
+      }).from(quotes).innerJoin(instruments, eq(instruments.id, quotes.instrumentId))
+        .where(and(inArray(quotes.instrumentId, ids), eq(quotes.asset, instruments.settlementAssetCode),
+          eq(quotes.method, scope.method), scope.source ? eq(quotes.source, scope.source) : undefined,
+          sql`${quotes.effectiveAt} > ${scope.from}::timestamptz`, lte(quotes.effectiveAt, new Date(through)),
+          scope.evidenceMode === 'knowledge' ? sql`extract(epoch from ${quotes.retrievedAt}) * 1000 <= (${end})::numeric` : undefined))
+        .orderBy(quotes.instrumentId, end, desc(quotes.effectiveAt), desc(quotes.retrievedAt), quotes.id)
+        .limit(ids.length * 366)
+      const clocks = Array.from({ length: (through - from) / period }, (_, i) => from + (i + 1) * period)
+      const index = new Map(observations.map((row) => [row.instrumentId + ':' + Number(row.cutoffMs), row]))
+      const grid = clocks.map((clock) => ({ asOf: new Date(clock).toISOString(),
+        references: ids.map((id) => ({ instrumentId: id, observation: index.get(id + ':' + clock) ?? null })) }))
+      const pairs = ids.flatMap((left, position) => ids.slice(position + 1).map((right, j) => {
+        const rightIndex = position + j + 1
+        const assets = [left, right].map((id) => catalog.find((row) => row.id === id)?.asset ?? null)
+        const values = (i: number) => grid.map((sample) => sample.references[i]!.observation?.price ?? null)
+        const comparable = assets[0] !== null && assets[0] === assets[1]
+        const result = comparable ? alignedCorrelation(values(position), values(rightIndex), scope.transformation)
+          : { coefficient: null, eligible: 0, reason: 'incompatible_settlement_assets', firstIndex: null, lastIndex: null }
+        return { left, right, coefficient: result.coefficient, pairedChanges: result.eligible, reason: result.reason,
+          coverage: result.eligible === clocks.length - 1 && result.eligible > 0 ? 'complete_grid' : 'missing_changes',
+          firstPairedAt: result.firstIndex === null ? null : grid[result.firstIndex]!.asOf,
+          lastPairedAt: result.lastIndex === null ? null : grid[result.lastIndex]!.asOf }
+      }))
+      return { from: scope.from, through: scope.through, frequency: scope.frequency, method: scope.method,
+        evidenceMode: scope.evidenceMode, transformation: scope.transformation, alignment: 'last_actual_observation_within_period',
+        source: scope.source ?? null, total: grid.length, offset: scope.offset, limit: scope.limit,
+        items: grid.slice(scope.offset, scope.offset + scope.limit), pairs }
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+  })
   app.get('/market-references', async (request, reply) => {
     const query = z.object({ instruments: z.string().max(1900) }).strict().safeParse(request.query)
     const ids = query.success ? [...new Set(query.data.instruments.split(','))].sort() : []

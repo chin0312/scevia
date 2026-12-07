@@ -1,3 +1,4 @@
+import { alignedCorrelation } from '../src/analytics/correlation.js'
 import { weightedOverlap } from '../src/analytics/overlap.js'
 import { describe, expect, it } from 'vitest'
 import { analyzePerformance, annualizedMoneyWeightedReturn, concentration, drawdowns, drawdownEpisodes, linkedReturn } from '../src/analytics/performance.js'
@@ -7,6 +8,15 @@ import { replayAccounting } from '../src/accounting/ledger.js'
 import { settlementRisk } from '../src/analytics/settlement.js'
 
 describe('independent analytics examples', () => {
+  it('correlates adjacent paired changes without bridging missing reference periods', () => {
+    expect(alignedCorrelation(['0', '1', '3', '6'], ['0', '2', '6', '12'], 'price_change')).toMatchObject({ coefficient: '1', eligible: 3 })
+    expect(alignedCorrelation(['0', '1', '3', '6'], ['12', '10', '6', '0'], 'price_change')).toMatchObject({ coefficient: '-1', eligible: 3 })
+    expect(alignedCorrelation(['0', '1', '3', '4', '6'], ['0', '1', '2', '1', '0'], 'price_change')).toMatchObject({ coefficient: '0', eligible: 4 })
+    expect(alignedCorrelation(['0', '1', null, '6'], ['12', '10', '6', '0'], 'price_change')).toMatchObject({ coefficient: null, eligible: 1 })
+    expect(alignedCorrelation(['0', '1', '2', '3'], ['0', '2', '6', '12'], 'price_change')).toMatchObject({ reason: 'constant_change_series' })
+    expect(alignedCorrelation(['0', '1', '2', '3'], ['0', '2', '6', '12'], 'percentage_return')).toMatchObject({ coefficient: null, eligible: 2 })
+  })
+
   it('uses the marked denominator including unclassified exposure in weighted overlap', () => {
     const a = { rows: [{ id: 'shared', knownValue: '50' }, { id: 'left', knownValue: '30' }],
       mappingCoverage: { unmappedKnownValue: '20', unmappedHoldings: 1 } }

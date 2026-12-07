@@ -159,3 +159,11 @@ For a holdings-only Scenario, use `input.scope: "tracked_holdings"` and explicit
 Tracked-scope target weighting accepts `weightBasis: "tracked_holdings"` (selected holdings only) or `"tracked_with_virtual_cash"` (selected holdings and explicit scenario funding). The default `"complete_account"` keeps the existing cash-inclusive calculation. Read `weightBasis` and `weightBudget` from evaluation. Funding feasibility remains a separate native-bucket check.
 
 Weighted overlap is available at `POST /v1/portfolios/:id/analytics/overlap` with `asset`, `asOf`, `dimension` and two scope objects `left` and `right`. A scope can provide `portfolioId`, `accounts` (comma-separated) or `venue`. The comparison uses owned native marked holdings and preserves coverage qualifications.
+
+## Verified settlement and historical research
+
+Paper settlements appear in `GET /v1/portfolios/:id/accounting/records?type=redemption` with a lifecycle evidence revision and `postedEffect`. Only verified standard binary evidence can credit virtual cash. An unresolved or conflicting outcome retains qualified holdings without a credit.
+
+For fresh Scenario-to-Paper inception, include `refreshReferences: true` on preview. On confirmation send the preview's inception and digest, the same source revision and client ID, and the same refresh flag. Paper workspace metadata retains the source Scenario or bundle identity.
+
+Aligned historical observations use `POST /v1/market-references/aligned` with two to eight instruments, UTC grid bounds, an hourly or daily frequency and a historical reference method. Missing samples are null. Correlation uses adjacent paired changes and reports coverage. For selected-market calibration use `POST /v1/market-references/calibration` with exact instrument IDs, forecast cutoff, resolution cutoff and a historical reference method. Portfolio settlement research remains separately scoped under `/analytics/resolved-positions`.

@@ -1,6 +1,6 @@
 # PR #1 backend coverage
 
-Frontend reference `04d53787bec4c430a7a1651615cd1863c9e6ec51`. This audit covers the existing module and workspace interactions. The backend owns financial calculation and market evidence; page layout, chart selection, Help and other display preferences remain client concerns.
+Frontend reference `3fa498095f1d1cc14a916f0abed5e2e079bca039`. This audit covers the existing module and workspace interactions. The backend owns financial calculation and market evidence; page layout, chart selection, Help and other display preferences remain client concerns.
 
 | Frontend interaction | Backend contract | Coverage and remaining work |
 | --- | --- | --- |
@@ -47,7 +47,7 @@ Current tracking valuation also includes `reporting.trackedHoldings`, a reportin
 ## Outstanding integration and acceptance
 
 - Complete provider-specific Market Explorer parity, Jupiter and Hyperliquid share-link evidence, and remaining event choice coverage.
-- Full source disconnect/reconnect and capabilities parity, and additional reviewed Paper ledger management and settlement workflows.
+- Source capabilities parity and additional reviewed Paper ledger management, delayed credit, void and refund workflows.
 - Cross-venue reporting research and period-comparison contracts, durable event relationship review, and related catalog/Risk interoperability.
 - Expand operational coverage and acceptance beyond the current inbox event families. Preserve external data rights and independent private-account reconciliation as separate release gates.
 
@@ -61,3 +61,17 @@ The latest frontend research handoff also identifies historical market, event an
 - `POST /v1/portfolios/:id/archive` and `/restore` preserve the financial journal and the saved work. Archive state appears on the portfolio list. Archived holdings and watches do not drive worker or stream acquisition. An overlapping active workspace or expiring research interest can still drive shared market acquisition. Accounting remains readable.
 
 Historical native allocation is available at `GET /v1/portfolios/:id/analytics/allocation-history` for instrument, account and venue. It samples canonical positions as of each cutoff with bounded UTC sampling and pagination. Current market classification is excluded from historical grouping.
+
+## Settlement and research contracts
+
+| Workflow | Backend contract | Scope |
+| --- | --- | --- |
+| Paper binary settlement | Existing accounting and transaction journal routes | Known final Kalshi or supported finalized legacy Polymarket binary proof projects a virtual entitlement and immediate credit at evidence availability. The journal contains the lifecycle evidence revision and posted effect. Closing alone supplies no payout. A conflicting proof keeps the current payout unavailable. Earlier point-in-time results retain the evidence then available. |
+| Refreshed Scenario-to-Paper | Saved scenario or bundle `/paper/{preview,confirm}` | Preview with `refreshReferences: true` gets eligible fresh references and assigns the inception cutoff. Confirm uses the returned inception and digest. Paper persists the source scenario ID and revision. Native inception and qualified reporting totals appear on preview. |
+| Sources | `PATCH /v1/portfolios/:id/tracking/accounts/:accountId` | Explicit `disconnect` and `reconnect` retain the source ID and checkpoints. Disconnection suspends acquisition. Ordinary resume requires a connected source. |
+| Historical composition and overlap | `/analytics/allocation-history`, `/analytics/overlap` | Historical native marked value, gross and fee-inclusive basis and position count. Historical category uses a conservative catalog timestamp unless explicit retrospective classification is selected. Unknown mapping remains visible. Overlap additionally supports a reporting currency and common marked, gross or net basis, with FX coverage and excluded conversions. |
+| Aligned history and correlation | `POST /v1/market-references/aligned` | Same-method hourly or daily references, with original timestamps, gaps, bounded pages and pairwise correlation of adjacent paired changes or returns. Sparse and constant series retain explicit unavailable results. |
+| Verified held-to-settlement research | `GET /v1/portfolios/:id/analytics/resolved-positions` | Posted settlement records supported by independently verified binary evidence. Population stays separate from exit-fill research. Rows provide payout, released basis and realized result where eligible. |
+| Market-reference calibration | `POST /v1/market-references/calibration` | Explicit selected YES/NO references before verified closure, seven fixed bins, empirical selected-side frequency and Brier score. Market-reference research stays separate from account exit results. |
+
+Still open are advanced Paper corrections and nonstandard settlement, full Market Explorer parity, reviewed relationship authoring, cash-inclusive and converted historical composition, complete calibration populations, and remaining rolling/period and cross-venue Trading Research contracts. Reviewed provider proof and private-account reconciliation are separate evidence gates.

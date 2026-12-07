@@ -20,6 +20,8 @@ export interface FinancialObservation {
   fee: string | null
   feeAsset: string | null
   terminalMarketReference?: true
+  paperInceptionReference?: { price: string; revision: string; asOf: string; source: string }
+  resolutionEvidenceRevision?: string
   simulatedResolution?: { effect: 'entitlement' | 'payout' | 'unverified_resolution'; timing: 'at_resolution_evidence' | 'declared_simulated_time' }
   coveredThrough?: string
   entitlementId?: string
@@ -42,7 +44,7 @@ export type Evidence = EvidenceReference & {
     largestObservedRunCount: number | null; identityKind: string; reason: string | null
   }
   marketReference?: { source: string; method: string; revision: string; retrievedAt: string; observedAt: string | null; liquidity?: import('../providers/hyperliquid/outcomes.js').OutcomeBookEvidence }
-  acquisition?: 'manual' | 'demo'
+  acquisition?: 'manual' | 'demo' | 'paper'
   linkedSourceRecordId?: string
   originalObservation?: FinancialObservation
   authority?: "user_accepted"

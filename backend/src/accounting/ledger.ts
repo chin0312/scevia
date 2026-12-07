@@ -37,7 +37,7 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
     }
     const authority = group.some((item) => item.authority === 'user_accepted') ? 'user_accepted'
       : group.some((item) => 'providerAccountId' in item) ? 'provider_evidence' : 'user_declared'
-    return [{ ...observation, economicId: id, authority, managedHistory: observation.type === 'history_complete' && group.every((item) => item.acquisition === 'demo'), sources: sources(group), marketReference: group[0]!.marketReference }]
+    return [{ ...observation, economicId: id, authority, managedHistory: observation.type === 'history_complete' && group.every((item) => item.acquisition === 'demo' || item.acquisition === 'paper'), sources: sources(group), marketReference: group[0]!.marketReference }]
   }).sort((a, b) => a.timestamp.localeCompare(b.timestamp)
     || Number(b.type === 'opening_inventory' || b.type === 'opening_cash')
       - Number(a.type === 'opening_inventory' || a.type === 'opening_cash')
@@ -356,7 +356,7 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
           realized = released === null || event.fee === null || !sameAsset ? null : delta.minus(released)
         }
         const grossGain = grossReleased === null ? null : gross.minus(grossReleased)
-        if (event.type === 'sell') exitEvidence = { quantityBeforeExit,
+        if (event.type === 'sell' || event.type === 'settlement') exitEvidence = { quantityBeforeExit,
           meanAcquisitionAgeMs: holding.meanAcquisitionTime === null ? null
             : new Money(Date.parse(event.timestamp)).minus(holding.meanAcquisitionTime).toDecimalPlaces(0).toFixed(),
           grossRealized: grossGain?.toFixed() ?? null, grossBasisReleased: grossReleased?.toFixed() ?? null }

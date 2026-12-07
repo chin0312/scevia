@@ -1,0 +1,57 @@
+import { and, eq, inArray } from 'drizzle-orm'
+import type { Database } from '../db/client.js'
+import { instruments, markets } from '../db/schema.js'
+import { canonicalInstrumentKeys, instrumentKey } from '../analytics/scope.js'
+import { verifiedBinaryResolution, lifecycleAt } from '../tracking/lifecycle.js'
+import { digest } from './decisions.js'
+import type { Evidence, FinancialObservation } from './model.js'
+
+export async function paperResolutionEvidence(db: Pick<Database, 'select'>, evidence: Evidence[], cutoff: string): Promise<Evidence[]> {
+  const verified = canonicalInstrumentKeys(evidence, cutoff)
+  const positions = new Map<string, FinancialObservation>()
+  for (const { observation: row, unresolvedReason } of evidence) {
+    if (!unresolvedReason && row.instrument && row.timestamp <= cutoff &&
+      ['buy', 'opening_position'].includes(row.type) && verified.has(instrumentKey(row, row.instrument))) {
+      positions.set(JSON.stringify([row.venue, row.account, row.asset, row.instrument]), row)
+    }
+  }
+  if (!positions.size) return []
+  const catalog = await db.select({ instrument: instruments.id, native: instruments.externalId, market: markets.id,
+    venue: markets.providerCode, asset: instruments.settlementAssetCode, marketAsset: markets.settlementAssetCode })
+    .from(instruments).innerJoin(markets, eq(markets.id, instruments.marketId))
+    .where(inArray(instruments.id, [...new Set([...positions.values()].map((row) => row.instrument!))]))
+  const lookup = new Map(catalog.map((row) => [row.instrument, row]))
+  const journal = await lifecycleAt(db, [...new Set(catalog.map((row) => row.market))], cutoff)
+  const result: Evidence[] = []
+  for (const [identity, position] of positions) {
+    const leg = lookup.get(position.instrument!)
+    if (!leg || leg.venue !== position.venue || leg.asset !== position.asset || leg.marketAsset !== position.asset) continue
+    const rows = journal.get(leg.market) ?? []
+    const firstTerminal = rows.find((row) => row.lifecycle === 'closed' || row.lifecycle === 'resolved')
+    const firstResolved = rows.find((row) => row.lifecycle === 'resolved')
+    const proof = verifiedBinaryResolution(rows, leg.venue, cutoff)
+    const winner = proof?.resolution?.winningInstrument
+    const [winningLeg] = winner ? await db.select({ id: instruments.id }).from(instruments)
+      .where(and(eq(instruments.marketId, leg.market), eq(instruments.externalId, winner),
+        eq(instruments.settlementAssetCode, position.asset))).limit(1) : []
+    const id = 'paper-resolution:' + digest(identity)
+    const common = { venue: position.venue, account: position.account, asset: position.asset, instrument: position.instrument,
+      canonicalInstrumentId: position.instrument!, quantity: null, amount: null, fee: null, feeAsset: null }
+    if (proof?.resolution && winningLeg) {
+      const timestamp = [proof.retrievedAt.toISOString(), proof.resolution.knownAt].sort().at(-1)!
+      result.push({ batchId: id, row: 1, acquisition: 'paper', observation: { ...common, id, timestamp, sequence: 1,
+        type: 'settlement', price: leg.native === winner ? '1' : '0', resolutionEvidenceRevision: proof.revision,
+        simulatedResolution: { effect: 'entitlement', timing: 'at_resolution_evidence' } } })
+      result.push({ batchId: id, row: 2, acquisition: 'paper', observation: { ...common, id: id + ':credit', timestamp, sequence: 2,
+        type: 'redemption', price: null, entitlementId: id, resolutionEvidenceRevision: proof.revision,
+        simulatedResolution: { effect: 'payout', timing: 'at_resolution_evidence' } } })
+    } else if (firstResolved || firstTerminal) {
+      const terminal = firstResolved ?? firstTerminal!
+      result.push({ batchId: id, row: 1, acquisition: 'paper', observation: { ...common, id, timestamp: terminal.retrievedAt.toISOString(),
+        sequence: 1, type: 'mark', price: null, resolutionEvidenceRevision: terminal.revision,
+        ...(firstResolved ? { simulatedResolution: { effect: 'unverified_resolution', timing: 'at_resolution_evidence' } }
+          : { terminalMarketReference: true }) } })
+    }
+  }
+  return result
+}

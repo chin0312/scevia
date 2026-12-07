@@ -924,7 +924,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         .innerJoin(portfolios, eq(portfolios.id, providerAccounts.portfolioId))
         .where(and(eq(portfolios.ownerId, request.principalId!), eq(portfolios.simulationOnly, false),
           eq(providerAccounts.id, params.data.accountId), eq(providerAccounts.providerCode, 'polymarket'),
-          eq(providerAccounts.kind, 'public_wallet'))).limit(1)
+          eq(providerAccounts.kind, 'public_wallet'), isNull(providerAccounts.disabledAt), isNull(portfolios.archivedAt))).limit(1)
       if (!account) return reply.code(404).send({ error: { code: 'not_found' } })
       if (!predexon || !sourceConfig?.predexon?.walletAuthorized) return reply.code(503).send({ error: { code: 'market_source_disabled' } })
       const { kind, from, through, cursor } = query.data
@@ -953,7 +953,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         if (error instanceof PublicMarketError || error instanceof ProviderAdapterError) throw new ScenarioError(error.code)
         throw error
       }
-    } : undefined, options.config.coingeckoUnderlyingKey ? { coingecko: { proKey: options.config.coingeckoUnderlyingKey }, budget } : undefined)
+    } : undefined, options.config.coingeckoUnderlyingKey ? { coingecko: { proKey: options.config.coingeckoUnderlyingKey }, budget } : undefined, refreshMarketEvidence)
     if (options.config.coingeckoUnderlyingKey) registerUnderlyingMappings(privateApi, options.database)
 
     privateApi.get('/portfolios', {
@@ -971,6 +971,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
                 createdAt: { type: 'string', format: 'date-time' },
                 providerAccountCount: { type: 'integer' },
                 mode: { enum: ['actual', 'demo', 'fixture', 'paper'] }, archivedAt: { type: ['string', 'null'], format: 'date-time' },
+                paperSource: { anyOf: [{ type: 'null' }, { type: 'object', properties: { scenarioId: uuidSchema,
+                  scenarioRevision: { type: 'integer' }, kind: { enum: ['single', 'bundle'] } } }] },
                 capabilities: { type: 'object', properties: {
                   financialRecords: { enum: ['manual_and_connected', 'hypothetical_paper', 'managed_simulation', 'fixture', 'read_only'] },
                   sourceConnection: { enum: ['subject_to_provider_eligibility', 'unavailable'] },
@@ -987,6 +989,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         name: portfolios.name,
         createdAt: portfolios.createdAt,
         archivedAt: portfolios.archivedAt,
+        paperSource: sql<unknown>`${portfolios.paper}->'source'`,
         isPaper: sql<boolean>`${portfolios.paper} is not null`,
         demoKind: sql<string | null>`${portfolios.demo}->'dataset'->>'evidenceKind'`,
       }).from(portfolios).where(and(eq(portfolios.ownerId, request.principalId!), eq(portfolios.simulationOnly, false))).orderBy(portfolios.createdAt)
@@ -1688,6 +1691,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
             kind: { type: 'string' },
             createdAt: { type: 'string', format: 'date-time' },
             disabledAt: { type: ['string', 'null'], format: 'date-time' },
+            disconnectedAt: { type: ['string', 'null'], format: 'date-time' },
           }),
           404: errorResponseSchema,
         },
@@ -1703,6 +1707,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         kind: providerAccounts.kind,
         createdAt: providerAccounts.createdAt,
         disabledAt: providerAccounts.disabledAt,
+        disconnectedAt: providerAccounts.disconnectedAt,
       }).from(providerAccounts)
         .where(eq(providerAccounts.portfolioId, portfolio.id))
         .orderBy(providerAccounts.createdAt)

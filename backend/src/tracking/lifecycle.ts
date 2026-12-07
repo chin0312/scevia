@@ -9,6 +9,14 @@ export function conflictingResolution(
   return Boolean(prior && incoming && (prior.winningInstrument !== incoming.winningInstrument || prior.unitPayout !== incoming.unitPayout))
 }
 
+export function verifiedBinaryResolution(rows: Array<typeof marketLifecycleEvidence.$inferSelect>, venue: string, cutoff: string) {
+  const proof = rows.find((row) => !row.conflict && row.lifecycle === 'resolved' && row.resolution?.unitPayout === '1'
+    && (venue === 'kalshi' && row.resolution.source === 'kalshi_trade_api'
+      || venue === 'polymarket' && row.resolution.source === 'polygon_ctf' && !!row.resolution.finalizedBlockHash)
+    && Number.isFinite(Date.parse(row.resolution.knownAt)) && row.resolution.knownAt <= cutoff)
+  return proof && !rows.some((row) => row.conflict || conflictingResolution(proof.resolution, row.resolution)) ? proof : null
+}
+
 export async function lifecycleAt(db: Pick<Database, 'select'>, marketIds: string[], cutoff: string, maxRows?: number) {
   const result = new Map<string, typeof marketLifecycleEvidence.$inferSelect[]>()
   if (!marketIds.length) return result

@@ -595,7 +595,15 @@ async function productJourneys() {
     } finally { await v1('PATCH', account, { paused: false }) }
     const resumed = (await v1('GET', path)).accounts.find((row: Json) => row.accountId === plan.jupiterAccount)
     check(resumed?.disabledAt === null, 'wallet resume did not persist')
-    return { paused: true, resumed: true, activeImmediately: resumed.active }
+    try {
+      await v1('PATCH', account, { action: 'disconnect' })
+      const disconnected = (await v1('GET', path)).accounts.filter((row: Json) => row.accountId === plan.jupiterAccount)
+      check(disconnected.length && disconnected.every((row: Json) => !row.active && row.disconnectedAt && row.disabledAt),
+        'disconnected wallet remained scheduled')
+    } finally { await v1('PATCH', account, { action: 'reconnect' }) }
+    const restored = (await v1('GET', path)).accounts.find((row: Json) => row.accountId === plan.jupiterAccount)
+    check(restored?.disabledAt === null && restored.disconnectedAt === null, 'wallet reconnection did not restore the original source')
+    return { paused: true, resumed: true, disconnected: true, reconnected: true, activeImmediately: restored.active }
   })
 }
 
@@ -668,6 +676,26 @@ async function paperJourneys() {
     const tracking = await v1('GET', root + '/tracking')
     check(restored.archivedAt === null && tracking.holdingsMarkets.length === 4, 'restoration lost shared holding demand')
     return { retainedTrades: retained.total, restoredMarkets: tracking.holdingsMarkets.length }
+  })
+
+  await run(33, 'Refresh inception evidence for a frozen denomination bundle', async () => {
+    check(paperBundle, 'frozen scratch bundle unavailable')
+    const source = await v1('GET', paperBundle.path)
+    const body = { name: 'Acceptance refreshed inception conversion', inception: new Date().toISOString(),
+      clientId: randomUUID(), revision: paperBundle.revision, refreshReferences: true }
+    const preview = await v1('POST', paperBundle.path + '/paper/preview', body)
+    check(preview.methodology === 'fresh_inception_reference' && preview.holdings.length === 4, 'refreshed inception missing')
+    for (const row of preview.holdings as Json[]) {
+      check(row.reference?.revision && row.reference.asOf <= preview.inception
+        && new Decimal(row.quantity).mul(row.reference.price).eq(row.basis), 'inception reference or arithmetic differs')
+    }
+    const created = await v1('POST', paperBundle.path + '/paper/confirm', {
+      ...body, inception: preview.inception, previewDigest: preview.previewDigest,
+    })
+    check(created.source?.scenarioId === preview.sourceScenarioId && created.source?.scenarioRevision === preview.sourceRevision,
+      'paper conversion does not retain source identity')
+    check(same(source, await v1('GET', paperBundle.path)), 'inception refresh rewrote frozen scenario')
+    return { holdings: preview.holdings.length, methodology: preview.methodology }
   })
 
 }
@@ -746,6 +774,18 @@ async function selectedJourneys() {
     await fourVenueScenarioBundles()
     await paperJourneys()
   }
+  if (args['product-journeys'] && !args['product-only'] && !args['bundle-only']) await run(34, 'Align genuine historical Kalshi references', async () => {
+    const instruments = (state.instruments.kalshi as string[]).slice(0, 2)
+    check(instruments.length === 2, 'Kalshi instruments unavailable')
+    const hour = 3_600_000
+    const start = Math.floor(Date.parse(plan.history.from) / hour) * hour
+    const end = Math.floor(Date.parse(plan.history.through) / hour) * hour
+    const result = await v1('POST', '/market-references/aligned', { instruments, frequency: 'hourly', method: 'historical_close',
+      from: new Date(start).toISOString(), through: new Date(Math.min(end, start + 366 * hour)).toISOString(), limit: 60 })
+    const points = result.items.flatMap((sample: Json) => sample.references.flatMap((row: Json) => row.observation ? [row.observation] : []))
+    check(points.length > 0 && result.pairs.length === 1, 'no genuine aligned historical references')
+    return { points: points.length, pairedChanges: result.pairs[0].pairedChanges, coefficient: result.pairs[0].coefficient, reason: result.pairs[0].reason }
+  })
 }
 
 try { await selectedJourneys() } finally {

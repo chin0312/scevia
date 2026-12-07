@@ -4125,6 +4125,26 @@ it('uses holdings-first values across manual entry, Analytics, and reviewed Risk
   const convertedAccounting = await get('/v1/portfolios/' + converted.json().id + '/accounting?view=detail')
   expect(convertedAccounting.json()).toMatchObject({ holdings: [{ quantity: '100', basis: '55', marketValue: '55' }] })
 
+  const { portfolioScenarios } = await import('../src/db/schema.js')
+  const old = stored.json()
+  const agedAt = new Date(Date.now() - 24 * 86_400_000).toISOString()
+  const agedBaseline = { ...old.baseline, asOf: agedAt,
+    instruments: old.baseline.instruments.map((row: object) => ({ ...row, markAt: agedAt })),
+    holdings: old.baseline.holdings.map((row: object) => ({ ...row, markAt: agedAt })) }
+  await database.update(portfolioScenarios).set({ baseline: agedBaseline, source: { ...old.source, asOf: agedAt } })
+    .where(eq(portfolioScenarios.id, old.id))
+  const repriceInput = { ...conversion, name: 'Paper from aged frozen references', refreshReferences: true,
+    clientId: '00000000-0000-4000-8000-000000001725' }
+  const repriced = await post(conversionUrl + '/preview', repriceInput)
+  expect(repriced.statusCode, repriced.body).toBe(200)
+  expect(repriced.json()).toMatchObject({ methodology: 'fresh_inception_reference', sourceScenarioId: old.id,
+    holdings: [{ reference: { price: '0.55', revision: 'holdings-first-book' }, basis: '55' }] })
+  const repricedConfirm = await post(conversionUrl + '/confirm', { ...repriceInput,
+    inception: repriced.json().inception, previewDigest: repriced.json().previewDigest })
+  expect(repricedConfirm.statusCode, repricedConfirm.body).toBe(201)
+  expect(repricedConfirm.json().source).toMatchObject({ scenarioId: old.id, scenarioRevision: old.revision })
+  expect((await get(paperRoot + '/scenarios/' + old.id)).json().baseline.asOf).toBe(agedAt)
+
   const [second] = await database.insert(markets).values({ providerCode: 'hyperliquid', eventId: event!.id, externalId: '610002',
     title: 'Second tracked market', settlementAssetCode: 'USDC', lifecycle: 'open' }).returning()
   const [newLeg] = await database.insert(instruments).values({ marketId: second!.id,
@@ -4531,3 +4551,97 @@ it('recovers the Solana stream and failed signatures under injected faults, and 
   expect(await ingestion.initialize(signal)).toEqual([])
   expect(await ingestion.backfill(signal, new Date(Date.now() + 86_400_000))).toBeNull()
 }, 20_000)
+
+it('projects verified Paper settlement exactly once and exposes explicit aligned historical gaps', async () => {
+  const app = await buildApp({ database, config: testConfig() })
+  openApps.push(app)
+  const headers = { authorization: `Bearer ${TOKEN}` }
+  const post = (url: string, payload: object) => app.inject({ method: 'POST', url, headers, payload })
+  const get = (url: string) => app.inject({ method: 'GET', url, headers })
+  const actual = await post('/v1/portfolios', { name: 'Source lifecycle fixture' })
+  const actualRoot = '/v1/portfolios/' + actual.json().id
+  const [source] = await database.insert(providerAccounts).values({ portfolioId: actual.json().id, providerCode: 'polymarket',
+    externalAccountId: '0x0000000000000000000000000000000000001908', kind: 'public_wallet', label: 'Retained' }).returning()
+  const transition = (body: object) => app.inject({ method: 'PATCH',
+    url: actualRoot + '/tracking/accounts/' + source!.id, payload: body, headers })
+  const disconnected = await transition({ action: 'disconnect' })
+  expect(disconnected.json()).toMatchObject({ accountId: source!.id, status: 'disconnected' })
+  expect((await transition({ paused: false })).statusCode).toBe(409)
+  const [listed] = (await get(actualRoot + '/sources')).json().items
+  expect(listed).toMatchObject({ id: source!.id, disconnectedAt: disconnected.json().disconnectedAt })
+  expect((await transition({ action: 'reconnect' })).json()).toMatchObject({ accountId: source!.id, status: 'enabled', disabledAt: null, disconnectedAt: null })
+  const clock = Date.now() - 60_000
+  const at = (offset: number) => new Date(clock + offset).toISOString()
+  const paper = await post('/v1/portfolios/paper', { name: 'Binary paper settlement fixture',
+    inception: at(0), clientId: '00000000-0000-4000-8000-000000001908', funding: [{ venue: 'kalshi', asset: 'USD', cash: '100' }] })
+  expect(paper.statusCode, paper.body).toBe(201)
+  const root = '/v1/portfolios/' + paper.json().id
+  const [event] = await database.insert(events).values({ providerCode: 'kalshi', externalId: 'KX-PAPER-SETTLE-E', name: 'Fixture' }).returning()
+  const [market] = await database.insert(markets).values({ providerCode: 'kalshi', eventId: event!.id, externalId: 'KX-PAPER-SETTLE',
+    title: 'Paper payout fixture', settlementAssetCode: 'USD', lifecycle: 'open' }).returning()
+  const [yes, no] = await database.insert(instruments).values(['yes', 'no'].map((outcomeType) => ({
+    marketId: market!.id, externalId: 'KX-PAPER-SETTLE:' + outcomeType, outcomeName: outcomeType, outcomeType, settlementAssetCode: 'USD',
+  }))).returning()
+  const trade = (id: string, type: string, quantity: string, timestamp: string) => post(root + '/accounting/manual-records', {
+    accountId: paper.json().funding[0].id, clientId: '00000000-0000-4000-8000-00000000' + id, instrumentId: yes!.id,
+    event: { asset: 'USD', type, quantity, timestamp, price: '0.4', fee: '0' },
+  })
+  expect((await trade('1909', 'buy', '10', at(1000))).statusCode).toBe(200)
+  expect((await trade('1910', 'sell', '2', at(2000))).statusCode).toBe(200)
+  await database.insert(marketLifecycleEvidence).values([
+    { marketId: market!.id, revision: 'paper-closed', retrievedAt: new Date(at(3000)), lifecycle: 'closed', tradingClosesAt: new Date(at(3000)) },
+    { marketId: market!.id, revision: 'paper-supported', retrievedAt: new Date(at(5000)), lifecycle: 'resolved',
+      resolution: { knownAt: at(4000), winningInstrument: yes!.externalId, unitPayout: '1', source: 'kalshi_trade_api' } },
+  ])
+  const consolidated = await post(root + '/analytics/overlap', { currency: 'USD', asOf: at(2500), dimension: 'byEvent',
+    basis: 'gross_acquisition_notional', left: {}, right: {} })
+  expect(consolidated.statusCode, consolidated.body).toBe(200)
+  expect(consolidated.json()).toMatchObject({ ratio: '1', currency: 'USD', left: {
+    markedDenominator: '3.2', unavailableConversions: 0,
+  }, rows: [{ id: event!.id, sharedWeight: '1' }] })
+  const history = await get(root + '/analytics/allocation-history?' + new URLSearchParams({ asset: 'USD', from: at(0),
+    asOf: at(2500), dimension: 'byEvent', basis: 'gross_acquisition_notional', sampling: 'daily' }))
+  expect(history.statusCode, history.body).toBe(200)
+  expect(history.json().items.at(-1)).toMatchObject({ denominator: '3.2', rows: [{ id: event!.id, knownValue: '3.2' }] })
+  const read = async (time: string) => (await get(root + '/accounting?view=detail&asOf=' + encodeURIComponent(time))).json()
+  expect(await read(at(4500))).toMatchObject({ holdings: [{ quantity: '8', marketValue: null }], cash: [{ balance: '96.8' }] })
+  for (let i = 0; i < 2; i++) expect(await read(at(6000))).toMatchObject({
+    holdings: [{ quantity: '0', pending: '0' }], cash: [{ balance: '104.8', realized: '4.8' }],
+  })
+  const journal = (await get(root + '/accounting/records?type=redemption')).json()
+  expect(journal).toMatchObject({ total: 1, items: [{ adjusted: { resolutionEvidenceRevision: 'paper-supported' },
+    postedEffect: { cashDelta: '8' } }] })
+  const resolved = await get(root + '/analytics/resolved-positions?' + new URLSearchParams({ from: at(0), asOf: at(6000), asset: 'USD' }))
+  expect(resolved.statusCode, resolved.body).toBe(200)
+  expect(resolved.json()).toMatchObject({ sampleCount: 1, eligibleCount: 1, resolutionWinRate: '1', items: [
+    { selectedOutcomeOccurred: true, grossPayout: '8', releasedAcquisitionNotional: '3.2', netRealized: '4.8' },
+  ] })
+  const hour = 3_600_000
+  const start = Math.floor(clock / hour) * hour - 10 * hour
+  await database.insert(sharedMarketObservations).values([yes!, no!].flatMap((leg, side) =>
+    ['0.1', '0.2', '0.4', '0.7'].map((price, i) => ({ instrumentId: leg.id, asset: 'USD',
+      method: 'historical_close', price: side ? ['0.2', '0.3', '0.5', '0.8'][i]! : price,
+      effectiveAt: new Date(start + (i + 1) * hour), observedAt: new Date(start + (i + 1) * hour),
+      retrievedAt: new Date(clock), source: 'fixture_hourly_aligned', revision: 'paper-aligned-' + side + ':' + i }))))
+  const calibration = await post('/v1/market-references/calibration', { instruments: [yes!.id, no!.id],
+    forecastAt: new Date(start + hour).toISOString(), resolvedThrough: at(6000), method: 'historical_close' })
+  expect(calibration.statusCode, calibration.body).toBe(200)
+  expect(calibration.json()).toMatchObject({ sampleCount: 2, brierScore: '0.425', excluded: [], samples: [
+    { side: 'yes', referencePrice: '0.1', selectedOutcomeOccurred: true },
+    { side: 'no', referencePrice: '0.2', selectedOutcomeOccurred: false },
+  ] })
+  expect(calibration.json().bins[1]).toMatchObject({ lower: '0.1', upper: '0.2', sampleCount: 1, resolutionFrequency: '1' })
+  expect(calibration.json().bins[2]).toMatchObject({ lower: '0.2', upper: '0.4', sampleCount: 1, resolutionFrequency: '0' })
+  const aligned = await post('/v1/market-references/aligned', { instruments: [yes!.id, no!.id],
+    from: new Date(start).toISOString(), through: new Date(start + 5 * hour).toISOString(), frequency: 'hourly', method: 'historical_close' })
+  expect(aligned.statusCode, aligned.body).toBe(200)
+  expect(aligned.json()).toMatchObject({ total: 5, pairs: [{ coefficient: '1', pairedChanges: 3, coverage: 'missing_changes' }] })
+  expect(aligned.json().items[4].references.every((row: { observation: unknown }) => row.observation === null)).toBe(true)
+  await database.insert(marketLifecycleEvidence).values({ marketId: market!.id, revision: 'paper-invalidated',
+    retrievedAt: new Date(at(7000)), lifecycle: 'resolved', conflict: true,
+    resolution: { knownAt: at(7000), winningInstrument: no!.externalId, unitPayout: '1', source: 'kalshi_trade_api' } })
+  expect(await read(at(8000))).toMatchObject({ holdings: [{ quantity: '8', marketValue: null }],
+    discrepancies: [{ reason: 'simulated_resolution_payout_unverified' }] })
+  expect(await read(at(6000))).toMatchObject({ cash: [{ balance: '104.8' }] })
+
+})

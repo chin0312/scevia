@@ -239,6 +239,13 @@
       "when": 1796647259989,
       "tag": "0033_portfolio_archival",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796648611214,
+      "tag": "0034_connected_source_lifecycle",
+      "breakpoints": true
     }
   ]
 }
