@@ -1,8 +1,9 @@
 import { test, expect, type Page } from '@playwright/test'
 /* Every dropdown menu and the main dialogs stay inside the viewport: menus flip or shorten and scroll and keep the
-   8px side margin from the first frame (the opening animation must not override the shift), dialogs keep their header
+   8px side margin from the first frame (the opening animation must not override the shift; focusing the first item
+   must not scroll the page — 375×480 stands in for taller font metrics on Linux CI), dialogs keep their header
    and footer visible and scroll their body. */
-const SIZES = [[1440, 900], [1280, 600], [1024, 768], [768, 1024], [375, 700]] as const
+const SIZES = [[1440, 900], [1280, 600], [1024, 768], [768, 1024], [375, 700], [375, 480]] as const
 const PAGES = ['/overview', '/analytics', '/risk', '/scenario-lab', '/portfolio/accounts', '/portfolio/transactions', '/portfolio/imports']
 async function checkMenus(page: Page, where: string, out: string[]) {
   const n = await page.locator('[aria-haspopup="menu"]:visible').count()

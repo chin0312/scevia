@@ -80,11 +80,11 @@ export function Menu({ trigger, children, align = 'right', width = 260, label }:
   const [open, setOpen] = useState(false)
   const wrap = useRef<HTMLDivElement>(null), menu = useRef<HTMLDivElement>(null), btn = useRef<HTMLButtonElement>(null)
   const id = useId()
-  const close = useCallback((refocus = true) => { setOpen(false); if (refocus) btn.current?.focus() }, [])
+  const close = useCallback((refocus = true) => { setOpen(false); if (refocus) btn.current?.focus({ preventScroll: true }) }, [])
   useEffect(() => {
     if (!open) return
     const items = () => [...(menu.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled]), [role="menuitemradio"]:not([disabled])') ?? [])]
-    items()[0]?.focus()
+    items()[0]?.focus({ preventScroll: true }) // opening a menu never scrolls the page away from its trigger
     const onDown = (e: MouseEvent) => { if (wrap.current && !wrap.current.contains(e.target as Node)) close(false) }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') { e.preventDefault(); close() }
