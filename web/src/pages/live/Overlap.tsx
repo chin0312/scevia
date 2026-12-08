@@ -29,7 +29,9 @@ type Level = (typeof LEVELS)[number]
 const LEVEL_LABEL: Record<Level, string> = { instrument: 'Instrument', event: 'Event', category: 'Category' }
 const p1 = (w: number | null) => (w == null ? 'Unavailable' : pct(w * 100))
 
-export function LiveOverlap({ exp, asset, portfolioId, asOf, portfolios }: { exp: Exposure | null; asset: string; portfolioId: string; asOf: string; portfolios?: ComparablePortfolio[] }) {
+/** A position of this asset that the portfolio held earlier (quantity now zero), with its catalog market. */
+export interface ClosedRef { instrument: string; market: string; venue: string }
+export function LiveOverlap({ exp, asset, portfolioId, asOf, portfolios, closed = [] }: { exp: Exposure | null; asset: string; portfolioId: string; asOf: string; portfolios?: ComparablePortfolio[]; closed?: ClosedRef[] }) {
   const [deep, setDeep] = useState<LiveOpen | null>(null)
   if (!exp) return <OverlapExplorer sub={`Open positions, ${asset}`} render={() => <p className="unavailable">Needs the backend’s exposure result.</p>} />
   const onPosition = (id: string) => setDeep({ kind: 'position', id })
@@ -39,7 +41,7 @@ export function LiveOverlap({ exp, asset, portfolioId, asOf, portfolios }: { exp
       : v === 'Compare events and markets' ? <CompareLive exp={exp} />
       : v === 'Compare portfolios' ? <ComparePortfolios exp={exp} asset={asset} portfolioId={portfolioId} asOf={asOf} portfolios={portfolios ?? []} />
       : v === 'Relationships' ? <LiveRelationships exp={exp} onPosition={onPosition} />
-      : <LiveCorrelation exp={exp} asOf={asOf} />} />
+      : <LiveCorrelation exp={exp} asOf={asOf} closed={closed} />} />
     {deep && <LiveDetail open={deep} exp={exp} asset={asset} onClose={() => setDeep(null)} />}
   </>
 }
@@ -125,7 +127,7 @@ function liveLevels(exp: Exposure, asset: string, onPosition: (id: string) => vo
     { id: 'event', title: 'Several positions on one event', help: 'Two or more instruments that settle on the same event.', empty: 'Every event has a single position.',
       rows: events.map(([id, g]) => ({ key: id, label: g[0].title ?? 'Event', detail: <>{count(new Set(g.map((i) => i.instrument)).size, 'instrument')}{new Set(g.map((i) => i.outcome)).size > 1 && <>, <Chip tone="warn">opposing outcomes</Chip></>}: {vals(g)}</> })) },
     { id: 'verified', title: 'Verified relationships', help: 'Settlement rules reviewed independently by the backend.', empty: '', rows: [],
-      unavailable: exp.settlement.status === 'exact' ? 'The backend doesn’t list relationships between events yet.' : `No verified settlement rule covers these holdings (${count(exp.settlement.unsupported, 'market')} unsupported).` },
+      unavailable: exp.settlement.status === 'exact' ? 'Reviewed relationships between held events are listed in the Relationships view.' : `No verified settlement rule covers these holdings (${count(exp.settlement.unsupported, 'market')} unsupported).` },
     { id: 'positions', title: 'Positions', help: 'Every open position, to open its detail.', empty: 'No open positions.',
       rows: exp.instruments.map((i) => ({ key: positionKey(i), label: positionTitle(i), detail: venueName(i.venue), amount: native(i.knownMarketValue, asset), onOpen: () => onPosition(positionKey(i)) })) },
   ]
@@ -273,44 +275,60 @@ function LiveRelationships({ exp, onPosition }: { exp: Exposure; onPosition: (id
 
 /* Correlation: the backend's aligned reference history (POST /market-references/aligned). Each held instrument is
    compared by its canonical market instrument (a Sample capture is an alias of one); missing samples stay missing. */
-const CORR_RANGES = [{ id: '30d', days: 30, frequency: 'daily' as const }, { id: '90d', days: 90, frequency: 'daily' as const }, { id: '7d', days: 7, frequency: 'hourly' as const }]
+const CORR_RANGES = [{ id: '30d', days: 30, frequency: 'daily' as const }, { id: '90d', days: 90, frequency: 'daily' as const }, { id: '7d', days: 7, frequency: 'hourly' as const }, { id: 'custom', days: 0, frequency: 'hourly' as const }]
 const CORR_MIN = 10
-function LiveCorrelation({ exp, asOf }: { exp: Exposure; asOf: string }) {
-  const held = useMemo(() => [...new Map(exp.instruments.filter((i) => i.market).map((i) => [i.instrument, i])).values()], [exp])
-  const [canon, setCanon] = useState<Map<string, string | null> | null>(null)
+const HOUR = 3_600_000
+/** A custom window in whole UTC hours: hourly up to 14 days, daily beyond (the backend's grid limits). */
+const utcHour = (v: string) => { const t = Date.parse(v.length === 16 ? `${v}:00Z` : v); return Number.isFinite(t) ? new Date(Math.floor(t / HOUR) * HOUR).toISOString() : null }
+function LiveCorrelation({ exp, asOf, closed }: { exp: Exposure; asOf: string; closed: ClosedRef[] }) {
+  // Open positions and, explicitly labelled, positions this portfolio held earlier in the same asset.
+  const held = useMemo(() => [
+    ...[...new Map(exp.instruments.filter((i) => i.market).map((i) => [i.instrument, i])).values()].map((i) => ({ instrument: i.instrument, market: i.market!, venue: i.venue, label: positionTitle(i), closed: false })),
+    ...closed.filter((c) => !exp.instruments.some((i) => i.instrument === c.instrument)).map((c) => ({ ...c, label: null as string | null, closed: true })),
+  ], [exp, closed])
+  const [canon, setCanon] = useState<Map<string, { canonical: string | null; label: string | null }> | null>(null)
   useEffect(() => {
     let live = true
-    Promise.allSettled(held.map((i) => readLiveMarket(i.market!))).then((rs) => {
+    Promise.allSettled(held.map((i) => readLiveMarket(i.market))).then((rs) => {
       if (!live) return
       setCanon(new Map(held.map((i, k) => {
         const r = rs[k]
-        if (r.status !== 'fulfilled') return [i.instrument, null]
-        const d = r.value
-        if (d.identity.kind === 'canonical') return [i.instrument, i.instrument]
-        return [i.instrument, d.outcomes.find((o) => o.id === i.instrument)?.canonicalInstrumentId ?? null]
+        if (r.status !== 'fulfilled') return [i.instrument, { canonical: null, label: null }]
+        const d = r.value, o = d.outcomes.find((x) => x.id === i.instrument || x.canonicalInstrumentId === i.instrument)
+        const label = d.title ? `${d.title}${o?.type ? ` (${o.type.toUpperCase()})` : ''}` : null
+        if (d.identity.kind === 'canonical') return [i.instrument, { canonical: i.instrument, label }]
+        return [i.instrument, { canonical: o?.canonicalInstrumentId ?? null, label }]
       })))
     })
     return () => { live = false }
   }, [held])
-  const items = held.filter((i) => canon?.get(i.instrument)).map((i) => ({ key: i.instrument, label: positionTitle(i), sub: venueName(i.venue), canonical: canon!.get(i.instrument)! }))
+  const items = held.filter((i) => canon?.get(i.instrument)?.canonical).map((i) => ({ key: i.instrument, label: i.label ?? canon!.get(i.instrument)!.label ?? 'Unnamed instrument', sub: `${venueName(i.venue)}${i.closed ? ', closed position' : ''}`, canonical: canon!.get(i.instrument)!.canonical! }))
   const [chosen, setChosen] = useState<string[] | null>(null)
-  const picked = (chosen ?? items.slice(0, 6).map((x) => x.key)).filter((k) => items.some((x) => x.key === k))
+  const picked = (chosen ?? items.filter((x) => !x.sub.endsWith('closed position')).slice(0, 6).map((x) => x.key)).filter((k) => items.some((x) => x.key === k))
   const [range, setRange] = useState(CORR_RANGES[0].id)
   const [transformation, setTransformation] = useState<AlignedTransformation>('price_change')
   const [res, setRes] = useState<{ key: string; r?: AlignedResult; error?: string } | null>(null)
-  const R = CORR_RANGES.find((x) => x.id === range)!
-  const through = gridFloor(Math.min(Date.parse(asOf), Date.now()), R.frequency)
-  const from = gridFloor(Date.parse(through) - R.days * 86_400_000, R.frequency)
+  const end = gridFloor(Math.min(Date.parse(asOf), Date.now()), 'hourly')
+  const [custom, setCustom] = useState({ from: new Date(Date.parse(end) - 2 * 86_400_000).toISOString().slice(0, 16), through: end.slice(0, 16) })
+  const cFrom = utcHour(custom.from), cThrough = utcHour(custom.through)
+  const cSpan = cFrom && cThrough ? Date.parse(cThrough) - Date.parse(cFrom) : null
+  const customIssue = range !== 'custom' ? null : cSpan == null ? 'Enter both times.' : cSpan < 2 * HOUR ? 'The window needs at least two hours.' : Date.parse(cThrough!) > Date.parse(end) ? 'The window can’t end after the valuation cutoff.' : null
+  const R0 = CORR_RANGES.find((x) => x.id === range)!
+  const R = range === 'custom' ? { ...R0, frequency: cSpan != null && cSpan > 14 * 86_400_000 ? 'daily' as const : 'hourly' as const } : R0
+  const through = range === 'custom' ? gridFloor(Date.parse(cThrough ?? end), R.frequency) : gridFloor(Math.min(Date.parse(asOf), Date.now()), R.frequency)
+  const from = range === 'custom' ? gridFloor(Date.parse(cFrom ?? end), R.frequency) : gridFloor(Date.parse(through) - R.days * 86_400_000, R.frequency)
   const ids = picked.map((k) => items.find((x) => x.key === k)!.canonical)
   const key = JSON.stringify([ids, from, through, R.frequency, transformation])
+  const [attempt, setAttempt] = useState(0)
+  // The aligned history is rate limited: a request waits until the choice settles, and a failure is retried on request.
   useEffect(() => {
-    if (ids.length < 2 || new Set(ids).size !== ids.length) return
+    if (ids.length < 2 || new Set(ids).size !== ids.length || customIssue) return
     let live = true
-    readLiveAligned({ instruments: ids, from, through, frequency: R.frequency, method: 'historical_close', transformation })
-      .then((r) => live && setRes({ key, r }), (e: unknown) => live && setRes({ key, error: e && typeof e === 'object' && 'code' in e ? String((e as { code: unknown }).code) : 'failed' }))
-    return () => { live = false }
+    const t = setTimeout(() => readLiveAligned({ instruments: ids, from, through, frequency: R.frequency, method: 'historical_close', transformation })
+      .then((r) => live && setRes({ key, r }), (e: unknown) => live && setRes({ key, error: e && typeof e === 'object' && 'code' in e ? String((e as { code: unknown }).code) : 'failed' })), 700)
+    return () => { live = false; clearTimeout(t) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key])
+  }, [key, attempt])
   const r = res?.key === key ? res.r : undefined
   const byCanon = new Map(picked.map((k) => [items.find((x) => x.key === k)!.canonical, k]))
   const pair = (a: string, b: string) => r?.pairs.find((p) => (byCanon.get(p.left) === a && byCanon.get(p.right) === b) || (byCanon.get(p.left) === b && byCanon.get(p.right) === a)) ?? null
@@ -320,13 +338,19 @@ function LiveCorrelation({ exp, asOf }: { exp: Exposure; asOf: string }) {
   if (!canon) return <div className="skeleton" style={{ height: 160 }} aria-busy="true" />
   return <>
     <div className="comp-bar">
-      <Seg label="Correlation window" options={CORR_RANGES.map((x) => x.id)} value={range} onChange={setRange} render={(o) => (o === '7d' ? '7 days, hourly' : o === '30d' ? '30 days, daily' : '90 days, daily')} />
+      <Seg label="Correlation window" options={CORR_RANGES.map((x) => x.id)} value={range} onChange={setRange} render={(o) => (o === '7d' ? '7 days, hourly' : o === '30d' ? '30 days, daily' : o === '90d' ? '90 days, daily' : 'Custom window')} />
       <Seg label="Series" options={['price_change', 'percentage_return'] as const} value={transformation} onChange={setTransformation} render={(o) => (o === 'price_change' ? 'Price changes' : 'Returns')} />
     </div>
+    {range === 'custom' && <div className="comp-bar corr-window">
+      <label>From (UTC)<input className="rp-in" type="datetime-local" step={3600} value={custom.from} max={custom.through} aria-invalid={!!customIssue} onChange={(e) => setCustom((c) => ({ ...c, from: e.target.value }))} /></label>
+      <label>Through (UTC)<input className="rp-in" type="datetime-local" step={3600} value={custom.through} max={end.slice(0, 16)} aria-invalid={!!customIssue} onChange={(e) => setCustom((c) => ({ ...c, through: e.target.value }))} /></label>
+      <small className={customIssue ? 'stale' : 't3'} role={customIssue ? 'alert' : undefined}>{customIssue ?? `Whole UTC hours, ${R.frequency} grid.`}</small>
+    </div>}
     <MultiPicker items={items} chosen={picked} onChange={setChosen} label="Instruments" max={8} />
     <p className="t3 comp-denom">Correlation of adjacent {transformation === 'price_change' ? 'reference price changes' : 'reference returns'} on a common {R.frequency} grid, from the backend’s recorded history. Each period uses its last actual observation; nothing is carried forward or interpolated. Co-movement isn’t a settlement relationship.{held.length > items.length ? ` ${count(held.length - items.length, 'holding')} without a canonical market instrument can’t be compared.` : ''}</p>
     {picked.length < 2 ? <p className="unavailable">Choose at least two instruments.</p>
-      : res?.key === key && res.error ? <p className="unavailable">The backend couldn’t align these instruments ({res.error.replaceAll('_', ' ')}). This research is rate limited; try again in a minute.</p>
+      : customIssue ? <p className="unavailable">Correct the custom window to align history.</p>
+      : res?.key === key && res.error ? <p className="unavailable">The backend couldn’t align these instruments ({res.error.replaceAll('_', ' ')}). This research is rate limited; try again in a minute. <button type="button" className="link" onClick={() => { setRes(null); setAttempt((n) => n + 1) }}>Try again</button></p>
       : !r ? <p className="t3" aria-busy="true">Aligning reference history…</p> : <div className="ov-corr">
         <Heatmap label="Reference-change correlation" rowHead="Instrument" valueLabel="correlation" scale="diverging" minN={CORR_MIN} empty="" unit={unit} compact
           rows={axis} cols={axis.map((a, i) => ({ key: a.key, label: String(i + 1) }))}

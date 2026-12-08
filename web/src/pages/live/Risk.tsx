@@ -14,7 +14,8 @@ import { useReporting } from '../../lib/reporting'
 import { BUCKETS, type Exposure, type LiquidityRow, type Ratio } from '../../data/live/contracts'
 import { readAllocation, type Concentration } from '../../data/live/allocationHistory'
 import type { LiveScope } from '../../data/liveWorkspace'
-import { LiveOverlap, type ComparablePortfolio } from './Overlap'
+import { LiveOverlap, type ClosedRef, type ComparablePortfolio } from './Overlap'
+import { marketsFromScopes } from '../../data/live/instruments'
 import { useActiveWorkspace } from '../../lib/workspaceContext'
 import { BUCKET_LABEL, LiveNotices, Unavailable, contract, instant, native, num, pricePlaces, reasonText, reporting, useLive, useRead, useScope, useSectionAsset, venueName } from './common'
 
@@ -66,6 +67,9 @@ export default function LiveRisk() {
   const [deep, setDeep] = useState<{ key: string; asset: string } | null>(null)
   const deepExp = deep ? exps.find((x) => x.asset === deep.asset)?.e ?? null : null
   const overlapExp = section.scope?.exposure.ok ? section.scope.exposure.value : null
+  // Positions held earlier in the overlap's asset, with the catalog market the workspace already read.
+  const closed = useMemo((): ClosedRef[] => { const m = marketsFromScopes(live.scopes)
+    return live.valuation.holdings.flatMap((h) => (h.asset === section.scope?.asset && num(h.quantity) === 0 && m.get(h.instrument) ? [{ instrument: h.instrument, market: m.get(h.instrument)!, venue: h.venue }] : [])) }, [live, section.scope?.asset])
 
   return (
     <div className="shell">
@@ -106,7 +110,7 @@ export default function LiveRisk() {
         </Card>
 
         {all && section.control && <div className="section-asset row"><span className="t3">Overlap compares one settlement asset, or every asset in {currency}:</span>{section.control}</div>}
-        <LiveOverlap exp={overlapExp} asset={section.scope?.asset ?? ''} portfolioId={live.portfolioId} asOf={overlapExp?.asOf ?? asOf} portfolios={portfolios} />
+        <LiveOverlap exp={overlapExp} asset={section.scope?.asset ?? ''} portfolioId={live.portfolioId} asOf={overlapExp?.asOf ?? asOf} portfolios={portfolios} closed={closed} />
 
         <Card id="settlement">
           <CardHeader title="Settlement outcomes" sub={all ? 'Per settlement asset; payouts in different assets aren’t added together' : undefined} info="Payouts across every jointly possible outcome, using verified settlement rules only. Hypothetical relationships belong to scenarios and never change this view." />
