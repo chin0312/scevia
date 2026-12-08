@@ -2,7 +2,7 @@
    reference refresh, Paper conversion, delete), multi-asset bundles and underlying stress. Every figure is the backend's;
    these components only show it. */
 import { useEffect, useState } from 'react'
-import { Button, Callout, Card, CardHeader, Seg, Tile, cx } from '../../components/ui'
+import { Button, Callout, Card, CardHeader, Chip, Seg, Tile, cx } from '../../components/ui'
 import { Modal, useToast } from '../../components/overlays'
 import { useActiveWorkspace } from '../../lib/workspaceContext'
 import { operationId } from '../../data/live/records'
@@ -14,7 +14,8 @@ import {
   type BundleComparison, type Comparison, type DenominationResult, type Evaluation, type PaperConversionPreview, type RebasePreview, type SavedScenario,
   type ScenarioRoot, type StressResult,
 } from '../../data/live/scenarios'
-import { contract, instant, native, num, pricePlaces } from './common'
+import { PairBars, RangeRows, StackBars, Waterfall, type Step } from '../lab/charts'
+import { contract, instant, native, num, pricePlaces, venueName } from './common'
 
 /** A backend ratio (decimal string) as a signed percentage; unavailable stays unavailable. */
 export const pct = (d: string | null) => { const n = num(d); return n == null ? 'Unavailable' : `${n > 0 ? '+' : ''}${(n * 100).toFixed(2)}%` }
@@ -27,49 +28,134 @@ export function errorText(e: unknown) {
   return FAILURE_TEXT[failureKind(e)]
 }
 
-const COVERAGE: Record<string, string> = { complete_selected_model: 'every position covered', supported_subset: 'positions with reviewed rules only', confirmed_no_open_exposure: 'no open positions', unavailable_or_supported_subset: 'some positions have no reviewed settlement rule' }
-const range = (w: string | null, b: string | null, asset: string) => (w == null || b == null ? 'Unavailable' : `${native(w, asset)} to ${native(b, asset)}`)
-export function ResultView({ r, asset, name }: { r: Evaluation; asset: string; name: (id: string) => string }) {
-  const b = r.bridge, short = r.funding.filter((f) => f.shortfall && f.shortfall !== '0')
-  const cond = r.settlement.conditional, ver = r.settlement.verified
-  return (<>
-    {r.status === 'underfunded' && <Callout tone="warn" icon="alert">Not enough cash for this draft{r.knownAdditionalCapitalRequired && r.knownAdditionalCapitalRequired !== '0' ? `: at least ${native(r.knownAdditionalCapitalRequired, asset)} more is needed` : ''}. Its percentage change is unavailable.</Callout>}
-    {r.status === 'partial' && <Callout icon="info">Part of this result is unavailable ({Object.entries(r.availability).filter(([, v]) => typeof v === 'string' && v !== 'available' && v !== 'complete').map(([k]) => k.replace(/([A-Z])/g, ' $1').toLowerCase()).join(', ') || 'see below'}).</Callout>}
-    <div className="tiles">
-      <Tile label="Starting value" value={native(b.startingValue, asset)} />
-      <Tile label="Ending value" value={native(b.endingValue, asset)} foot={b.endingValue == null ? 'Needs every fee and mark' : undefined} />
-      <Tile label="Fees" value={b.fees == null ? 'Unknown' : native(b.fees, asset)} />
-      <Tile label="Change" value={pct(b.normalizedChange)} foot={b.normalizedChange == null ? 'Needs a funded draft with known values' : undefined} />
+const SERIES = ['var(--color-data-1)', 'var(--color-data-2)', 'var(--color-data-3)', 'var(--color-data-4)']
+const money = (asset: string) => (value: number) => native(String(value), asset)
+const line = (label: string, value: string | null, asset: string) =>
+  <div className="bs-line" key={label}><span>{label}</span><strong className="r">{native(value, asset)}</strong></div>
+
+export function ScenarioCashSummary({ result, asset, bucketLabel, onAnalyze, onPreview, disabled, busy, error }: {
+  result: Evaluation | null; asset: string; bucketLabel: (id: string) => string; onAnalyze: () => void
+  onPreview: () => void; disabled: boolean; busy: boolean; error?: string | null
+}) {
+  return <Card id="build-summary" className="build-summary">
+    <CardHeader title="Cash & value" sub="At frozen reference marks" />
+    <div className="card-b bs">
+      {result ? <>
+        {line('Starting value', result.bridge.startingValue, asset)}
+        {line('Ending value', result.bridge.endingValue, asset)}
+        {line('Fees', result.bridge.fees, asset)}
+        {result.funding.map((f) => line(`Cash · ${bucketLabel(f.bucket)}`, f.endingCash, asset))}
+        {result.status === 'underfunded' && line('Funding required', result.knownAdditionalCapitalRequired, asset)}
+      </> : <p className="t3">{busy ? 'Calculating this draft…' : 'Preview cash and value for this draft.'}</p>}
+      {error && <Callout tone="warn">{error}</Callout>}
+      {!result && <Button size="sm" disabled={disabled} onClick={onPreview}>Preview cash &amp; value</Button>}
+      <Button size="sm" icon="compare" disabled={disabled} onClick={onAnalyze}>Analyze this scenario</Button>
     </div>
-    <dl className="kv">
-      <div><dt>Execution versus reference</dt><dd>{native(b.executionEffect, asset)}</dd></div>
-      <div><dt>Mark changes assumed</dt><dd>{native(b.remarkEffect, asset)}</dd></div>
-      <div><dt>Capital added</dt><dd>{native(b.addedCapital, asset)}</dd></div>
-      <div><dt>Settlement payout, reviewed rules</dt><dd>{range(ver.payoutWorst, ver.payoutBest, asset)}{ver.coverage ? ` (${COVERAGE[ver.coverage] ?? ver.coverage.replaceAll('_', ' ')})` : ''}</dd></div>
-      <div><dt>Settlement payout, with your outcome assumptions</dt><dd>{range(cond.payoutWorst, cond.payoutBest, asset)}</dd></div>
-      <div><dt>Cash plus settlement, reviewed rules</dt><dd>{range(ver.worst, ver.best, asset)}</dd></div>
-    </dl>
-    {short.length > 0 && <p className="t2">Shortfall: {short.map((f) => native(f.shortfall, asset)).join(', ')}</p>}
-    {r.positions.length > 0 && <div className="dt-wrap"><table className="dt">
-      <thead><tr><th scope="col">Position</th><th scope="col" className="r">Before</th><th scope="col" className="r">After</th><th scope="col" className="r">Mark</th><th scope="col" className="r">Value</th><th scope="col" className="r">Unrealized</th></tr></thead>
-      <tbody>{r.positions.map((p) => <tr key={p.bucket + p.instrument}><td>{name(p.instrument)}</td><td className="r tnum">{p.initialQuantity == null ? '—' : num(p.initialQuantity)}</td><td className="r tnum">{p.quantity == null ? 'Unknown' : num(p.quantity)}</td>
-        <td className="r">{p.mark == null ? 'No mark' : contract(p.mark, pricePlaces(p.mark), asset)}</td><td className="r">{native(p.value, asset)}</td><td className="r">{native(p.unrealized, asset)}</td></tr>)}</tbody>
-    </table></div>}
-  </>)
+  </Card>
 }
 
+function deployment(label: string, rows: Evaluation['allocation']['after']['venue']) {
+  const segs = rows.flatMap((row, i) => { const value = num(row.value)
+    return value == null || value < 0 ? [] : [{ key: row.id, label: venueName(row.id), value, color: SERIES[i % SERIES.length] }]
+  })
+  return { key: label, label, segs: rows.length ? segs : null, total: rows.length ? segs.reduce((sum, row) => sum + row.value, 0) : null }
+}
+
+function bridgeSteps(r: Evaluation): Step[] | null {
+  const b = r.bridge
+  if (num(b.unexplained) !== 0) return null
+  const values: [string, string | null, Step['kind']][] = [
+    ['Start', b.startingValue, 'total'], ['Added capital', b.addedCapital, 'step'],
+    ['Withdrawals', num(b.withdrawnCapital) == null ? null : String(-num(b.withdrawnCapital)!), 'step'],
+    ['Price vs. mark', b.executionEffect, 'step'], ['Mark changes', b.remarkEffect, 'step'],
+    ['Fees', b.fees, 'step'], ['Scenario', b.endingValue, 'total'],
+  ]
+  if (values.some(([, v]) => num(v) == null)) return null
+  return values.flatMap(([label, v, kind]) => kind === 'step' && num(v) === 0 ? [] : [{ label, value: num(v)!, kind }])
+}
+const coverage = (r: Evaluation['settlement']['verified']) => r.coverage?.replaceAll('_', ' ')
+const eligibleRange = (r: Evaluation['settlement']['verified']) => num(r.worst) != null && num(r.best) != null
+
+export function ResultView({ r, asset, name, eventName, bucketLabel = (id) => id }: {
+  r: Evaluation; asset: string; name: (id: string) => string; eventName?: (id: string) => string | undefined; bucketLabel?: (id: string) => string
+}) {
+  const b = r.bridge, fmt = money(asset), steps = bridgeSteps(r)
+  const ranges = [['Reviewed rules', r.settlement.verified], ['Outcome assumptions', r.settlement.conditional]] as const
+  const rangeRows = ranges.filter(([, range]) => eligibleRange(range))
+  const venueRows = [deployment('Before', r.allocation.before.venue), deployment('After', r.allocation.after.venue)]
+  const positions = r.positions.map((p) => ({ ...p, key: p.bucket + '|' + p.instrument, label: name(p.instrument), before: num(p.initialValue), after: num(p.value) }))
+  const events = [...new Set([...r.allocation.before.event, ...r.allocation.after.event].map((row) => row.id))].flatMap((id) => {
+    const label = eventName?.(id)
+    return label ? [{ key: id, label, before: num(r.allocation.before.event.find((row) => row.id === id)?.value),
+      after: num(r.allocation.after.event.find((row) => row.id === id)?.value) }] : []
+  })
+  const resolutions = positions.filter((p) => p.resolvesAt && (num(p.quantity) ?? 0) > 0).sort((a, b) => a.resolvesAt!.localeCompare(b.resolvesAt!))
+  return <div className="section-stack">
+    {r.status === 'underfunded' && <Callout tone="warn">This draft needs {native(r.knownAdditionalCapitalRequired, asset)} more funding. Its percentage change is unavailable.</Callout>}
+    {r.status === 'partial' && <Callout icon="info">Some results need more price, fee or funding evidence.</Callout>}
+    <section className="an-summary" aria-label="Portfolio impact">
+      <div className="an-primary">
+        <div className="an-big"><div className="l">Ending value at reference marks</div><div className="v">{native(b.endingValue, asset)}</div>
+          <div className="f">Starting value {native(b.startingValue, asset)} · {pct(b.normalizedChange)}</div></div>
+        {eligibleRange(r.settlement.verified) && <div className="an-big"><div className="l">Cash-inclusive settlement range</div>
+          <div className="v">{native(r.settlement.verified.worst, asset)} – {native(r.settlement.verified.best, asset)}</div>
+          <div className="f">{coverage(r.settlement.verified)}</div></div>}
+      </div>
+      <div className="an-secondary">
+        <div className="an-mini"><div className="l">Fees</div><div className="v">{b.fees == null ? 'Unknown' : native(b.fees, asset)}</div></div>
+        <div className="an-mini"><div className="l">Funding required</div><div className="v">{native(r.additionalCapitalRequired, asset)}</div></div>
+      </div>
+    </section>
+    {steps && <section className="report-sec"><div className="report-h"><h3>Value bridge</h3></div>
+      <Waterfall steps={steps.length === 2 ? [steps[0], { label: 'No change', value: 0, kind: 'step' }, steps[1]] : steps} label="Value bridge" fmt={fmt} /></section>}
+    {venueRows.some((row) => row.segs?.length) && <section className="report-sec"><div className="report-h"><div><h3>Allocation by venue</h3><p>Open-position value at reference marks</p></div></div>
+      <StackBars label="Before and after allocation" rows={venueRows} /></section>}
+    {r.funding.length > 0 && <section className="report-sec"><div className="report-h"><h3>Funding and cash impact</h3></div>
+      <PairBars label="Cash by funding bucket" fmtV={fmt} rows={r.funding.map((f) => ({ key: f.bucket, label: bucketLabel(f.bucket), before: num(f.startingCash), after: num(f.endingCash),
+        tag: num(f.shortfall) && num(f.shortfall)! > 0 ? <Chip tone="warn">Needs {native(f.shortfall, asset)}</Chip> : undefined }))} /></section>}
+    {rangeRows.length > 0 && <section className="report-sec"><div className="report-h"><div><h3>Settlement range</h3><p>Cash-inclusive ranges where the settlement evidence supports them</p></div></div>
+      <RangeRows label="Settlement range" fmt={fmt} rows={rangeRows.map(([label, range], i) => ({ key: label, label, text: coverage(range) ?? label, lo: num(range.worst), hi: num(range.best), color: SERIES[i] }))} /></section>}
+    {events.length > 0 && <section className="report-sec"><div className="report-h"><h3>Event exposure</h3></div>
+      <PairBars label="Identified event exposure before and after" fmtV={fmt} rows={events} /></section>}
+    {positions.some((p) => p.before != null || p.after != null) && <section className="report-sec"><div className="report-h"><h3>Position value changes</h3></div>
+      <PairBars label="Position value before and after" fmtV={fmt} rows={positions} /></section>}
+    {resolutions.length > 0 && <section className="report-sec"><div className="report-h"><h3>Scheduled resolutions</h3></div>
+      <ul className="plain">{resolutions.map((p) => <li className="bs-line" key={p.key}><span>{p.label}</span><span>{instant(p.resolvesAt!)}</span></li>)}</ul></section>}
+    {positions.length > 0 && <section className="report-sec flush"><div className="report-h"><h3>Positions in detail</h3></div><div className="dt-wrap"><table className="dt">
+      <thead><tr><th scope="col">Position</th><th scope="col" className="r">Before</th><th scope="col" className="r">After</th><th scope="col" className="r">Mark</th><th scope="col" className="r">Value</th><th scope="col" className="r">Unrealized</th></tr></thead>
+      <tbody>{positions.map((p) => <tr key={p.key}><td>{p.label}</td><td className="r tnum">{p.initialQuantity ?? '—'}</td><td className="r tnum">{p.quantity ?? 'Unknown'}</td>
+        <td className="r">{p.mark == null ? 'No mark' : contract(p.mark, pricePlaces(p.mark), asset)}</td><td className="r">{native(p.value, asset)}</td><td className="r">{native(p.unrealized, asset)}</td></tr>)}</tbody>
+    </table></div></section>}
+  </div>
+}
 const STATUS: Record<string, string> = { calculated: 'Calculated', partial: 'Partly available', underfunded: 'Not enough cash' }
 const COMPAT: [string, string][] = [['sameAsset', 'Same asset'], ['sameFinancialBaseline', 'Same financial baseline'], ['sameAccountScope', 'Same accounts'], ['sameValuationAssumptions', 'Same valuation assumptions'], ['sameCapitalBudget', 'Same capital budget'], ['sameFeeMethodology', 'Same fee method'], ['sameSettlementScope', 'Same settlement scope']]
 function CompareView({ c }: { c: Comparison }) {
   const differ = COMPAT.filter(([k]) => c.compatibility[k] === false)
-  return (<>
-    {differ.length > 0 ? <Callout tone="warn" icon="alert">These scenarios differ in: {differ.map(([, l]) => l.toLowerCase()).join(', ')}. Compare their figures with that in mind.</Callout> : <Callout icon="info">These scenarios share their asset, baseline and assumptions.</Callout>}
-    <div className="dt-wrap"><table className="dt">
-      <thead><tr><th scope="col">Scenario</th><th scope="col">Status</th><th scope="col" className="r">Ending value</th><th scope="col" className="r">Fees</th><th scope="col" className="r">Change</th></tr></thead>
-      <tbody>{c.items.map((i) => <tr key={i.id}><td>{i.name}</td><td className="t2">{STATUS[i.result.status] ?? i.result.status}</td><td className="r">{native(i.result.bridge.endingValue, i.result.asset)}</td><td className="r">{i.result.bridge.fees == null ? 'Unknown' : native(i.result.bridge.fees, i.result.asset)}</td>
-        <td className="r">{pct(i.result.bridge.normalizedChange)}</td></tr>)}</tbody>
-    </table></div>
-  </>)
+  const sameAsset = new Set(c.items.map((i) => i.result.asset)).size === 1
+  const asset = c.items[0]?.result.asset ?? 'USD'
+  const ranges = c.items.filter((i) => eligibleRange(i.result.settlement.verified))
+  const rows = c.items.map((i) => deployment(i.name, i.result.allocation.after.venue))
+  return <div className="report cmp-report">
+    <section className="report-sec">
+      {differ.length > 0 && <Callout tone="warn">These scenarios differ in: {differ.map(([, label]) => label.toLowerCase()).join(', ')}.</Callout>}
+      <p className="caps cmp-keys-h">Ending value at reference marks</p>
+      <dl className="cmp-keys">{c.items.map((i, j) => <div key={i.id}><dt><i className="sw" style={{ background: SERIES[j % SERIES.length] }} />{i.name}</dt>
+        <dd>{native(i.result.bridge.endingValue, i.result.asset)}</dd></div>)}</dl>
+    </section>
+    {(sameAsset && ranges.length > 0 || rows.some((row) => row.segs?.length)) && <div className="report-split">
+      {sameAsset && ranges.length > 0 && <section className="report-sec"><div className="report-h"><h3>Settlement range</h3></div>
+        <RangeRows label="Settlement range by scenario" fmt={money(asset)} rows={ranges.map((i, j) => ({ key: i.id, label: i.name, text: i.name,
+          lo: num(i.result.settlement.verified.worst), hi: num(i.result.settlement.verified.best), ref: num(i.result.bridge.endingValue), color: SERIES[j % SERIES.length] }))} /></section>}
+      {rows.some((row) => row.segs?.length) && <section className="report-sec"><div className="report-h"><h3>Allocation by venue</h3></div>
+        <StackBars label="Allocation by scenario" rows={rows} /></section>}
+    </div>}
+    <section className="report-sec flush"><div className="report-h"><h3>Detailed comparison</h3></div><div className="dt-wrap"><table className="dt cmp-table">
+      <thead><tr><th scope="col">Scenario</th><th scope="col">Status</th><th scope="col" className="r">Change</th><th scope="col" className="r">Fees</th><th scope="col" className="r">Funding required</th></tr></thead>
+      <tbody>{c.items.map((i) => <tr key={i.id}><td>{i.name}</td><td>{STATUS[i.result.status] ?? i.result.status}</td><td className="r">{pct(i.result.bridge.normalizedChange)}</td>
+        <td className="r">{i.result.bridge.fees == null ? 'Unknown' : native(i.result.bridge.fees, i.result.asset)}</td><td className="r">{native(i.result.additionalCapitalRequired, i.result.asset)}</td></tr>)}</tbody>
+    </table></div></section>
+  </div>
 }
 
 export function DenominationView({ d }: { d: DenominationResult }) {
@@ -242,7 +328,7 @@ function RebaseDialog({ root, s, onClose, onDone }: { root: ScenarioRoot; s: Sav
 
 /** A saved scenario's (or multi-asset scenario's) result as a new paper portfolio: the backend previews the opening, and
  *  confirm creates exactly that preview. The source scenario and portfolio don't change. */
-function ScenarioToPaper({ root, scenario, bundle, onClose }: { root: ScenarioRoot; scenario: SavedScenario; bundle: boolean; onClose: () => void }) {
+export function ScenarioToPaper({ root, scenario, bundle, onClose }: { root: ScenarioRoot; scenario: SavedScenario; bundle: boolean; onClose: () => void }) {
   const { select, refresh } = useActiveWorkspace()
   const [name, setName] = useState(`${scenario.name} (paper)`.slice(0, 120))
   const [fresh, setFresh] = useState(false)

@@ -17,7 +17,7 @@ const money = (v: number) => (Math.abs(v) < 0.5 ? '$0' : `${v < 0 ? '−' : ''}$
 
 /* ── Range rows: worst → best feasible settlement value per row, with the reference value marked ── */
 export interface RangeRow { key: string; label: ReactNode; text: string; lo: number | null; hi: number | null; ref?: number | null; color: string; muted?: boolean }
-export function RangeRows({ rows, label, refLabel = 'value at mark' }: { rows: RangeRow[]; label: string; refLabel?: string }) {
+export function RangeRows({ rows, label, refLabel = 'value at mark', fmt = money }: { rows: RangeRow[]; label: string; refLabel?: string; fmt?: (value: number) => string }) {
   const [wrap, W] = useWidth<HTMLDivElement>(560)
   const vals = rows.flatMap((r) => [r.lo, r.hi, r.ref]).filter((v): v is number => v != null && Number.isFinite(v))
   if (!vals.length) return <div className="empty"><p>Settlement range is unavailable.</p></div>
@@ -29,7 +29,7 @@ export function RangeRows({ rows, label, refLabel = 'value at mark' }: { rows: R
   return (
     <div className="chart" ref={wrap}>
       <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label={`${label}. ${rows.map((r) => r.text).join('. ')}`}>
-        <g className="axis">{ticks(lo, hi).map((t) => <g key={t}><line className={t ? 'grid-l' : 'zero'} x1={X(t)} x2={X(t)} y1={top} y2={H - 22} strokeDasharray={t ? '2 4' : undefined} /><text x={X(t)} y={H - 6} textAnchor="middle">{money(t)}</text></g>)}</g>
+        <g className="axis">{ticks(lo, hi).map((t) => <g key={t}><line className={t ? 'grid-l' : 'zero'} x1={X(t)} x2={X(t)} y1={top} y2={H - 22} strokeDasharray={t ? '2 4' : undefined} /><text x={X(t)} y={H - 6} textAnchor="middle">{fmt(t)}</text></g>)}</g>
         {rows.map((r, i) => {
           const y = top + i * rowH + (compact ? 32 : rowH / 2)
           return (
@@ -40,8 +40,8 @@ export function RangeRows({ rows, label, refLabel = 'value at mark' }: { rows: R
                 <circle cx={X(r.lo)} cy={y} r={5} style={{ fill: 'var(--color-bg-surface)', stroke: r.color }} strokeWidth={2} />
                 <circle cx={X(r.hi)} cy={y} r={5} style={{ fill: r.color }} />
                 {r.ref != null && <line x1={X(r.ref)} x2={X(r.ref)} y1={y - 9} y2={y + 9} style={{ stroke: 'var(--color-text-primary)' }} strokeWidth={2}><title>{refLabel}</title></line>}
-                {!compact && Math.abs(r.hi - r.lo) >= 0.5 && <text className="lbl" x={X(r.lo) - 9} y={y + 4} textAnchor="end">{money(r.lo)}</text>}
-                {compact ? <text className="lbl" x={W - 2} y={y - 16} textAnchor="end">{`${money(r.lo)} – ${money(r.hi)}`}</text> : <text className="lbl" x={X(r.hi) + 9} y={y + 4}>{money(r.hi)}</text>}
+                {!compact && Math.abs(r.hi - r.lo) >= 0.5 && <text className="lbl" x={X(r.lo) - 9} y={y + 4} textAnchor="end">{fmt(r.lo)}</text>}
+                {compact ? <text className="lbl" x={W - 2} y={y - 16} textAnchor="end">{`${fmt(r.lo)} – ${fmt(r.hi)}`}</text> : <text className="lbl" x={X(r.hi) + 9} y={y + 4}>{fmt(r.hi)}</text>}
               </>)}
             </g>
           )
@@ -53,13 +53,15 @@ export function RangeRows({ rows, label, refLabel = 'value at mark' }: { rows: R
 
 /* ── Waterfall: a starting total, signed steps, an ending total ── */
 export interface Step { label: string; value: number; kind: 'total' | 'step'; note?: string; muted?: boolean }
-export function Waterfall({ steps, label }: { steps: Step[]; label: string }) {
+export function Waterfall({ steps, label, fmt }: { steps: Step[]; label: string; fmt?: (value: number) => string }) {
   const [wrap, W] = useWidth<HTMLDivElement>(560)
   const bars = steps.reduce<(Step & { from: number; to: number })[]>((acc, s) => {
     const run = acc.length ? acc[acc.length - 1].to : 0
     return [...acc, { ...s, from: s.kind === 'total' ? 0 : run, to: s.kind === 'total' ? s.value : run + s.value }]
   }, [])
   // Totals dwarf the steps, so the axis starts near the smallest value (said in the chart) to keep the steps visible.
+  const totalText = (value: number, span: number) => fmt ? fmt(value) : wfmt(value, span)
+  const stepText = (value: number) => fmt ? fmt(value) : Math.abs(value) < 0.005 ? '$0' : sfmt(value, Math.abs(value) < 100 ? 2 : 0)
   const all = bars.flatMap((b) => (b.kind === 'total' ? [b.to] : [b.from, b.to]))
   let lo = Math.min(...all), hi = Math.max(...all)
   const span = hi - lo, base = Math.max(0, lo - Math.max(span * 0.8, Math.abs(hi) * 0.02, 1))
@@ -69,9 +71,9 @@ export function Waterfall({ steps, label }: { steps: Step[]; label: string }) {
   const Y = (v: number) => top + (1 - (v - lo) / (hi - lo || 1)) * (H - top - bottom)
   return (
     <div className="chart" ref={wrap}>
-      <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label={`${label}. ${steps.map((s) => `${s.label} ${s.kind === 'total' ? money(s.value) : sfmt(s.value, 2)}`).join(', ')}`}>
-        <g className="axis">{ticks(lo, hi).map((t) => <g key={t}><line className="grid-l" x1={60} x2={W} y1={Y(t)} y2={Y(t)} strokeDasharray="2 4" /><text x={56} y={Y(t) + 4} textAnchor="end">{wfmt(t, hi - lo)}</text></g>)}
-          {cut && <text x={64} y={top - 10} className="ax">Axis starts at {wfmt(lo, hi - lo)}</text>}</g>
+      <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label={`${label}. ${steps.map((s) => `${s.label} ${s.kind === 'total' ? (fmt ?? money)(s.value) : (fmt ? fmt(s.value) : sfmt(s.value, 2))}`).join(', ')}`}>
+        <g className="axis">{ticks(lo, hi).map((t) => <g key={t}><line className="grid-l" x1={60} x2={W} y1={Y(t)} y2={Y(t)} strokeDasharray="2 4" /><text x={56} y={Y(t) + 4} textAnchor="end">{totalText(t, hi - lo)}</text></g>)}
+          {cut && <text x={64} y={top - 10} className="ax">Axis starts at {totalText(lo, hi - lo)}</text>}</g>
         {bars.map((b, i) => {
           const from = b.kind === 'total' ? lo : b.from
           const x = 64 + i * slot + (slot - bw) / 2, y1 = Y(Math.max(from, b.to)), y2 = Y(Math.min(from, b.to))
@@ -80,7 +82,7 @@ export function Waterfall({ steps, label }: { steps: Step[]; label: string }) {
             <g key={b.label} opacity={b.muted ? 0.5 : 1}>
               {i > 0 && <line x1={x - (slot - bw)} x2={x} y1={Y(b.from)} y2={Y(b.from)} style={{ stroke: 'var(--color-border-strong)' }} strokeDasharray="2 2" />}
               <rect x={x} y={y1} width={bw} height={Math.max(1.5, y2 - y1)} rx={2} style={{ fill }} opacity={b.kind === 'total' ? 0.55 : 0.9} />
-              <text className="lbl" x={x + bw / 2} y={y1 - 6} textAnchor="middle">{b.kind === 'total' ? wfmt(b.value, hi - lo) : Math.abs(b.value) < 0.005 ? '$0' : sfmt(b.value, Math.abs(b.value) < 100 ? 2 : 0)}</text>
+              <text className="lbl" x={x + bw / 2} y={y1 - 6} textAnchor="middle">{b.kind === 'total' ? totalText(b.value, hi - lo) : stepText(b.value)}</text>
               <text className="ax" x={x + bw / 2} y={H - bottom + 16} textAnchor="middle">{b.label}</text>
               {b.note && <text className="ax" x={x + bw / 2} y={H - bottom + 30} textAnchor="middle">{b.note}</text>}
             </g>

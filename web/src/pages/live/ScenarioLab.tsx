@@ -12,8 +12,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { SectionRail, useHashScroll, type RailSection } from '../../components/shell'
-import { Button, Callout, Card, CardHeader, Chip, PageHead, Seg, Tabs } from '../../components/ui'
-import { Modal, useToast } from '../../components/overlays'
+import { Button, Callout, Card, CardHeader, Chip, PageHead, PlatformBadge, Seg, Tabs } from '../../components/ui'
+import { Drawer, Modal, useToast } from '../../components/overlays'
 import { MarketSearch, type Pick } from '../../components/MarketPicker'
 import { readHandoff } from '../../lib/handoff'
 import { parseDecimal } from '../../lib/decimal'
@@ -30,7 +30,7 @@ import {
   type Baseline, type DenominationResult, type Evaluation, type Fee, type HypotheticalBucket, type OpKind, type Operation, type ScenarioInput, type ScenarioRoot, type Source,
 } from '../../data/live/scenarios'
 import { LabHome } from './LabHome'
-import { DenominationView, ResultView, SavedScenarios, StressCard, errorText } from './scenarioParts'
+import { DenominationView, ResultView, SavedScenarios, ScenarioCashSummary, ScenarioToPaper, StressCard, errorText } from './scenarioParts'
 import { LiveNotices, contract, marketTitle, instant, native, num, pricePlaces, reporting, useReportingValuation, useScope, useSectionAsset, venueName } from './common'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -38,7 +38,7 @@ type Start = 'This portfolio' | 'Build from scratch'
 const VIEWS = ['Build', 'Analyze', 'Compare'] as const
 type Stage = 'home' | (typeof VIEWS)[number]
 type Action = 'keep' | OpKind
-const ACTION_LABEL: Record<Action, string> = { keep: 'Keep', exit: 'Exit', target_quantity: 'Target quantity', buy: 'Buy contracts', sell: 'Sell contracts', buy_notional: 'Buy amount' }
+const ACTION_LABEL: Record<Action, string> = { keep: 'Keep', exit: 'Exit', target_quantity: 'Target quantity', buy: 'Buy contracts', sell: 'Sell contracts', buy_notional: 'Buy amount', target_weight: 'Target weight' }
 type FeeChoice = 'unavailable' | 'excluded' | 'fixed' | 'rate'
 interface Row { key: string; bucket: string; instrument: string; action: Action; amount: string; price: string; fee: FeeChoice; feeValue: string }
 /** Native settlement assets and the venues that settle in each (virtual buckets must match the market's venue). */
@@ -134,10 +134,14 @@ export default function LiveScenarioLab() {
   // outside the baseline (a hand-off awaiting confirmation) are described through the reference lookup.
   const marketIds = useMemo(() => [...new Set((baseline?.instruments ?? []).flatMap((i) => (i.market ? [i.market] : [])))], [baseline])
   const [marketTitles, setMarketTitles] = useState<Map<string, string>>(new Map())
+  const [eventTitles, setEventTitles] = useState<Map<string, string>>(new Map())
   useEffect(() => {
     let on = true
-    Promise.all(marketIds.map((m) => readLiveMarket(m).then((d) => [m, d.title] as const, () => [m, null] as const)))
-      .then((xs) => on && setMarketTitles(new Map(xs.flatMap(([m, t]) => (t ? [[m, t] as const] : [])))))
+    Promise.all(marketIds.map((m) => readLiveMarket(m).catch(() => null))).then((details) => {
+      if (!on) return
+      setMarketTitles(new Map(details.flatMap((d) => d?.title ? [[d.id, d.title]] : [])))
+      setEventTitles(new Map(details.flatMap((d) => d?.event.name ? [[d.event.id, d.event.name]] : [])))
+    })
     return () => { on = false }
   }, [marketIds.join(',')]) // eslint-disable-line react-hooks/exhaustive-deps
   const ids = useMemo(() => offered.filter((id) => !baseline?.instruments.some((i) => i.id === id)), [baseline, offered.join(',')]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -163,7 +167,7 @@ export default function LiveScenarioLab() {
     ...(baseline?.buckets ?? []).map((x) => ({ id: x.id, venue: x.venue, label: `${scratch ? 'Virtual' : 'Cash on'} ${venueName(x.venue)}`, cash: x.cash })),
     ...hyp.map((h) => ({ id: h.id, venue: h.venue, label: `Scenario-only ${venueName(h.venue)}`, cash: dec(h.startingCapital) })),
   ], [baseline, hyp, scratch])
-  const bucketsFor = (id: string) => { const v = venueOf(id); const m = buckets.filter((x) => !v || x.venue === v); return m.length ? m : buckets }
+  const bucketsFor = (id: string) => { const venue = venueOf(id); return buckets.filter((bucket) => !venue || bucket.venue === venue) }
 
   // Draft rows: one per held position, plus each added instrument (in a bucket of its venue).
   const [edits, setEdits] = useState<Record<string, Partial<Row>>>(first?.edits ?? {})
@@ -182,6 +186,7 @@ export default function LiveScenarioLab() {
       const out: string[] = []
       if (dec(r.price) == null) out.push(`${name(r.instrument)}: enter the price`)
       if (r.action !== 'exit' && dec(r.amount) == null) out.push(`${name(r.instrument)}: enter the ${r.action === 'buy_notional' ? 'amount' : 'quantity'}`)
+      if (r.action === 'target_weight' && Number(r.amount) > 1) out.push('Weight must be a fraction from 0 to 1')
       if ((r.fee === 'fixed' || r.fee === 'rate') && dec(r.feeValue) == null) out.push(`${name(r.instrument)}: enter the fee`)
       if (r.fee === 'rate' && dec(r.feeValue) != null && Number(r.feeValue) > 1) out.push(`${name(r.instrument)}: a fee rate is a fraction (0.02 for 2%)`)
       if (!r.bucket) out.push(`${name(r.instrument)}: choose the account`)
@@ -205,23 +210,27 @@ export default function LiveScenarioLab() {
   const draftKey = JSON.stringify([baseline?.token, input])
   const [res, setRes] = useState<{ key: string; v: Evaluation | null; error: string | null; expired?: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
-  const calculate = async () => {
+  const calculate = async (showAnalysis = true) => {
     if (!baseline || !root || problems.length || busy) return
     setBusy(true)
-    try { setRes({ key: draftKey, v: await evaluateDraft(root, baseline.token, input), error: null }); setStage('Analyze') }
+    try { setRes({ key: draftKey, v: await evaluateDraft(root, baseline.token, input), error: null }); if (showAnalysis) setStage('Analyze') }
     catch (e) { setRes({ key: draftKey, v: null, error: errorText(e), expired: e instanceof BackendError && /baseline_preview_(expired|unavailable)/.test(e.code) }) }
     finally { setBusy(false) }
   }
   const result = res && res.key === draftKey ? res : null
 
   const [savedTick, setSavedTick] = useState(0)
+  const [assumptions, setAssumptions] = useState(false)
+  const [saveDialog, setSaveDialog] = useState<'save' | 'paper' | null>(null)
+  const [savedDraft, setSavedDraft] = useState<{ key: string; scenario: Awaited<ReturnType<typeof saveScenario>> } | null>(null)
+  const [paper, setPaper] = useState<Awaited<ReturnType<typeof saveScenario>> | null>(null)
   const [title, setTitle] = useState('')
   const [saving, setSaving] = useState<string | null>(null)
   const toast = useToast()
   const save = async () => {
     if (!baseline || !root || !result?.v || !title.trim() || saving === 'saving') return
     setSaving('saving')
-    try { const s = await saveScenario(root, title.trim(), baseline, input); toast(`Saved scenario ${s.name}`); setTitle(''); setSaving(null); setSavedTick((t) => t + 1) }
+    try { const s = await saveScenario(root, title.trim(), baseline, input); toast(`Saved scenario ${s.name}`); setSavedDraft({ key: draftKey, scenario: s }); if (saveDialog === 'paper') setPaper(s); setSaveDialog(null); setTitle(''); setSaving(null); setSavedTick((t) => t + 1) }
     catch (e) { setSaving(errorText(e)) }
   }
 
@@ -336,8 +345,21 @@ export default function LiveScenarioLab() {
       <SectionRail title="Scenario Lab" sections={RAIL} />
       <main>
         <PageHead title="Scenario Lab" caption={`${scratch ? 'Built from scratch' : 'From this portfolio'}, ${asset || '—'}${baseline ? `, frozen ${instant(baseline.asOf)}` : ''}`}
-          actions={<>{!scratch && stage === 'Build' ? control : null}<Button variant="ghost" icon="layers" onClick={() => setStage(live ? 'home' : 'Compare')}>{live ? 'All scenarios' : 'Saved scenarios'}</Button></>} />
-        <Tabs label="Scenario views" options={VIEWS} value={stage} onChange={setStage} />
+          actions={<>{!scratch && stage === 'Build' ? control : null}<Button icon="layers" disabled={!result?.v || result.v.status === 'underfunded'} onClick={() => savedDraft?.key === draftKey ? setPaper(savedDraft.scenario) : setSaveDialog('paper')}>Save as paper…</Button>
+          <Button variant="primary" icon="save" disabled={!result?.v || savedDraft?.key === draftKey} onClick={() => setSaveDialog('save')}>{savedDraft?.key === draftKey ? 'Saved' : 'Save scenario'}</Button>
+          <Button variant="ghost" icon="layers" onClick={() => setStage(live ? 'home' : 'Compare')}>{live ? 'All scenarios' : 'Saved scenarios'}</Button></>} />
+        <div className="lab-nav">
+          <Tabs label="Scenario views" options={VIEWS} value={stage} onChange={(view) => {
+            if (view === 'Analyze' && !result?.v && baseline && !problems.length) void calculate()
+            else setStage(view)
+          }} />
+          <div className="assume-bar" role="group" aria-label="Scenario assumptions">
+            <span><span className="t3">Starts from</span> {scratch ? 'virtual capital' : 'current portfolio'}</span>
+            <span><span className="t3">Settlement asset</span> {asset || '—'}</span>
+            {baseline && <span><span className="t3">Prices frozen</span> {instant(baseline.asOf)}</span>}
+            <button type="button" className="link" disabled={!baseline} onClick={() => setAssumptions(true)}>Edit assumptions</button>
+          </div>
+        </div>
         {live && <LiveNotices live={live} scope={scope} />}
         {access === 'signed-out' && <Callout icon="info">Sign in to choose live markets, analyze or save. You can edit virtual capital here.</Callout>}
         {access === 'unavailable' && <Callout tone="warn">Live research couldn’t connect. <Button size="sm" onClick={() => window.location.reload()}>Try again</Button></Callout>}
@@ -350,7 +372,7 @@ export default function LiveScenarioLab() {
         {authorized && pending.length > 0 && <Callout icon="info">Add {pending.length === 1 ? name(pending[0]) + (side(pending[0]) ? ` (${side(pending[0])})` : '') : count(pending.length, 'instrument')} to this draft?{' '}
           <Button size="sm" onClick={() => { void addMarkets(pending).then((ok) => ok && dismiss()) }}>Add to draft</Button> <Button size="sm" variant="ghost" onClick={dismiss}>Dismiss</Button></Callout>}
 
-        {stage === 'Build' && <><Card id="setup">
+        {stage === 'Build' && <div className="build-grid"><div className="build-main"><Card id="setup">
           <CardHeader title="Setup" sub={scratch ? 'Virtual capital by venue in one asset. Nothing here touches a portfolio.' : `Starts from this portfolio’s ${asset} holdings, cash and marks.`}
             right={live && <Seg label="Start from" options={['This portfolio', 'Build from scratch'] as const} value={start} onChange={switchStart} />} />
           <div className="card-b">
@@ -383,7 +405,7 @@ export default function LiveScenarioLab() {
         </Card>
 
         <Card id="draft" flush>
-          <CardHeader title="Draft" sub="Each change states its price and fee. Fees left unknown keep the affected results unavailable."
+          <CardHeader title={`Positions (${rows.length})`} sub="Edit size, assumed price and fees for each position."
             right={<span className="row"><Button size="sm" variant="ghost" disabled={!authorized || !vbOk || !root || example === 'loading'} onClick={() => { setReplace(null); setSearch(true) }}>Add market</Button>
               {!scratch && <Button size="sm" variant="ghost" onClick={() => { setEdits({}); setTick((t) => t + 1) }}>Recapture baseline</Button>}</span>} />
           {!base && (scratch ? <div className="card-b"><div className="empty"><p>{added.length ? 'Updating the market references and starting capital…' : 'Set virtual capital and add a market.'}</p></div></div> : accounts.length > 0 && <div className="card-b"><div className="skeleton" style={{ height: 120 }} /></div>)}
@@ -392,70 +414,51 @@ export default function LiveScenarioLab() {
           {adding?.error && <div className="card-b"><Callout tone="warn" icon="alert">The market wasn’t added. {adding.error}</Callout></div>}
           {baseline && <>
             {rows.length === 0 ? <div className="card-b"><div className="empty"><p>{scratch ? 'No markets yet. Add a market to build positions with the virtual capital.' : `No open positions in ${asset}. Add a market to build a scenario.`}</p><Button size="sm" onClick={() => setSearch(true)}>Add market</Button></div></div> : (
-              <div className="dt-wrap"><table className="dt">
-                <thead><tr><th scope="col">Market and outcome</th><th scope="col" className="r">Held</th><th scope="col">Change</th><th scope="col">Quantity or amount</th><th scope="col">Price</th><th scope="col">Fee</th></tr></thead>
-                <tbody>{rows.map((r) => {
+              <div className="builder live-builder" aria-label="Scenario positions">{rows.map((r) => {
                   const h = baseline.holdings.find((x) => x.bucket === r.bucket && x.instrument === r.instrument)
-                  const actions: Action[] = h ? ['keep', 'exit', 'target_quantity', 'buy', 'sell', 'buy_notional'] : ['keep', 'buy', 'buy_notional']
+                  const actions: Action[] = h ? ['keep', 'exit', 'target_quantity', 'buy', 'sell', 'buy_notional', 'target_weight'] : ['keep', 'buy', 'buy_notional', 'target_weight']
                   const opts = bucketsFor(r.instrument)
+                  const mark = baseline.instruments.find((i) => i.id === r.instrument)?.mark ?? h?.mark ?? null
                   return (
-                    <tr key={r.key}>
-                      <td className="mkt"><b>{name(r.instrument)}</b>{side(r.instrument) && <> <Chip tone={side(r.instrument) === 'YES' ? 'yes' : 'no'}>{side(r.instrument)}</Chip></>}
-                        {!h && (opts.length > 1 ? <select className="select" aria-label={`Account for ${name(r.instrument)}`} value={r.bucket} onChange={(e) => edit(r.key, { bucket: e.target.value })}>{opts.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}</select>
-                          : <small className="t3" style={{ display: 'block' }}>Added to this draft · {opts[0]?.label ?? 'no account'}</small>)}</td>
-                      <td className="r tnum">{h ? (h.quantityKnown ? num(h.quantity) : 'Unknown') : '—'}
-                        {scratch && !h && <div className="row"><Button size="sm" variant="ghost" onClick={() => { setReplace(r.instrument); setSearch(true) }}>Replace</Button>
-                          <Button size="sm" variant="ghost" onClick={() => setAdded((xs) => xs.filter((id) => id !== r.instrument))}>Remove</Button></div>}</td>
-                      <td><select className="select" aria-label={`Change for ${name(r.instrument)}`} value={r.action} onChange={(e) => edit(r.key, { action: e.target.value as Action })}>{actions.map((a) => <option key={a} value={a}>{ACTION_LABEL[a]}</option>)}</select></td>
-                      <td>{r.action === 'keep' || r.action === 'exit' ? <span className="t3">—</span> : <input className="num-input" inputMode="decimal" aria-label={`${r.action === 'buy_notional' ? 'Amount' : 'Quantity'} for ${name(r.instrument)}`} value={r.amount} onChange={(e) => edit(r.key, { amount: e.target.value })} />}</td>
-                      <td>{r.action === 'keep' ? <span className="t3">{h?.mark ? contract(h.mark, pricePlaces(h.mark), asset) : 'No mark'}</span> : <input className="num-input" inputMode="decimal" aria-label={`Price for ${name(r.instrument)}`} value={r.price} onChange={(e) => edit(r.key, { price: e.target.value })} />}
-                        {!h && r.action !== 'keep' && !baseline.instruments.find((i) => i.id === r.instrument)?.mark && <small className="t3" style={{ display: 'block' }}>No reference at this cutoff. {scratch ? 'Recapture' : 'Recapture the baseline'} to freeze a current one, or enter your own price.</small>}</td>
-                      <td>{r.action === 'keep' ? <span className="t3">—</span> : <span className="row">
+                    <div key={r.key} className="brow live-brow">
+                      <div className="brow-i"><PlatformBadge p={venueOf(r.instrument) === 'polymarket' ? 'pm' : venueOf(r.instrument) === 'kalshi' ? 'ks' : venueOf(r.instrument) ?? ''} />
+                      <span className="brow-t"><b>{name(r.instrument)}</b><small className="t3">{side(r.instrument) && <> <Chip tone={side(r.instrument) === 'YES' ? 'yes' : 'no'}>{side(r.instrument)}</Chip></>}
+                        {h ? ` Held ${h.quantityKnown ? num(h.quantity) : 'unknown'}` : ' New'}
+                        {mark != null && <> · Reference {contract(mark, pricePlaces(mark), asset)}</>}
+                      </small>{!h && (opts.length > 1 ? <select className="select" aria-label={`Account for ${name(r.instrument)}`} value={r.bucket} onChange={(e) => edit(r.key, { bucket: e.target.value })}>{opts.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}</select>
+                        : <small className="t3">{opts[0]?.label ?? 'No funding bucket'}</small>)}</span></div>
+                      <label className="brow-f"><span className="brow-l">Change</span><select className="select" aria-label={`Change for ${name(r.instrument)}`} value={r.action} onChange={(e) => edit(r.key, { action: e.target.value as Action, amount: '' })}>{actions.map((a) => <option key={a} value={a}>{ACTION_LABEL[a]}</option>)}</select></label>
+                      <label className="brow-f"><span className="brow-l">{r.action === 'buy_notional' ? `Amount (${asset})` : r.action === 'target_weight' ? 'Weight (0–1)' : 'Shares'}</span>
+                        {r.action === 'keep' || r.action === 'exit' ? <span className="t3">—</span> : <input className="num-input" inputMode="decimal" aria-label={`${r.action === 'buy_notional' ? 'Amount' : r.action === 'target_weight' ? 'Weight' : 'Quantity'} for ${name(r.instrument)}`} value={r.amount} onChange={(e) => edit(r.key, { amount: e.target.value })} />}</label>
+                      <label className="brow-f"><span className="brow-l">Assumed price</span>{r.action === 'keep' ? <span className="t3">—</span> : <input className="num-input" inputMode="decimal" aria-label={`Price for ${name(r.instrument)}`} value={r.price} onChange={(e) => edit(r.key, { price: e.target.value })} />}</label>
+                      <div className="brow-f"><span className="brow-l">Fee</span>{r.action === 'keep' ? <span className="t3">—</span> : <>
                         <select className="select" aria-label={`Fee for ${name(r.instrument)}`} value={r.fee} onChange={(e) => edit(r.key, { fee: e.target.value as FeeChoice })}><option value="unavailable">Unknown</option><option value="excluded">No fee</option><option value="fixed">Fixed amount</option><option value="rate">Rate of notional</option></select>
-                        {(r.fee === 'fixed' || r.fee === 'rate') && <input className="num-input" inputMode="decimal" aria-label={`Fee ${r.fee === 'rate' ? 'rate' : 'amount'} for ${name(r.instrument)}`} placeholder={r.fee === 'rate' ? '0.02' : '0.00'} value={r.feeValue} onChange={(e) => edit(r.key, { feeValue: e.target.value })} />}</span>}</td>
-                    </tr>
+                        {(r.fee === 'fixed' || r.fee === 'rate') && <input className="num-input" inputMode="decimal" aria-label={`Fee ${r.fee === 'rate' ? 'rate' : 'amount'} for ${name(r.instrument)}`} value={r.feeValue} onChange={(e) => edit(r.key, { feeValue: e.target.value })} />}</>}</div>
+                      {scratch && !h && <div className="row live-row-actions"><Button size="sm" variant="ghost" onClick={() => { setReplace(r.instrument); setSearch(true) }}>Replace</Button>
+                        <Button size="sm" variant="ghost" onClick={() => setAdded((xs) => xs.filter((id) => id !== r.instrument))}>Remove</Button></div>}
+                    </div>
                   )
-                })}</tbody>
-              </table></div>)}
-            <div className="card-b">
-              <h3 className="t2">Added capital</h3>
-              <div className="row" style={{ flexWrap: 'wrap', gap: 'var(--space-3)' }}>
-                {buckets.map((bk) => <label key={bk.id} className="add-field"><span className="l">{bk.label}{bk.cash != null ? ` (${native(bk.cash, asset)})` : ''}</span>
-                  <input className="num-input" inputMode="decimal" placeholder="0" value={funding[bk.id] ?? ''} onChange={(e) => setFunding((f) => ({ ...f, [bk.id]: e.target.value }))} /></label>)}
-              </div>
-              {baseline.rules.length > 0 && <>
-                <h3 className="t2" style={{ marginTop: 'var(--space-4)' }}>Outcome assumptions</h3>
-                <p className="t3">Optional. Applied to the conditional settlement view only; reviewed rules stay the verified view.</p>
-                <div className="row" style={{ flexWrap: 'wrap', gap: 'var(--space-3)' }}>
-                  {baseline.rules.map((rule) => <label key={rule.id} className="add-field"><span className="l">{name(rule.yes)}</span>
-                    <select className="select" value={outcomes[rule.id] ?? ''} onChange={(e) => setOutcomes((o) => ({ ...o, [rule.id]: e.target.value as '' | 'yes' | 'no' }))}>
-                      <option value="">No assumption</option><option value="yes">Assume YES wins</option><option value="no">Assume NO wins</option></select></label>)}
-                </div>
-              </>}
-            </div>
+                })}</div>)}
             <div className="foot"><span className="t3" role="status">{problems.length ? problems[0] + (problems.length > 1 ? ` (and ${problems.length - 1} more)` : '') : input.operations.length ? `${count(input.operations.length, 'change')} in this draft` : 'No changes yet: the result is the frozen baseline.'}</span>
               <Button disabled={!!problems.length || busy || adding?.busy} onClick={() => void calculate()}>{busy ? 'Calculating…' : scratch ? 'Analyze' : 'Calculate'}</Button></div>
           </>}
         </Card>
+        </div>
+        <ScenarioCashSummary result={result?.v ?? null} asset={asset} bucketLabel={(id) => buckets.find((b) => b.id === id)?.label ?? id}
+          onAnalyze={() => result?.v ? setStage('Analyze') : void calculate()} onPreview={() => void calculate(false)}
+          disabled={!baseline || !!problems.length || busy} busy={busy} error={result?.error} />
+        </div>}
 
-        </>}
-
-        {stage === 'Analyze' && <><Card id="result">
-          <CardHeader title="Result" sub={result?.v ? `Calculated by the backend from the frozen baseline (${result.v.baselineAsOf ? instant(result.v.baselineAsOf) : 'unknown time'})` : 'Calculate the draft to see its effect.'} />
-          <div className="card-b" aria-live="polite">
+        {stage === 'Analyze' && <><section id="result" className="an-area section-stack anchor" aria-labelledby="scenario-impact" aria-live="polite">
+          <h2 className="an-area-h" id="scenario-impact">Portfolio impact</h2>
             {!result && <p className="t3">{res && !result ? 'The draft changed since the last calculation.' : 'No result yet.'}</p>}
             {result?.error && <Callout tone="warn" icon="alert">Not calculated. {result.error}{result.expired && <> <button type="button" className="link" onClick={() => (scratch ? capture() : setTick((t) => t + 1))}>Recapture baseline</button></>}</Callout>}
-            {result?.v && <ResultView r={result.v} asset={asset} name={name} />}
+            {result?.v && <ResultView r={result.v} asset={asset} name={name} eventName={(id) => eventTitles.get(id)} bucketLabel={(id) => buckets.find((b) => b.id === id)?.label ?? id} />}
             {result?.v && <div className="row" style={{ marginTop: 'var(--space-4)', flexWrap: 'wrap' }}>
-              <form className="row" onSubmit={(e) => { e.preventDefault(); void save() }}>
-                <input className="text-input" aria-label="Scenario name" placeholder="Scenario name" maxLength={120} value={title} onChange={(e) => setTitle(e.target.value)} />
-                <Button type="submit" disabled={!title.trim() || saving === 'saving'}>{saving === 'saving' ? 'Saving…' : 'Save scenario'}</Button>
-              </form>
               {!scratch && scopes.length > 1 && baseline && <Button variant="ghost" onClick={() => setTray((t) => ({ ...t, [asset]: { token: baseline.token, input, asOf: baseline.asOf, changes: input.operations.length } }))}>{tray[asset] ? `Replace ${asset} in several-asset view` : `Add ${asset} to several-asset view`}</Button>}
               {saving && saving !== 'saving' && <small className="t3 warn-t" role="status">Not saved. {saving}</small>}
             </div>}
-          </div>
-        </Card>
+        </section>
 
         {!scratch && scopes.length > 1 && <Card id="multi">
           <CardHeader title="Several assets" sub="Each asset keeps its own scenario and settlement; the combined view converts each at the backend’s reference rates." />
@@ -482,6 +485,30 @@ export default function LiveScenarioLab() {
         {stage === 'Compare' && (root ? <SavedScenarios root={root} scratch={scratch} tick={savedTick} name={name} onChanged={() => undefined} /> : <Callout>{collection?.error ?? (authorized ? 'Open the independent builder first.' : 'Sign in to view saved scenarios.')}</Callout>)}
 
       </main>
+      {assumptions && baseline && <Drawer title="Scenario assumptions" onClose={() => setAssumptions(false)}>
+            <div className="card-b">
+              <h3 className="t2">Added capital</h3>
+              <div className="row" style={{ flexWrap: 'wrap', gap: 'var(--space-3)' }}>
+                {buckets.map((bk) => <label key={bk.id} className="add-field"><span className="l">{bk.label}{bk.cash != null ? ` (${native(bk.cash, asset)})` : ''}</span>
+                  <input className="num-input" inputMode="decimal" placeholder="0" value={funding[bk.id] ?? ''} onChange={(e) => setFunding((f) => ({ ...f, [bk.id]: e.target.value }))} /></label>)}
+              </div>
+              {baseline.rules.length > 0 && <>
+                <h3 className="t2" style={{ marginTop: 'var(--space-4)' }}>Outcome assumptions</h3>
+                <p className="t3">Optional. Applied to the conditional settlement view only; reviewed rules stay the verified view.</p>
+                <div className="row" style={{ flexWrap: 'wrap', gap: 'var(--space-3)' }}>
+                  {baseline.rules.map((rule) => <label key={rule.id} className="add-field"><span className="l">{name(rule.yes)}</span>
+                    <select className="select" value={outcomes[rule.id] ?? ''} onChange={(e) => setOutcomes((o) => ({ ...o, [rule.id]: e.target.value as '' | 'yes' | 'no' }))}>
+                      <option value="">No assumption</option><option value="yes">Assume YES wins</option><option value="no">Assume NO wins</option></select></label>)}
+                </div>
+              </>}
+            </div>
+      </Drawer>}
+      {saveDialog && <Modal title={saveDialog === 'paper' ? 'Save scenario for Paper' : 'Save scenario'} onClose={() => setSaveDialog(null)}
+        footer={<Button variant="primary" disabled={!title.trim() || saving === 'saving'} onClick={() => void save()}>Save scenario</Button>}>
+        <input className="text-input" aria-label="Scenario name" placeholder="Scenario name" maxLength={120} value={title} onChange={(e) => setTitle(e.target.value)} />
+        {saving && saving !== 'saving' && <Callout tone="warn">{saving}</Callout>}
+      </Modal>}
+      {paper && root && <ScenarioToPaper root={root} scenario={paper} bundle={false} onClose={() => setPaper(null)} />}
       {confirmation && <Modal title={confirmation === 'reset' ? 'Reset this example?' : 'Clear this draft?'} onClose={() => setConfirmation(null)}
         footer={<><Button variant="ghost" onClick={() => setConfirmation(null)}>Cancel</Button><Button variant="primary" onClick={() => {
           if (confirmation === 'reset') void startExample()

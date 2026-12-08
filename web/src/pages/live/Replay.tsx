@@ -15,7 +15,7 @@
    never assumed zero; a missing reference leaves the operation unconstructed, never guessed. Amounts stay decimal
    strings. A replay is hypothetical: it never changes this portfolio, its analytics or its risk. */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Button, Callout, Card, CardHeader, Chip, Seg, Tile } from '../../components/ui'
+import { Button, Callout, Card, CardHeader, Chip, PlatformBadge, Seg, Tile } from '../../components/ui'
 import { Modal, useToast } from '../../components/overlays'
 import { readStored, writeStored } from '../../lib/storage'
 import { researchExample } from '../../data/live/onboardingExample'
@@ -220,7 +220,7 @@ export function ReplayCard({ holdings, asset, asOf, names, markets, authorized =
         <h4 className="comp-h">Virtual funding</h4>
         <div className="row" style={{ flexWrap: 'wrap', gap: 'var(--space-3)' }}>
           {buckets.map((b, i) => <span key={b.id} className="row">
-            <select className="select" aria-label={`Funding ${i + 1} venue`} value={b.venue} onChange={(e) => setBuckets((bs) => bs.map((x) => (x.id === b.id ? { ...x, venue: e.target.value, asset: VENUE_ASSET[e.target.value] } : x)))}>{VENUES.map((v) => <option key={v} value={v}>{venueName(v)}</option>)}</select>
+            <select className="select" aria-label={`Funding ${i + 1} venue`} disabled={positions.some((p) => p.bucket === b.id)} value={b.venue} onChange={(e) => setBuckets((bs) => bs.map((x) => (x.id === b.id ? { ...x, venue: e.target.value, asset: VENUE_ASSET[e.target.value] } : x)))}>{VENUES.map((v) => <option key={v} value={v}>{venueName(v)}</option>)}</select>
             <input className="num-input" inputMode="decimal" aria-label={`Funding ${i + 1} starting capital (${b.asset})`} value={b.capital} onChange={(e) => setBuckets((bs) => bs.map((x) => (x.id === b.id ? { ...x, capital: e.target.value } : x)))} />
             <span className="t3">{b.asset}</span>
             {buckets.length > 1 && !positions.some((p) => p.bucket === b.id) && <Button size="sm" variant="ghost" aria-label={`Remove funding ${i + 1}`} onClick={() => setBuckets((bs) => bs.filter((x) => x.id !== b.id))}>Remove</Button>}
@@ -236,26 +236,23 @@ export function ReplayCard({ holdings, asset, asOf, names, markets, authorized =
             <Button key={h.instrument} size="sm" variant="ghost" onClick={() => addPosition({ instrumentId: canonical!.get(h.instrument)!, title: names(h.instrument), outcome: null, venue: h.venue, asset: h.asset })}>+ {names(h.instrument)}</Button>)}
         </div>
         {positions.length === 0 ? <div className="empty"><p>Add a market or one of your holdings. Any catalog market can be replayed, including closed ones.</p></div> :
-          <div className="dt-wrap"><table className="dt">
-            <thead><tr><th scope="col">Market</th><th scope="col">Account</th><th scope="col">Entry</th><th scope="col">Size</th><th scope="col">Price</th><th scope="col">Fee</th><th scope="col">Exit (optional)</th><th scope="col"><span className="sr-only">Remove</span></th></tr></thead>
-            <tbody>{positions.map((p) => {
+            <div className="builder live-builder">{positions.map((p) => {
               const opts = buckets.filter((b) => b.venue === p.venue)
-              return <tr key={p.key}>
-                <td className="mkt"><b>{p.title}</b>{p.outcome && <> <Chip tone={p.outcome.toUpperCase() === 'YES' ? 'yes' : 'no'}>{p.outcome.toUpperCase()}</Chip></>}<small className="t3" style={{ display: 'block' }}>{venueName(p.venue)}</small></td>
-                <td>{opts.length ? <select className="select" aria-label={`Account for ${p.title}`} value={p.bucket} onChange={(e) => edit(p.key, { bucket: e.target.value })}>{opts.map((b) => <option key={b.id} value={b.id}>{venueName(b.venue)} {b.asset}</option>)}</select> : <small className="t3 warn-t">Add {venueName(p.venue)} funding</small>}</td>
-                <td><input className="text-input" type="date" aria-label={`Entry date for ${p.title}`} value={p.entry} min={from} max={through} onChange={(e) => edit(p.key, { entry: e.target.value, entryAt: null })} /></td>
-                <td><span className="row"><select className="select" aria-label={`Size for ${p.title}`} value={p.size} onChange={(e) => edit(p.key, { size: e.target.value as SizeMode })}><option value="amount">Amount</option><option value="quantity">Contracts</option><option value="weight">Share of account</option></select>
-                  <input className="num-input" inputMode="decimal" aria-label={`${p.size === 'amount' ? 'Amount' : p.size === 'quantity' ? 'Contracts' : 'Share'} for ${p.title}`} placeholder={p.size === 'weight' ? '0.25' : '0'} value={p.value} onChange={(e) => edit(p.key, { value: e.target.value })} /></span></td>
-                <td><span className="row"><select className="select" aria-label={`Price for ${p.title}`} value={p.exec} onChange={(e) => edit(p.key, { exec: e.target.value as Pos['exec'] })}><option value="reference">Reference on that date</option><option value="assumed">My price</option></select>
-                  {p.exec === 'assumed' && <input className="num-input" inputMode="decimal" aria-label={`Assumed price for ${p.title}`} placeholder="0.50" value={p.price} onChange={(e) => edit(p.key, { price: e.target.value })} />}</span></td>
-                <td><span className="row"><select className="select" aria-label={`Fee for ${p.title}`} value={p.fee} onChange={(e) => edit(p.key, { fee: e.target.value as FeeMode })}><option value="unknown">Unknown</option><option value="provider">Venue schedule</option><option value="zero">No fee</option><option value="fixed">Fixed amount</option><option value="rate">Rate of notional</option></select>
-                  {(p.fee === 'fixed' || p.fee === 'rate') && <input className="num-input" inputMode="decimal" aria-label={`Fee ${p.fee === 'rate' ? 'rate' : 'amount'} for ${p.title}`} placeholder={p.fee === 'rate' ? '0.02' : '0.00'} value={p.feeValue} onChange={(e) => edit(p.key, { feeValue: e.target.value })} />}</span></td>
-                <td><span className="row"><input className="text-input" type="date" aria-label={`Exit date for ${p.title}`} value={p.exit} min={p.entry} max={through} onChange={(e) => edit(p.key, { exit: e.target.value })} />
-                  {p.exit && <input className="num-input" inputMode="decimal" aria-label={`Contracts sold at exit for ${p.title}`} placeholder="Contracts" value={p.exitQty} onChange={(e) => edit(p.key, { exitQty: e.target.value })} />}</span></td>
-                <td><Button size="sm" variant="ghost" aria-label={`Remove ${p.title}`} onClick={() => { changed(); setPositions((ps) => ps.filter((x) => x.key !== p.key)) }}>Remove</Button></td>
-              </tr>
-            })}</tbody>
-          </table></div>}
+              return <div key={p.key} className="brow live-brow replay-brow">
+                <div className="brow-i"><PlatformBadge p={p.venue === 'polymarket' ? 'pm' : p.venue === 'kalshi' ? 'ks' : p.venue} /><span className="brow-t"><b>{p.title}</b>{p.outcome && <> <Chip tone={p.outcome.toUpperCase() === 'YES' ? 'yes' : 'no'}>{p.outcome.toUpperCase()}</Chip></>}<small className="t3" style={{ display: 'block' }}>{venueName(p.venue)}</small></span></div>
+                <div className="brow-f"><span className="brow-l">Funding account</span>{opts.length ? <select className="select" aria-label={`Account for ${p.title}`} value={p.bucket} onChange={(e) => edit(p.key, { bucket: e.target.value })}>{opts.map((b) => <option key={b.id} value={b.id}>{venueName(b.venue)} {b.asset}</option>)}</select> : <small className="t3 warn-t">Add {venueName(p.venue)} funding</small>}</div>
+                <div className="brow-f"><span className="brow-l">Entry date</span><input className="text-input" type="date" aria-label={`Entry date for ${p.title}`} value={p.entry} min={from} max={through} onChange={(e) => edit(p.key, { entry: e.target.value, entryAt: null })} /></div>
+                <div className="brow-f"><span className="brow-l">Size</span><span className="row"><select className="select" aria-label={`Size for ${p.title}`} value={p.size} onChange={(e) => edit(p.key, { size: e.target.value as SizeMode })}><option value="amount">Amount</option><option value="quantity">Contracts</option><option value="weight">Share of account</option></select>
+                  <input className="num-input" inputMode="decimal" aria-label={`${p.size === 'amount' ? 'Amount' : p.size === 'quantity' ? 'Contracts' : 'Share'} for ${p.title}`} placeholder={p.size === 'weight' ? '0.25' : '0'} value={p.value} onChange={(e) => edit(p.key, { value: e.target.value })} /></span></div>
+                <div className="brow-f"><span className="brow-l">Execution price</span><span className="row"><select className="select" aria-label={`Price for ${p.title}`} value={p.exec} onChange={(e) => edit(p.key, { exec: e.target.value as Pos['exec'] })}><option value="reference">Reference on that date</option><option value="assumed">My price</option></select>
+                  {p.exec === 'assumed' && <input className="num-input" inputMode="decimal" aria-label={`Assumed price for ${p.title}`} placeholder="0.50" value={p.price} onChange={(e) => edit(p.key, { price: e.target.value })} />}</span></div>
+                <div className="brow-f"><span className="brow-l">Fee</span><span className="row"><select className="select" aria-label={`Fee for ${p.title}`} value={p.fee} onChange={(e) => edit(p.key, { fee: e.target.value as FeeMode })}><option value="unknown">Unknown</option><option value="provider">Venue schedule</option><option value="zero">No fee</option><option value="fixed">Fixed amount</option><option value="rate">Rate of notional</option></select>
+                  {(p.fee === 'fixed' || p.fee === 'rate') && <input className="num-input" inputMode="decimal" aria-label={`Fee ${p.fee === 'rate' ? 'rate' : 'amount'} for ${p.title}`} placeholder={p.fee === 'rate' ? '0.02' : '0.00'} value={p.feeValue} onChange={(e) => edit(p.key, { feeValue: e.target.value })} />}</span></div>
+                <div className="brow-f"><span className="brow-l">Exit (optional)</span><span className="row"><input className="text-input" type="date" aria-label={`Exit date for ${p.title}`} value={p.exit} min={p.entry} max={through} onChange={(e) => edit(p.key, { exit: e.target.value })} />
+                  {p.exit && <input className="num-input" inputMode="decimal" aria-label={`Contracts sold at exit for ${p.title}`} placeholder="Contracts" value={p.exitQty} onChange={(e) => edit(p.key, { exitQty: e.target.value })} />}</span></div>
+                <div className="row live-row-actions"><Button size="sm" variant="ghost" aria-label={`Remove ${p.title}`} onClick={() => { changed(); setPositions((ps) => ps.filter((x) => x.key !== p.key)) }}>Remove</Button></div>
+              </div>
+            })}</div>}
         <label className="check"><input type="checkbox" checked={allowWindow} onChange={(e) => setAllowWindow(e.target.checked)} />Replay entries even where the market’s trading window isn’t verified (the result marks them)</label>
         <div className="row rp-act">
           <Button disabled={!authorized || !config || !!fresh?.busy} onClick={() => void run()}>{fresh?.busy ? 'Replaying…' : 'Replay'}</Button>

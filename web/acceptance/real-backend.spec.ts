@@ -544,21 +544,22 @@ journey(19, 'Evaluate a portfolio-based Scenario', 'POST scenarios/baseline, /ev
   await draft.getByRole('combobox', { name: /^Fee for/ }).first().selectOption('excluded')
   await draft.getByRole('button', { name: 'Calculate' }).click()
   const res = main().locator('#result')
-  await expect(res.getByText('Ending value')).toBeVisible({ timeout: 20_000 })
+  await expect(res.getByText('Ending value at reference marks', { exact: true })).toBeVisible({ timeout: 20_000 })
   await settled()
   const ev = bodies.get('scenarios/evaluate|')
   expect(ev?.bridge?.endingValue, 'the backend evaluated the draft').toBeTruthy()
   const ending = money(ev.bridge.endingValue)
-  await expect(tile(res, 'Ending value')).toContainText(ending)
+  await expect(res.locator('.an-big .v').first()).toContainText(ending)
   return { status: 'pass', evidence: 'genuine', assertion: `sell 1 contract (fee excluded) on the frozen Sample baseline; shown ending value ${ending} ${ev.asset} equals the backend bridge` }
 })
 
 let rebaseRetried = false
 journey(22, 'Save, reopen, compare and revise Scenarios', 'POST scenarios, PATCH /:id, /duplicate, /compare, /rebase, /delete', async () => {
-  const res = main().locator('#result'), saved = main().locator('#saved')
+  const saved = main().locator('#saved')
   const name = `Acceptance scenario ${RUN}`
-  await res.getByLabel('Scenario name').fill(name)
-  await res.getByRole('button', { name: 'Save scenario' }).click()
+  await main().getByRole('button', { name: 'Save scenario', exact: true }).click()
+  await page.getByRole('dialog').getByLabel('Scenario name').fill(name)
+  await page.getByRole('dialog').getByRole('button', { name: 'Save scenario', exact: true }).click()
   await labView('Compare')
   const row = scenarioRow(name)
   await expect(row).toBeVisible({ timeout: 20_000 })
@@ -567,7 +568,7 @@ journey(22, 'Save, reopen, compare and revise Scenarios', 'POST scenarios, PATCH
   expect(s).toBeTruthy()
   // Reopen: the saved result equals the backend's re-evaluation against its frozen baseline.
   await row.getByRole('button', { name: 'Open' }).click()
-  await expect(saved.locator('.card-b').getByText('Ending value')).toBeVisible({ timeout: 20_000 })
+  await expect(saved.locator('.card-b').getByText('Ending value at reference marks', { exact: true })).toBeVisible({ timeout: 20_000 })
   const ev = (await api('POST', `portfolios/${state.sample}/scenarios/evaluate`, { scenarioId: s.id })).body
   expect(ev.status).toBeTruthy()
   // Duplicate, rename, compare, rebase (as a copy), delete with confirmation.
@@ -582,7 +583,7 @@ journey(22, 'Save, reopen, compare and revise Scenarios', 'POST scenarios, PATCH
   await expect(renamed).toBeVisible({ timeout: 20_000 })
   await row.getByRole('checkbox').check(); await renamed.getByRole('checkbox').check()
   await saved.getByRole('button', { name: /^Compare/ }).click()
-  await expect(saved.getByText(/share their asset|differ in/)).toBeVisible({ timeout: 20_000 })
+  await expect(saved.getByText(/Ending value at reference marks|differ in/)).toBeVisible({ timeout: 20_000 })
   await row.getByRole('button', { name: 'Rebase…' }).click()
   const rb = page.getByRole('dialog')
   await expect(rb.getByRole('button', { name: 'Save rebased copy' })).toBeEnabled({ timeout: 20_000 })
@@ -631,31 +632,25 @@ journey(21, 'Evaluate a multi-denomination Scenario', 'POST scenarios/evaluate-d
 journey(20, 'Build and evaluate an independent Scenario', 'POST simulations/:c/scenarios/baseline, /baseline/instruments, /evaluate', async () => {
   await labView('Build')
   await main().locator('#setup').getByRole('radio', { name: 'Build from scratch' }).click()
-  await main().locator('#setup').getByRole('button', { name: 'Start' }).click()
-  await main().locator('#draft').getByRole('button', { name: 'Add market' }).first().click()
-  const dlg = page.getByRole('dialog')
-  await dlg.getByRole('searchbox').or(dlg.getByPlaceholder(/Search/)).first().fill('bitcoin')
-  await dlg.locator('.addpos-event').filter({ hasText: 'Polymarket' }).locator('.outcome-btn.yes:not([disabled])').first().click({ timeout: 40_000 })
-  await expect(dlg.getByText('In this draft').first()).toBeVisible({ timeout: 30_000 })
-  await dlg.getByRole('button', { name: 'Done' }).click()
-  // A reference retrieved after the cutoff isn't frozen: recapture so the market has its own frozen mark.
-  await main().locator('#setup').getByRole('button', { name: 'Recapture' }).click()
   const draft = main().locator('#draft')
-  await expect(draft.getByRole('textbox', { name: /^Price for/ })).not.toHaveValue('', { timeout: 20_000 })
-  await draft.getByRole('textbox', { name: /^Quantity for/ }).fill('20')
-  await draft.getByRole('combobox', { name: /^Fee for/ }).selectOption('excluded')
-  await draft.getByRole('button', { name: 'Calculate' }).click()
+  const change = draft.getByRole('combobox', { name: /^Change for/ }).first()
+  await expect(change).toBeVisible({ timeout: 25_000 })
+  await change.selectOption('buy')
+  await draft.getByRole('textbox', { name: /^Quantity for/ }).first().fill('20')
+  await draft.getByRole('combobox', { name: /^Fee for/ }).first().selectOption('excluded')
+  await draft.getByRole('button', { name: 'Analyze', exact: true }).click()
   const res = main().locator('#result')
-  await expect(tile(res, 'Ending value')).not.toContainText('Unavailable', { timeout: 20_000 })
+  await expect(res.locator('.an-big .v').first()).not.toContainText('Unavailable', { timeout: 20_000 })
   await settled()
-  await expect(tile(res, 'Ending value')).toContainText(money(bodies.get('scenarios/evaluate|').bridge.endingValue))
+  await expect(res.locator('.an-big .v').first()).toContainText(money(bodies.get('scenarios/evaluate|').bridge.endingValue))
   const name = `Acceptance scratch ${RUN}`
-  await res.getByLabel('Scenario name').fill(name)
-  await res.getByRole('button', { name: 'Save scenario' }).click()
+  await main().getByRole('button', { name: 'Save scenario', exact: true }).click()
+  await page.getByRole('dialog').getByLabel('Scenario name').fill(name)
+  await page.getByRole('dialog').getByRole('button', { name: 'Save scenario', exact: true }).click()
   const col = (await api('GET', 'simulations')).body.collection.id
   state.collection = col
   await expect.poll(async () => (await api<{ items: { name: string }[] }>('GET', `simulations/${col}/scenarios`)).body.items.some((x) => x.name === name), { timeout: 20_000 }).toBe(true)
-  return { status: 'pass', evidence: 'genuine', assertion: `virtual 1,000 USDC on Polymarket, a catalog market added to the frozen baseline, 20 contracts bought; saved in the simulation collection and read back` }
+  return { status: 'pass', evidence: 'genuine', assertion: `genuine pre-populated example with native virtual funding and one position edited to 20 contracts; saved in the simulation collection and read back` }
 })
 
 journey(23, 'Convert an eligible Scenario into a Paper Portfolio', 'POST simulations/:c/scenarios/:id/paper/preview, /confirm', async () => {

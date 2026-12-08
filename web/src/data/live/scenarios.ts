@@ -27,7 +27,7 @@ const base = (r: ScenarioRoot) => `${r.kind === 'portfolio' ? 'portfolios' : 'si
 const bundles = (r: ScenarioRoot) => `${base(r)}/denomination-scenarios`
 
 export type Fee = { mode: 'unavailable' } | { mode: 'excluded' } | { mode: 'fixed'; value: string } | { mode: 'rate'; value: string }
-export type OpKind = 'buy' | 'sell' | 'exit' | 'target_quantity' | 'buy_notional'
+export type OpKind = 'buy' | 'sell' | 'exit' | 'target_quantity' | 'buy_notional' | 'target_weight'
 export interface Operation { bucket: string; instrument: string; kind: OpKind; amount?: string; price: string; fee: Fee }
 /** A scenario-only bucket with its own starting capital (portfolio-based scenarios); actual accounts are untouched. */
 export interface HypotheticalBucket { id: string; venue: string; account: string; asset: string; startingCapital: string }
@@ -68,13 +68,16 @@ export async function extendBaseline(root: ScenarioRoot, b: Baseline, catalog: s
   return readBaseline(await backendRequest(`${base(root)}/baseline/instruments`, { baselineToken: b.token, catalog }, transport), b.source)
 }
 
+export interface AllocationRow { id: string; value: string }
+export interface ScenarioAllocation { venue: AllocationRow[]; event: AllocationRow[] }
 export interface Evaluation {
   status: 'calculated' | 'partial' | 'underfunded' | string; asset: string; baselineAsOf: string
   availability: Record<string, string | boolean>
-  bridge: { startingValue: string | null; addedCapital: string | null; executionEffect: string | null; fees: string | null; remarkEffect: string | null; endingValue: string | null; normalizedChange: string | null }
+  bridge: { startingValue: string | null; withdrawnCapital: string | null; unexplained: string | null; addedCapital: string | null; executionEffect: string | null; fees: string | null; remarkEffect: string | null; endingValue: string | null; normalizedChange: string | null }
   funding: { bucket: string; startingCash: string | null; purchases: string | null; grossSales: string | null; fees: string | null; endingCash: string | null; shortfall: string | null }[]
   operations: { bucket: string; instrument: string; delta: string | null; notional: string | null; feeAmount: string | null; feeStatus: string | null; realized: string | null }[]
-  positions: { bucket: string; instrument: string; initialQuantity: string | null; quantity: string | null; mark: string | null; value: string | null; basis: string | null; unrealized: string | null }[]
+  positions: { bucket: string; instrument: string; initialQuantity: string | null; initialValue: string | null; resolvesAt: string | null; quantity: string | null; mark: string | null; value: string | null; basis: string | null; unrealized: string | null }[]
+  allocation: { before: ScenarioAllocation; after: ScenarioAllocation }
   settlement: { verified: Range; conditional: Range }
   additionalCapitalRequired: string | null; knownAdditionalCapitalRequired: string | null
 }
@@ -87,16 +90,26 @@ const range = (m: unknown): Range => {
   const o = isObj(m) ? m : {}, c = isObj(o.cashInclusive) ? o.cashInclusive : null, res = isObj(o.result) ? o.result : null
   return { authority: s(o.authority), coverage: s(o.coverage), worst: s(c?.worst), best: s(c?.best), status: s(res?.status), payoutWorst: pay(res?.worst), payoutBest: pay(res?.best) }
 }
+function allocation(raw: unknown): ScenarioAllocation {
+  const value = isObj(raw) ? raw : {}
+  const dimension = (d: unknown): AllocationRow[] => !isObj(d) || d.availability !== 'known_marked_scope' ? [] : arr(d.rows).flatMap((row) => {
+    const id = s(row.id), amount = s(row.value)
+    return id && amount !== null ? [{ id, value: amount }] : []
+  })
+  return { venue: dimension(value.venue), event: dimension(value.event) }
+}
 export function readEvaluation(r: unknown): Evaluation {
   if (!isObj(r) || !s(r.status) || !isObj(r.bridge)) throw new ContractError('scenario_evaluation')
+  const a = isObj(r.allocation) ? r.allocation : {}
   const b = r.bridge, st = isObj(r.settlement) ? r.settlement : {}
   return {
     status: s(r.status)!, asset: s(r.asset) ?? '', baselineAsOf: s(r.baselineAsOf) ?? '',
     availability: isObj(r.availability) ? (r.availability as Record<string, string | boolean>) : {},
-    bridge: { startingValue: s(b.startingValue), addedCapital: s(b.addedCapital), executionEffect: s(b.executionEffect), fees: s(b.fees), remarkEffect: s(b.remarkEffect), endingValue: s(b.endingValue), normalizedChange: s(b.normalizedChange) },
+    bridge: { startingValue: s(b.startingValue), withdrawnCapital: s(b.withdrawnCapital), unexplained: s(b.unexplained), addedCapital: s(b.addedCapital), executionEffect: s(b.executionEffect), fees: s(b.fees), remarkEffect: s(b.remarkEffect), endingValue: s(b.endingValue), normalizedChange: s(b.normalizedChange) },
     funding: arr(r.funding).map((f) => ({ bucket: s(f.bucket) ?? '', startingCash: s(f.actualOrScratchStartingCash), purchases: s(f.purchases), grossSales: s(f.grossSales), fees: s(f.fees), endingCash: s(f.endingCash), shortfall: s(f.shortfall) })),
     operations: arr(r.operations).map((o) => ({ bucket: s(o.bucket) ?? '', instrument: s(o.instrument) ?? '', delta: s(o.delta), notional: s(o.notional), feeAmount: s(o.feeAmount), feeStatus: s(o.feeStatus), realized: s(o.realized) })),
-    positions: arr(r.positions).map((p) => ({ bucket: s(p.bucket) ?? '', instrument: s(p.instrument) ?? '', initialQuantity: s(p.initialQuantity), quantity: s(p.quantity), mark: s(p.mark), value: s(p.value), basis: s(p.basis), unrealized: s(p.unrealized) })),
+    positions: arr(r.positions).map((p) => ({ bucket: s(p.bucket) ?? '', instrument: s(p.instrument) ?? '', initialQuantity: s(p.initialQuantity), initialValue: s(p.initialValue), resolvesAt: s(p.resolvesAt), quantity: s(p.quantity), mark: s(p.mark), value: s(p.value), basis: s(p.basis), unrealized: s(p.unrealized) })),
+    allocation: { before: allocation(a.before), after: allocation(a.after) },
     settlement: { verified: range(st.verified), conditional: range(st.conditional) },
     additionalCapitalRequired: s(r.additionalCapitalRequired), knownAdditionalCapitalRequired: s(r.knownAdditionalCapitalRequired),
   }

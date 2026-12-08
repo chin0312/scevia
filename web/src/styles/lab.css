@@ -381,3 +381,22 @@ a.menu-i { text-decoration: none; }
 /* A long portfolio name never pushes the top bar past the viewport; the full name is in the label and the menu. */
 @media (min-width: 1101px) { .chip-long { display: inline-flex; align-items: baseline; min-width: 0; } }
 .chip-name { display: inline-block; max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+
+.live-builder { container-type: inline-size; }
+.builder .live-brow { grid-template-columns: minmax(0, 2fr) repeat(4, minmax(0, 1fr)); }
+.live-brow :is(.num-input, .select) { width: 100%; min-width: 0; }
+.builder .live-brow:not(.brow-ro) .brow-i { grid-column: auto; }
+.live-row-actions { grid-column: 1 / -1; justify-content: flex-end; }
+@container (max-width: 650px) {
+  .builder .live-brow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .builder .live-brow:not(.brow-ro) .brow-i { grid-column: 1 / -1; }
+}
+.live-brow .brow-l { position: static; width: auto; height: auto; clip: auto; display: block; font-size: var(--font-size-caption); color: var(--color-text-tertiary); }
+.builder .replay-brow:not(.brow-ro) .brow-i { grid-column: 1 / -1; }
+.builder .replay-brow { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@container (max-width: 650px) {
+  .builder .replay-brow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (max-width: 390px) {
+  .builder .replay-brow { grid-template-columns: minmax(0, 1fr); }
+}
