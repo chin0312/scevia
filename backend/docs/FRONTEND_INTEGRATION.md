@@ -176,7 +176,7 @@ The operational inbox supports optional `portfolioId` on `GET /v1/notifications`
 
 ## Start the four-venue Sample in local integration
 
-Use PR #11’s backend with the existing authorized development PostgreSQL database and 15-market capture. The database must contain the corresponding canonical catalog and historical evidence. Use the existing authorized integration database or an isolated clone if running acceptance. Keep the approved source capture under the ignored `backend/.local-demo/` directory as `curated-sample.json`. For new demonstration workspaces, prepare the common-inception dataset `curated-common-inception.json` using the [readiness reproduction steps](SAMPLE_LIVE_READINESS.md#common-inception-capture-candidate). Keep the provider settings, credentials, database URL and existing local bearer in the backend’s ignored `.env` file. Never place provider credentials in frontend configuration.
+Use the backend with the existing authorized development PostgreSQL database and the 16-market live-readiness capture. The database must contain the corresponding canonical catalog and historical evidence. Use the existing authorized integration database or an isolated clone if running acceptance. Keep the approved source capture under the ignored `backend/.local-demo/` directory as `curated-sample.json`. For new demonstration workspaces, prepare `curated-live-readiness.json` by creating the [common-inception capture](SAMPLE_LIVE_READINESS.md#common-inception-capture-candidate) and adding the [second verified settlement](SAMPLE_LIVE_READINESS.md#additional-verified-resolution). Keep the provider settings, credentials, database URL and existing local bearer in the backend’s ignored `.env` file. Never place provider credentials in frontend configuration.
 
 From the repository root:
 
@@ -188,7 +188,7 @@ export HOST=127.0.0.1
 export PORT=3087
 export CORS_ORIGINS=http://localhost:5173
 export DEMO_CAPTURE_AUTHORIZED=YES
-export DEMO_DATASET_PATH="$(pwd -P)/.local-demo/curated-common-inception.json"
+export DEMO_DATASET_PATH="$(pwd -P)/.local-demo/curated-live-readiness.json"
 npm run demo:dataset -- validate "$DEMO_DATASET_PATH"
 npm run db:migrate
 npm run build
@@ -202,7 +202,7 @@ Use the frontend’s actual local origin in `CORS_ORIGINS` if it differs. The in
 3. Refetch the selected portfolio’s authoritative accounting, tracking, performance and exposure endpoints. Refresh is bounded. Use the response’s refresh coverage and each reference’s timestamps to display freshness. An eligible current mark on one selected outcome does not establish live coverage for the other outcomes.
 4. If a previous capture remains selected, an intentional reset in a disposable integration account can send `resetFromPortfolioId` to `POST /v1/sample`. Ordinary startup and refresh preserve the workspace.
 
-The curated workspace contains 3 Polymarket, 5 Kalshi, 3 Jupiter and 4 Hyperliquid markets. It has 36 explicitly hypothetical executions in 12 markets. Three catalog entries are discovery-only. See the [frozen MVP acceptance checklist](FINAL_COMPLETION_CHECKLIST.md) for observed coverage and deferred cases.
+The curated workspace contains 3 Polymarket, 6 Kalshi, 3 Jupiter and 4 Hyperliquid markets. It has 37 explicitly hypothetical executions in 13 markets. Three catalog entries are discovery-only. Use the [live readiness checklist](SAMPLE_LIVE_READINESS.md) for current evidence and qualifications.
 
 ## Authoritative Sample and shared detail
 
