@@ -13,7 +13,7 @@ Status as of December 9, 2026 (Singapore). The final demo gate is still open.
 - Historical carry, source-specific mark expiry and stale carry age are separated. Historical Allocation uses retrospective labels for descriptive research, and knowledge mode rejects that classification clock. Composition uses backend returned position keys to avoid classification requests per holding.
 
 - The Live Sample's three portfolio examples were opened and analyzed in the browser against the compiled backend. Position eligibility comes from the selected portfolio's holdings and market references. A missing FX rate limits cross-asset ranking without hiding usable native examples. The Sample workspace was not modified.
-- Saved scenarios created by the consolidated builder appear under Multi-asset, including those created from an independent starting portfolio. The acceptance harness now uses that route for bundle save, readback, duplicate and compare.
+- Saved scenarios created by the consolidated builder appear under Multi-asset, including those created from an independent starting portfolio. The isolated real-backend browser run passed example evaluation, bundle save and readback, duplicate and compare, independent Scenario evaluation and Scenario-to-Paper conversion. The halved holding's consolidated result matched USD 4,045.79 at the rerun cutoff. Confirmation now opens the new Paper workspace immediately instead of refreshing the original Sample.
 
 ## Finish before demo sign-off
 

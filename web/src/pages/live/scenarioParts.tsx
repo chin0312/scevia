@@ -243,7 +243,7 @@ function RebaseDialog({ root, s, onClose, onDone }: { root: ScenarioRoot; s: Sav
 /** A saved scenario's (or multi-asset scenario's) result as a new paper portfolio: the backend previews the opening, and
  *  confirm creates exactly that preview. The source scenario and portfolio don't change. */
 function ScenarioToPaper({ root, scenario, bundle, onClose }: { root: ScenarioRoot; scenario: SavedScenario; bundle: boolean; onClose: () => void }) {
-  const { select, refresh } = useActiveWorkspace()
+  const { select } = useActiveWorkspace()
   const [name, setName] = useState(`${scenario.name} (paper)`.slice(0, 120))
   const [fresh, setFresh] = useState(false)
   const [clientId] = useState(operationId)
@@ -260,7 +260,7 @@ function ScenarioToPaper({ root, scenario, bundle, onClose }: { root: ScenarioRo
   const confirm = async () => {
     if (!cur?.v || busy) return
     setBusy(true)
-    try { const p = await confirmScenarioPaper(root, scenario.id, { ...req, inception: cur.v.inception, previewDigest: cur.v.digest }, bundle); await refresh(); select(p.id); onClose() }
+    try { const p = await confirmScenarioPaper(root, scenario.id, { ...req, inception: cur.v.inception, previewDigest: cur.v.digest }, bundle); onClose(); select(p.id) }
     catch (e) { setPv({ key, error: paperError(e) }) } finally { setBusy(false) }
   }
   return <Modal title="Create a paper portfolio from this scenario" sub={scenario.name} onClose={onClose}
