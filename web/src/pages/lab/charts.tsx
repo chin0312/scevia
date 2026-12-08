@@ -17,7 +17,7 @@ const money = (v: number) => (Math.abs(v) < 0.5 ? '$0' : `${v < 0 ? '−' : ''}$
 
 /* ── Range rows: worst → best feasible settlement value per row, with the reference value marked ── */
 export interface RangeRow { key: string; label: ReactNode; text: string; lo: number | null; hi: number | null; ref?: number | null; color: string; muted?: boolean }
-export function RangeRows({ rows, label, refLabel = 'value at mark' }: { rows: RangeRow[]; label: string; refLabel?: string }) {
+export function RangeRows({ rows, label, refLabel = 'value at mark', formatValue = money }: { rows: RangeRow[]; label: string; refLabel?: string; formatValue?: (value: number) => string }) {
   const [wrap, W] = useWidth<HTMLDivElement>(560)
   const vals = rows.flatMap((r) => [r.lo, r.hi, r.ref]).filter((v): v is number => v != null && Number.isFinite(v))
   if (!vals.length) return <div className="empty"><p>Settlement range is unavailable.</p></div>
@@ -29,7 +29,7 @@ export function RangeRows({ rows, label, refLabel = 'value at mark' }: { rows: R
   return (
     <div className="chart" ref={wrap}>
       <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label={`${label}. ${rows.map((r) => r.text).join('. ')}`}>
-        <g className="axis">{ticks(lo, hi).map((t) => <g key={t}><line className={t ? 'grid-l' : 'zero'} x1={X(t)} x2={X(t)} y1={top} y2={H - 22} strokeDasharray={t ? '2 4' : undefined} /><text x={X(t)} y={H - 6} textAnchor="middle">{money(t)}</text></g>)}</g>
+        <g className="axis">{ticks(lo, hi).map((t) => <g key={t}><line className={t ? 'grid-l' : 'zero'} x1={X(t)} x2={X(t)} y1={top} y2={H - 22} strokeDasharray={t ? '2 4' : undefined} /><text x={X(t)} y={H - 6} textAnchor="middle">{formatValue(t)}</text></g>)}</g>
         {rows.map((r, i) => {
           const y = top + i * rowH + (compact ? 32 : rowH / 2)
           return (
@@ -40,8 +40,8 @@ export function RangeRows({ rows, label, refLabel = 'value at mark' }: { rows: R
                 <circle cx={X(r.lo)} cy={y} r={5} style={{ fill: 'var(--color-bg-surface)', stroke: r.color }} strokeWidth={2} />
                 <circle cx={X(r.hi)} cy={y} r={5} style={{ fill: r.color }} />
                 {r.ref != null && <line x1={X(r.ref)} x2={X(r.ref)} y1={y - 9} y2={y + 9} style={{ stroke: 'var(--color-text-primary)' }} strokeWidth={2}><title>{refLabel}</title></line>}
-                {!compact && Math.abs(r.hi - r.lo) >= 0.5 && <text className="lbl" x={X(r.lo) - 9} y={y + 4} textAnchor="end">{money(r.lo)}</text>}
-                {compact ? <text className="lbl" x={W - 2} y={y - 16} textAnchor="end">{`${money(r.lo)} – ${money(r.hi)}`}</text> : <text className="lbl" x={X(r.hi) + 9} y={y + 4}>{money(r.hi)}</text>}
+                {!compact && Math.abs(r.hi - r.lo) >= 0.5 && <text className="lbl" x={X(r.lo) - 9} y={y + 4} textAnchor="end">{formatValue(r.lo)}</text>}
+                {compact ? <text className="lbl" x={W - 2} y={y - 16} textAnchor="end">{`${formatValue(r.lo)} – ${formatValue(r.hi)}`}</text> : <text className="lbl" x={X(r.hi) + 9} y={y + 4}>{formatValue(r.hi)}</text>}
               </>)}
             </g>
           )

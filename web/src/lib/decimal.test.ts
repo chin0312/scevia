@@ -31,5 +31,7 @@ describe('add', () => {
     const { add } = await import('./decimal')
     expect(add('80', '1.2')).toBe('81.2')
     expect(add('0.1', '0.2')).toBe('0.3')
+    expect(add('4046.42', '-4046.42')).toBe('0')
+    expect(add('0.95', '-0.79')).toBe('0.16')
   })
 })

@@ -14,6 +14,7 @@ import {
   type BundleComparison, type Comparison, type DenominationResult, type Evaluation, type PaperConversionPreview, type RebasePreview, type SavedScenario,
   type ScenarioRoot, type StressResult,
 } from '../../data/live/scenarios'
+import { BundleCompare } from './BundleCompare'
 import { contract, instant, native, num, pricePlaces } from './common'
 
 /** A backend ratio (decimal string) as a signed percentage; unavailable stays unavailable. */
@@ -171,10 +172,7 @@ export function SavedScenarios({ root, scratch, tick, name, onChanged }: { root:
         {view.kind === 'one' && view.v && <ResultView r={view.v} asset={view.v.asset} name={name} />}
         {view.kind === 'bundle' && view.v && <DenominationView d={view.v} />}
         {view.kind === 'compare' && view.v && <CompareView c={view.v} />}
-        {view.kind === 'bundles' && view.v && <>
-          {!view.v.compatibleAssets || !view.v.sameReporting ? <Callout tone="warn" icon="alert">These multi-asset scenarios differ in {!view.v.compatibleAssets ? 'their assets' : 'their reporting assumptions'}. Compare with that in mind.</Callout> : null}
-          <div className="dt-wrap"><table className="dt"><thead><tr><th scope="col">Scenario</th><th scope="col" className="r">Ending value</th><th scope="col" className="r">Investment gain</th></tr></thead>
-            <tbody>{view.v.items.map((i) => <tr key={i.id}><td>{i.name}</td><td className="r">{native(i.result.endingValue, i.result.currency)}</td><td className="r">{native(i.result.investmentGain, i.result.currency)}</td></tr>)}</tbody></table></div></>}
+        {view.kind === 'bundles' && view.v && <BundleCompare comparison={view.v} />}
       </div>}
       {dialog?.kind === 'rename' && <NameDialog title="Rename scenario" action="Rename" initial={dialog.s.name} onClose={() => setDialog(null)}
         run={async (n) => { await renameScenario(root, dialog.s.id, dialog.s.revision, n); done(`Renamed to ${n}`) }} />}

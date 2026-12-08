@@ -24,8 +24,10 @@ export function parseDecimal(raw: string, dp = MAX_DP, intDigits = MAX_INT): Par
 
 /** Scaled integer (× 10^18) of a canonical decimal string. */
 export function toScaled(text: string): bigint {
-  const [i, f = ''] = text.split('.')
-  return BigInt(i || '0') * SCALE + BigInt((f + '0'.repeat(MAX_DP)).slice(0, MAX_DP) || '0')
+  const negative = text.startsWith('-')
+  const [i, f = ''] = (negative ? text.slice(1) : text).split('.')
+  const magnitude = BigInt(i || '0') * SCALE + BigInt(f.padEnd(MAX_DP, '0').slice(0, MAX_DP))
+  return negative ? -magnitude : magnitude
 }
 /** Canonical decimal string of a scaled integer, trailing zeros removed. */
 export function fromScaled(v: bigint): string {

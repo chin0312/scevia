@@ -513,6 +513,11 @@ test('Scenario Lab: a frozen backend baseline, an explicit change with an unknow
   await page.getByRole('button', { name: /^Compare/ }).click()
   await expect(page.locator('#saved')).toContainText('98.90')
   await expect(page.locator('#saved')).toContainText('100.10')
+  await expect(page.getByRole('heading', { name: 'Capital deployment' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Allocation by settlement asset' })).toBeVisible()
+  await expect(page.getByRole('rowheader', { name: 'Investment gain' })).toBeVisible()
+  await page.getByRole('radio', { name: '% of own start' }).check()
+  await expect(page.getByRole('region', { name: 'Comparison summary' })).toContainText('%')
 })
 
 test('Historical Replay has its own page, entered from the Lab’s home; nothing is evaluated until built', async ({ page }) => {
