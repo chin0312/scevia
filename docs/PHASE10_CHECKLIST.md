@@ -21,8 +21,17 @@ Durable working checklist for PR #1. Resume from here after a context break. Sta
 - [x] Scenario Lab (verified against 3087): portfolio-based and Build from scratch (simulation collection, virtual buckets), catalog markets via MarketSearch extending the frozen baseline, added capital and scenario-only accounts, outcome assumptions (conditional view only), save, reopen, rename, duplicate, delete (confirmed), compare, rebase preview/confirm (copy or replace), reference refresh (scratch), several-asset bundles (evaluate, save, read back, compare, duplicate, delete), Scenario-to-Paper and bundle-to-Paper (backend rules: frozen references must be ≤2 min old on Hyperliquid / ≤6 min elsewhere; Sample markets can't refresh — explained in the UI), underlying stress.
 - [x] Historical Replay (verified against 3087): independent build with virtual funding per venue/asset, holdings or any catalog market (open or closed), per-position entry date, size (amount/contracts/share), reference or assumed price, fee mode, optional exit, date range, research/knowledge mode, reporting currency, unverified-window opt-in; result with value chart and operation markers, missing operations, funding, operations, evidence notes; save with readback, reopen, rename, duplicate, delete (confirmed, DELETE ?revision), compare (index chart only when comparable).
 - Backend note (not changed, frozen scope): `DELETE /replays/:id` with `content-type: application/json` and an empty body answers 500 (Fastify empty-body error) instead of 400. The frontend sends no body or content type, so it isn't a blocker.
-- [ ] Mobile Data Status menu overflow (`web/e2e/overlays-fit.spec.ts`).
-- [ ] Request-efficiency audit with before/after counts.
+- [x] Mobile menu overflow (Data status, Portfolio, Help, Notifications, Account at 375px): the opening animation's `transform` overrode the inline shift; now `translate` + layout offsets. `overlays-fit.spec.ts` requires the 8px margin from the first frame (fails on the old code, passes at all five sizes).
+- [x] Request-efficiency audit. Backend requests on an initial page load against 3087 (Sample, three assets, dev server), measured with the shared-read dedupe bypassed vs. enabled:
+
+  | Page | Before | After | Notes |
+  | --- | --- | --- | --- |
+  | Overview | 36 | 15 | identical in-flight/recent GETs shared per transport (1.5s window, cleared by any write) |
+  | Analytics | 34 | 15 | exposure/performance stay one per asset (distinct queries) |
+  | Risk | 29 | 12 | |
+  | Scenario Lab | 36 (24 at the pre-Phase-10 page) | 19 | one baseline capture per setup (ref-guarded), market titles from cached market detail instead of per-market resolve, saved replays listed only when the Saved view opens |
+
+  No artificial waits were added; the backend rate limits (100/min global, 8/min refresh, 6/min stress) are unchanged.
 - [ ] Real-backend acceptance hardening (`web/acceptance/real-backend.spec.ts`).
 
 ## Journeys (1–30)

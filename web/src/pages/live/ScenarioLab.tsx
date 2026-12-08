@@ -9,7 +9,7 @@
    - Outcome assumptions apply to the conditional settlement view only; reviewed rules stay the verified view.
    - Several assets: each asset's draft joins a multi-asset view, converted by the backend at reference rates.
    - A hand-off from another page (`?add=instrument:<id>`) is shown for confirmation before it changes the draft. */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { SectionRail, useHashScroll, type RailSection } from '../../components/shell'
 import { Button, Callout, Card, CardHeader, Chip, PageHead, Seg } from '../../components/ui'
@@ -71,7 +71,6 @@ export default function LiveScenarioLab() {
   const [tick, setTick] = useState(0)
   // The baseline is captured for a setup (start, asset, accounts or virtual buckets); markets added later extend it at
   // the same cutoff. Recapture takes a new cutoff and keeps the added markets.
-  const [setupKey, setSetupKey] = useState('')
   const setup = JSON.stringify([start, root?.id, asset, scratch ? null : live.valuation.revision, scratch ? vb : accounts, tick])
   const [b, setB] = useState<{ key: string; v: Baseline | null; error: string | null } | null>(null)
   const capture = () => {
@@ -83,12 +82,14 @@ export default function LiveScenarioLab() {
       ? { mode: 'scratch', asset, asOf, buckets: vb.map((x) => ({ id: x.id, venue: x.venue, account: `virtual-${x.id}`, cash: dec(x.cash)! })), catalog }
       : { mode: 'actual', asset, asOf, accounts, catalog, publicOutcomes: [], local: [] }
     const key = setup
-    setSetupKey(key)
+    captured.current = key
     setB({ key, v: null, error: null })
     previewBaseline(root, source).then((v) => setB((x) => (x?.key === key ? { key, v, error: null } : x)), (e) => setB((x) => (x?.key === key ? { key, v: null, error: errorText(e) } : x)))
   }
-  // Portfolio mode captures automatically; scratch waits for the virtual setup to be confirmed.
-  useEffect(() => { if (!scratch && root && asset && accounts.length && setupKey !== setup) capture() }, [setup]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Portfolio mode captures automatically; scratch waits for the virtual setup to be confirmed. The ref keeps one
+  // capture per setup even when the effect runs twice (a baseline is a write, so it isn't shared like a read).
+  const captured = useRef('')
+  useEffect(() => { if (!scratch && root && asset && accounts.length && captured.current !== setup) { captured.current = setup; capture() } }, [setup]) // eslint-disable-line react-hooks/exhaustive-deps
   const base = b && b.key === setup ? b : null
   const baseline = base?.v ?? null
 
