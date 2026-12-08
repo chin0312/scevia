@@ -1,0 +1,11 @@
+{
+  "name": "scevia-deployment",
+  "private": true,
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "build": "sh backend/deploy/railway-build.sh",
+    "start": "sh backend/deploy/railway-start.sh"
+  }
+}
