@@ -243,7 +243,7 @@ test('information hierarchy: no generic disclaimers on dashboards; modes, polici
   await page.getByRole('button', { name: 'Help' }).click()
   await page.getByRole('menu', { name: 'Help' }).getByRole('menuitem', { name: 'About Scevia' }).click()
   const help = page.getByRole('dialog', { name: 'Help' })
-  await help.getByRole('tab', { name: 'About' }).click()
+  await expect(help.getByRole('tab', { name: 'About' })).toHaveAttribute('aria-selected', 'true')
   await expect(help).toContainText('Scevia is read-only. It never places trades, holds funds or asks for private keys or seed phrases.')
   await expect(help).toContainText('not forecasts, recommendations or investment advice')
   await help.getByRole('tab', { name: 'Methodology' }).click()

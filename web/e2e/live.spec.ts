@@ -25,10 +25,13 @@ async function backend(page: Page, override: Handler = () => undefined) {
     if (path.endsWith('/analytics/performance')) return reply(fx.performance)
     if (path.endsWith('/analytics/reporting-performance')) return reply(reportingPerformance(q.get('currency') ?? 'USD'))
     if (path.endsWith('/analytics/exposure')) return reply(fx.exposure)
+    if (path.endsWith('/analytics/settlement')) return reply({ currency: 'USD', asOf: fx.AS_OF, result: { status: 'unavailable', reason: 'no_supported_groups' } })
     if (path.endsWith('/analytics/allocation-history')) {
       const basis = q.get('basis'), dim = q.get('dimension')
       const fee = basis === 'fee_inclusive_basis'
-      const rows = dim === 'byInstrument' ? (fee ? [{ id: fx.HYPE.instrument, knownValue: '5', weight: '0.666667' }, { id: fx.BTC.instrument, knownValue: '2.5', weight: '0.333333' }] : [{ id: fx.HYPE.instrument, knownValue: '4.667775', weight: '0.593343' }, { id: fx.BTC.instrument, knownValue: '3.1991', weight: '0.406657' }])
+      const rows = dim === 'byUnderlyingSubject' ? [{ id: 'subject_nba', knownValue: '7.87', weight: '1',
+        positionKeys: [fx.BTC, fx.HYPE].map((m) => JSON.stringify(['hyperliquid', fx.ACCOUNT, m.instrument])) }]
+        : dim === 'byInstrument' ? (fee ? [{ id: fx.HYPE.instrument, knownValue: '5', weight: '0.666667' }, { id: fx.BTC.instrument, knownValue: '2.5', weight: '0.333333' }] : [{ id: fx.HYPE.instrument, knownValue: '4.667775', weight: '0.593343' }, { id: fx.BTC.instrument, knownValue: '3.1991', weight: '0.406657' }])
         : dim === 'byEvent' ? (fee ? [{ id: fx.HYPE.event, knownValue: '5', weight: '0.666667' }, { id: fx.BTC.event, knownValue: '2.5', weight: '0.333333' }] : [{ id: fx.HYPE.event, knownValue: '4.667775', weight: '0.593343' }, { id: fx.BTC.event, knownValue: '3.1991', weight: '0.406657' }])
         : basis === 'fee_inclusive_basis' ? [{ id: 'hyperliquid', knownValue: '7.5', weight: '1' }]
         : dim === 'byVenue' ? [{ id: 'hyperliquid', knownValue: '7.87', weight: '1' }]
@@ -185,7 +188,7 @@ test('Risk: backend event concentration on committed capital and market value; v
   await expect(conc.locator('.conc-stats')).toContainText('Effective events1.9')
   await expect(conc).toContainText('59.3%')
   // No verified payout rule covers these markets: no payout is modelled or guessed.
-  await expect(page.locator('#settlement')).toContainText('has a verified settlement rule yet')
+  await expect(page.locator('#settlement')).toContainText('No verified payout rule covers these markets.')
   await expect(page.locator('#settlement')).not.toContainText('Gross payout')
   await expect(page.locator('#payoffs')).toContainText('Unverified rule')
   // Liquidity appears only where the backend observed order books: indicative top-of-book coverage, never proceeds.
@@ -203,8 +206,10 @@ test('Overlap: compare portfolios reads the backend weighted overlap; relationsh
   await openDemo(page, '/risk')
   const card = page.locator('#overlap')
   await expect(card.getByRole('tablist', { name: 'Overlap views' }).getByRole('tab')).toHaveText(['Within portfolio', 'Compare events and markets', 'Compare portfolios', 'Relationships', 'Correlation'])
-  // Underlying needs backend classification, so the level is disabled rather than guessed from titles.
-  await expect(card.getByRole('radiogroup', { name: 'Overlap level' }).getByRole('radio', { name: 'Underlying' })).toBeDisabled()
+  // Classification follows the backend's subject and exact position keys, even when the titles differ.
+  await card.getByRole('radiogroup', { name: 'Overlap level' }).getByRole('radio', { name: 'Underlying' }).click()
+  await expect(card).toContainText('NBA')
+  expect(calls.some((c) => c.includes('dimension=byUnderlyingSubject'))).toBe(true)
   await card.getByRole('tab', { name: 'Compare portfolios' }).click()
   await expect(card.locator('.ov-big').first()).toHaveText('42.0%')
   await expect(card).toContainText('Known subset')

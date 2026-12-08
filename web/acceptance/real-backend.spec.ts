@@ -160,7 +160,7 @@ const settled = async () => { await page.waitForLoadState('networkidle').catch((
 /* ─────────────── 1–3 Startup and Sample ─────────────── */
 journey(1, 'Ordinary startup: merged backend and frontend', 'GET /v1/sample, /v1/portfolios', async () => {
   await page.goto('/overview')
-  await expect(main().locator('h1').first()).toBeVisible()
+  await expect(main().locator('h1').first()).toHaveText('Portfolio overview', { timeout: 25_000 })
   const s = await api('GET', 'sample')
   expect(s.status).toBe(200)
   expect(s.body.status).toBe('available')

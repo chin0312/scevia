@@ -34,6 +34,7 @@ const REASON: Record<string, string> = {
   insufficient_history: 'Not enough valuation history in the period.',
   insufficient_period: 'The period is too short to annualize.',
   fee_evidence_unavailable: 'Fee evidence isn’t complete.',
+  no_supported_groups: 'No verified payout rule covers these markets.',
   verified_payout_unavailable: 'No verified payout rule covers these markets.',
   opening_inventory_unknown: 'The asset has no recorded opening balance, so there’s no eligible period.',
   period_too_short: 'The eligible period has no elapsed time yet.',

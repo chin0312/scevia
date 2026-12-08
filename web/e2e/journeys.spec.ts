@@ -369,7 +369,7 @@ test('hand-offs keep existing adjustments untouched', async ({ page }) => {
   const row = page.getByRole('row', { name: `${POS_BY_ID.fedk.market}: open details` })
   await row.hover()
   await row.getByRole('button', { name: `Actions for ${POS_BY_ID.fedk.market}` }).click()
-  await page.getByRole('menuitem', { name: 'Explore in Scenario Lab' }).click()
+  await page.getByRole('menuitem', { name: 'Explore in Scenario Lab' }).press('Enter')
   const add = page.getByRole('dialog', { name: 'Add to a scenario' })
   await add.getByLabel('Target scenario').selectOption({ label: 'Trim crypto, add to Fed (3 positions)' })
   await expect(add.getByText('Already in this scenario: left as it is')).toBeVisible()
