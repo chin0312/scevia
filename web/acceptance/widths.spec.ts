@@ -143,3 +143,32 @@ test('visual review at six widths', async ({ page }) => {
   const bad = findings.filter((f) => f.issues.length)
   expect(bad, JSON.stringify(bad, null, 1)).toEqual([])
 })
+
+/* Fixture, Sample, Actual and Paper side by side: the same pages and composition at every width. The Actual and Paper
+   portfolios are created for this review through the backend and archived afterwards; the fixture is the
+   development-only workspace (`?devWorkspaces=1`), never offered otherwise. */
+test('portfolio modes at six widths', async ({ page }) => {
+  test.setTimeout(600_000)
+  const run = Date.now().toString(36)
+  const api = async (path: string, data?: object) => { const r = await page.request.fetch('/scevia-local/v1/' + path, { method: data ? 'POST' : 'GET', ...(data ? { data, headers: { 'content-type': 'application/json' } } : {}) }); expect(r.status(), path).toBeLessThan(300); return r.json() }
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/overview')
+  const actual = await api('portfolios', { name: `Widths actual ${run}` })
+  const paper = await api('portfolios/paper', { name: `Widths paper ${run}`, clientId: crypto.randomUUID(), inception: new Date(Date.now() - 7 * 86_400_000).toISOString(), funding: [{ venue: 'polymarket', asset: 'USDC', cash: '1000' }] })
+  try {
+    const modes: [string, string, string][] = [['fixture', 'sample', '?devWorkspaces=1'], ['sample', 'demo', ''], ['actual', actual.id, ''], ['paper', paper.id, '']]
+    for (const [mode, id, q] of modes) {
+      await page.evaluate((v) => sessionStorage.setItem('scevia-workspace', JSON.stringify(v)), id)
+      for (const [path, label] of [['/overview', 'overview'], ['/analytics', 'analytics'], ['/risk', 'risk']] as const) {
+        await page.goto(path + q)
+        await expect(page.locator('main h1').first()).toBeVisible({ timeout: 30_000 })
+        for (const w of WIDTHS) { await sized(page, w); await look(page, `mode-${mode}-${label}`, w) }
+        await sized(page, 1440)
+      }
+    }
+  } finally {
+    for (const p of [actual, paper]) await page.request.fetch(`/scevia-local/v1/portfolios/${p.id}/archive`, { method: 'POST', data: {}, headers: { 'content-type': 'application/json' } })
+  }
+  const bad = findings.filter((f) => f.view.startsWith('mode-') && f.issues.length)
+  expect(bad, JSON.stringify(bad, null, 1)).toEqual([])
+})

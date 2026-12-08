@@ -181,10 +181,13 @@ Performed against an isolated stack: PR #11 at `a48f296` in its own worktree, it
 
 ## 7. Live Sample on the acceptance backend
 
-The Sample served by `/v1/sample` on the merged backend (`9d11e2c`, isolated integration database) is the curated, authorized capture the backend initializes on ordinary startup (it is never reset by startup):
+The Sample served by `/v1/sample` on the merged backend (`00315d3`, PR #12, isolated integration database) is the curated, authorized capture the backend initializes on ordinary startup (it is never reset by startup). Capture revision `f8a67e72…`:
 
-- 15 markets on four venues: Kalshi 5, Hyperliquid 4, Polymarket 3, Jupiter 3; 36 hypothetical executions at historical reference prices (`transactions: 'hypothetical'`), 84 records in the portfolio's ledger (executions, opening cash and recorded marks).
+- 16 markets on four venues: Kalshi 6, Hyperliquid 4, Polymarket 3, Jupiter 3; 37 hypothetical executions at historical reference prices (`transactions: 'hypothetical'`). 7 open holdings (USD 2, USDC 4, JUPUSD 1) and 6 closed positions; complete value about 4,005 USD.
+- The default scope is the whole portfolio in the reporting currency (backend conversion: `tracking/valuation?currency`, `analytics/reporting-performance`, `analytics/allocation-history?currency`, `analytics/trade-research?currency`). Natives are never added without the backend's conversion; sections that are native by nature (settlement payouts, liquidity, schedule, scenario baselines) are listed per settlement asset.
+- Catalog categories: the Sample's own copy of each market now carries the capture's category (backend fix with a regression test), so allocation by category is mapped instead of unmapped.
+- Archival correlation: in Risk → Correlation → Custom window, the held Hyperliquid "BTC 55000" YES outcome and the closed Polymarket "Bitcoin dip to $40,000" YES outcome over Dec 4 10:00 to Dec 6 16:00 UTC give −0.7627 over 39 paired hourly changes, computed by the backend (`market-references/aligned`); nothing is hard-coded. Closed positions of the asset are choosable, labelled.
 - Official navigation comes only from the backend (`navigation` / `upstreamNavigation` on `GET /markets/:id`): verified direct market and event links where the backend has them, otherwise the venue labelled as a venue, never a URL built from a title or id. Jupiter shows its separately mapped upstream market.
-- Refresh (`POST /demo/refresh`) updates a bounded batch of references per call and keeps holdings and identity; the UI reports how many markets were refreshed.
+- Refresh (`POST /demo/refresh`) updates a bounded batch per call; the frontend continues through every page (`offset` → `refreshCoverage.nextOffset`, carrying the revision, one retry on a moved revision) and reports "Refreshed all 16 Sample markets in N batches" with each market's tracking state, or exactly where it stopped. Holdings and identity are kept.
 - The Sample's captured instruments have no public reference row, so record lists name them through the portfolio: instrument → market comes from the exposure and performance-attribution rows the workspace already read (position detail only as a fallback), and `GET /markets/:id` gives the title.
 - Continuous tracking and FX references are enabled; a value stays unavailable where a reference or fee is unknown.
