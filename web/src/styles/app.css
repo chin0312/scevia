@@ -212,7 +212,7 @@ button.choice > svg:last-child { margin-left: auto; color: var(--color-text-tert
 .adj.has-error { box-shadow: inset 3px 0 0 var(--color-loss-fg); }
 .mh small { color: var(--color-text-tertiary); font-size: var(--font-size-caption); }
 .cmp-table th.sticky[scope="row"] { color: var(--color-text-primary); font-size: var(--font-size-sm); }
-.summary button.link { font-size: inherit; font-weight: var(--font-weight-medium); padding: 0; display: inline; color: var(--color-text-primary); border-bottom: 1px dashed var(--color-border-strong); }
+.summary button.link { font-size: inherit; font-weight: var(--font-weight-medium); padding: 0; display: inline; text-align: start; color: var(--color-text-primary); border-bottom: 1px dashed var(--color-border-strong); }
 .source-row { display: grid; grid-template-columns: auto 1fr auto auto; gap: var(--space-3); align-items: center; padding: var(--space-3) var(--space-4); border: 1px solid var(--color-border-subtle); border-radius: var(--radius-md); }
 .source-row.active { border-color: var(--color-accent-solid); background: var(--color-accent-bg); grid-template-columns: auto 1fr auto; }
 .source-row b { display: block; font-weight: var(--font-weight-medium); }

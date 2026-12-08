@@ -2,9 +2,9 @@
    qualifiers (estimate, stale, unavailable with reason), per-request failure notes and the reporting-currency view.
    Nothing here calculates a financial result; amounts are the backend's, and a missing one is unavailable. */
 import { count } from '../../lib/text'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { readDecimal } from '../../data/workspace'
-import { FAILURE_TEXT, reportingValuation, type LivePortfolio, type LiveScope, type Outcome, type TrackingState } from '../../data/liveWorkspace'
+import { FAILURE_TEXT, failureKind, reportingValuation, type LivePortfolio, type LiveScope, type Outcome, type TrackingState } from '../../data/liveWorkspace'
 import type { Exposure, Quality, Valuation } from '../../data/live/contracts'
 import { fmtContractPrice, fmtNative, fmtReporting, pricePlaces } from '../../lib/format'
 import { useActiveWorkspace } from '../../lib/workspaceContext'
@@ -36,6 +36,11 @@ const REASON: Record<string, string> = {
   verified_payout_unavailable: 'No verified payout rule covers these markets.',
   opening_inventory_unknown: 'The asset has no recorded opening balance, so there’s no eligible period.',
   period_too_short: 'The eligible period has no elapsed time yet.',
+  cutoff_outside_declared_history_interval: 'The cutoff is after the latest complete history the records declare.',
+  eligible_exact_daily_window_unavailable: 'No eligible daily point exactly at the window’s start.',
+  eligible_index_series_missing: 'The eligible return series doesn’t cover the period.',
+  history_starts_after_period_start: 'The history starts after the period’s opening.',
+  eligible_cash_flow_schedule_or_unique_bounded_root_missing: 'The external flows don’t give a single bounded rate.',
 }
 export const reasonText = (code: string | null) => (code ? REASON[code] ?? code.replaceAll('_', ' ') : 'Unavailable.')
 export const QUALITY: Record<Quality, string> = { unavailable: 'Unavailable', carry_forward_reference_estimate: 'Estimate', reconstructed_selected_value: 'Reconstructed' }
@@ -52,20 +57,56 @@ export function Unavailable<T>({ r, what }: { r: Outcome<T>; what: string }) {
   return <p className="unavailable" role="status">{what} unavailable. {r.kind === 'not_eligible' ? reasonText(r.code) : FAILURE_TEXT[r.kind]} <span className="mono">{r.kind === 'not_eligible' ? '' : r.code}</span></p>
 }
 
+/** One backend read keyed by its inputs: a result for another key is never shown, and `retry` reads again. */
+export function useRead<T>(key: string | null, read: () => Promise<T>) {
+  const [st, setSt] = useState<{ key: string; v: T | null; error: string | null } | null>(null)
+  const [tick, setTick] = useState(0)
+  useEffect(() => {
+    if (key == null) return
+    let on = true
+    read().then((v) => on && setSt({ key: key + '#' + tick, v, error: null }), (e: unknown) => on && setSt({ key: key + '#' + tick, v: null, error: FAILURE_TEXT[failureKind(e)] }))
+    return () => { on = false }
+  }, [key, tick]) // eslint-disable-line react-hooks/exhaustive-deps
+  const cur = key != null && st && st.key === key + '#' + tick ? st : null
+  return { value: cur?.v ?? null, error: cur?.error ?? null, loading: key != null && !cur, retry: () => setTick((t) => t + 1) }
+}
+
 export function useLive(): LivePortfolio {
   const { snapshot } = useActiveWorkspace()
   return snapshot.live!
 }
-/** The asset a page shows. Assets are never summed together; with more than one, the page offers a choice. It opens on
- *  the asset with the most open holdings (the first listed on a tie), so the first view has the most to analyse. */
-export function useAsset(live: LivePortfolio) {
+/** The portfolio scope every module shows, shared across pages for the session (per portfolio): the whole portfolio
+ *  (`All assets`, the default) or one settlement asset. Native amounts are never summed here: the whole-portfolio
+ *  view takes aggregate figures from the backend's reporting-currency results and lists native rows side by side.
+ *  With a single settlement asset the whole portfolio is that asset. */
+export const ALL_ASSETS = 'All assets'
+const scopeChoice = new Map<string, string>()
+const scopeSubs = new Set<() => void>()
+const subscribeScope = (f: () => void) => { scopeSubs.add(f); return () => { scopeSubs.delete(f) } }
+export function setScopeChoice(portfolioId: string, v: string) { scopeChoice.set(portfolioId, v); scopeSubs.forEach((f) => f()) }
+export function useScope(live: LivePortfolio) {
   const assets = live.scopes.map((s) => s.asset)
+  const chosen = useSyncExternalStore(subscribeScope, () => scopeChoice.get(live.portfolioId) ?? ALL_ASSETS)
+  const value = assets.includes(chosen) ? chosen : ALL_ASSETS
+  const all = value === ALL_ASSETS && assets.length > 1
+  const scope: LiveScope | undefined = all ? undefined : live.scopes.find((s) => s.asset === value) ?? live.scopes[0]
+  const control = assets.length > 1 ? <Seg label="Scope" options={[ALL_ASSETS, ...assets]} value={value} onChange={(v) => setScopeChoice(live.portfolioId, v)} /> : null
+  return { all, scope, scopes: live.scopes, control, label: all ? 'All assets' : scope?.asset ?? '' }
+}
+/** A page section that works per settlement asset: in the whole-portfolio view it takes the first asset with open
+ *  holdings unless the reader picks another, and says so. Never a sum across assets. */
+export function useSectionAsset(live: LivePortfolio, all: boolean, scope: LiveScope | undefined) {
   const held = (s: LiveScope) => (s.exposure.ok ? s.exposure.value.instruments.length : 0)
   const busiest = live.scopes.reduce<LiveScope | undefined>((best, s) => (!best || held(s) > held(best) ? s : best), undefined)
-  const [asset, setAsset] = useState(busiest?.asset ?? assets[0] ?? '')
-  const scope: LiveScope | undefined = live.scopes.find((s) => s.asset === asset) ?? live.scopes[0]
-  const control = assets.length > 1 ? <Seg label="Asset" options={assets} value={scope?.asset ?? ''} onChange={setAsset} /> : null
-  return { scope, control }
+  const [pick, setPick] = useState<string | null>(null)
+  const chosen = all ? live.scopes.find((s) => s.asset === pick) ?? busiest : scope
+  const control = all && live.scopes.length > 1 ? <Seg label="Settlement asset" options={live.scopes.map((s) => s.asset)} value={chosen?.asset ?? ''} onChange={setPick} /> : null
+  return { scope: chosen, control }
+}
+/** Older name kept for sections that are per settlement asset by nature. */
+export function useAsset(live: LivePortfolio) {
+  const { all, scope } = useScope(live)
+  return useSectionAsset(live, all, scope)
 }
 
 /** The backend valuation in the reporting currency (backend FX). Requested on a currency change without reloading the

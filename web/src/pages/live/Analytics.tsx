@@ -12,9 +12,11 @@ import type { RatioMetric } from '../../data/live/contracts'
 import { ReportingPerformanceCard } from './Research'
 import { TradeResearchCard } from './TradeResearch'
 import { PeriodicReturnsCard, ReturnWindowsCard } from './Periodic'
-import { LiveComposition, TrackedAttributionCard } from './Composition'
+import { AllAssetsComposition, LiveComposition, TrackedAttributionCard } from './Composition'
+import { ConsolidatedPerformance } from './Consolidated'
 import { useReporting } from '../../lib/reporting'
-import { LiveNotices, QUALITY, QualityChip, Unavailable, instant, native, num, reasonText, useAsset, useLive , day, axis } from './common'
+import { LiveNotices, QUALITY, QualityChip, Unavailable, instant, native, num, reasonText, useLive, useScope, useSectionAsset, day, axis } from './common'
+import { useActiveWorkspace } from '../../lib/workspaceContext'
 
 const RAIL: RailSection[] = [
   { id: 'performance', label: 'Performance', icon: 'trend', children: [{ id: 'value', label: 'Value' }, { id: 'drawdown', label: 'Drawdown' }, { id: 'periodic', label: 'Periodic returns' }] },
@@ -22,7 +24,6 @@ const RAIL: RailSection[] = [
   { id: 'attribution', label: 'Attribution', icon: 'bars' },
   { id: 'costs', label: 'Trading costs', icon: 'table' },
   { id: 'research', label: 'Trading research', icon: 'spark' },
-  { id: 'reporting', label: 'All assets', icon: 'grid' },
   { id: 'windows', label: 'Return windows', icon: 'flask' },
 ]
 
@@ -40,7 +41,12 @@ function Metric({ label, m, help, signed }: { label: string; m: RatioMetric; hel
 export default function LiveAnalytics() {
   useHashScroll()
   const live = useLive()
-  const { scope, control } = useAsset(live)
+  const { snapshot } = useActiveWorkspace()
+  const { all, scope: chosen, control } = useScope(live)
+  // Sections that are per settlement asset by nature (attribution, costs, periodic returns) take one asset in the
+  // whole-portfolio view, with their own picker; aggregate sections use the backend's reporting-currency results.
+  const section = useSectionAsset(live, all, chosen)
+  const scope = section.scope
   const asset = scope?.asset ?? ''
   const perf = scope?.performance.ok ? scope.performance.value : null
   const values = (perf?.history ?? []).map((p) => ({ t: p.asOf, v: num(p.value) }))
@@ -54,11 +60,11 @@ export default function LiveAnalytics() {
     <div className="shell">
       <SectionRail title="Analytics" sections={RAIL} />
       <main>
-        <PageHead title="Portfolio performance" caption={perf ? `${asset}, ${day(perf.from, { month: 'short', day: 'numeric', year: 'numeric' })} to ${day(perf.asOf, { month: 'short', day: 'numeric', year: 'numeric' })}` : asset} actions={control} />
-        <LiveNotices live={live} scope={scope} />
+        <PageHead title="Portfolio performance" caption={all ? `All assets, reported in ${currency}` : perf ? `${asset}, ${day(perf.from, { month: 'short', day: 'numeric', year: 'numeric' })} to ${day(perf.asOf, { month: 'short', day: 'numeric', year: 'numeric' })}` : asset} actions={control} />
+        <LiveNotices live={live} scope={all ? undefined : scope} />
         {period && period.from !== null && period.bounded && <p className="t3">The period is limited to the latest 365 days the backend analyses at once.</p>}
 
-        <div className="anchor" id="performance">
+        {all ? <ConsolidatedPerformance live={live} start={snapshot.historyStart} currency={currency} /> : <div className="anchor" id="performance">
           <Card id="value">
             <CardHeader title="Performance" sub={perf ? `Valued ${instant(perf.asOf)}` : undefined} info="All figures are the backend’s performance result for this asset. Ratios are shown as percentages." />
             <div className="card-b">
@@ -84,11 +90,13 @@ export default function LiveAnalytics() {
               </>}
             </div>
           </Card>
-        </div>
+        </div>}
 
+        {all && section.control && <div className="section-asset row"><span className="t3">Periodic returns, attribution and trading costs are per settlement asset:</span>{section.control}</div>}
         <PeriodicReturnsCard perf={perf} asset={asset} />
 
-        <LiveComposition exp={scope?.exposure.ok ? scope.exposure.value : null} asset={asset} portfolioId={live.portfolioId} asOf={live.valuation.asOf} from={from} />
+        {all ? <AllAssetsComposition scopes={live.scopes.flatMap((sc) => (sc.exposure.ok ? [{ asset: sc.asset, exp: sc.exposure.value }] : []))} portfolioId={live.portfolioId} asOf={live.valuation.asOf} from={snapshot.historyStart} currency={currency} />
+          : <LiveComposition exp={scope?.exposure.ok ? scope.exposure.value : null} asset={asset} portfolioId={live.portfolioId} asOf={live.valuation.asOf} from={from} />}
         <TrackedAttributionCard perf={perf} exp={scope?.exposure.ok ? scope.exposure.value : null} asset={asset} />
 
         <Card id="costs">
@@ -106,8 +114,8 @@ export default function LiveAnalytics() {
           </div>
         </Card>
 
-        <TradeResearchCard portfolioId={live.portfolioId} asset={asset} asOf={live.valuation.asOf} from={from} />
-        <ReportingPerformanceCard portfolioId={live.portfolioId} asOf={live.valuation.asOf} from={from} currency={currency} />
+        <TradeResearchCard portfolioId={live.portfolioId} asset={all ? null : asset} currency={currency} asOf={live.valuation.asOf} from={all ? snapshot.historyStart : from} />
+        {!all && <ReportingPerformanceCard portfolioId={live.portfolioId} asOf={live.valuation.asOf} from={from} currency={currency} />}
         <ReturnWindowsCard perf={perf} asset={asset} portfolioId={live.portfolioId} />
       </main>
     </div>

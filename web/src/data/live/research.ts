@@ -17,7 +17,7 @@ const arr = (v: unknown) => (Array.isArray(v) ? v.filter(isObj) : [])
     before the exit (null when the ledger can't establish it). `positionSizeBand` is the older alias of the exit size. */
 export const RESEARCH_GROUPS = ['venue', 'market', 'event', 'category', 'outcome', 'entryExecutionPriceBand', 'entryBasisBand', 'holdingDurationBand', 'exitQuantityBand', 'preExitPositionSizeBand', 'account'] as const
 export type ResearchGroup = (typeof RESEARCH_GROUPS)[number]
-export interface ExitFill { id: string; at: string; venue: string; account: string | null; market: string | null; event: string | null; category: string | null; instrument: string | null; title: string | null; outcome: string | null
+export interface ExitFill { id: string; at: string; venue: string; asset: string | null; reportingNet: string | null; account: string | null; market: string | null; event: string | null; category: string | null; instrument: string | null; title: string | null; outcome: string | null
   /** Null when the backend returned no valid quantity or notional (never substituted with zero). */
   quantity: string | null; executionNotional: string | null; notionalBasis: string | null; fee: string | null; realized: string | null; costBasis: string | null; realizedReturn: string | null; posted: boolean
   /** Before fees: gross realized result, gross (execution) cost basis released and its per-contract average. */
@@ -37,7 +37,8 @@ export interface TradeResearch { from: string; asOf: string; sampleCount: number
 const fill = (i: Obj): ExitFill | null => {
   const id = s(i.id), at = s(i.at), venue = s(i.venue)
   if (!id || !at || !venue) return null // a fill without identity, time or venue is dropped, not shown with placeholders
-  return { id, at, venue, account: s(i.account), market: s(i.market), event: s(i.event), category: s(i.category), instrument: s(i.instrument), title: s(i.title), outcome: s(i.outcome),
+  const rep = isObj(i.reporting) ? i.reporting : null
+  return { id, at, venue, asset: s(i.asset), reportingNet: rep ? s(rep.netRealized) : null, account: s(i.account), market: s(i.market), event: s(i.event), category: s(i.category), instrument: s(i.instrument), title: s(i.title), outcome: s(i.outcome),
     quantity: s(i.quantity), executionNotional: s(i.executionNotional), notionalBasis: s(i.notionalBasis), fee: s(i.fee), realized: s(i.realized), costBasis: s(i.costBasis), realizedReturn: s(i.realizedReturn), posted: i.posted === true,
     grossRealized: s(i.grossRealized), grossCostBasis: s(i.grossCostBasis), averageEntryExecutionPrice: s(i.averageEntryExecutionPrice), basisPerContract: s(i.basisPerContract),
     entryBasisBand: s(i.entryBasisBand), exitQuantityBand: s(i.exitQuantityBand) ?? s(i.positionSizeBand), positionSizeBeforeExit: s(i.positionSizeBeforeExit), preExitPositionSizeBand: s(i.preExitPositionSizeBand),
@@ -45,8 +46,8 @@ const fill = (i: Obj): ExitFill | null => {
 }
 const fills = (v: unknown) => arr(v).map(fill).filter((x): x is ExitFill => !!x)
 
-export async function readTradeResearch(portfolioId: string, q: { asset: string; asOf: string; from: string; groupBy: ResearchGroup; secondaryGroupBy?: ResearchGroup; category?: string; offset: number; limit: number }, transport: typeof fetch = fetch): Promise<TradeResearch> {
-  const p = new URLSearchParams({ asset: q.asset, asOf: q.asOf, from: q.from, groupBy: q.groupBy, offset: String(q.offset), limit: String(q.limit), ...(q.secondaryGroupBy ? { secondaryGroupBy: q.secondaryGroupBy } : {}), ...(q.category ? { category: q.category } : {}) })
+export async function readTradeResearch(portfolioId: string, q: { asset: string | null; currency?: string | null; asOf: string; from: string; groupBy: ResearchGroup; secondaryGroupBy?: ResearchGroup; category?: string; offset: number; limit: number }, transport: typeof fetch = fetch): Promise<TradeResearch> {
+  const p = new URLSearchParams({ ...(q.asset ? { asset: q.asset } : {}), ...(q.currency ? { currency: q.currency } : {}), asOf: q.asOf, from: q.from, groupBy: q.groupBy, offset: String(q.offset), limit: String(q.limit), ...(q.secondaryGroupBy ? { secondaryGroupBy: q.secondaryGroupBy } : {}), ...(q.category ? { category: q.category } : {}) })
   const r = await backendRequest(`portfolios/${encodeURIComponent(portfolioId)}/analytics/trade-research?${p}`, undefined, transport)
   if (!isObj(r) || !Array.isArray(r.groups) || !Array.isArray(r.items)) throw new ContractError('trade_research')
   const pg = isObj(r.pagination) ? r.pagination : {}
@@ -65,12 +66,47 @@ export async function readTradeResearch(portfolioId: string, q: { asset: string;
   }
 }
 
-export interface ReportingPerformance { currency: string; twr: string | null; twrUnavailableReason: string | null; openingValue: string | null; endingValue: string | null; native: { asset: string }[] }
-export async function readReportingPerformance(portfolioId: string, q: { from: string; asOf: string; currency: string }, transport: typeof fetch = fetch): Promise<ReportingPerformance> {
-  const r = await backendRequest(`portfolios/${encodeURIComponent(portfolioId)}/analytics/reporting-performance?${new URLSearchParams(q)}`, undefined, transport)
+/** One consolidated point in the reporting currency: the backend's complete value (null when some asset has no
+ *  conversion or valuation) and its known subtotal, with the point's own eligibility. */
+export interface ReportingPoint { asOf: string; completeValue: string | null; knownSubtotal: string | null; eligible: boolean; reason: string | null; twr: string | null; drawdown: string | null }
+/** Tracked holdings in the reporting currency: known subtotals, with the count of positions that couldn't be included. */
+export interface TrackedTotal { knownSubtotal: string | null; unavailablePositions: number | null }
+export interface ReportingPerformance {
+  currency: string; twr: string | null; twrUnavailableReason: string | null; openingValue: string | null; endingValue: string | null
+  endingKnownSubtotal: string | null; endingEligible: boolean; endingReason: string | null; maximumDrawdown: string | null
+  native: { asset: string; value: string | null; quality: string | null; netRealized: TrackedTotal; netUnrealized: TrackedTotal }[]
+  history: ReportingPoint[]
+  trailing: { windowDays: number; value: string | null; coverage: string | null }[]
+  tracked: { markedValue: TrackedTotal; netRealized: TrackedTotal; netUnrealized: TrackedTotal; grossRealized: TrackedTotal; grossUnrealized: TrackedTotal } | null
+}
+const point = (o: Obj): ReportingPoint | null => { const asOf = s(o.asOf); return asOf ? { asOf, completeValue: s(o.completeValue), knownSubtotal: s(o.knownSubtotal), eligible: o.eligible === true, reason: s(o.ineligibleReason),
+  twr: s(o.twr), drawdown: isObj(o.drawdown) ? s(o.drawdown.value) : s(o.drawdown) } : null }
+const total = (v: unknown): TrackedTotal => (isObj(v) ? { knownSubtotal: s(v.knownSubtotal), unavailablePositions: optCnt(v.unavailablePositions) } : { knownSubtotal: null, unavailablePositions: null })
+export function readReportingResponse(r: unknown): ReportingPerformance {
   if (!isObj(r) || !s(r.currency)) throw new ContractError('reporting_performance')
   const o = isObj(r.opening) ? r.opening : {}, e = isObj(r.ending) ? r.ending : {}
-  return { currency: s(r.currency)!, twr: s(r.twr), twrUnavailableReason: s(r.twrUnavailableReason), openingValue: s(o.completeValue), endingValue: s(e.completeValue), native: arr(r.native).flatMap((x) => { const a = s(x.asset); return a ? [{ asset: a }] : [] }) }
+  const t = isObj(e.trackedHoldings) ? e.trackedHoldings : null
+  const dd = isObj(r.maximumDrawdown) ? s(r.maximumDrawdown.value) : s(r.maximumDrawdown)
+  return { currency: s(r.currency)!, twr: s(r.twr), twrUnavailableReason: s(r.twrUnavailableReason), openingValue: s(o.completeValue), endingValue: s(e.completeValue),
+    endingKnownSubtotal: s(e.knownSubtotal), endingEligible: e.eligible === true, endingReason: s(e.ineligibleReason), maximumDrawdown: dd,
+    native: arr(r.native).flatMap((x) => { const a = s(x.asset), end = isObj(x.ending) ? x.ending : {}, th = isObj(end.trackedHoldings) ? end.trackedHoldings : {}
+      return a ? [{ asset: a, value: s(end.value), quality: s(end.valuationQuality), netRealized: total(th.netRealized), netUnrealized: total(th.netUnrealized) }] : [] }),
+    history: arr(r.history).flatMap((p) => point(p) ?? []),
+    trailing: arr(r.trailingReturns).flatMap((t) => (typeof t.windowDays === 'number' ? [{ windowDays: t.windowDays, value: s(t.value), coverage: s(t.coverage) }] : [])),
+    tracked: t ? { markedValue: total(t.markedValue), netRealized: total(t.netRealized), netUnrealized: total(t.netUnrealized), grossRealized: total(t.grossRealized), grossUnrealized: total(t.grossUnrealized) } : null }
+}
+const reportingCache = new Map<string, Promise<ReportingPerformance>>()
+/** Cached per portfolio, cutoff, range and currency (the page and Analytics read the same period). */
+export function readReportingPerformance(portfolioId: string, q: { from: string; asOf: string; currency: string }, transport: typeof fetch = fetch): Promise<ReportingPerformance> {
+  const key = portfolioId + '?' + new URLSearchParams(q)
+  let p = reportingCache.get(key)
+  if (!p) {
+    p = backendRequest(`portfolios/${encodeURIComponent(portfolioId)}/analytics/reporting-performance?${new URLSearchParams(q)}`, undefined, transport).then(readReportingResponse)
+    p.catch(() => reportingCache.delete(key))
+    if (reportingCache.size > 24) reportingCache.delete(reportingCache.keys().next().value!)
+    reportingCache.set(key, p)
+  }
+  return p
 }
 
 /* ── Resolved positions (GET /portfolios/:id/analytics/resolved-positions) ──
@@ -133,8 +169,9 @@ export function readResolvedSummary(raw: unknown): ResolvedSummary {
   return out
 }
 const resolvedCache = new Map<string, Promise<ResolvedSummary>>()
-export function readResolved(portfolioId: string, q: { asset: string; asOf: string; from: string; side?: 'yes' | 'no' }, t: typeof fetch = fetch): Promise<ResolvedSummary> {
-  const params = new URLSearchParams({ asset: q.asset, asOf: q.asOf, from: q.from, limit: '1', ...(q.side ? { side: q.side } : {}) })
+/** `asset: null` reads every settlement asset of the portfolio (the whole-portfolio scope). */
+export function readResolved(portfolioId: string, q: { asset: string | null; asOf: string; from: string; side?: 'yes' | 'no' }, t: typeof fetch = fetch): Promise<ResolvedSummary> {
+  const params = new URLSearchParams({ ...(q.asset ? { asset: q.asset } : {}), asOf: q.asOf, from: q.from, limit: '1', ...(q.side ? { side: q.side } : {}) })
   const key = portfolioId + '?' + params
   let p = resolvedCache.get(key)
   if (!p) {

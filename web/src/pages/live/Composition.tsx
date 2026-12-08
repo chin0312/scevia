@@ -238,3 +238,88 @@ export function TrackedAttributionCard({ perf, exp, asset }: { perf: Performance
     </Card>
   )
 }
+
+/** Composition of the whole portfolio in the reporting currency. Every amount and weight is the backend's allocation
+ *  history at the valuation cutoff with `currency` (its own FX references); exposure rows only label positions and
+ *  list them on drill-down in their own asset. Nothing is summed or converted here. */
+export function AllAssetsComposition({ scopes, portfolioId, asOf, from, currency }: { scopes: { asset: string; exp: Exposure }[]; portfolioId: string; asOf: string; from: string | null; currency: string }) {
+  const [dim, setDim] = useState<Dimension>('category')
+  const [basis, setBasis] = useState<Basis>('value')
+  const [open, setOpen] = useState<string | null>(null)
+  const [hier, setHier] = useState('category')
+  const [histDim, setHistDim] = useState<Dimension>('category')
+  const [hBasis, setHBasis] = useState<HistoryBasis>('marked_value')
+  const [deep, setDeep] = useState<{ id: string; asset: string } | null>(null)
+  const instruments = useMemo(() => scopes.flatMap(({ asset, exp }) => exp.instruments.map((i) => ({ i, asset }))), [scopes])
+  const snapDim = dim === 'horizon' ? undefined : SNAPSHOT_DIM[dim]
+  const snapBasis: HistoryBasis = basis === 'cost' ? 'fee_inclusive_basis' : 'marked_value'
+  const base = { asset: '', currency, asOf, from: asOf, sampling: 'daily' as const, limit: 1 }
+  const snap = useAllocation(portfolioId, snapDim ? { ...base, dimension: snapDim, basis: snapBasis } : null)
+  const parents = useAllocation(portfolioId, basis === 'value' ? { ...base, dimension: hier === 'venue' ? 'byVenue' : hier === 'event' ? 'byEvent' : 'byCategory', basis: 'marked_value' } : null)
+  const leaves = useAllocation(portfolioId, basis === 'value' ? { ...base, dimension: 'byPosition' as HistoryDimension, basis: 'marked_value' } : null)
+  const hist = useAllocation(portfolioId, from ? { asset: '', ...(hBasis === 'position_count' ? {} : { currency }), asOf, from, dimension: SNAPSHOT_DIM[histDim]!, basis: hBasis } : null)
+  const money = (v: string | number | null | undefined) => (v == null ? 'Unavailable' : native(String(v), currency))
+  const positionOf = (key: string) => { try { const [venue, account, instrument] = JSON.parse(key) as string[]; return instruments.find((x) => x.i.venue === venue && x.i.account === account && x.i.instrument === instrument) ?? null } catch { return null } }
+  const membersOf = (d: Dimension, id: string) => instruments.filter(({ i, asset }) => d === 'category' ? i.category === id : d === 'platform' ? i.venue === id : d === 'outcome' ? i.outcome?.toLowerCase() === id.toLowerCase()
+    : d === 'settlement' ? asset === id : d === 'account' ? JSON.stringify([i.venue, i.account]) === id : false)
+  const labelFor = (d: Dimension, id: string) => id === 'unmapped' ? 'Unclassified' : d === 'platform' ? venueName(id) : d === 'outcome' ? id.toUpperCase()
+    : d === 'account' ? (() => { try { return `${venueName((JSON.parse(id) as string[])[0])} account` } catch { return 'Account' } })() : id
+  const view = useMemo((): { rows: CompositionViewRow[] | null; denominator: string | null; unavailable: string | null; note: string | null } => {
+    const none = { rows: null, denominator: null, note: null }
+    if (dim === 'horizon') return { ...none, unavailable: `The resolution schedule is per settlement asset; choose an asset, or see Upcoming resolutions.` }
+    if (!snapDim) return { ...none, unavailable: `${DIMENSION_LABEL[dim]} ${NEEDS_METADATA}.` }
+    if (!snap || 'loading' in snap) return { ...none, unavailable: null }
+    if (snap.error) return { ...none, unavailable: `${DIMENSION_LABEL[dim]} couldn’t be loaded. ${snap.error}` }
+    const it = snap.v!.items.at(-1)
+    if (!it || it.availability === 'unavailable') return { ...none, unavailable: reasonText(it?.reason ?? 'unavailable') }
+    const counts = [it.unmarkedPositions ? `${count(it.unmarkedPositions, 'position')} without a mark` : '', it.unavailablePositions ? `${count(it.unavailablePositions, 'position')} without a ${basis === 'cost' ? 'known cost basis' : 'value'}` : '',
+      it.unmappedPositions ? `${count(it.unmappedPositions, 'position')} unclassified` : '', it.missingConversions ? `${count(it.missingConversions, 'position')} without a ${currency} reference` : ''].filter(Boolean)
+    return { rows: it.rows.map((r) => { const m = r.id === 'unmapped' ? [] : membersOf(dim, r.id); return { key: r.id, label: labelFor(dim, r.id), amount: money(r.knownValue), value: num(r.knownValue), weight: r.weight, count: m.length || undefined, openable: m.length > 0 } }),
+      denominator: `${basis === 'cost' ? 'Known cost basis, including fees,' : 'Known marked value'} of open positions in ${currency}: ${money(it.denominator)}${it.availability === 'known_subset' ? ' (known values only)' : ''}`,
+      note: counts.length ? `${counts.join(', ')}; excluded.` : null, unavailable: null }
+  }, [snap, dim, basis, snapDim, currency, instruments]) // eslint-disable-line react-hooks/exhaustive-deps
+  const root = useMemo((): TreeNode | null => {
+    const p = parents && !('loading' in parents) ? parents.v?.items.at(-1) : null, l = leaves && !('loading' in leaves) ? leaves.v?.items.at(-1) : null
+    if (!p || !l || p.availability === 'unavailable' || l.availability === 'unavailable') return null
+    const group = (x: { i: InstrumentRow }) => (hier === 'venue' ? x.i.venue : hier === 'event' ? x.i.event : x.i.category) ?? 'unmapped'
+    const kids = p.rows.map((r) => ({ key: `g:${r.id}`, label: hier === 'venue' ? venueName(r.id) : hier === 'event' ? instruments.find((x) => x.i.event === r.id)?.i.title ?? 'Unmapped event' : labelFor('category', r.id), value: num(r.knownValue) ?? 0,
+      children: l.rows.flatMap((leaf) => { const x = positionOf(leaf.id); return x && group(x) === r.id ? [{ key: leaf.id, label: titleOf(x.i), value: num(leaf.knownValue) ?? 0, leafId: leaf.id }] : [] }) }))
+    return { key: 'root', label: 'Open positions', value: num(p.denominator) ?? 0, children: kids }
+  }, [parents, leaves, hier, instruments]) // eslint-disable-line react-hooks/exhaustive-deps
+  const historyData = useMemo((): HistoryInput | null => {
+    const h = hist && !('loading' in hist) ? hist.v : null
+    if (!h || !h.items.length) return null
+    const ids = [...new Set(h.items.flatMap((it) => it.rows.map((r) => r.id)))]
+    return { dates: h.items.map((it) => it.asOf), labels: h.items.map((it) => day(it.asOf, { month: 'short', day: 'numeric' })), partial: h.items.map((it) => it.availability === 'known_subset'),
+      series: ids.map((id) => ({ key: id, label: labelFor(histDim, id),
+        values: h.items.map((it) => it.availability === 'unavailable' ? null : num(it.rows.find((r) => r.id === id)?.knownValue ?? '0')),
+        weights: h.items.map((it) => it.availability === 'unavailable' ? null : it.rows.find((r) => r.id === id)?.weight ?? 0) })) }
+  }, [hist, histDim]) // eslint-disable-line react-hooks/exhaustive-deps
+  const drill = open ? membersOf(dim, open) : []
+  const openLeaf = (key: string) => { const x = positionOf(key); if (x) setDeep({ id: key3(x.i), asset: x.asset }) }
+  const deepExp = deep ? scopes.find((s) => s.asset === deep.asset)?.exp ?? null : null
+  return <>
+    <CompositionExplorer sub={`Open positions, all assets in ${currency}`}
+      dims={DIMENSIONS.map((d) => ({ id: d, label: DIMENSION_LABEL[d], unavailable: SNAPSHOT_DIM[d] ? null : d === 'horizon' ? 'per settlement asset' : NEEDS_METADATA }))} primary={[...PRIMARY_DIMENSIONS]}
+      dim={dim} onDim={(d) => { setDim(d as Dimension); setOpen(null) }}
+      bases={(['value', 'cost'] as Basis[]).map((b) => ({ id: b, label: BASIS_LABEL[b] }))} basis={basis} onBasis={(b) => { setBasis(b as Basis); setOpen(null) }}
+      rows={view.rows} denominator={view.denominator} note={view.note}
+      unavailable={view.unavailable ? <p className="unavailable">{view.unavailable}</p> : undefined}
+      onOpen={(k) => setOpen((o) => (o === k ? null : k))}
+      fmtAmount={(v) => money(v)}
+      tree={{ hierarchies: HIERARCHIES, hierarchy: hier, onHierarchy: setHier, root: basis === 'value' ? root : null, onLeaf: (n) => n.leafId && openLeaf(n.leafId),
+        unavailable: basis === 'cost' ? 'The treemap uses the backend’s marked values; cost basis is shown in the donut and bars.' : !root && parents && !('loading' in parents) && leaves && !('loading' in leaves) ? 'The backend didn’t return the allocation this hierarchy needs.' : null }}
+      history={{ dims: HIST_DIMS.map((d) => ({ id: d, label: DIMENSION_LABEL[d] })), dim: histDim, onDim: (d) => setHistDim(d as Dimension), fmt: (v) => (hBasis === 'position_count' ? count(v, 'position') : money(v)), data: historyData,
+        controls: <Seg label="History basis" options={HIST_BASES.map((b) => b.id)} value={hBasis} onChange={setHBasis} render={(o) => HIST_BASES.find((b) => b.id === o)!.label} />,
+        loading: !!hist && 'loading' in hist, unavailable: !from ? 'Allocation history needs an eligible period opening.' : hist?.error ? `Allocation history couldn’t be loaded. ${hist.error}` : null,
+        note: <>{HIST_BASES.find((b) => b.id === hBasis)!.note} {hBasis === 'position_count' ? '' : `Converted by the backend into ${currency} at each cutoff. `}Each cutoff uses the positions held then and the classification known then. Shares are the backend’s, of its stated denominator.</> }} />
+    {deep && deepExp && <LivePositionDetail id={deep.id} exp={deepExp} asset={deep.asset} onClose={() => setDeep(null)} />}
+    {open && <Card id="composition-positions" flush>
+      <CardHeader title={`Positions in ${view.rows?.find((r) => r.key === open)?.label ?? 'this group'}`} sub={`${count(drill.length, 'position')}, each in its own settlement asset`} right={<button type="button" className="link" onClick={() => setOpen(null)}>Close</button>} />
+      <div className="dt-wrap"><table className="dt" aria-label="Positions in this group">
+        <thead><tr><th scope="col">Position</th><th scope="col">Platform</th><th scope="col" className="r">Quantity</th><th scope="col" className="r">Marked value</th></tr></thead>
+        <tbody>{drill.map(({ i, asset }) => <tr key={`${i.account}|${i.instrument}`}><td className="mkt"><button type="button" className="link" onClick={() => setDeep({ id: key3(i), asset })}>{titleOf(i)}</button></td><td>{venueName(i.venue)}</td><td className="r tnum">{i.quantity}</td><td className="r tnum">{native(i.knownMarketValue, asset)}</td></tr>)}</tbody>
+      </table></div>
+    </Card>}
+  </>
+}

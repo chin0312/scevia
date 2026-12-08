@@ -35,7 +35,8 @@ async function throughPortfolio(info: InstrumentInfo, held: HeldIn, transport: t
   const m = await readLiveMarket(marketId, transport).catch(() => null)
   if (!m?.title) return info
   const type = m.outcomes.find((o) => o.id === info.id)?.type?.toUpperCase()
-  return { ...info, venue: info.venue ?? m.venue, title: m.title, outcome: type === 'YES' ? 'YES' : type === 'NO' ? 'NO' : null }
+  return { ...info, venue: info.venue ?? m.venue, title: m.title, outcome: type === 'YES' ? 'YES' : type === 'NO' ? 'NO' : null,
+    lifecycle: m.resolution ? 'resolved' : m.lifecycle ?? info.lifecycle }
 }
 
 export async function describeInstruments(ids: string[], transport: typeof fetch = fetch, held?: HeldIn): Promise<Map<string, InstrumentInfo>> {
