@@ -483,7 +483,7 @@ test('Scenario Lab: a frozen backend baseline, an explicit change with an unknow
   await change.selectOption('exit')
   await expect(page.getByLabel(/^Price for /)).toHaveValue('0.31991') // the frozen mark, editable
   await expect(page.getByLabel(/^Fee for /)).toHaveValue('unavailable') // never assumed zero
-  await page.getByRole('button', { name: 'Calculate' }).click()
+  await page.locator('#draft').getByRole('button', { name: 'Calculate' }).click()
   await expect(page.locator('#result')).toContainText('98.90')
   await expect(page.locator('#result')).toContainText('Unknown') // fees
   expect(evaluations[0]).toMatchObject({ baselineToken: TOKEN, input: { operations: [{ kind: 'exit', price: '0.31991', fee: { mode: 'unavailable' } }] } })
