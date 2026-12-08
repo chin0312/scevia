@@ -197,3 +197,5 @@ Canonical event and market navigation carries a provider-verified binding and ti
 Repeated verified Paper payout corrections use the last effective payout as their starting point. Preview flags other unresolved settlement conflicts and qualifies projected cash based on already reviewed postings. Accounting retains the original and each adjustment at its own historical cutoff. Resolved Outcome Research reports the cumulative reviewed financial adjustment separately from independent calibration evidence.
 
 Paper creation accepts optional `settlementDelaySeconds` from zero through seven days. It defaults to immediate simulated redemption. Pending verified entitlements remain separate from available virtual cash until the configured credit timestamp.
+
+Risk exposure includes `eventRelationshipContext` for reviewed relationships within the selected canonical event pairs at the requested cutoff. Its payoff basis remains the reviewed contract constraints, so related or equivalent event metadata alone does not change financial settlement.

@@ -1789,8 +1789,23 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     const { asset } = query.data
     const asOf = new Date(query.data.asOf).toISOString()
     try {
-      return await database.transaction(async (tx) => (await loadExposureInputs(tx, portfolioId, asOf, asset, query.data)).response,
-        { isolationLevel: 'repeatable read', accessMode: 'read only' })
+      return await database.transaction(async (tx) => {
+        const { response } = await loadExposureInputs(tx, portfolioId, asOf, asset, query.data)
+        const marketIds = [...new Set(response.exposure.instruments.flatMap((row) => row.market ?? []))]
+        const aliases = await simulationNatives(tx, marketIds)
+        const nativeIds = [...new Set(marketIds.map((id) => aliases.get(id)?.native ?? id))]
+        const canonical = nativeIds.length ? await tx.select({ event: markets.eventId }).from(markets)
+          .where(and(inArray(markets.id, nativeIds), sql`${markets.externalId} not like 'simulation:%'`)) : []
+        const eventIds = [...new Set(canonical.map((row) => row.event))]
+        const reviews = await readEventRelationships(tx, eventIds, new Date(asOf), true, 201)
+        const items = reviews.filter((row) => row.review === 'confirmed'
+          || (row.review === 'rejected' && row.relationshipClass === 'equivalent'))
+        return { ...response, eventRelationshipContext: {
+          scope: 'selected_canonical_exposed_event_pairs',
+          availability: reviews.length > 200 ? 'work_limit' : items.length ? 'reviewed_evidence' : 'no_reviewed_relationships',
+          payoffBasis: 'reviewed_contract_constraints', items: reviews.length > 200 ? [] : items,
+        } }
+      }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
     } catch (error) {
       if (error instanceof ScenarioError) return reply.code(422).send({ error: { code: error.message } })
       throw error

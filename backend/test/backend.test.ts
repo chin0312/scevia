@@ -1390,6 +1390,7 @@ describe('migrations and canonical persistence', () => {
     expect(reporting.json().indicativeUsd).toMatchObject({ value: '149.4', methodology: 'user_assumed_rate', fundsTransferable: false })
     const risk = await app.inject({ method: 'GET', url: prefix + '/analytics/exposure?asset=USD&venue=kalshi&asOf=' + encodeURIComponent(asOf), headers })
     expect(risk.json()).toMatchObject({ exposure: { instruments: [{ quantity: '2.5', basis: '1.1' }] },
+      eventRelationshipContext: { availability: 'no_reviewed_relationships', payoffBasis: 'reviewed_contract_constraints', items: [] },
       settlement: { result: { status: 'unavailable' } } })
     const scenario = await app.inject({ method: 'POST', url: prefix + '/scenarios/evaluate', headers, payload: {
       source: { mode: 'actual', accounts: [account!.id], venue: 'kalshi', asOf, asset: 'USD' },
