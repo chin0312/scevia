@@ -28,3 +28,31 @@ To reproduce, choose two exact canonical outcomes with stored completed hourly r
 A later ordinary-server read during background acquisition returned seven open holdings with estimated marks across all four venues and an authoritative consolidated value of 4004.911871899262 USD. The independent reconciliation is 1002.533 USD plus 2004.73301 USDC at 0.9999 USD and 999.076198 JUPUSD at 0.998769 USD. The reporting API considered financial and FX coverage eligible at that cutoff. This is a successful point-in-time read, with no guarantee that subsequent quotes remain current.
 
 The current capture's funding buckets begin at different times. A historical query starting before the last bucket's coverage start returned `history_starts_after_period_start`. The same server returned four populated consolidated time-weighted return points when starting at the last bucket's opening on December 6 at 13:37:15 UTC. The initial long-range query therefore needs capture coverage work. Extending today’s marks backward would misstate the return.
+
+## Common-inception capture candidate
+
+The disposable validation candidate aligns the four hypothetical capital openings to August 31, 2026 at 04:00 UTC. Market and event identities, original prices, all 36 execution timestamps and fees, and verified resolution evidence are unchanged. The approved 15-market source capture remains intact. The candidate passed the ordinary-server curated journey, produced cash-inclusive historical venue allocation and returned 99 eligible consolidated return points out of 101. Its ending point was qualified as outside the declared history interval on that run. Set `curatedSample.requirePopulatedHistory` to true in the private plan to assert both eligible returns and cash-inclusive composition.
+
+Reproduce on an isolated copy of the authorized integration database with the original capture available:
+
+```sh
+cd backend
+FX_ARCHIVE_AUTHORIZED=YES npm run fx:archive -- coingecko-jupusd 105
+node --input-type=module <<'JS'
+import { readFileSync, writeFileSync } from 'node:fs'
+const original = '.local-demo/curated-sample.json'
+const candidate = '.local-demo/curated-common-inception.json'
+const capture = JSON.parse(readFileSync(original, 'utf8'))
+const inception = capture.capital.map((bucket) => bucket.openedAt).sort()[0]
+capture.capital = capture.capital.map((bucket) => ({ ...bucket, openedAt: inception }))
+writeFileSync(candidate, JSON.stringify(capture), { mode: 0o600, flag: 'wx' })
+JS
+npm run demo:dataset -- validate .local-demo/curated-common-inception.json
+export DEMO_DATASET_PATH="$(pwd -P)/.local-demo/curated-common-inception.json"
+```
+
+Continue with the integration startup instructions using that dataset path. Only use the candidate to initialize a fresh disposable Sample or explicitly reset a disposable Sample. Existing owners keep their current portfolio on ordinary startup and refresh. The checked database had 107 CoinGecko daily JUPUSD references, with earliest observation August 26, and 426 stored Kraken USDC references. These counts include evidence already stored before the bounded backfill.
+
+A separate restarted server with tracking enabled advanced quote clocks without a refresh request for Polymarket, Kalshi and Hyperliquid. The returned canonical mappings covered 15 of 15 Sample catalog entries. Two Jupiter markets still had consecutive worker failures over that run and no newer quote clock. The other Jupiter entry was not shown as a worker attempt. Sample identity and all hypothetical trades were unchanged. Stable four-venue acquisition still requires follow-up.
+
+The ordinary-server regression baseline passed all 34 steps, including the populated PostgreSQL upgrade and backend restart. The candidate was validated separately using the same executable backend.

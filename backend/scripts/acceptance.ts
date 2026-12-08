@@ -38,7 +38,7 @@ type Plan = {
   markets: { provider: 'polymarket' | 'kalshi' | 'hyperliquid' | 'jupiter'; market: string; source?: 'native'; follow?: boolean }[]
   history: { from: string; through: string }
   curatedSample?: { revision: string; marketCount: number; from: string; tradeExitCount: number;
-    cash: Array<{ venue: string; asset: string; balance: string }>; resolvedPayout: string; replay?: Json; alignedPair?: { instruments: [string, string]; from: string; through: string } }
+    cash: Array<{ venue: string; asset: string; balance: string }>; resolvedPayout: string; replay?: Json; requirePopulatedHistory?: boolean; alignedPair?: { instruments: [string, string]; from: string; through: string } }
   fallback?: { instrumentId: string; source: 'predexon' | 'prediction' }[]
   discovery: { polymarket: string; kalshi: string; jupiter: string }
   stress: Json
@@ -892,6 +892,7 @@ async function curatedSampleJourney() {
     }
     const cashComposition = await latestComposition('cash_inclusive')
     const cashPoint = cashComposition.items.findLast((item: Json) => item.rows?.length >= 4)
+    if (expected.requirePopulatedHistory) check(cashPoint, 'curated cash-inclusive venue composition is unavailable')
     if (!cashPoint) check(cashComposition.items.some((item: Json) =>
       item.reason === 'complete_cash_and_inventory_unavailable' || item.missingConversions > 0),
     'curated cash-inclusive composition lacks a coverage reason')
@@ -903,6 +904,8 @@ async function curatedSampleJourney() {
     check(new Decimal(compositionPoint.denominator).eq(compositionTotal), 'curated historical venue composition does not reconcile')
     const performance = await v1('GET', root + '/analytics/reporting-performance?' + new URLSearchParams({ ...period, currency: 'USD' }))
     check(performance.history.length > 1 && performance.native.length >= 3, 'curated performance coverage unavailable')
+    const eligibleReturnPoints = performance.history.filter((point: Json) => point.twr != null).length
+    if (expected.requirePopulatedHistory) check(eligibleReturnPoints > 1, 'curated consolidated returns are unavailable')
     const risk = await v1('GET', root + '/analytics/exposure?' + new URLSearchParams({ asset: 'USD', asOf }))
     check(risk.exposure.instruments.some((item: Json) => new Decimal(item.quantity).gt(0)), 'curated native exposure unavailable')
     const resolvedHolding = resolved.items.find((row: Json) => row.selectedOutcomeOccurred === true && row.instrument)
@@ -996,7 +999,9 @@ async function curatedSampleJourney() {
       frozenReplay, cashInclusiveComposition: cashPoint ? 'available' : cashComposition.items.at(-1)?.reason ?? 'qualified',
       marketCalibration: { samples: marketCalibration.sampleCount, exclusions: marketCalibration.excluded.map((row: Json) => row.reason) },
       correlation: { pairedChanges: pair.pairedChanges, coefficient: pair.coefficient, reason: pair.reason },
-      compositionPoints: composition.items.length, performancePoints: performance.history.length, markets: expected.marketCount, exits: research.sampleCount, payout: payout.toFixed(), calibration: resolved.calibration.sampleCount,
+      compositionPoints: composition.items.length, performancePoints: performance.history.length,
+      eligibleReturnPoints,
+      endingReturnQualification: performance.ending?.ineligibleReason ?? null, markets: expected.marketCount, exits: research.sampleCount, payout: payout.toFixed(), calibration: resolved.calibration.sampleCount,
       overlap: overlap.ratio, refresh: { total: refreshedIdentities.size, results: refreshResults } }
   })
 }
