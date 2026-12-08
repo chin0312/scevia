@@ -28,7 +28,7 @@ import {
 } from '../../data/live/scenarios'
 import { ReplayCard } from './Replay'
 import { DenominationView, ResultView, SavedScenarios, StressCard, errorText } from './scenarioParts'
-import { LiveNotices, contract, instant, native, num, pricePlaces, useAsset, useLive, venueName } from './common'
+import { LiveNotices, contract, instant, native, num, pricePlaces, useLive, useScope, useSectionAsset, venueName } from './common'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 type Start = 'This portfolio' | 'Build from scratch'
@@ -44,7 +44,13 @@ const dec = (v: string) => { const p = parseDecimal(v); return p.ok ? (p as { te
 export default function LiveScenarioLab() {
   useHashScroll()
   const live = useLive()
-  const { scope, control } = useAsset(live)
+  // A scenario baseline is frozen in one settlement asset; drafts of several assets join in "Several assets". The draft
+  // starts in the page scope's asset (the busiest one for the whole portfolio) and the reader can draft another.
+  const page = useScope(live)
+  const initial = useSectionAsset(live, page.all, page.scope).scope
+  const [draftAsset, setDraftAsset] = useState<string | null>(null)
+  const scope = live.scopes.find((s) => s.asset === draftAsset) ?? initial
+  const control = live.scopes.length > 1 ? <Seg label="Draft asset" options={live.scopes.map((s) => s.asset)} value={scope?.asset ?? ''} onChange={setDraftAsset} /> : null
   const [start, setStart] = useState<Start>('This portfolio')
   const scratch = start === 'Build from scratch'
   const [collection, setCollection] = useState<{ id: string | null; error: string | null } | null>(null)

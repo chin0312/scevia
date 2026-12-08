@@ -8,7 +8,7 @@
    Composition uses for groupings the exposure response doesn't carry (outcome, underlying, settlement asset, cost basis).
    Rows are the backend's groups and weights; the frontend never sums them. */
 import { backendRequest } from '../liveWorkspace'
-import { ContractError, ratio, type Dec } from './contracts'
+import { ContractError, ratio, type Dec, type Ratio } from './contracts'
 import { readDecimal } from '../workspace'
 
 type Obj = Record<string, unknown>
@@ -28,6 +28,16 @@ export interface AllocationItem {
   asOf: string; availability: 'known_marked_scope' | 'known_subset' | 'unavailable'; reason: string | null
   denominator: Dec | null; rows: { id: string; knownValue: Dec; weight: number | null }[]
   unmarkedPositions: number | null; unavailablePositions: number | null; unmappedPositions: number | null; missingConversions: number | null
+  /** The backend's concentration of this item's rows (HHI, effective count, top shares), when it returns one. */
+  concentration: Concentration | null
+}
+export interface Concentration { hhi: Ratio; effectiveExposures: Dec; topShares: { count: number; weight: Ratio }[] }
+function readConcentration(v: unknown, f: string): Concentration | null {
+  if (!isObj(v)) return null
+  const hhi = ratio(v.hhi)
+  if (!hhi || !Array.isArray(v.topShares)) throw new ContractError(f)
+  return { hhi, effectiveExposures: dec(v.effectiveExposures, f + '.effectiveExposures'),
+    topShares: v.topShares.map((t, i) => { const x = obj(t, `${f}.topShares[${i}]`), w = ratio(x.weight); if (!w) throw new ContractError(`${f}.topShares[${i}].weight`); return { count: nat(x.count, `${f}.topShares[${i}].count`), weight: w } }) }
 }
 export interface AllocationHistory { from: string; asOf: string; dimension: string; basis: string; sampling: string; total: number; offset: number; items: AllocationItem[] }
 
@@ -43,7 +53,8 @@ export function readAllocationHistory(raw: unknown): AllocationHistory {
       return { asOf: str(o.asOf, f + '.asOf'), availability, reason: typeof o.reason === 'string' ? o.reason : null, denominator: optDec(o.denominator, f + '.denominator'),
         rows: o.rows.map((r, j) => { const ro = obj(r, `${f}.rows[${j}]`); return { id: str(ro.id, `${f}.rows[${j}].id`), knownValue: dec(ro.knownValue, `${f}.rows[${j}].knownValue`), weight: ratio(ro.weight)?.value ?? null } }),
         unmarkedPositions: optNat(o.unmarkedPositions, f + '.unmarkedPositions'), unavailablePositions: optNat(o.unavailablePositions, f + '.unavailablePositions'),
-        unmappedPositions: optNat(o.unmappedPositions, f + '.unmappedPositions'), missingConversions: optNat(o.missingConversions, f + '.missingConversions') } }) }
+        unmappedPositions: optNat(o.unmappedPositions, f + '.unmappedPositions'), missingConversions: optNat(o.missingConversions, f + '.missingConversions'),
+        concentration: readConcentration(o.concentration, f + '.concentration') } }) }
 }
 
 export interface AllocationQuery { asset: string; currency?: string; asOf: string; from: string; dimension: HistoryDimension; basis: HistoryBasis; sampling?: Sampling; limit?: number }

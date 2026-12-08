@@ -103,11 +103,6 @@ export function useSectionAsset(live: LivePortfolio, all: boolean, scope: LiveSc
   const control = all && live.scopes.length > 1 ? <Seg label="Settlement asset" options={live.scopes.map((s) => s.asset)} value={chosen?.asset ?? ''} onChange={setPick} /> : null
   return { scope: chosen, control }
 }
-/** Older name kept for sections that are per settlement asset by nature. */
-export function useAsset(live: LivePortfolio) {
-  const { all, scope } = useScope(live)
-  return useSectionAsset(live, all, scope)
-}
 
 /** The backend valuation in the reporting currency (backend FX). Requested on a currency change without reloading the
  *  workspace; a revision that moved in between is reported instead of combined. */
