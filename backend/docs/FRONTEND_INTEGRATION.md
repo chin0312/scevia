@@ -176,7 +176,7 @@ The operational inbox supports optional `portfolioId` on `GET /v1/notifications`
 
 ## Start the four-venue Sample in local integration
 
-Use PR #11’s backend with the existing authorized development PostgreSQL database and 15-market capture. The database must contain the corresponding canonical catalog and historical evidence. Use the existing authorized integration database or an isolated clone if running acceptance. Keep the approved capture under the ignored `backend/.local-demo/` directory as `curated-sample.json`. Keep the provider settings, credentials, database URL and existing local bearer in the backend’s ignored `.env` file. Never place provider credentials in frontend configuration.
+Use PR #11’s backend with the existing authorized development PostgreSQL database and 15-market capture. The database must contain the corresponding canonical catalog and historical evidence. Use the existing authorized integration database or an isolated clone if running acceptance. Keep the approved source capture under the ignored `backend/.local-demo/` directory as `curated-sample.json`. For new demonstration workspaces, prepare the common-inception dataset `curated-common-inception.json` using the [readiness reproduction steps](SAMPLE_LIVE_READINESS.md#common-inception-capture-candidate). Keep the provider settings, credentials, database URL and existing local bearer in the backend’s ignored `.env` file. Never place provider credentials in frontend configuration.
 
 From the repository root:
 
@@ -188,7 +188,7 @@ export HOST=127.0.0.1
 export PORT=3087
 export CORS_ORIGINS=http://localhost:5173
 export DEMO_CAPTURE_AUTHORIZED=YES
-export DEMO_DATASET_PATH="$(pwd -P)/.local-demo/curated-sample.json"
+export DEMO_DATASET_PATH="$(pwd -P)/.local-demo/curated-common-inception.json"
 npm run demo:dataset -- validate "$DEMO_DATASET_PATH"
 npm run db:migrate
 npm run build

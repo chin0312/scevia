@@ -56,6 +56,19 @@ describe('general Jupiter Prediction markets', () => {
     await expect(leaky.book('POLY-1', signal)).rejects.toThrow(/^jupiter_response_unavailable$/)
   })
 
+  it('does not charge the budget or reach Jupiter for an already aborted request', async () => {
+    const reserve = vi.fn().mockResolvedValue(undefined)
+    const transport = vi.fn<typeof fetch>().mockImplementation(async () =>
+      Response.json({ yes_dollars: [['0.5', 1]], no_dollars: [['0.4', 1]] }))
+    const service = new JupiterPredictionService('test-key', transport, { reserve }, 60_000)
+    await service.book('POLY-1', signal)
+    const abort = new AbortController()
+    abort.abort()
+    await expect(service.book('POLY-2', abort.signal)).rejects.toMatchObject({ name: 'AbortError' })
+    expect(reserve).toHaveBeenCalledTimes(1)
+    expect(transport).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps payout and lost-position history rows whose order key is empty', async () => {
     const owner = '11111111111111111111111111111111'
     const row = { id: 5, eventType: 'payout_claimed', signature: '1'.repeat(64), slot: 9, timestamp: 1_700_000_000, ownerPubkey: owner,
