@@ -114,8 +114,11 @@ export function Menu({ trigger, children, align = 'right', width = 260, label }:
       const anchored = m.offsetParent === wrap.current, isUp = m.style.top === 'auto'
       const below = anchored && isUp ? vh - t.bottom - MENU_GAP - MENU_EDGE : vh - r.top - MENU_EDGE, above = t.top - MENU_GAP - MENU_EDGE
       const up = anchored && m.scrollHeight > below && above > below
-      const left = r.left - Number(/translateX\((-?[\d.]+)px\)/.exec(m.style.transform)?.[1] ?? 0)
-      const dx = left < MENU_EDGE ? MENU_EDGE - left : left + r.width > vw - MENU_EDGE ? vw - MENU_EDGE - (left + r.width) : 0
+      // Measured from layout (offsets), not the painted box: the opening animation scales the menu, and the shift
+      // below is applied with the independent `translate` property so the animation's `transform` never overrides it.
+      const parent = m.offsetParent instanceof HTMLElement ? m.offsetParent.getBoundingClientRect().left : 0
+      const left = parent + m.offsetLeft, width = m.offsetWidth
+      const dx = left < MENU_EDGE ? MENU_EDGE - left : left + width > vw - MENU_EDGE ? vw - MENU_EDGE - (left + width) : 0
       setPlace({ up, maxH: Math.max(120, Math.floor(up ? above : below)), dx })
     }
     fit()
@@ -127,7 +130,7 @@ export function Menu({ trigger, children, align = 'right', width = 260, label }:
     <div className="menu-wrap" ref={wrap}>
       {trigger({ 'aria-expanded': open, 'aria-haspopup': 'menu', 'aria-controls': id, onClick: () => setOpen((o) => !o), ref: btn })}
       {open && <div className="menu" id={id} role="menu" aria-label={label} ref={menu}
-        style={{ [align]: 0, width: `min(${width}px, calc(100vw - 16px))`, ...(place ? { maxHeight: place.maxH, transform: place.dx ? `translateX(${place.dx}px)` : undefined, ...(place.up ? { top: 'auto', bottom: 'calc(100% + var(--space-2))' } : {}) } : {}) }}>{children(() => close())}</div>}
+        style={{ [align]: 0, width: `min(${width}px, calc(100vw - 16px))`, ...(place ? { maxHeight: place.maxH, translate: place.dx ? `${place.dx}px 0` : undefined, ...(place.up ? { top: 'auto', bottom: 'calc(100% + var(--space-2))' } : {}) } : {}) }}>{children(() => close())}</div>}
     </div>
   )
 }

@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test'
-/* Every dropdown menu and the main dialogs stay inside the viewport: menus flip or shorten and scroll, dialogs keep
-   their header and footer visible and scroll their body. */
+/* Every dropdown menu and the main dialogs stay inside the viewport: menus flip or shorten and scroll and keep the
+   8px side margin from the first frame (the opening animation must not override the shift), dialogs keep their header
+   and footer visible and scroll their body. */
 const SIZES = [[1440, 900], [1280, 600], [1024, 768], [768, 1024], [375, 700]] as const
 const PAGES = ['/overview', '/analytics', '/risk', '/scenario-lab', '/portfolio/accounts', '/portfolio/transactions', '/portfolio/imports']
 async function checkMenus(page: Page, where: string, out: string[]) {
@@ -12,7 +13,7 @@ async function checkMenus(page: Page, where: string, out: string[]) {
     await t.click({ timeout: 2000 }).catch(() => {})
     const m = page.locator('[role="menu"]').first()
     if (await m.isVisible().catch(() => false)) {
-      const bad = await m.evaluate((el) => { const r = el.getBoundingClientRect(); const o = r.top < 0 || r.left < 0 || r.right > innerWidth + 0.5 || r.bottom > innerHeight + 0.5; return o ? `${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)} vw${innerWidth} vh${innerHeight}` : '' })
+      const bad = await m.evaluate((el) => { const r = el.getBoundingClientRect(); const o = r.top < 0 || r.left < 7.5 || r.right > innerWidth - 7.5 || r.bottom > innerHeight + 0.5; return o ? `${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)} vw${innerWidth} vh${innerHeight}` : '' })
       if (bad) out.push(`${where} menu ${await m.getAttribute('aria-label')}: ${bad}`)
       await page.keyboard.press('Escape')
     }
