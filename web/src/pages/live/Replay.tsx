@@ -165,7 +165,7 @@ export function ReplayCard({ holdings, asset, asOf, names, markets }: { holdings
         </div>
 
         <h4 className="comp-h">Positions</h4>
-        <div className="row" style={{ flexWrap: 'wrap', gap: 'var(--space-2)' }}>
+        <div className="row rp-holds" style={{ flexWrap: 'wrap', gap: 'var(--space-2)' }}>
           <Button size="sm" onClick={() => setSearch(true)}>Add market</Button>
           {!canonical && holdings.length > 0 && <small className="t3" aria-busy="true">Checking holdings…</small>}
           {fromHoldings.filter((h) => !positions.some((p) => p.instrumentId === canonical!.get(h.instrument))).map((h) =>

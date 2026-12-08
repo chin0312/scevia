@@ -475,7 +475,7 @@ button.pb-row:focus-visible { outline: 2px solid var(--color-focus-ring); outlin
 .attr-t th[scope="row"] { white-space: nowrap; font-weight: var(--font-weight-medium); }
 .ov-src { display: inline-flex; gap: var(--space-1); align-items: center; }
 .ov-score { display: grid; grid-template-columns: minmax(180px, 240px) minmax(0, 1fr); gap: var(--space-8); align-items: center; margin-bottom: var(--space-6); }
-.ov-score > div:first-child { display: flex; flex-direction: column; gap: var(--space-1); }
+.ov-score > div { display: flex; flex-direction: column; gap: var(--space-1); }
 .ov-big { font-size: var(--font-size-2xl); font-variant-numeric: tabular-nums; }
 @media (max-width: 767px) { .ov-score { grid-template-columns: 1fr; } }
 .ov-donuts { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-10); margin-bottom: var(--space-6); }
@@ -582,11 +582,13 @@ button.hist-b:not(:disabled):hover { filter: brightness(1.15); }
 .rel-rows .rel-pair { min-width: 0; }
 .rel-arrow { color: var(--color-text-secondary); padding: 0 var(--space-1); }
 .rel-c.upper { background: var(--color-bg-raised); }
-.ov-corr { display: grid; grid-template-columns: 1fr; gap: var(--space-2); align-items: start; }
+.ov-corr { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); align-items: start; }
 @media (min-width: 1680px) { .ov-corr { grid-template-columns: minmax(0, 3fr) minmax(260px, 1fr); gap: var(--space-5); } .ov-corr .comp-h { margin-top: 0; } }
 /* Historical replay */
 .rp-list { margin-bottom: var(--space-3); }
 .rp-amt { width: 8rem; }
+/* A holding's long market title wraps inside its button instead of widening the page. */
+.rp-holds .btn { max-width: 100%; height: auto; white-space: normal; text-align: start; padding-block: var(--space-1); }
 .rp-act { gap: var(--space-2); flex-wrap: wrap; margin: var(--space-3) 0; }
 .rp-tiles { margin-top: var(--space-3); }
 /* Official venue page action in research identity headers. */

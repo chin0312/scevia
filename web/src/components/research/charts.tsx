@@ -216,13 +216,17 @@ export function StackedArea({ dates, series, percent, picked, onPick, fmt, label
   const ticks = percent ? [0, 0.25, 0.5, 0.75, 1] : [0, top / 2, top]
   const pickAt = (e: React.MouseEvent) => { const r = svg.current!.getBoundingClientRect(); const vx = ((e.clientX - r.left) / r.width) * w; onPick(Math.max(0, Math.min(n - 1, Math.round(((vx - P.l) / (w - P.l - P.r)) * (n - 1))))) }
   const step = Math.max(1, Math.ceil(n / Math.max(2, Math.floor(w / 90))))
+  // End labels sit inside the plot (first starts at it, last ends at it) so neither is clipped; a label equal to the
+  // previous shown one (two cutoffs on the same day) isn't repeated.
+  const xTicks = dates.map((_, i) => i).filter((i) => i % step === 0 || i === n - 1)
+    .filter((i, k, all) => k === 0 || dates[i] !== dates[all[k - 1]])
   return (
     <div className="sa" ref={ref}>
       <svg ref={svg} viewBox={`0 0 ${w} ${H}`} width="100%" role="slider" tabIndex={0} aria-label={label} aria-valuemin={0} aria-valuemax={n - 1} aria-valuenow={picked} aria-valuetext={dates[picked]}
         onClick={pickAt} onKeyDown={(e) => { if (e.key === 'ArrowLeft') onPick(Math.max(0, picked - 1)); else if (e.key === 'ArrowRight') onPick(Math.min(n - 1, picked + 1)); else return; e.preventDefault() }}>
         <g className="axis">
           {ticks.map((t) => <g key={t}><line className="grid-l" x1={P.l} x2={w - P.r} y1={y(t)} y2={y(t)} strokeDasharray="2 4" /><text x={P.l - 8} y={y(t) + 4} textAnchor="end">{percent ? `${Math.round(t * 100)}%` : fmt(t)}</text></g>)}
-          {dates.map((d, i) => (i % step === 0 || i === n - 1) && <text key={i} x={x(i)} y={H - 6} textAnchor="middle">{d}</text>)}
+          {xTicks.map((i) => <text key={i} x={x(i)} y={H - 6} textAnchor={n > 1 && i === 0 ? 'start' : n > 1 && i === n - 1 ? 'end' : 'middle'}>{dates[i]}</text>)}
         </g>
         {series.map((s, k) => <path key={s.key} d={area(k)} style={{ fill: s.color ?? colorAt(k), fillOpacity: 0.75 }} />)}
         {partial?.map((p, i) => p && <rect key={i} className="sa-partial" x={x(i) - 3} y={H - P.b + 1} width={6} height={4} />)}
