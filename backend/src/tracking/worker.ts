@@ -14,7 +14,7 @@ import type { KalshiMarketDataService } from '../providers/kalshi/market-data.js
 import type { PolymarketMarketDataService } from '../providers/polymarket/market-data.js'
 
 export type OutcomeTrackingProvider = 'hyperliquid' | 'manifold' | 'kalshi' | 'polymarket' | 'jupiter'
-type OutcomeRefreshResult = { status: string; marketId?: string; metadata?: unknown; quoteAvailability?: string }
+type OutcomeRefreshResult = { status: string; marketId?: string; metadata?: unknown; quoteAvailability?: string; quoteRetrievedThrough?: Date | undefined }
 const outcomeTrackingMetadata = z.object({
   lifecycle: z.enum(['open', 'unknown', 'closed', 'resolved']),
   retrievedAt: z.date(),
@@ -28,6 +28,7 @@ type Inputs = {
   kalshi?: Pick<KalshiMarketDataService, 'lookup'> | undefined
   polymarket?: (Pick<PolymarketMarketDataService, 'trackingSnapshot'> & Partial<Pick<PolymarketMarketDataService, 'discoverCondition'>>) | undefined
   ctf?: Pick<PolymarketCollateralReader, 'standardCtfResolution'> | undefined
+  onMarketFailure?: (details: { provider: string; marketId: string; reason: string; consecutiveFailures: number }) => void
   accountIds: string[]
   marketIntervalMs: number
   accountIntervalMs: number
@@ -102,7 +103,7 @@ export class TrackingWorker {
           const [latest] = hasQuote ? await tx.select({ at: sharedMarketObservations.effectiveAt })
             .from(sharedMarketObservations).innerJoin(instruments, eq(instruments.id, sharedMarketObservations.instrumentId))
             .where(and(eq(instruments.marketId, claimed.marketId), eq(sharedMarketObservations.source, source),
-            lte(sharedMarketObservations.retrievedAt, snapshot.retrievedAt)))
+            lte(sharedMarketObservations.retrievedAt, result.quoteRetrievedThrough ?? snapshot.retrievedAt)))
             .orderBy(desc(sharedMarketObservations.effectiveAt)).limit(1) : []
           await tx.update(marketTracking).set({ failures: 0, lastSuccessAt: new Date(),
             ...(monotonic ? { lifecycle, quoteStatus, metadataAt: snapshot.retrievedAt,
@@ -199,9 +200,17 @@ export class TrackingWorker {
             : eligible.size === 0 ? 'missing' : eligible.size < native.length ? 'partial' : 'observed',
           leaseUntil: null, leaseToken: null, nextAttemptAt: nextTime(new Date(), interval, 0) }).where(key)
       })
-    } catch {
-      await this.db.update(marketTracking).set({ failures: job.job.failures + 1, leaseToken: null, leaseUntil: null,
-        nextAttemptAt: nextTime(new Date(), this.input.marketIntervalMs, job.job.failures + 1) }).where(key)
+    } catch (error) {
+      const consecutiveFailures = job.job.failures + 1
+      const knownReasons = new Set(['tracking_market_scope', 'tracking_market_unavailable', 'tracking_acquisition_source_missing',
+        'tracking_provider_unavailable', 'tracking_resolution_identity', 'tracking_conflicting_observation', 'jupiter_not_found',
+        'jupiter_rate_limited', 'jupiter_response_unavailable', 'jupiter_market_identity', 'provider_budget_exceeded'])
+      const reason = signal.aborted ? 'worker_stopping' : taskSignal.aborted ? 'worker_deadline_exceeded'
+        : error instanceof z.ZodError ? 'invalid_provider_evidence'
+          : error instanceof Error && knownReasons.has(error.message) ? error.message : 'acquisition_failed'
+      await this.db.update(marketTracking).set({ failures: consecutiveFailures, leaseToken: null, leaseUntil: null,
+        nextAttemptAt: nextTime(new Date(), this.input.marketIntervalMs, consecutiveFailures) }).where(key)
+      this.input.onMarketFailure?.({ provider: job.provider, marketId: job.job.marketId, reason, consecutiveFailures })
     }
     return true
   }

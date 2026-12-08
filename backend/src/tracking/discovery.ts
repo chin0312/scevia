@@ -355,17 +355,19 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
         }
       }
       let eligibleQuotes = 0
+      let quoteRetrievedThrough: Date | undefined
       for (const quote of quotes) {
         const leg = legs.find((item) => item.externalId === quote.id && item.settlementAssetCode === quote.asset)
         if (!leg) continue
         eligibleQuotes++
+        if (!quoteRetrievedThrough || quote.retrievedAt > quoteRetrievedThrough) quoteRetrievedThrough = quote.retrievedAt
         const source = providerSource ?? (input.provider === 'hyperliquid' ? 'hyperliquid_outcome_book' : input.provider === 'manifold' ? 'manifold_cpmm' : input.provider === 'jupiter' ? 'jupiter_forecast' : input.provider === 'kalshi' ? 'kalshi_book' : 'polymarket_clob')
         await tx.insert(sharedMarketObservations).values({ instrumentId: leg.id, asset: quote.asset, price: quote.price,
           method: input.provider === 'manifold' ? 'indicative_cpmm_reference' : input.provider === 'jupiter' && providerSource !== 'jupiter_orderbook' ? 'indicative_quote_midpoint' : 'book_midpoint',
           source, liquidity: quote.liquidity, retrievedAt: quote.retrievedAt, observedAt: quote.observedAt ?? null, effectiveAt: quote.observedAt ?? quote.retrievedAt,
           revision: digest([leg.id, quote.asset, source, (quote.observedAt ?? quote.retrievedAt).toISOString(), quote.price, ...(quote.liquidity ? [quote.liquidity] : [])]) }).onConflictDoNothing()
       }
-      return { status: 'identified' as const, marketId: entry!.id, metadata, forecastMetadata, outcomes: legs.map((leg) => ({
+      return { status: 'identified' as const, marketId: entry!.id, metadata, forecastMetadata, quoteRetrievedThrough, outcomes: legs.map((leg) => ({
         id: leg.id, nativePosition: leg.externalId, denomination: leg.settlementAssetCode, outcome: leg.outcomeName,
       })), quoteAvailability: eligibleQuotes === 2 ? 'observed' : eligibleQuotes ? 'partial' : 'unavailable' }
     })

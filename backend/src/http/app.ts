@@ -711,6 +711,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     trackingRuntime.accountIds = accountIds
     solanaIngestion = solanaTransactions && jupiterMarkets ? new SolanaWalletIngestion(options.database, solanaTransactions, accountIds) : undefined
     const worker = new TrackingWorker(options.database, { ...tracking, accountIds, ingestion,
+      onMarketFailure: (details) => app.log.warn(details, 'Market tracking acquisition will retry'),
       outcomes: { providers: outcomeProviders, refresh: (provider, market, signal) => refreshMarketEvidence(provider, market, signal) },
       kalshi: options.config.kalshi?.environment === 'production' ? kalshiMarketData : undefined,
       polymarket: liveAllowed ? marketData : undefined,

@@ -229,3 +229,9 @@ Repeated verified Paper payout corrections use the last effective payout as thei
 Paper creation accepts optional `settlementDelaySeconds` from zero through seven days. It defaults to immediate simulated redemption. Pending verified entitlements remain separate from available virtual cash until the configured credit timestamp.
 
 Risk exposure includes `eventRelationshipContext` for reviewed relationships within the selected canonical event pairs at the requested cutoff. Its payoff basis remains the reviewed contract constraints, so related or equivalent event metadata alone does not change financial settlement.
+
+### Complete Sample refresh coverage
+
+Send `offset: 0` to `POST /v1/demo/refresh` with the Sample portfolio ID and current revision. Pass the returned revision and `refreshCoverage.nextOffset` to the next request until `nextOffset` is null. Every page visits up to four catalog entries. The sweep includes disabled and unsupported providers so the client can account for every mapped holding. `attempted` counts entries visited by the page, including closed and disabled entries. Use each `refresh[]` status to distinguish actual acquisition from a skipped entry or a pending shared request.
+
+Join `trackingCoverage` with the position-detail canonical market ID. It has the provider availability, canonical mapping, lifecycle and quote clocks, last worker attempt and success, and consecutive failed attempts. Use the canonical reference response to decide whether an outcome currently has an eligible mark. An observed acquisition or a recent worker success does not establish a fresh mark for every outcome. Older clients can omit `offset` and keep the bounded rotating call.

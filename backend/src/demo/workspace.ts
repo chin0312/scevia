@@ -15,6 +15,10 @@ import { replayAccounting } from '../accounting/ledger.js'
 import { accountKey, availableAt, demoMarketFingerprint, executionAt, marketKey, readDemoDataset } from './dataset.js'
 
 export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?: { path: string; cacheMs: number; allowFixture: boolean }, live?: { refresh: ReturnType<typeof registerMarketEvidence>; hyperliquid: boolean; manifold: boolean; kalshi?: boolean; polymarket?: boolean; jupiter?: boolean }) {
+  const providerAvailability = (provider: string) => {
+    if (!['hyperliquid', 'manifold', 'kalshi', 'polymarket', 'jupiter'].includes(provider)) return 'unsupported'
+    return live?.[provider as 'hyperliquid' | 'manifold' | 'kalshi' | 'polymarket' | 'jupiter'] ? 'enabled' : 'disabled'
+  }
   let cache: { value: Promise<Awaited<ReturnType<typeof readDemoDataset>>>; expires: number } | undefined
   const dataset = async () => {
     if (!settings) return null
@@ -27,7 +31,9 @@ export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?
     return {
       status: 'available', portfolioId: row.id, mode: row.demo.dataset.evidenceKind === 'fixture' ? 'fixture' : 'demo',
       revision: row.demo.revision, catalogRevision: row.demo.catalogRevision ?? row.demo.revision, capturedAt: row.demo.dataset.capturedAt,
-      marketEvidence: 'captured', transactions: 'hypothetical', trackingCoverage: current.trackingCoverage, markets: current.dataset.markets.map((market) => ({
+      marketEvidence: 'captured', transactions: 'hypothetical', trackingCoverage: current.trackingCoverage.map((market) => ({
+        ...market, providerAvailability: providerAvailability(market.provider),
+      })), markets: current.dataset.markets.map((market) => ({
         ...market, latestRetrievedAt: row.demo.marketRetrievedAt?.[marketKey(market)] ?? market.retrievedAt,
       })),
       trades: row.demo.dataset.trades.map((trade) => {
@@ -59,10 +65,7 @@ export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?
       .where(and(eq(portfolios.id, portfolioId), eq(portfolios.ownerId, request.principalId!))).limit(1)
     if (!selected?.demo) return reply.code(404).send({ error: { code: 'not_found' } })
     if (selected.demo.revision !== revision) return reply.code(409).send({ error: { code: 'demo_workspace_changed' } })
-    const runtimeMarkets = selected.demo.dataset.evidenceKind === 'authorized_capture'
-      ? selected.demo.dataset.markets.filter((market) => market.provider === 'hyperliquid' || market.provider === 'manifold'
-        || market.provider === 'kalshi' && live?.kalshi || market.provider === 'polymarket' && live?.polymarket
-        || market.provider === 'jupiter' && live?.jupiter) : []
+    const runtimeMarkets = selected.demo.dataset.evidenceKind === 'authorized_capture' ? selected.demo.dataset.markets : []
     const refresh: Array<{ provider: string; market: string; status: string }> = []
     const offset = requestedOffset ?? (runtimeMarkets.length ? Math.floor(Date.now() / 30_000) % runtimeMarkets.length : 0)
     const candidates = requestedOffset === undefined
@@ -73,7 +76,7 @@ export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?
       ...(requestedOffset !== undefined ? { offset, nextOffset: offset + candidates.length < runtimeMarkets.length
         ? offset + candidates.length : null } : {}),
     }
-    if (candidates.length && live) {
+    if (candidates.length) {
       // Acquisition is shared across requests. Keep waiting bounded without cancelling work another reader may need.
       let timer: ReturnType<typeof setTimeout> | undefined
       const deadline = new Promise<'refresh_pending'>((resolve) => {
@@ -83,7 +86,9 @@ export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?
         refresh.push(...await Promise.all(candidates.map(async (market) => {
           const provider = market.provider as 'hyperliquid' | 'manifold' | 'kalshi' | 'polymarket' | 'jupiter'
           const identity = { provider, market: market.nativeMarket }
-          if (!live[provider]) return { ...identity, status: 'provider_disabled' }
+          const availability = providerAvailability(provider)
+          if (!live || availability !== 'enabled') return { ...identity,
+            status: availability === 'unsupported' ? 'provider_unsupported' : 'provider_disabled' }
           if (market.lifecycle !== 'open' || market.tradingClosesAt && Date.parse(market.tradingClosesAt) <= Date.now()) {
             return { ...identity, status: 'closed' }
           }

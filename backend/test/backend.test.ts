@@ -5017,3 +5017,34 @@ it('persists a delayed Paper entitlement and credits its redemption once due', a
   expect(await read(due)).toMatchObject({ cash: [{ balance: '95', realized: '-5' }], holdings: [{ pending: '0', pendingQuantity: '0' }] })
   expect(await read(proof)).toMatchObject({ cash: [{ balance: '95' }], holdings: [{ pending: '10' }] })
 }, 15000)
+
+it('tracks a Jupiter book retrieved after market metadata and sanitizes acquisition failures', async () => {
+  const [event] = await database.insert(events).values({ providerCode: 'jupiter', externalId: 'POLY-E-WORKER', name: 'Jupiter worker fixture' }).returning()
+  const [market] = await database.insert(markets).values({ providerCode: 'jupiter', eventId: event!.id,
+    externalId: 'POLY-WORKER', title: 'Jupiter worker fixture', settlementAssetCode: 'JUPUSD', lifecycle: 'open' }).returning()
+  const [leg] = await database.insert(instruments).values({ marketId: market!.id, externalId: 'POLY-WORKER:yes',
+    outcomeName: 'YES', outcomeType: 'yes', settlementAssetCode: 'JUPUSD' }).returning()
+  const metadataAt = new Date(Date.now() - 3000)
+  const bookAt = new Date(metadataAt.getTime() + 1000)
+  const laterBookAt = new Date(bookAt.getTime() + 1000)
+  await database.insert(sharedMarketObservations).values([bookAt, laterBookAt].map((at) => ({
+    instrumentId: leg!.id, asset: 'JUPUSD', method: 'book_midpoint', source: 'jupiter_orderbook', price: '0.5',
+    effectiveAt: at, retrievedAt: at, revision: 'jupiter-worker-book-' + at.getTime(),
+  })))
+  const { reconcileHoldingDemand } = await import('../src/tracking/demand.js')
+  await reconcileHoldingDemand(database, PORTFOLIO_ID, async () => ({ instrumentIds: [leg!.id], demo: null, complete: true }))
+  const refresh = vi.fn().mockResolvedValueOnce({ status: 'identified', marketId: market!.id,
+    metadata: { lifecycle: 'open', retrievedAt: metadataAt, acquisitionProvider: 'jupiter', observationSource: 'jupiter_orderbook' },
+    quoteAvailability: 'observed', quoteRetrievedThrough: bookAt }).mockRejectedValueOnce(new Error('unreviewed provider payload'))
+  const onMarketFailure = vi.fn()
+  const options = { outcomes: { providers: ['jupiter' as const], refresh }, accountIds: [], marketIntervalMs: 60_000,
+    accountIntervalMs: 300_000, ingestion: { syncProviderAccount: vi.fn() }, onMarketFailure }
+  const signal = new AbortController().signal
+  expect(await new TrackingWorker(database, options).market(signal)).toBe(true)
+  const [job] = await database.select().from(marketTracking).where(eq(marketTracking.marketId, market!.id))
+  expect(job).toMatchObject({ metadataAt, quoteAt: bookAt, quoteStatus: 'observed', failures: 0 })
+  expect(await new TrackingWorker(database, options).market(signal, job!.nextAttemptAt)).toBe(true)
+  expect(onMarketFailure).toHaveBeenCalledExactlyOnceWith({ provider: 'jupiter', marketId: market!.id, reason: 'acquisition_failed', consecutiveFailures: 1 })
+  const [failed] = await database.select().from(marketTracking).where(eq(marketTracking.marketId, market!.id))
+  expect(failed).toMatchObject({ quoteAt: bookAt, failures: 1, leaseToken: null })
+})
