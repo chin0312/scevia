@@ -3392,10 +3392,10 @@ describe('provider contracts and API security', () => {
       DATABASE_URL: 'postgresql://scevia:secret@db.example.test/scevia',
       DB_SSL: 'true',
       AUTH_MODE: 'external',
+      DEPLOYMENT_PROFILE: 'hosted_demo',
       DEV_AUTH_TOKEN: TOKEN,
-      DEV_PRINCIPAL_ID: OWNER_ID,
       CORS_ORIGINS: 'https://app.example.test',
-    })).toThrow('external authentication principal resolver has not been configured')
+    })).toThrow('Remove development credentials from hosted deployment')
   })
 
   it('returns actual stored values while enforcing owner scope, pagination, and OpenAPI', async () => {
@@ -4097,7 +4097,7 @@ it('uses holdings-first values across manual entry, Analytics, and reviewed Risk
   expect(portfolio.statusCode, portfolio.body).toBe(201)
   const root = '/v1/portfolios/' + portfolio.json().id
   const account = await post(root + '/accounting/accounts', { venue: 'hyperliquid', label: 'Manual' })
-  const [event] = await database.insert(events).values({ providerCode: 'hyperliquid', externalId: 'holdings-first-event', name: 'Tracked event' }).returning()
+  const [event] = await database.insert(events).values({ providerCode: 'hyperliquid', externalId: 'holdings-first-event', name: 'Tracked event', resolvesAt: new Date(Date.now() + 86_400_000) }).returning()
   const [market] = await database.insert(markets).values({ providerCode: 'hyperliquid', eventId: event!.id, externalId: '610001',
     title: 'Tracked market', settlementAssetCode: 'USDC', lifecycle: 'open' }).returning()
   const legs = await database.insert(instruments).values(['yes', 'no'].map((outcome) => ({
@@ -4143,6 +4143,17 @@ it('uses holdings-first values across manual entry, Analytics, and reviewed Risk
   expect(historical.statusCode, historical.body).toBe(200)
   expect(historical.json().items[0]).toMatchObject({ asOf: from, denominator: null, rows: [] })
   expect(historical.json().items.at(-1)).toMatchObject({ denominator: '110', rows: [{ id: yes.id, knownValue: '110', weight: '1' }] })
+  for (const [dimension, basis, asset, group, denominator] of [
+    ['byResolutionHorizon', 'gross_acquisition_notional', 'USDC', 'within7Days', '80'],
+    ['byRegion', 'marked_value', 'USDC', 'Unclassified', '110'],
+    ['byRegion', 'position_count', '', 'Unclassified', '1'],
+  ]) {
+    const params = new URLSearchParams({ asOf: query.get('asOf')!, from, dimension, basis })
+    if (asset) params.set('asset', asset)
+    const result = await get(root + '/analytics/allocation-history?' + params)
+    expect(result.statusCode, result.body).toBe(200)
+    expect(result.json().items.at(-1)).toMatchObject({ denominator, rows: [{ id: group, knownValue: denominator, weight: '1' }] })
+  }
   const scenario = await post(root + '/scenarios/baseline', { mode: 'actual', asset: 'USDC',
     accounts: [account.json().id], asOf: query.get('asOf') })
   expect(scenario.statusCode, scenario.body).toBe(200)
@@ -5053,4 +5064,41 @@ it('tracks a Jupiter book retrieved after market metadata and sanitizes acquisit
   const [released] = await database.select().from(marketTracking).where(eq(marketTracking.marketId, market!.id))
   expect(released).toMatchObject({ failures: 1, leaseToken: null, leaseUntil: null, nextAttemptAt: failed!.nextAttemptAt })
   expect(onMarketFailure).toHaveBeenCalledTimes(1)
+})
+
+it('serves the built SPA without swallowing API errors and keeps hosted owners isolated', async () => {
+  const { SignJWT, generateKeyPair, exportSPKI } = await import('jose')
+  const directory = await mkdtemp(join(tmpdir(), 'scevia-hosted-'))
+  try {
+    const { privateKey, publicKey } = await generateKeyPair('RS256', { extractable: true })
+    const keyFile = join(directory, 'auth.pem')
+    await writeFile(keyFile, await exportSPKI(publicKey))
+    const webDistPath = await mkdtemp(join(directory, 'dist-'))
+    await writeFile(join(webDistPath, 'index.html'), '<main>Compiled Scevia</main>')
+    await writeFile(join(webDistPath, 'chunk.js'), 'export {}')
+    await writeFile(join(webDistPath, '.env'), 'PRIVATE=fixture')
+    const issuer = 'https://identity.scevia.invalid', audience = 'scevia-api'
+    const [owner] = await database.insert(users).values({ authSubject: JSON.stringify([issuer, 'alice']) }).returning()
+    await database.insert(portfolios).values({ ownerId: owner!.id, name: 'Alice hosted workspace' })
+    const app = await buildApp({ database, config: { ...testConfig(), nodeEnv: 'production', authMode: 'external',
+      deploymentProfile: 'hosted_demo', externalAuth: { issuer, audience, publicKeyFile: keyFile }, webDistPath } })
+    openApps.push(app)
+    const get = (url: string, authorization?: string) => app.inject({ url, headers: { accept: 'text/html',
+      ...(authorization ? { authorization } : {}) } })
+    const sign = (subject: string, target = audience) => new SignJWT({}).setProtectedHeader({ alg: 'RS256' }).setIssuer(issuer)
+      .setAudience(target).setSubject(subject).setIssuedAt().setExpirationTime('10 minutes').sign(privateKey)
+    expect((await get('/scenario-lab/replay')).body).toContain('Compiled Scevia')
+    expect((await get('/chunk.js')).body).toContain('export {}')
+    for (const path of ['/v1/unknown', '/api/unknown', '/missing.js', '/.env', '/docs/unknown']) {
+      const response = await get(path)
+      expect(response.statusCode, path).toBe(404)
+      expect(response.body).not.toContain('Compiled Scevia')
+    }
+    expect((await get('/v1/portfolios', 'Bearer ' + TOKEN)).statusCode).toBe(401)
+    expect((await get('/v1/portfolios', 'Bearer ' + await sign('alice', 'another-service'))).statusCode).toBe(401)
+    expect((await get('/v1/portfolios', 'Bearer ' + await sign('bob'))).statusCode).toBe(403)
+    const authorized = await get('/v1/portfolios', 'Bearer ' + await sign('alice'))
+    expect(authorized.statusCode, authorized.body).toBe(200)
+    expect(authorized.json().items.map((item: { name: string }) => item.name)).toEqual(['Alice hosted workspace'])
+  } finally { await rm(directory, { recursive: true, force: true }) }
 })

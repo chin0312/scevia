@@ -1,3 +1,7 @@
+import fastifyStatic from '@fastify/static'
+import { readFile, stat } from 'node:fs/promises'
+import { importSPKI, jwtVerify } from 'jose'
+import { join } from 'node:path'
 import { registerEventRelationships } from './event-relationships.js'
 import { registerMarketDetail } from '../tracking/market-detail.js'
 import { registerNotifications } from './notifications.js'
@@ -426,9 +430,28 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     uiConfig: { docExpansion: 'list', deepLinking: false },
   })
 
-  app.setNotFoundHandler((request, reply) => reply.code(404).send(
-    errorBody(request.id, 'not_found', 'The requested resource was not found.'),
-  ))
+  const webDist = options.config.webDistPath
+  const reservedPath = /^\/(?:v1|api|docs|healthz|readyz)(?:\/|$)/
+  if (webDist) {
+    if (!(await stat(join(webDist, 'index.html'))).isFile()) throw new Error('Frontend build index is missing')
+    await app.register(fastifyStatic, { root: webDist, wildcard: false, index: false, dotfiles: 'deny',
+      globIgnore: ['.**', '**/.**', '**/*.map'], allowedPath: (path) => !reservedPath.test('/' + path.replace(/^\/+/, '')),
+      setHeaders: (response, path) => {
+        if (path.endsWith('.html')) response.header('Cache-Control', 'no-cache')
+      } })
+  }
+  app.setNotFoundHandler((request, reply) => {
+    const path = request.url.split('?')[0] ?? ''
+    const acceptsHtml = request.headers.accept?.split(',').some((item) => {
+      const [media, ...parameters] = item.trim().split(';')
+      return media?.toLowerCase() === 'text/html' && !parameters.some((value) => /^q=0(?:\.0+)?$/i.test(value.trim()))
+    })
+    if (webDist && (request.method === 'GET' || request.method === 'HEAD') && acceptsHtml
+      && !reservedPath.test(path) && /^\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]*$/.test(path)) {
+      return reply.header('Cache-Control', 'no-cache').sendFile('index.html')
+    }
+    return reply.code(404).send(errorBody(request.id, 'not_found', 'The requested resource was not found.'))
+  })
   app.setErrorHandler<FastifyError & { validation?: unknown }>((error, request, reply) => {
     if (error.validation) {
       return reply.code(400).send(errorBody(request.id, 'invalid_request', 'The request did not match the API schema.'))
@@ -853,8 +876,23 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     }
   })
 
+  const externalAuth = options.config.externalAuth
+  if (options.config.authMode === 'external' && !externalAuth) throw new Error('External authentication configuration is missing')
+  const externalVerificationKey = externalAuth ? await importSPKI(await readFile(externalAuth.publicKeyFile, 'utf8'), 'RS256') : null
   await app.register(async (privateApi) => {
     privateApi.addHook('preHandler', async (request, reply) => {
+      if (externalAuth && externalVerificationKey) {
+        const token = /^Bearer ([A-Za-z0-9._-]{1,8192})$/i.exec(request.headers.authorization ?? '')?.[1]
+        const claims = token ? await jwtVerify(token, externalVerificationKey, { algorithms: ['RS256'],
+          issuer: externalAuth.issuer, audience: externalAuth.audience,
+          requiredClaims: ['sub', 'exp', 'iat'], maxTokenAge: '1h' }).then(({ payload }) => payload, () => null) : null
+        if (!claims?.sub || claims.sub.length > 512) return reply.code(401).send(errorBody(request.id, 'unauthorized', 'A valid access token is required.'))
+        const subject = JSON.stringify([externalAuth.issuer, claims.sub])
+        const [user] = await options.database.select({ id: users.id }).from(users).where(eq(users.authSubject, subject)).limit(1)
+        if (!user) return reply.code(403).send(errorBody(request.id, 'owner_not_provisioned', 'This owner has not been provisioned.'))
+        request.principalId = user.id
+        return
+      }
       if (options.config.nodeEnv === 'production' || !options.config.devAuthToken || !options.config.devPrincipalId) {
         return reply.code(503).send(errorBody(request.id, 'authentication_unavailable', 'Authentication is not configured.'))
       }

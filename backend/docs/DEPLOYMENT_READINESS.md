@@ -1,0 +1,35 @@
+# Railway deployment preparation
+
+Use one application service and one persistent PostgreSQL service. No service has been provisioned.
+
+## Service settings after the frontend merge
+
+Use the repository root and Node 24. Configure the commands in Railway service settings or the project's existing Railway Infrastructure as Code. Start with one application replica and keep it awake if continuous workers are enabled.
+
+| Setting | Value |
+| --- | --- |
+| Build | sh backend/deploy/railway-build.sh |
+| Pre-deploy | npm run db:migrate --prefix backend |
+| Start | sh backend/deploy/railway-start.sh |
+| Readiness check | /readyz |
+| Listening port | Railway-provided PORT |
+
+The build requires the merged frontend and its lockfile. Keep pre-deploy limited to database work. Railway runs it in a separate container. The startup script serves the compiled SPA on the same origin as the API. API, documentation and missing static paths retain ordinary HTTP errors. Use /healthz for process liveness and /readyz for PostgreSQL connectivity. Hosted database connections require verifiable TLS. [Railway pre-deploy](https://docs.railway.com/deployments/pre-deploy-command) · [Railway health checks](https://docs.railway.com/deployments/healthchecks)
+
+## Runtime profiles
+
+| Profile | Authentication and data |
+| --- | --- |
+| local | Loopback and the ignored development bearer. Uses existing authorized local acquisition and tracking. |
+| hosted_demo | External authentication with pre-provisioned owners. HOSTED_SAMPLE_DATA_AUTHORIZED=YES and an absolute DEMO_DATASET_PATH permit an approved captured Sample. |
+| production | External authentication with pre-provisioned owners. Public signup, provider activation and Sample distribution require separate release validation. |
+
+Hosted profiles require DATABASE_URL, DB_SSL=true, explicit CORS_ORIGINS, EXTERNAL_AUTH_ISSUER (HTTPS), EXTERNAL_AUTH_AUDIENCE (the API audience) and EXTERNAL_AUTH_PUBLIC_KEY_FILE (absolute path to the issuer's RS256 SPKI public key). Hosted mode rejects DEV_AUTH_TOKEN. Rotate the public key through a planned redeploy with the issuer. An access token must have a valid signature, issuer, audience, subject and lifetime. Map the exact issuer and subject to an existing owner by provisioning users.auth_subject as JSON.stringify([issuer, subject]). The frontend must obtain an API access token from the selected issuer and use same-origin API paths. [JWT verification contract](https://github.com/panva/jose/blob/main/docs/jwt/verify/functions/jwtVerify.md)
+
+Use only approved owner-scoped Sample configuration and shared market, lifecycle and FX evidence. Export those separately from private wallets and unrelated development records. The 16-market capture stays outside Git. See [Sample readiness](SAMPLE_LIVE_READINESS.md).
+
+## Recovery and rollout
+
+Take and rehearse a database backup before migration. Retain the previous artifact and its schema compatibility requirements. Roll back the application only while the schema remains compatible. If rollback requires a schema restore, restore the backup to a separate PostgreSQL instance and verify ownership and evidence before switching. Record the backup cutoff and account for later writes. Verify graceful SIGTERM and lease recovery.
+
+After PR #1 merges, build the real frontend, verify browser authentication and signed-out behavior, test the production ingress rate budget and confirm PostgreSQL TLS. Validate the approved Sample import and restart on the intended host. Hosted provider acquisition and its workers remain gated off. Keep using the authorized loopback acquisition environment until the deployment rights and source-by-source enablement are verified.

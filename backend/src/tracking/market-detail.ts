@@ -1,3 +1,4 @@
+import { classifyEventRegion, resolutionHorizon } from './classification.js'
 import { boundNavigation } from './catalog-navigation.js'
 import { readEventRelationships } from './event-relationships.js'
 import { and, asc, eq, inArray, sql } from 'drizzle-orm'
@@ -103,6 +104,8 @@ export function registerMarketDetail(app: FastifyInstance, db: Database) {
               && ((row.outcomeType === 'up' && outcome.outcomeType === 'yes') ||
                 (row.outcomeType === 'down' && outcome.outcomeType === 'no'))))?.id ?? null : null,
         })), outcomesTruncated: outcomes.length > 100, relationships, asOf: cutoff,
+        classification: { category: market.category, region: classifyEventRegion(market.providerCode, eventAlias?.nativeId ?? event.externalId),
+          resolutionHorizon: resolutionHorizon(latest?.expectedResolutionAt ?? (event.updatedAt.toISOString() <= cutoff ? event.resolvesAt : null), cutoff) },
         metadataContext: 'current_catalog_metadata', lifecycleContext: 'locally_observed_by_cutoff',
         lifecycle: latest?.lifecycle ?? null,
         tradingWindow: {

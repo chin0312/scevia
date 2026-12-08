@@ -1,3 +1,4 @@
+import { resolutionHorizon } from '../tracking/classification.js'
 import { coversAccounts, instrumentKey, type AccountIdentity } from './scope.js'
 import { Decimal } from 'decimal.js'
 import type { replayAccounting } from '../accounting/ledger.js'
@@ -180,14 +181,9 @@ export function analyzeExposure(state: Replay, asset: string, accounts: string[]
 
 function resolutionBuckets(rows: Array<{ resolvesAt: string | null; instrument: string; venue: string; account: string;
   quantity: string; quantityStatus: string; knownMarketValue: string | null }>, asOf: string) {
-  const cutoff = Date.parse(asOf)
-  const day = 86_400_000
   const buckets: Record<string, typeof rows> = { overdue: [], within7Days: [], within30Days: [], within90Days: [], later: [], unknown: [] }
   for (const row of rows) {
-    const remaining = row.resolvesAt === null ? null : Date.parse(row.resolvesAt) - cutoff
-    const key = remaining === null ? 'unknown' : remaining <= 0 ? 'overdue' : remaining <= 7 * day ? 'within7Days'
-      : remaining <= 30 * day ? 'within30Days' : remaining <= 90 * day ? 'within90Days' : 'later'
-    buckets[key]!.push(row)
+    buckets[resolutionHorizon(row.resolvesAt, asOf)]!.push(row)
   }
   return Object.entries(buckets).map(([bucket, holdings]) => ({ bucket, holdings,
     knownMarkedExposure: holdings.reduce((total, row) => total.plus(row.knownMarketValue ?? 0), new D(0)).toFixed(),

@@ -1,3 +1,4 @@
+import { classifyEventRegion, resolutionHorizon } from '../tracking/classification.js'
 import { readEventRelationships } from '../tracking/event-relationships.js'
 import { calibrateBinaryReferences } from '../analytics/calibration.js'
 import { corroboratePaperSettlement, latestPaperReview, paperResolutionEvidence } from '../accounting/paper-resolution.js'
@@ -1819,7 +1820,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     const { portfolioId } = request.params
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
     const parsed = analyticsQuery.extend({ asset: analyticsQuery.shape.asset.optional(), currency: reportingCurrency.optional(), from: z.iso.datetime({ offset: true }),
-      dimension: z.enum(['byPosition', 'byInstrument', 'byMarket', 'byEvent', 'byCategory', 'byVenue', 'byAccount', 'byOutcome', 'bySettlementAsset', 'byUnderlying']),
+      dimension: z.enum(['byPosition', 'byInstrument', 'byMarket', 'byEvent', 'byCategory', 'byVenue', 'byAccount', 'byOutcome', 'bySettlementAsset', 'byUnderlying', 'byRegion', 'byResolutionHorizon']),
       basis: z.enum(['marked_value', 'gross_acquisition_notional', 'fee_inclusive_basis', 'position_count', 'cash_inclusive']).default('marked_value'),
       classification: z.enum(['known_by_cutoff', 'retrospective_current_catalog']).default('known_by_cutoff'),
       sampling: z.enum(['daily', 'weekly', 'monthly']).default('weekly'),
@@ -1828,7 +1829,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     }).strict().safeParse(request.query)
     if (!parsed.success) return reply.code(422).send({ error: { code: 'invalid_allocation_history_scope' } })
     const scope = parsed.data
-    if (!scope.asset && !scope.currency || scope.currency && scope.basis === 'position_count') return reply.code(422).send({ error: { code: 'invalid_allocation_currency_scope' } })
+    if (scope.basis === 'position_count' ? scope.currency : !scope.asset && !scope.currency) return reply.code(422).send({ error: { code: 'invalid_allocation_currency_scope' } })
     if (scope.evidenceMode === 'knowledge' && scope.classification !== 'known_by_cutoff') return reply.code(422).send({ error: { code: 'incompatible_classification_clock' } })
     const start = Date.parse(scope.from)
     const end = Date.parse(scope.asOf)
@@ -1864,8 +1865,9 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const instrumentsInScope = [...new Set(evidence.flatMap(({ observation }) =>
         observation.instrument && z.uuid().safeParse(observation.instrument).success ? [observation.instrument] : []))]
       const catalog = instrumentsInScope.length ? await tx.select({ id: instruments.id, createdAt: instruments.createdAt,
-        market: markets.id, event: markets.eventId, category: markets.category, categoryAsOf: markets.updatedAt, outcome: instruments.outcomeType })
-        .from(instruments).innerJoin(markets, eq(instruments.marketId, markets.id))
+        market: markets.id, event: markets.eventId, category: markets.category, categoryAsOf: markets.updatedAt, outcome: instruments.outcomeType, nativeEvent: events.externalId,
+        expectedResolutionAt: events.resolvesAt, eventAsOf: events.updatedAt })
+        .from(instruments).innerJoin(markets, eq(instruments.marketId, markets.id)).innerJoin(events, eq(markets.eventId, events.id))
         .where(inArray(instruments.id, instrumentsInScope)) : []
       const catalogById = new Map(catalog.map((row) => [row.id, row]))
       const ids = [...new Set(catalog.map((row) => row.market))]
@@ -1874,10 +1876,11 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const selectedCutoffs = cutoffs.slice(scope.offset, scope.offset + scope.limit)
       const nativeAssets = [...new Set(evidence.map(({ observation }) => observation.asset)
         .filter((asset) => !scope.asset || asset === scope.asset))]
-      if (nativeAssets.length > 8) return reply.code(422).send({ error: { code: 'allocation_history_denomination_limit' } })
-      const [preference] = scope.currency ? await tx.select({ fiatSource: users.fiatReferenceSource, stablecoinSource: users.stablecoinReferenceSource })
+      if (scope.basis !== 'position_count' && nativeAssets.length > 8) return reply.code(422).send({ error: { code: 'allocation_history_denomination_limit' } })
+      const monetary = scope.basis !== 'position_count'
+      const [preference] = scope.currency && monetary ? await tx.select({ fiatSource: users.fiatReferenceSource, stablecoinSource: users.stablecoinReferenceSource })
         .from(users).where(eq(users.id, request.principalId!)).limit(1) : []
-      const rates = scope.currency ? await loadFx(tx, selectedCutoffs[0] ?? from, selectedCutoffs.at(-1) ?? asOf,
+      const rates = scope.currency && monetary ? await loadFx(tx, selectedCutoffs[0] ?? from, selectedCutoffs.at(-1) ?? asOf,
         { assets: nativeAssets, currency: scope.currency, mode: scope.evidenceMode, cutoffs: fxAnchors(selectedCutoffs) }) : []
       const project = prepareHistoricalProjection(evidence)
       const items = selectedCutoffs.map((at) => {
@@ -1886,9 +1889,9 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         const rows = new Map<string, Decimal>()
         let unmarkedPositions = 0, unavailablePositions = 0, unmappedPositions = 0, missingConversions = 0
         const references = new Map(nativeAssets.map((asset) => [asset,
-          scope.currency ? selectRate(rates, asset, scope.currency, at, { ...preference, mode: scope.evidenceMode }) : null]))
+          scope.currency && monetary ? selectRate(rates, asset, scope.currency, at, { ...preference, mode: scope.evidenceMode }) : null]))
         const add = (id: string, value: string, asset: string) => {
-          const amount = scope.currency ? convertAmount(value, references.get(asset)?.rate ?? null) : value
+          const amount = scope.currency && monetary ? convertAmount(value, references.get(asset)?.rate ?? null) : value
           if (amount === null) { missingConversions++; return }
           rows.set(id, (rows.get(id) ?? new AnalyticalDecimal(0)).plus(amount))
         }
@@ -1916,6 +1919,9 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
             byMarket: stable?.market, byEvent: stable?.event, byCategory: category, byOutcome: stable?.outcome,
             byVenue: holding.venue, byAccount: JSON.stringify([holding.venue, holding.account]),
             bySettlementAsset: holding.asset, byUnderlying: underlying.length === 1 ? underlying[0] : undefined,
+            byRegion: stable ? classifyEventRegion(holding.venue, stable.nativeEvent).value : 'Unclassified',
+            byResolutionHorizon: resolutionHorizon(stable && (scope.classification === 'retrospective_current_catalog'
+              || stable.eventAsOf.toISOString() <= at) ? stable.expectedResolutionAt : null, at),
           }[scope.dimension]
           if (!group) unmappedPositions++
           const id = group ?? 'unmapped'
@@ -1931,11 +1937,11 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         }
         const groups = [...rows].map(([id, value]) => ({ id, knownValue: value.toFixed() }))
         const weights = concentration(groups.map((row) => row.knownValue))
-        return { asOf: at, unmarkedPositions, unavailablePositions, unmappedPositions, missingConversions, fxReferences: scope.currency ? [...references].map(([asset, reference]) => ({ asset, reference })) : [], denominator: weights?.denominator ?? null, concentration: weights,
+        return { asOf: at, unmarkedPositions, unavailablePositions, unmappedPositions, missingConversions, fxReferences: scope.currency && monetary ? [...references].map(([asset, reference]) => ({ asset, reference })) : [], denominator: weights?.denominator ?? null, concentration: weights,
           availability: weights === null ? 'unavailable' : unavailablePositions || unmappedPositions || missingConversions ? 'known_subset' : 'known_marked_scope',
           rows: groups.map((row, index) => ({ ...row, weight: weights?.weights[index] ?? null })) }
       })
-      return { from, asOf, asset: scope.asset ?? null, currency: scope.currency ?? null, dimension: scope.dimension, sampling: scope.sampling,
+      return { from, asOf, asset: scope.asset ?? null, currency: monetary ? scope.currency ?? null : null, unit: monetary ? 'amount' : 'position_count', dimension: scope.dimension, sampling: scope.sampling,
         evidenceMode: scope.evidenceMode, classification: scope.classification, basis: scope.basis, scope: scope.basis === 'cash_inclusive' ? 'selected_reconstructed_portfolio_scope' : 'selected_tracked_open_positions',
         total: cutoffs.length, offset: scope.offset, limit: scope.limit, items }
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' })

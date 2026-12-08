@@ -1,4 +1,5 @@
 import 'dotenv/config'
+import { isAbsolute } from 'node:path'
 import type { AggregatedVenue, MarketSource } from './providers/prediction/client.js'
 import { providerCredential } from './providers/credentials.js'
 import type { CoinGeckoAccess } from './fx/coingecko.js'
@@ -19,9 +20,11 @@ const serverEnvironmentSchema = z.object({
   HOST: z.string().default('127.0.0.1'),
   PORT: z.coerce.number().int().min(1).max(65_535).default(3001),
   AUTH_MODE: z.enum(['development', 'external']).default('development'),
+  DEPLOYMENT_PROFILE: z.enum(['local', 'hosted_demo', 'production']).default('local'),
   DEV_AUTH_TOKEN: z.string().optional(),
   DEV_PRINCIPAL_ID: z.string().uuid().default('00000000-0000-4000-8000-000000000001'),
   CORS_ORIGINS: z.string().default('http://localhost:5173'),
+  WEB_DIST_PATH: z.string().refine(isAbsolute, 'WEB_DIST_PATH must be absolute').optional(),
 })
 
 export interface DatabaseConfig {
@@ -37,6 +40,7 @@ export interface KalshiConfig {
 }
 
 export interface ServerConfig extends DatabaseConfig {
+  webDistPath?: string
   kalshi?: KalshiConfig
   tracking?: { accountIds: string[]; marketIntervalMs: number; accountIntervalMs: number; retentionDays: number }
   demoDataset?: { path: string; cacheMs: number; allowFixture: boolean }
@@ -66,8 +70,10 @@ export interface ServerConfig extends DatabaseConfig {
   nodeEnv: 'development' | 'test' | 'production'
   host: string
   port: number
-  authMode: 'development'
-  devAuthToken: string
+  authMode: 'development' | 'external'
+  deploymentProfile?: 'local' | 'hosted_demo' | 'production'
+  externalAuth?: { issuer: string; audience: string; publicKeyFile: string }
+  devAuthToken?: string
   devPrincipalId: string
   corsOrigins: string[]
 }
@@ -81,15 +87,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const database = loadDatabaseConfig(env)
   const parsed = serverEnvironmentSchema.parse(env)
 
-  if (parsed.NODE_ENV === 'production' && parsed.AUTH_MODE === 'development') {
-    throw new Error('Development authentication is disabled in production')
+  if (parsed.NODE_ENV === 'production' && parsed.AUTH_MODE === 'development') throw new Error('Development authentication is disabled in production')
+  const hosted = parsed.DEPLOYMENT_PROFILE !== 'local'
+  if (hosted !== (parsed.NODE_ENV === 'production') || hosted !== (parsed.AUTH_MODE === 'external')) {
+    throw new Error('Hosted deployment requires production runtime and external authentication')
   }
-  if (parsed.AUTH_MODE === 'external') {
-    throw new Error('An external authentication principal resolver has not been configured')
-  }
-  if (parsed.DEV_AUTH_TOKEN === undefined || Buffer.byteLength(parsed.DEV_AUTH_TOKEN, 'utf8') < 32) {
+  if (hosted && parsed.DEV_AUTH_TOKEN !== undefined) throw new Error('Remove development credentials from hosted deployment')
+  if (!hosted && (parsed.DEV_AUTH_TOKEN === undefined || Buffer.byteLength(parsed.DEV_AUTH_TOKEN, 'utf8') < 32)) {
     throw new Error('DEV_AUTH_TOKEN must contain at least 32 bytes')
   }
+  const externalAuth = hosted ? z.object({
+    EXTERNAL_AUTH_ISSUER: z.url({ protocol: /^https$/ }).max(512),
+    EXTERNAL_AUTH_AUDIENCE: z.string().min(1).max(200),
+    EXTERNAL_AUTH_PUBLIC_KEY_FILE: z.string().refine(isAbsolute),
+  }).parse(env) : null
   if (parsed.NODE_ENV === 'production' && !database.ssl) {
     throw new Error('DB_SSL=true is required in production')
   }
@@ -104,6 +115,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   }
 
   const localDevelopment = parsed.NODE_ENV === 'development' && ['127.0.0.1', '::1'].includes(parsed.HOST)
+  if (!hosted && !['127.0.0.1', '::1', 'localhost'].includes(parsed.HOST)) throw new Error('Development authentication requires a loopback host')
+  const hostedSample = parsed.DEPLOYMENT_PROFILE === 'hosted_demo' && env.HOSTED_SAMPLE_DATA_AUTHORIZED === 'YES'
+  if (hostedSample && !env.DEMO_DATASET_PATH?.startsWith('/')) throw new Error('Authorized hosted Sample requires an absolute dataset path')
   const kalshi: KalshiConfig = {
     environment: parsed.KALSHI_ENVIRONMENT,
     publicAuthorized: localDevelopment && parsed.KALSHI_PUBLIC_DATA_AUTHORIZED === 'YES',
@@ -180,7 +194,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       marketIntervalMs: z.coerce.number().int().min(60_000).max(3_600_000).parse(env.MARKET_TRACKING_INTERVAL_MS ?? '300000'),
       accountIntervalMs: z.coerce.number().int().min(300_000).max(3_600_000).parse(env.ACCOUNT_TRACKING_INTERVAL_MS ?? '900000'),
     } } : {}),
-    ...(localDevelopment && env.DEMO_CAPTURE_AUTHORIZED === 'YES' && env.DEMO_DATASET_PATH?.startsWith('/') ? {
+    ...((hostedSample || localDevelopment && env.DEMO_CAPTURE_AUTHORIZED === 'YES') && env.DEMO_DATASET_PATH?.startsWith('/') ? {
       demoDataset: { path: env.DEMO_DATASET_PATH, allowFixture: false,
         cacheMs: z.coerce.number().int().min(1000).max(3_600_000).parse(env.DEMO_DATASET_CACHE_MS ?? '60000') },
     } : {}),
@@ -189,9 +203,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       && parsed.POLYMARKET_LIVE_DATA_AUTHORIZED === 'YES',
     host: parsed.HOST,
     port: parsed.PORT,
-    authMode: 'development',
-    devAuthToken: parsed.DEV_AUTH_TOKEN,
+    authMode: parsed.AUTH_MODE,
+    deploymentProfile: parsed.DEPLOYMENT_PROFILE,
+    ...(parsed.DEV_AUTH_TOKEN ? { devAuthToken: parsed.DEV_AUTH_TOKEN } : {}),
+    ...(externalAuth ? { externalAuth: { issuer: externalAuth.EXTERNAL_AUTH_ISSUER, audience: externalAuth.EXTERNAL_AUTH_AUDIENCE,
+      publicKeyFile: externalAuth.EXTERNAL_AUTH_PUBLIC_KEY_FILE } } : {}),
     devPrincipalId: parsed.DEV_PRINCIPAL_ID,
     corsOrigins,
+    ...(parsed.WEB_DIST_PATH ? { webDistPath: parsed.WEB_DIST_PATH } : {}),
   }
 }
