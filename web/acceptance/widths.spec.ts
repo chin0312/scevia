@@ -148,7 +148,9 @@ test('visual review at six widths', async ({ page }) => {
    portfolios are created for this review through the backend and archived afterwards; the fixture is the
    development-only workspace (`?devWorkspaces=1`), never offered otherwise. */
 test('portfolio modes at six widths', async ({ page }) => {
-  test.setTimeout(600_000)
+  // The harness (never the product) waits between page visits so each capture stays inside the backend's per-minute
+  // limits (allocation history: 8 a minute) and shows data rather than the qualified rate-limited state.
+  test.setTimeout(1_500_000)
   const run = Date.now().toString(36)
   const api = async (path: string, data?: object) => { const r = await page.request.fetch('/scevia-local/v1/' + path, { method: data ? 'POST' : 'GET', ...(data ? { data, headers: { 'content-type': 'application/json' } } : {}) }); expect(r.status(), path).toBeLessThan(300); return r.json() }
   await page.setViewportSize({ width: 1440, height: 900 })
@@ -156,12 +158,18 @@ test('portfolio modes at six widths', async ({ page }) => {
   const actual = await api('portfolios', { name: `Widths actual ${run}` })
   const paper = await api('portfolios/paper', { name: `Widths paper ${run}`, clientId: crypto.randomUUID(), inception: new Date(Date.now() - 7 * 86_400_000).toISOString(), funding: [{ venue: 'polymarket', asset: 'USDC', cash: '1000' }] })
   try {
-    const modes: [string, string, string][] = [['fixture', 'sample', '?devWorkspaces=1'], ['sample', 'demo', ''], ['actual', actual.id, ''], ['paper', paper.id, '']]
+    // Backend portfolios first; the fixture last, since its development flag switches this session's workspace service.
+    const modes: [string, string, string][] = [['sample', 'demo', ''], ['actual', actual.id, ''], ['paper', paper.id, ''], ['fixture', 'sample', '?devWorkspaces=1']]
     for (const [mode, id, q] of modes) {
-      await page.evaluate((v) => sessionStorage.setItem('scevia-workspace', JSON.stringify(v)), id)
+      await page.evaluate((v) => { sessionStorage.setItem('scevia-workspace', JSON.stringify(v)); if (v !== 'sample') sessionStorage.removeItem('scevia-dev-workspaces') }, id)
       for (const [path, label] of [['/overview', 'overview'], ['/analytics', 'analytics'], ['/risk', 'risk']] as const) {
+        if (mode !== 'fixture') await page.waitForTimeout(61_000)
         await page.goto(path + q)
         await expect(page.locator('main h1').first()).toBeVisible({ timeout: 30_000 })
+        // The portfolio itself, never its unavailable state.
+        await expect(page.getByText(/isn’t available/)).toHaveCount(0)
+        await page.waitForLoadState('networkidle').catch(() => undefined)
+        await expect(page.getByText(/Too many requests/)).toHaveCount(0)
         for (const w of WIDTHS) { await sized(page, w); await look(page, `mode-${mode}-${label}`, w) }
         await sized(page, 1440)
       }

@@ -217,7 +217,7 @@ function RebaseDialog({ root, s, onClose, onDone }: { root: ScenarioRoot; s: Sav
   const [copy, setCopy] = useState(true)
   const [busy, setBusy] = useState(false)
   const [again, setAgain] = useState(0)
-  useEffect(() => { let on = true; setPv(null); previewRebase(root, s.id, s.revision, asOf).then((v) => on && setPv({ v }), (e) => on && setPv({ error: errorText(e) })); return () => { on = false } }, [root, s, asOf, again])
+  useEffect(() => { let on = true; setPv(null); previewRebase(root, s.id, s.revision, asOf).then((v) => on && setPv({ v }), (e) => on && setPv({ error: errorText(e) })); return () => { on = false } }, [root.kind, root.id, s.id, s.revision, asOf, again]) // eslint-disable-line react-hooks/exhaustive-deps
   const confirm = async () => {
     if (!pv?.v || busy) return
     setBusy(true)

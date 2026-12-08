@@ -528,6 +528,7 @@ journey(19, 'Evaluate a portfolio-based Scenario', 'POST scenarios/baseline, /ev
   return { status: 'pass', evidence: 'genuine', assertion: `sell 1 contract (fee excluded) on the frozen Sample baseline; shown ending value ${ending} ${ev.asset} equals the backend bridge` }
 })
 
+let rebaseRetried = false
 journey(22, 'Save, reopen, compare and revise Scenarios', 'POST scenarios, PATCH /:id, /duplicate, /compare, /rebase, /delete', async () => {
   const res = main().locator('#result'), saved = main().locator('#saved')
   const name = `Acceptance scenario ${RUN}`
@@ -560,13 +561,24 @@ journey(22, 'Save, reopen, compare and revise Scenarios', 'POST scenarios, PATCH
   const rb = page.getByRole('dialog')
   await expect(rb.getByRole('button', { name: 'Save rebased copy' })).toBeEnabled({ timeout: 20_000 })
   await rb.getByRole('button', { name: 'Save rebased copy' }).click()
+  // The Sample is tracked live: if a newer observation lands between preview and confirm, the backend refuses the
+  // stale preview (409) and the dialog says so; the user previews again once. Recorded in the assertion.
+  const notRebased = rb.getByText(/^Not rebased/)
+  await expect(scenarioRow(`${name} (rebased)`).or(notRebased)).toBeVisible({ timeout: 20_000 })
+  const retried = await notRebased.isVisible()
+  rebaseRetried = retried
+  if (retried) {
+    await rb.getByRole('button', { name: 'Preview again' }).click()
+    await expect(rb.getByRole('button', { name: 'Save rebased copy' })).toBeEnabled({ timeout: 20_000 })
+    await rb.getByRole('button', { name: 'Save rebased copy' }).click()
+  }
   await expect(scenarioRow(`${name} (rebased)`)).toBeVisible({ timeout: 20_000 })
   await renamed.getByRole('button', { name: 'Delete…' }).click()
   await page.getByRole('dialog').getByRole('button', { name: 'Delete scenario' }).click()
   await expect(renamed).toBeHidden({ timeout: 20_000 })
   const names = (await api<{ items: { name: string }[] }>('GET', `portfolios/${state.sample}/scenarios`)).body.items.map((x) => x.name)
   expect(names).toContain(name); expect(names).toContain(`${name} (rebased)`); expect(names).not.toContain(`${name} renamed`)
-  return { status: 'pass', evidence: 'genuine', assertion: 'saved, reopened (backend re-evaluation), duplicated, renamed, compared, rebased as a copy and deleted (confirmed); list read back' }
+  return { status: 'pass', evidence: 'genuine', assertion: `saved, reopened (backend re-evaluation), duplicated, renamed, compared, rebased as a copy${rebaseRetried ? ' (after one stale-preview refusal and Preview again)' : ''} and deleted (confirmed); list read back` }
 })
 
 journey(21, 'Evaluate a multi-denomination Scenario', 'POST scenarios/evaluate-denominations, /denomination-scenarios', async () => {

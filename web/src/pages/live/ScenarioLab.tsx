@@ -60,7 +60,8 @@ export default function LiveScenarioLab() {
     ensureCollection().then((id) => on && setCollection({ id, error: null }), (e) => on && setCollection({ id: null, error: errorText(e) }))
     return () => { on = false }
   }, [scratch, collection?.id])
-  const root: ScenarioRoot | null = scratch ? (collection?.id ? { kind: 'collection', id: collection.id } : null) : { kind: 'portfolio', id: live.portfolioId }
+  // Stable identity: children key effects on the root, so a background re-render must not look like a new root.
+  const root = useMemo((): ScenarioRoot | null => (scratch ? (collection?.id ? { kind: 'collection', id: collection.id } : null) : { kind: 'portfolio', id: live.portfolioId }), [scratch, collection?.id, live.portfolioId])
 
   // Scratch setup: one asset, virtual starting cash per venue.
   const [sAsset, setSAsset] = useState('USDC')

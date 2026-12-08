@@ -277,6 +277,8 @@ function LiveRelationships({ exp, onPosition }: { exp: Exposure; onPosition: (id
    compared by its canonical market instrument (a Sample capture is an alias of one); missing samples stay missing. */
 const CORR_RANGES = [{ id: '30d', days: 30, frequency: 'daily' as const }, { id: '90d', days: 90, frequency: 'daily' as const }, { id: '7d', days: 7, frequency: 'hourly' as const }, { id: 'custom', days: 0, frequency: 'hourly' as const }]
 const CORR_MIN = 10
+/** A coefficient to two places with a typographic minus, as every other signed figure. */
+const coef = (c: number) => c.toFixed(2).replace('-', '−')
 const HOUR = 3_600_000
 /** A custom window in whole UTC hours: hourly up to 14 days, daily beyond (the backend's grid limits). */
 const utcHour = (v: string) => { const t = Date.parse(v.length === 16 ? `${v}:00Z` : v); return Number.isFinite(t) ? new Date(Math.floor(t / HOUR) * HOUR).toISOString() : null }
@@ -354,11 +356,11 @@ function LiveCorrelation({ exp, asOf, closed }: { exp: Exposure; asOf: string; c
       : !r ? <p className="t3" aria-busy="true">Aligning reference history…</p> : <div className="ov-corr">
         <Heatmap label="Reference-change correlation" rowHead="Instrument" valueLabel="correlation" scale="diverging" minN={CORR_MIN} empty="" unit={unit} compact
           rows={axis} cols={axis.map((a, i) => ({ key: a.key, label: String(i + 1) }))}
-          cell={(a, b) => { if (a === b) return null; const p = pair(a, b); return p ? { value: p.coefficient, n: p.pairedChanges, display: p.coefficient == null ? '·' : p.coefficient.toFixed(2), sub: `${p.pairedChanges}`, nText: `${p.pairedChanges} ${unit}${p.reason ? `, ${p.reason.replaceAll('_', ' ')}` : ''}` } : null }} />
+          cell={(a, b) => { if (a === b) return null; const p = pair(a, b); return p ? { value: p.coefficient, n: p.pairedChanges, display: p.coefficient == null ? '·' : coef(p.coefficient), sub: `${p.pairedChanges}`, nText: `${p.pairedChanges} ${unit}${p.reason ? `, ${p.reason.replaceAll('_', ' ')}` : ''}` } : null }} />
         <div><h4 className="comp-h">Strongest co-movement</h4>
           {strongest.length === 0 ? <p className="t3">No pair has a coefficient: the recorded history is too sparse or constant over this window.</p>
             : <div role="list">{strongest.map((p) => <div role="listitem" className="list-row" key={`${p.left}|${p.right}`}>
-              <span><b>{items.find((x) => x.key === byCanon.get(p.left))?.label}</b><small className="t3" style={{ display: 'block' }}>with {items.find((x) => x.key === byCanon.get(p.right))?.label}, {p.pairedChanges} {unit}{p.coverage === 'missing_changes' ? ', gaps in the grid' : ''}</small></span><span className="r tnum">{p.coefficient!.toFixed(2)}</span></div>)}</div>}
+              <span><b>{items.find((x) => x.key === byCanon.get(p.left))?.label}</b><small className="t3" style={{ display: 'block' }}>with {items.find((x) => x.key === byCanon.get(p.right))?.label}, {p.pairedChanges} {unit}{p.coverage === 'missing_changes' ? ', gaps in the grid' : ''}</small></span><span className="r tnum">{coef(p.coefficient!)}</span></div>)}</div>}
           <p className="t3 comp-denom">{r.samples.length} of {r.total} grid samples shown. Pairs under {CORR_MIN} paired changes are faded.</p>
         </div>
       </div>}

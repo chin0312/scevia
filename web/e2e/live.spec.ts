@@ -24,6 +24,14 @@ async function backend(page: Page, override: Handler = () => undefined) {
     if (path.endsWith('/analytics/denominations')) return reply(fx.denominations)
     if (path.endsWith('/analytics/performance')) return reply(fx.performance)
     if (path.endsWith('/analytics/exposure')) return reply(fx.exposure)
+    if (path.endsWith('/analytics/allocation-history')) {
+      const basis = q.get('basis'), dim = q.get('dimension')
+      const rows = basis === 'fee_inclusive_basis' ? [{ id: 'hyperliquid', knownValue: '7.5', weight: '1' }]
+        : dim === 'byVenue' ? [{ id: 'hyperliquid', knownValue: '7.87', weight: '1' }]
+          : [{ id: 'Crypto', knownValue: '4.64', weight: '0.59' }, { id: 'Economics', knownValue: '3.23', weight: '0.41' }]
+      return reply({ from: q.get('from'), asOf: q.get('asOf'), asset: q.get('asset'), currency: q.get('currency'), dimension: dim, basis, sampling: 'daily', total: 1, offset: 0, limit: 31,
+        items: [{ asOf: q.get('asOf'), availability: 'known_marked_scope', reason: null, denominator: basis === 'fee_inclusive_basis' ? '7.5' : '7.87', rows, unmarkedPositions: 0, unavailablePositions: 0, unmappedPositions: 0, missingConversions: 0, concentration: null }] })
+    }
     return reply({ error: { code: 'not_found' } }, 404)
   })
   return calls
@@ -43,12 +51,12 @@ test('Overview: backend value in the reporting currency, native amounts, allocat
   await expect(hero).toContainText('99.22 USDC in USDC')
   await expect(hero).toContainText('1 USDC = 0.99987 USD')
   await expect(page.locator('.tiles')).toContainText('91.35 USDC')
-  await expect(page.locator('.tiles')).toContainText('7.87 USDC')
-  await expect(page.locator('.tile', { hasText: 'Time-weighted return' })).toContainText('Unavailable')
-  await expect(page.locator('.tile', { hasText: 'Maximum drawdown' }).locator('.v')).toHaveText('−0.8%')
+  // Capital committed is the backend's fee-inclusive basis of open positions (allocation history at the cutoff).
+  await expect(page.locator('.tile', { hasText: 'Capital committed' }).locator('.v')).toContainText('7.50')
+  // Allocation: the backend's category weights at the cutoff, ranked.
   const alloc = page.locator('#allocation')
-  await expect(alloc.locator('.al-row').first()).toContainText(fx.HYPE.title)
-  await expect(alloc.locator('.al-row').first()).toContainText('59%')
+  await expect(alloc.locator('.al-btn, .al-row').first()).toContainText('Crypto')
+  await expect(alloc.locator('.al-btn, .al-row').first()).toContainText('59%')
   const btc = page.locator('#holdings tr', { hasText: fx.BTC.title })
   await expect(btc).toContainText('0.31991 USDC') // contract precision, not rounded to 0.32
   await expect(btc).toContainText('40.7%')
@@ -230,8 +238,8 @@ test('Risk: a response without liquidity or schedule blocks shows them as unavai
   const { liquidity: _l, resolutionExposure: _r, pendingEntitlements: _p, undatedPositions: _u, ...rest } = fx.exposure as Record<string, unknown>
   await backend(page, (path) => (path.endsWith('/analytics/exposure') ? { body: rest } : undefined))
   await openDemo(page, '/risk')
-  await expect(page.locator('#liquidity')).toContainText('The backend didn’t return liquidity for this asset.')
-  await expect(page.locator('#calendar')).toContainText('The backend didn’t return the resolution schedule for this asset.')
+  await expect(page.locator('#liquidity')).toContainText('The backend didn’t return liquidity for USDC.')
+  await expect(page.locator('#calendar')).toContainText('The backend didn’t return the resolution schedule for USDC.')
   await expect(page.locator('#calendar')).not.toContainText('No open positions with a scheduled date.')
 })
 
@@ -257,7 +265,7 @@ test('notifications: the backend inbox for this portfolio only, marked read one 
 })
 
 test('failures: each result fails on its own, named, and never falls back to Sample', async ({ page }) => {
-  await backend(page, (path) => (path.endsWith('/analytics/exposure') ? { status: 500, body: { error: { code: 'internal' } } }
+  await backend(page, (path) => (path.endsWith('/analytics/exposure') || path.endsWith('/analytics/allocation-history') ? { status: 500, body: { error: { code: 'internal' } } }
     : path.endsWith('/analytics/performance') ? { status: 422, body: { error: { code: 'analytics_range_limit' } } } : undefined))
   await openDemo(page)
   await expect(page.locator('.hero-fig')).toHaveText('$99.21USD') // the valuation still shows

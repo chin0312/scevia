@@ -80,7 +80,7 @@ export function PortfolioSelector() {
     <Menu label="Portfolio" width={360} trigger={(t) => (
       <button type="button" className={cx('chip accent chip-btn', s.summary.mode === 'paper' && 'is-paper')} aria-label={`Portfolio: ${s.summary.name}${s.summary.mode === 'paper' ? ' (paper)' : ''}`} {...t}>
         {s.summary.mode === 'paper' && <Icon name="layers" size={12} />}
-        <span className="chip-long">{s.summary.name}{modeTag(s) && <span className="chip-mode">{modeTag(s)}</span>}</span><span className="chip-short">{shortName(s)}</span>
+        <span className="chip-long"><span className="chip-name" title={s.summary.name}>{s.summary.name}</span>{modeTag(s) && <span className="chip-mode">{modeTag(s)}</span>}</span><span className="chip-short">{shortName(s)}</span>
         {s.valuationAsOf && <span className="chip-date">as of {fmtDate(s.valuationAsOf.slice(0, 10))}</span>}
       </button>)}>
       {(close) => (<>

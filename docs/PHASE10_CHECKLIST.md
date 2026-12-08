@@ -2,6 +2,83 @@
 
 Durable working checklist for PR #1. Resume from here after a context break. Status: `[x]` done and verified, `[~]` in progress, `[ ]` open, `[!]` blocked (exact reason given).
 
+## Phase 10 — product unification, Sample readiness and user experience
+
+Backend: PR #12 merged as `00315d3` (approved HEAD `c29cc3d`), plus one integration-blocking fix in this PR (below). Demonstration backend `127.0.0.1:3087` on the isolated database `scevia_demo`; acceptance backend `127.0.0.1:3088` on `scevia_acceptance_p10` with its own owner (`DEV_PRINCIPAL_ID`) and its own dev server on `127.0.0.1:5174`. The original `scevia_phase10` database is untouched.
+
+### Workspace hygiene (§2)
+- [x] Inventory before cleanup (demonstration owner, `scevia_demo`): 24 portfolios created by tests or probes, each identified by evidence, not by name: 1 "Stress validation" (an assistant probe, matched to its session log), 1 browser probe ("P10 scratch … (paper)"), 22 "Acceptance actual/paper/scratch <run>" whose run tokens decode (`Date.now().toString(36)`) to within a minute of each portfolio's `created_at`. Deleted in the clone only (cascade). Kept: the Sample and its ledger, evidence, history, catalog and provider configuration; the seed's test fixture portfolio (backend `mode=fixture`, never offered); superseded demo workspaces (hidden by `/v1/sample`; the API can't archive demo workspaces); the independent simulation collection.
+- [x] The development fixture is offered only on explicit request in a development build (`?devWorkspaces=1`); a stored fixture selection falls back to the Sample. Paper shows "None yet." when empty.
+- [x] Acceptance is isolated: its own backend, database, owner and dev server; every portfolio it creates is recorded at start and archived afterwards, also after a failure (`acceptance/cleanup.json`). Last run: 3 created, 3 archived (HTTP 200).
+
+### One product, backend calculations (§3–§4)
+- [x] Default scope is the whole portfolio in the reporting currency (USD), shared across pages (`useScope`): Overview (hero, tiles, allocation donut, upcoming resolutions, holdings with Open / Recently closed / Activity), Analytics (consolidated performance: value, TWR, drawdown, trailing returns; all-asset composition and allocation history; trade research across assets), Risk (USD event concentration from `allocation-history?currency`; settlement, liquidity and schedule listed per settlement asset, never added across assets), Scenario Lab (explicit draft asset; several-asset bundles combined by the backend).
+- [x] Natives are never combined without the backend's conversion; per-asset sections say so.
+- [x] Drawdown: when the live cutoff is after the declared complete history the backend withholds the cutoff's drawdown; the page then shows the backend's own drawdown through the latest eligible point, labelled with that date.
+
+### Sample (§5)
+- [x] Capture revision `f8a67e72…`: 16 markets (Polymarket 3, Kalshi 6, Jupiter 3, Hyperliquid 4), 37 executions, 7 open holdings (USD 2, USDC 4, JUPUSD 1), 6 closed, complete value ≈ 4,005 USD.
+- [x] Refresh continuation: the frontend follows `refreshCoverage.nextOffset` through every page (revision carried, one retry on a moved revision) and reports "Refreshed all 16 Sample markets in N batches" with each market's tracking state, or exactly where it stopped.
+- [x] Backend fix (integration-blocking, with a regression test): the Sample's per-revision catalog copy dropped the captured category, so allocation by category was entirely unmapped. `backend/src/demo/workspace.ts` now writes the capture's category; `backend/test/backend.test.ts` fails without it.
+
+### Research (§8)
+- [x] Correlation accepts the portfolio's closed positions (labelled) and a custom UTC window. Archival check, computed by the backend: held Hyperliquid "BTC 55000" YES × closed Polymarket "Bitcoin dip to $40,000" YES, Dec 4 10:00 to Dec 6 16:00 UTC: −0.7627 over 39 paired hourly changes. Nothing is hard-coded; aligned requests are debounced with a retry.
+- [x] Relationships: Matrix and List of reviewed relationships between held events; the within-portfolio level points to them.
+
+### Defects found and fixed in this round
+- Scenario Lab rebuilt its scenario root on every render; the rebase dialog re-previewed during confirm (stale token, 409, dialog lost). Root memoized, effect keyed on ids; a genuine stale preview shows "Not rebased … Preview again".
+- Top bar overflowed at 1280 and 1024 with longer portfolio names: name capped with an ellipsis, short form below 1100 px, search can shrink.
+- Mobile tile values (e.g. "1,000.00 USDC") ran past their tile: they wrap at the space.
+- The reporting-asset sentence listed an asset twice; correlation coefficients now use the typographic minus.
+
+### Journeys (1–36)
+
+Run against backend `00315d3` (+ category fix) on `127.0.0.1:3088` / `scevia_acceptance_p10`: **35 pass, 1 unavailable, 0 blocked, 0 fail.** Journey 13 stays qualified for the recent window (fewer than 10 paired changes per pair); the archival pair passes in journey 35. The owner was clean on the first run (`initialization_required`, initialized by the frontend's own workflow); later runs resume it.
+
+| # | Journey | Result | Backend route | Assertion | Evidence | Blocker |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Ordinary startup: merged backend and frontend | pass | GET /v1/sample, /v1/portfolios | frontend renders; backend answers /sample (available) and /portfolios (15 portfolios) | genuine | — |
+| 2 | Initialize or resume the curated Sample | pass | GET /v1/sample | Sample 88d4610b ready: 16 markets (PM 3, Kalshi 6, Jupiter 3, HL 4), 37 executions; all 7 open holdings shown across assets by default | genuine | — |
+| 3 | Refresh the Sample without losing holdings or identity | pass | POST /v1/demo/refresh | Refreshed all 16 Sample markets in 4 batches: 10 with a new reference, 4 still being acqui; same portfolio id, 7 holdings kept | genuine | — |
+| 4 | Overview and transaction history | pass | GET tracking/valuation, analytics/denominations, accounting/records | hero equals the backend complete value 4,005.04 USD; transactions list the backend's page of 25 of 86 records, every instrument named | genuine | — |
+| 5 | Event, Market and Position DeepDive | pass | GET accounting/position-detail, markets/:id, market-events/:id | position ledger shows the backend's 3 transactions; market detail opens | genuine | — |
+| 6 | Official event or market links | pass | GET markets/:id (navigation, upstreamNavigation) | 1 verified direct links, 5 venue fallbacks labelled as such: View official market → polymarket.com/market/will-bitcoin-hit-150k-by-decembe; Open Hyperliquid → app.hyperliquid.xyz/; Open Hyperliquid → app.hyperliquid.xyz/; Open Jupiter → jup.ag/ | genuine | — |
+| 7 | Supported historical prices | pass | POST market-references/history | reference history chart drawn from market-references/history | genuine | — |
+| 8 | Portfolio Composition and Historical Allocation | pass | GET analytics/exposure, analytics/allocation-history | composition donut and allocation history drawn from the backend | genuine | — |
+| 9 | Performance and attribution | pass | GET analytics/reporting-performance, analytics/performance | all assets: value 4,005.04 USD and TWR 0.1% equal the backend; USDC scope: 2,004.46 USDC with attribution known_posted_and_marked_components | genuine | — |
+| 10 | Trading Research and Cohort Matrix | pass | GET analytics/trade-research (groupBy, secondaryGroupBy) | 4 cohorts and a Entry price by Holding period matrix; every count and win rate equals the backend (12 exit fills) | genuine | — |
+| 11 | Eligible resolved-outcome Calibration | pass | GET analytics/resolved-positions, POST market-references/calibration | calibration from verified settlements rendered | genuine | — |
+| 12 | Within Portfolio, Weighted Overlap and exposure matrices | pass | POST analytics/overlap | within-portfolio view shown; weighted overlap of the portfolio vs its Hyperliquid accounts 62.9% equals the backend ratio | genuine | — |
+| 13 | Reviewed Relationships and qualified Correlation | unavailable | GET market-events/:id, POST market-references/aligned | relationships: none recorded between held events (unclassified pairs never shown as independent); correlation qualified as unavailable: recorded history too sparse | genuine | the Sample’s recorded reference history gives fewer than 10 paired changes per pair |
+| 14 | Create an Actual manual portfolio | pass | POST /v1/portfolios | created and read back Acceptance actual mxefqq1b (actual) | deterministic | — |
+| 15 | Add a holding without mandatory cash | pass | POST accounting/manual-records/preview, /confirm | opening holding of 10 saved with unknown basis and no cash record (new manual account, so saved without a preview as the dialog states); read back as opening_position | deterministic | — |
+| 16 | Preview, confirm and read back a manual transaction | pass | POST accounting/manual-records/preview, /confirm | buy of 10 at 0.25 (fee 0) confirmed from its preview; records 1 → 2 | deterministic | — |
+| 17 | Create a Paper Portfolio | pass | POST /v1/portfolios/paper | Acceptance paper mxefqq1b created with 1,000 USDC on Polymarket and read back as paper | deterministic | — |
+| 18 | Record and read back hypothetical Paper trades | pass | POST accounting/manual-records (paper) | paper buy of 10 at 0.25 previewed and recorded; read back as a hypothetical_paper record (3 → 4) | deterministic | — |
+| 19 | Evaluate a portfolio-based Scenario | pass | POST scenarios/baseline, /evaluate | sell 1 contract (fee excluded) on the frozen Sample baseline; shown ending value 2,004.45 USDC equals the backend bridge | genuine | — |
+| 20 | Build and evaluate an independent Scenario | pass | POST simulations/:c/scenarios/baseline, /baseline/instruments, /evaluate | virtual 1,000 USDC on Polymarket, a catalog market added to the frozen baseline, 20 contracts bought; saved in the simulation collection and read back | genuine | — |
+| 21 | Evaluate a multi-denomination Scenario | pass | POST scenarios/evaluate-denominations, /denomination-scenarios | USD + USDC combined at backend reference rates (ending 3007.02 USD); saved and read back | genuine | — |
+| 22 | Save, reopen, compare and revise Scenarios | pass | POST scenarios, PATCH /:id, /duplicate, /compare, /rebase, /delete | saved, reopened (backend re-evaluation), duplicated, renamed, compared, rebased as a copy and deleted (confirmed); list read back | genuine | — |
+| 23 | Convert an eligible Scenario into a Paper Portfolio | pass | POST simulations/:c/scenarios/:id/paper/preview, /confirm | scenario opened as a paper portfolio from its eligible frozen references (preview → confirm); read back as paper | genuine | — |
+| 24 | Construct an independent Historical Replay | pass | POST simulations/:c/replays/evaluate | 100 USDC of a Hyperliquid outcome at an assumed 0.30 from 500 USDC virtual funding (backend: funded); ending 528.36 USD equals the backend summary | genuine | — |
+| 25 | Evaluate, save, reopen and compare frozen Replays | pass | POST replays, GET /:id, PATCH, /duplicate, /compare, DELETE | saved once with readback (ending 528.357158999999971592841 matches), reopened, duplicated, compared, copy deleted with confirmation | genuine | — |
+| 26 | Portfolio and source lifecycle actions | pass | POST portfolios/:id/archive, /restore; GET sources | archive and restore confirmed and read back from the portfolio list (archivedAt set, then cleared); sources listed | deterministic | — |
+| 27 | Notifications | pass | GET /v1/notifications | 1 notification(s), 1 unread, listed from the backend | genuine | — |
+| 28 | Sample, Actual and Paper isolation | pass | GET portfolios/:id/tracking/valuation, /scenarios | Sample keeps 86 records and 7 holdings; the actual portfolio has only its own 2 records and no Sample scenarios; paper has 4 | deterministic | — |
+| 29 | Provider failures, stale data and unavailable states | pass | GET market-catalog (fault injection), Data status | data status qualified (Data status Sample portfolio, valued as of Dec 8, 2026 Market data Sha); a failed catalog search shows a failure, never a list | fault-injection | — |
+| 30 | No synthetic fallback when the authoritative backend fails | pass | GET /v1/sample (fault injection) | a failed /sample shows a failure state; no fixture or invented data appears | fault-injection | — |
+| 31 | Clean owner and selector hygiene | pass | GET /v1/sample, /v1/portfolios | owner started as available; selector offers 17 portfolios, no development fixture and no earlier acceptance leftovers | deterministic | — |
+| 32 | One scope shared across pages | pass | GET analytics/exposure per asset | all 7 holdings in USD, USDC and JUPUSD by default; USDC chosen on Overview carries to Risk (4 holdings), and back to all assets | genuine | — |
+| 33 | Recently closed positions and activity | pass | GET tracking/valuation, accounting/records | 6 closed positions (quantity 0 in the backend valuation) listed; 30 recent records in Activity | genuine | — |
+| 34 | Whole-portfolio event concentration in USD | pass | GET analytics/allocation-history (byEvent, currency) | largest event 28.9% and 5.2 effective events equal the backend's USD concentration; settlement per asset | genuine | — |
+| 35 | Archival correlation of a held and a closed outcome | pass | POST market-references/aligned (custom window) | Dec 4 10:00 to Dec 6 16:00 UTC: -0.7627 over 39 paired hourly changes, from the backend (held HL outcome × closed Polymarket outcome) | genuine | — |
+| 36 | Consolidated history and drawdown | pass | GET analytics/reporting-performance | value, cumulative return and drawdown charts from 101 backend points; maximum drawdown 0.1% at the cutoff | genuine | — |
+
+### Visual review (§11)
+- [x] `widths.spec.ts` at 1920/1440/1280/1024/768/375: the Sample's pages and targeted states (108 captures) and Fixture, Sample, Actual and Paper side by side on Overview, Analytics and Risk (72 captures); 0 layout findings.
+
+## Earlier rounds
+
 ## Baseline
 
 - Backend PR #11 merged as `9d11e2c` (handoff `8e25322`, executable `78f4529`). Merged into `feat/frontend-prototype` with no conflicts and no `web/` changes.

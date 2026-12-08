@@ -140,8 +140,12 @@ export default function LiveOverview() {
   const chartUnit = all || !perf ? rep.currency : asset!
   const first = history.find((p) => p.v != null), last = [...history].reverse().find((p) => p.v != null)
   const change = first && last ? last.v! - first.v! : null // display of the chart's own end points, labelled as such
-  const heroValue = all ? (total ?? known) : nativeTotal != null ? nativeTotal : total
-  const heroIsNative = !all && nativeTotal != null
+  // The hero is the portfolio's value in the reporting currency (backend conversion). Only an asset chosen from several
+  // is shown natively, labelled with its own code; a single-asset portfolio shows its native amount beneath (and keeps
+  // it when the reporting currency has no reference).
+  const single = live.scopes.length === 1
+  const heroIsNative = !all && !single && nativeTotal != null
+  const heroValue = all ? (total ?? known) : heroIsNative ? nativeTotal : total
   const realized = all ? rp?.tracked?.netRealized ?? null : nativeRp?.netRealized ?? null
   const unrealized = all ? rp?.tracked?.netUnrealized ?? null : nativeRp?.netUnrealized ?? null
   const pnl = (d: string | null | undefined) => (all ? signed(d, rep.currency) : num(d) == null ? 'Unavailable' : `${num(d)! > 0 ? '+' : ''}${native(d, asset!)}`)
@@ -169,14 +173,16 @@ export default function LiveOverview() {
                 <div>
                   <div className="caps">{heroIsNative ? `In ${asset}` : `In ${rep.currency}`}{all && total == null && known != null ? ', known subtotal' : ''}</div>
                   <div style={{ marginTop: 'var(--space-2)' }}>
-                    {heroValue != null ? <HeroFigure value={num(heroValue)!} currency={heroIsNative ? undefined : rep.currency} exact />
+                    {heroValue != null ? <HeroFigure value={num(heroValue)!} currency={heroIsNative ? asset! : rep.currency} exact />
                       : <div className="hero-fig t3" role="status">{rep.loading ? '…' : 'Unavailable'}</div>}
                   </div>
                   <div className="hero-sub">
                     {change != null && history.length > 1 && <span className={change < 0 ? 'loss' : 'gain'}>{change < 0 ? '▼' : '▲'} {change > 0 ? '+' : ''}{axis(change)} {chartUnit}</span>}
                     <span>{change != null && history.length > 1 ? `Change over the chart (${period === 'All' ? 'since ' + day(history[0].t) : period}). ` : ''}Valued {instant(v.asOf)}. Not transferable at this value.</span>
                   </div>
+                  {single && nativeTotal != null && <p className="t3 hero-ref">{native(nativeTotal, asset!)} in {asset}{component?.rate ? `, at 1 ${asset} = ${component.rate} ${rep.currency}` : ''}</p>}
                   {heroIsNative && component?.reportingValue != null && <p className="t3 hero-ref">{reporting(num(component.reportingValue), rep.currency)} at 1 {asset} = {component.rate} {rep.currency}</p>}
+                  {!all && total == null && missingRefs.length > 0 && <p className="stale" role="status">No {rep.currency} reference for {joinList(missingRefs)}, so the value of all assets in {rep.currency} is unavailable.</p>}
                   {all && total == null && known != null && <p className="stale" role="status">Known subtotal: {missingRefs.length ? `no ${rep.currency} reference for ${joinList(missingRefs)}, so those amounts aren’t included` : 'some amounts couldn’t be valued'}. Native amounts are in Balances.</p>}
                   {all && total == null && known == null && !rep.loading && <p className="stale" role="status">{rep.failed ? `The ${rep.currency} valuation couldn’t be read.` : `No ${rep.currency} value for the whole portfolio. Each asset’s native amount is in Balances.`}</p>}
                   {rep.moved && <p className="stale" role="status">The backend’s figures changed since this page loaded. Refresh to read them together.</p>}
@@ -188,6 +194,7 @@ export default function LiveOverview() {
                       series={[{ id: 'value', label: 'Value', color: 'var(--color-gain-fg)', points: history.map((p) => ({ t: p.t, v: p.v })), area: 0.12 }]} yFmt={axis}
                       readout={(t) => { const p = history.find((x) => x.t === t); return p && <><div className="t3">{instant(t)}</div><b>{p.v == null ? 'Unavailable' : `${axis(p.v)} ${chartUnit}`}</b>{p.q && <div className="t3">{p.q}</div>}</> }} />
                   : consolidated.loading && (all || !perf) ? <div className="skeleton" style={{ height: 'var(--space-12)' }} aria-busy="true" aria-label="Loading value history" />
+                  : !all && scope && !scope.performance.ok ? <Unavailable r={scope.performance} what="Value history" />
                   : consolidated.error && (all || !perf) ? <p className="unavailable" role="status">Value history unavailable. {consolidated.error} <button type="button" className="link" onClick={consolidated.retry}>Try again</button></p>
                   : scope && !scope.performance.ok ? <Unavailable r={scope.performance} what="Value history" /> : <p className="unavailable">Value history needs at least two valuations.</p>}
                 {(all || !perf) && rp && !rp.endingEligible && rp.endingReason && <p className="t3">The latest point is qualified: {reasonText(rp.endingReason)}</p>}
@@ -238,7 +245,7 @@ export default function LiveOverview() {
             <div className="card-b alloc">
               {alloc.loading ? <div className="skeleton" style={{ gridColumn: '1 / -1', height: 'var(--space-12)' }} aria-busy="true" aria-label="Loading allocation" />
                 : alloc.error ? <p className="unavailable" style={{ gridColumn: '1 / -1' }} role="status">Allocation unavailable. {alloc.error} <button type="button" className="link" onClick={alloc.retry}>Try again</button></p>
-                : !slices.length ? <div className="empty" style={{ gridColumn: '1 / -1' }}><p>{point?.availability === 'unavailable' ? `Allocation unavailable: ${reasonText(point.reason)}` : `No marked open positions${asset ? ` in ${asset}` : ''}.`}</p></div> : <>
+                : !slices.length ? <div className="empty" style={{ gridColumn: '1 / -1' }}><p>{!open.length ? `No open positions${asset ? ` in ${asset}` : ''} to allocate.` : point?.availability === 'unavailable' ? (point.reason ? `Allocation unavailable: ${reasonText(point.reason)}` : 'Allocation unavailable.') : `No marked open positions${asset ? ` in ${asset}` : ''}.`}</p></div> : <>
                 <Donut size={208} thickness={20} parts={slices.map((s) => ({ key: s.key, value: s.value, color: s.color }))} active={hot ?? (sel?.by === allocBy ? sel.key : null)} onHover={setHot} onSelect={(k) => select(allocBy, k)}
                   center={(() => { const c = slices.find((s) => s.key === (hot ?? sel?.key)); return <div><b>{c ? money(c.raw) : money(point?.denominator)}</b><span className="t3" style={{ fontSize: 'var(--font-size-xs)' }}>{c ? `${c.label}, ${fmtRatio(c.weight == null ? null : { unit: 'ratio', value: c.weight }, 0)}` : count(slices.length, allocBy === 'Category' ? 'category' : 'venue', allocBy === 'Category' ? 'categories' : 'venues')}</span></div> })()} />
                 <div role="list" aria-label={`Allocation by ${allocBy.toLowerCase()}, ${unit}`}>

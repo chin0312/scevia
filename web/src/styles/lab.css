@@ -348,6 +348,9 @@ a.menu-i { text-decoration: none; }
 @media (max-width: 1100px) {
   .rail .rail-card { display: none; }
   .chip-date { display: none; }
+  /* The top bar has no room for a full portfolio name here: the short form (the full name is in the label and menu). */
+  .chip-long { display: none; }
+  .chip-short { display: inline-block; vertical-align: bottom; }
 }
 @media (max-width: 640px) {
   .chip-long { display: none; }
@@ -375,3 +378,6 @@ a.menu-i { text-decoration: none; }
 
 /* Save as paper portfolio review */
 .paper-review { display: flex; flex-direction: column; gap: var(--space-4); }
+/* A long portfolio name never pushes the top bar past the viewport; the full name is in the label and the menu. */
+@media (min-width: 1101px) { .chip-long { display: inline-flex; align-items: baseline; min-width: 0; } }
+.chip-name { display: inline-block; max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
