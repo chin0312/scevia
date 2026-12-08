@@ -12,7 +12,7 @@ export function createDatabase(config: DatabaseConfig, poolSize = 10) {
     connectionTimeoutMillis: 5_000,
     idleTimeoutMillis: 30_000,
     application_name: 'scevia-backend',
-    ...(config.ssl ? { ssl: { rejectUnauthorized: true } } : {}),
+    ...(config.ssl ? { ssl: { rejectUnauthorized: true, ...(config.sslCa ? { ca: config.sslCa } : {}) } } : {}),
   })
   const database = drizzle(pool, { schema })
   return { database, pool }

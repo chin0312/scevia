@@ -1,4 +1,5 @@
 import 'dotenv/config'
+import { X509Certificate } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import type { AggregatedVenue, MarketSource } from './providers/prediction/client.js'
 import { providerCredential } from './providers/credentials.js'
@@ -32,6 +33,7 @@ const serverEnvironmentSchema = z.object({
 export interface DatabaseConfig {
   url: string
   ssl: boolean
+  sslCa?: string
 }
 
 export interface KalshiConfig {
@@ -91,7 +93,16 @@ export function loadDatabaseConfig(env: NodeJS.ProcessEnv = process.env): Databa
   if (parsed.DB_SSL && [...url.searchParams.keys()].some((key) => /^ssl|^uselibpqcompat$/i.test(key))) {
     throw new Error('Use DB_SSL and trusted CA configuration without TLS overrides in DATABASE_URL')
   }
-  return { url: parsed.DATABASE_URL, ssl: parsed.DB_SSL }
+  const sslCa = env.DB_SSL_CA_PEM
+  if (sslCa !== undefined) {
+    if (!parsed.DB_SSL) throw new Error('DB_SSL_CA_PEM requires DB_SSL=true')
+    try {
+      if (!new X509Certificate(sslCa).ca) throw new Error('Not a CA certificate')
+    } catch {
+      throw new Error('DB_SSL_CA_PEM must contain a trusted CA certificate in PEM format')
+    }
+  }
+  return { url: parsed.DATABASE_URL, ssl: parsed.DB_SSL, ...(sslCa === undefined ? {} : { sslCa }) }
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
