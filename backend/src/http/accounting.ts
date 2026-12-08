@@ -1,4 +1,4 @@
-import { allocationBases, allocationDimensions, classifyMarket } from '../tracking/classification.js'
+import { allocationBases, allocationDimensions, classifyMarket, eventRegions } from '../tracking/classification.js'
 import { readEventRelationships } from '../tracking/event-relationships.js'
 import { calibrateBinaryReferences } from '../analytics/calibration.js'
 import { corroboratePaperSettlement, latestPaperReview, paperResolutionEvidence } from '../accounting/paper-resolution.js'
@@ -1025,7 +1025,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     } }
   }
 
-  const researchDimension = z.enum(['market', 'event', 'outcome', 'venue', 'account', 'entryBasisBand', 'positionSizeBand', 'preExitPositionSizeBand', 'exitQuantityBand', 'holdingDurationBand', 'entryExecutionPriceBand', 'category', 'liquidityRole'])
+  const researchDimension = z.enum(['market', 'event', 'outcome', 'venue', 'account', 'entryBasisBand', 'positionSizeBand', 'preExitPositionSizeBand', 'exitQuantityBand', 'holdingDurationBand', 'entryExecutionPriceBand', 'category', 'liquidityRole', 'region', 'subcategory', 'contractType'])
   app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/trade-research', {
     config: { rateLimit: { max: 12, timeWindow: '1 minute' } },
   }, async (request, reply) => {
@@ -1033,6 +1033,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
     const parsed = analyticsQuery.extend({ asset: analyticsQuery.shape.asset.optional(), currency: reportingCurrency.optional(), from: z.iso.datetime({ offset: true }),
       category: z.string().trim().min(1).max(100).optional(),
+      region: z.enum(eventRegions).optional(),
       liquidityRole: z.enum(['maker', 'taker', 'unknown']).optional(),
       side: z.enum(['yes', 'no', 'up', 'down']).optional(),
       groupBy: researchDimension.default('venue'), secondaryGroupBy: researchDimension.optional(),
@@ -1062,9 +1063,20 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       }) : []
       const ids = [...new Set(exits.map((row) => row.instrument).filter((id): id is string => z.uuid().safeParse(id).success))]
       const catalog = ids.length ? await tx.select({ id: instruments.id, market: markets.id, event: markets.eventId,
-        outcome: instruments.outcomeType, title: markets.title, category: markets.category }).from(instruments)
-        .innerJoin(markets, eq(markets.id, instruments.marketId)).where(inArray(instruments.id, ids)) : []
+        outcome: instruments.outcomeType, title: markets.title, category: markets.category, nativeEvent: events.externalId }).from(instruments)
+        .innerJoin(markets, eq(markets.id, instruments.marketId)).innerJoin(events, eq(markets.eventId, events.id))
+        .where(inArray(instruments.id, ids)) : []
       const metadata = new Map(catalog.map((row) => [row.id, row]))
+      const catalogMarketIds = [...new Set(catalog.map((row) => row.market))]
+      const aliases = await simulationNatives(tx, catalogMarketIds)
+      const nativeMarkets = [...new Set(catalogMarketIds.map((id) => aliases.get(id)?.native ?? id))]
+      const reviewedUnderlyings = nativeMarkets.length ? await tx.select().from(underlyingMarketMappings)
+        .where(and(inArray(underlyingMarketMappings.marketId, nativeMarkets), eq(underlyingMarketMappings.review, 'maintainer_reviewed'),
+          lte(underlyingMarketMappings.reviewedAt, new Date(asOf)))) : []
+      const reviewedContracts = nativeMarkets.length ? await tx.select().from(reviewedBinaryRules)
+        .where(and(inArray(reviewedBinaryRules.marketId, nativeMarkets), lte(reviewedBinaryRules.reviewedAt, new Date(asOf)))) : []
+      const underlyingsByMarket = new Map(reviewedUnderlyings.map((row) => [row.marketId, row]))
+      const binaryByMarket = new Map(reviewedContracts.map((row) => [row.marketId, row]))
       const keys = canonicalInstrumentKeys(selected.evidence, asOf)
       const posted = new Map(state.ledger.map((row) => [JSON.stringify([row.eventId, row.asset]), row]))
       const sourceIds = [...new Set(exits.flatMap((event) => event.venue === 'kalshi' ? event.sources.flatMap((source) =>
@@ -1078,6 +1090,12 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         const instrument = event.instrument && keys.has(instrumentKey(event, event.instrument)) ? metadata.get(event.instrument) : undefined
         if (query.side && instrument?.outcome !== query.side) return []
         if (query.category && instrument?.category?.toLowerCase() !== query.category.toLowerCase()) return []
+        const marketId = instrument ? aliases.get(instrument.market)?.native ?? instrument.market : ''
+        const underlying = underlyingsByMarket.get(marketId)
+        const binary = binaryByMarket.get(marketId)
+        const classification = classifyMarket(event.venue, instrument?.nativeEvent ?? '', instrument?.category ?? null, null, asOf,
+          underlying, binary?.assetCode === event.asset)
+        if (query.region && classification.region.value !== query.region) return []
         const roles = new Set(event.venue === 'kalshi' ? event.sources.flatMap((source) => {
           if (!('sourceRecordId' in source)) return []
           const role = roleBySource.get(source.sourceRecordId)
@@ -1110,7 +1128,9 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         } : null
         return [{ id: event.economicId, at: event.timestamp, venue: event.venue, account: event.account, asset: event.asset, reporting, liquidityRole,
           market: instrument?.market ?? null, event: instrument?.event ?? null, outcome: instrument?.outcome ?? null,
-          title: instrument?.title ?? null, category: instrument?.category ?? null, instrument: event.instrument, quantity: quantity.toFixed(),
+          title: instrument?.title ?? null, category: classification.category, classification, region: classification.region.value,
+          subcategory: classification.subcategory, contractType: classification.contractType,
+          instrument: event.instrument, quantity: quantity.toFixed(),
           executionNotional: notional ?? quantity.mul(event.price!).toFixed(),
           notionalBasis: event.verifiedNotional ? 'verified' : event.declaredNotional ? 'user_declared' : 'quantity_times_price',
           posted: Boolean(leg), fee: leg?.feeEffect?.amount ?? null, realized: leg?.realized ?? null,

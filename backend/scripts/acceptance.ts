@@ -910,7 +910,16 @@ async function curatedSampleJourney() {
     const compositionTotal = compositionPoint.rows.reduce((sum: Decimal, row: Json) => sum.add(row.knownValue), new Decimal(0))
     check(new Decimal(compositionPoint.denominator).eq(compositionTotal), 'curated historical venue composition does not reconcile')
     const classification: Json[] = []
+    let researchRegions: Json[] = []
     if (expected.classificationAudit) {
+      const regionResearch = await v1('GET', root + '/analytics/trade-research?' + new URLSearchParams({
+        ...period, currency: 'USD', groupBy: 'region',
+      }))
+      check(regionResearch.sampleCount === expected.tradeExitCount && regionResearch.groups.length > 1
+        && regionResearch.groups.reduce((sum: number, group: Json) => sum + group.sampleCount, 0) === expected.tradeExitCount,
+      'curated regional research did not reconcile')
+      researchRegions = regionResearch.groups.map((group: Json) => ({ id: group.id, count: group.sampleCount }))
+
       const cutoff = new Date().toISOString()
       for (const [dimension, basis] of [['byRegion', 'position_count'], ['bySubcategory', 'position_count'],
         ['byContractType', 'position_count'], ['byResolutionHorizon', 'gross_acquisition_notional']]) {
@@ -1030,7 +1039,7 @@ async function curatedSampleJourney() {
       marketCalibration: { samples: marketCalibration.sampleCount, exclusions: marketCalibration.excluded.map((row: Json) => row.reason) },
       correlation: { pairedChanges: pair.pairedChanges, coefficient: pair.coefficient, reason: pair.reason },
       compositionPoints: composition.items.length, performancePoints: performance.history.length,
-      eligibleReturnPoints, classification,
+      eligibleReturnPoints, classification, researchRegions,
       endingReturnQualification: performance.ending?.ineligibleReason ?? null, markets: expected.marketCount, exits: research.sampleCount, profitableExits, losingExits, payout: payout.toFixed(), calibration: resolved.calibration.sampleCount,
       overlap: overlap.ratio, refresh: { total: refreshedIdentities.size, results: refreshResults } }
   })
