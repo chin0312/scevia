@@ -13,7 +13,7 @@ const scenarioBase = `(?:portfolios|simulations)/${id}/scenarios`
 const bundle = 'denomination-scenarios'
 // Reads: portfolio lists and read models, the Sample (and its Demo alias), notifications, simulation collections,
 // replays and scenarios, market and event detail, reference marks, and the catalog.
-const readRoutes = new RegExp(`^/(?:portfolios|sample|demo|providers|notifications|simulations|fx/reference|preferences/reporting`
+const readRoutes = new RegExp(`^/(?:portfolios|sample|demo|providers|product-capabilities|notifications|simulations|fx/reference|preferences/reporting`
   + `|simulations/${id}/replays|simulations/${id}/replays/${id}|markets/${id}|market-events/${id}|market-references|market-catalog`
   + `|market-evidence/hyperliquid|${scenarioBase}|${scenarioBase}/${id}|${scenarioBase}/${bundle}|${scenarioBase}/${bundle}/${id}`
   + `|portfolios/${id}/(?:tracking|tracking/valuation|sources|imports|accounting/records|accounting/position-detail|analytics/(?:exposure|performance|scope|denominations|trade-research|reporting-performance|allocation-history|resolved-positions)|analytics/underlying-stress/${id}))$`)
@@ -31,7 +31,7 @@ const writeRoutes = new RegExp(`^/(?:sample|demo|demo/refresh|simulations|notifi
   + `|${scenarioBase}/${bundle}|${scenarioBase}/${bundle}/compare|${scenarioBase}/${bundle}/${id}/(?:duplicate|delete|instruments|rebase|paper/preview|paper/confirm)`
   + `|portfolios/${id}/analytics/underlying-stress`
   + `|portfolios/${id}/(?:archive|restore|accounting/(?:accounts|manual-records|manual-records/preview|manual-records/confirm|adjustments/preview|adjustments/confirm|paper-settlements)`
-  + `|imports/preview|imports/${id}/confirm|analytics/(?:overlap|conditional-settlement)))$`)
+  + `|sources/(?:polymarket|hyperliquid|jupiter)|imports/preview|imports/${id}/confirm|analytics/(?:overlap|conditional-settlement)))$`)
 // Updates: a portfolio's name, an account's label, a scenario or replay draft, and pausing, resuming, disconnecting or
 // reconnecting tracking of a connected account.
 // Deletes: a saved replay of the owner's simulation collection (DELETE with its revision), nothing else.

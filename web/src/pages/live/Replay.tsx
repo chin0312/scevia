@@ -17,6 +17,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Callout, Card, CardHeader, Chip, Seg, Tile } from '../../components/ui'
 import { Modal, useToast } from '../../components/overlays'
+import { researchExample } from '../../data/live/onboardingExample'
 import { MarketSearch } from '../../components/MarketPicker'
 import { TimeChart } from '../../components/TimeChart'
 import { parseDecimal } from '../../lib/decimal'
@@ -69,7 +70,7 @@ interface Pos {
   exit: string; exitQty: string
 }
 
-export function ReplayCard({ holdings, asset, asOf, names, markets }: { holdings: ValuedHolding[]; asset: string; asOf: string; names: (id: string) => string; markets?: Map<string, string> }) {
+export function ReplayCard({ holdings, asset, asOf, names, markets, independent = false, authorized = true }: { independent?: boolean; authorized?: boolean; holdings: ValuedHolding[]; asset: string; asOf: string; names: (id: string) => string; markets?: Map<string, string> }) {
   const [tab, setTab] = useState<'Build' | 'Result' | 'Saved'>('Build')
   // The replay window ends at the cutoff the card opened with, so a background refresh never changes a preview's identity.
   const [cutoff] = useState(asOf)
@@ -137,15 +138,34 @@ export function ReplayCard({ holdings, asset, asOf, names, markets }: { holdings
     catch (e) { setState({ error: errText(e), config: key }) }
   }
   const [tick, setTick] = useState(0)
+  const [example, setExample] = useState<'idle' | 'loading' | 'unavailable'>('idle')
+  const loadExample = async () => {
+    setExample('loading')
+    try {
+      const item = await researchExample(true)
+      if (!item?.entry) { setExample('unavailable'); return }
+      setFrom(new Date(Date.parse(item.entry) - 86_400_000).toISOString().slice(0, 10))
+      setThrough(cutoff.slice(0, 10))
+      setBuckets([{ id: 'b1', venue: item.venue, asset: item.asset, capital: '1000' }])
+      setPositions([{ key: item.instrumentId, ...item, entry: item.entry, bucket: 'b1', size: 'amount', value: '200', exec: 'reference', price: '', fee: 'zero', feeValue: '', exit: '', exitQty: '' }])
+      setState(null)
+      setExample('idle')
+    } catch { setExample('unavailable') }
+  }
   const titleOf = (id: string | null) => (id ? positions.find((p) => p.instrumentId === id)?.title ?? null : null)
 
   return (
     <Card id="replay">
       <CardHeader title="Historical replay" sub="What if you had held these positions over a past period. Hypothetical: it never changes this portfolio."
         info="Build it from any catalog market with virtual funding. The backend prices each operation from its own reference history and freezes the result. Fees stay unknown unless you set them, and a missing price leaves that operation out, never guessed."
-        right={<Seg label="Replay view" options={['Build', 'Result', 'Saved'] as const} value={tab} onChange={setTab} disabled={(o) => (o === 'Result' && !last ? 'Replay first' : null)} />} />
+        right={<Seg label="Replay view" options={['Build', 'Result', 'Saved'] as const} value={tab} onChange={setTab} disabled={(o) => (o === 'Saved' && !authorized ? 'Sign in first' : o === 'Result' && !last ? 'Replay first' : null)} />} />
       {tab === 'Build' && <div className="card-b">
-        <div className="comp-bar" style={{ flexWrap: 'wrap' }}>
+        {independent && <div className="row" style={{ flexWrap: 'wrap', gap: 'var(--space-2)' }}>
+          {authorized ? <Button disabled={example === 'loading'} onClick={() => void loadExample()}>{example === 'loading' ? 'Checking history…' : 'Load a historical example'}</Button> : <p className="t2">Sign in to select markets, evaluate or save. Funding and dates are editable here.</p>}
+          {positions.length > 0 && <Button variant="ghost" onClick={() => { setPositions([]); setState(null); setBuckets([{ id: 'b1', venue: 'kalshi', asset: 'USD', capital: '1000' }]) }}>Build from scratch</Button>}
+          {example === 'unavailable' && <small role="status">No eligible historical example returned. Choose a market with history.</small>}
+        </div>}
+        <div className="comp-bar"  style={{ flexWrap: 'wrap' }}>
           <span className="tool">Mode<Seg label="Replay mode" options={['Research', 'Knowledge at the time'] as const} value={mode} onChange={setMode} /></span>
           <label className="tool">From<input className="text-input" type="date" value={from} max={through} onChange={(e) => setFrom(e.target.value)} aria-invalid={!rangeOk} /></label>
           <label className="tool">Through<input className="text-input" type="date" value={through} max={cutoff.slice(0, 10)} onChange={(e) => setThrough(e.target.value)} aria-invalid={!rangeOk} /></label>
@@ -166,7 +186,7 @@ export function ReplayCard({ holdings, asset, asOf, names, markets }: { holdings
 
         <h4 className="comp-h">Positions</h4>
         <div className="row rp-holds" style={{ flexWrap: 'wrap', gap: 'var(--space-2)' }}>
-          <Button size="sm" onClick={() => setSearch(true)}>Add market</Button>
+          {authorized && <Button size="sm" onClick={() => setSearch(true)}>Add market</Button>}
           {!canonical && holdings.length > 0 && <small className="t3" aria-busy="true">Checking holdings…</small>}
           {fromHoldings.filter((h) => !positions.some((p) => p.instrumentId === canonical!.get(h.instrument))).map((h) =>
             <Button key={h.instrument} size="sm" variant="ghost" onClick={() => addPosition({ instrumentId: canonical!.get(h.instrument)!, title: names(h.instrument), outcome: null, venue: h.venue, asset: h.asset })}>+ {names(h.instrument)}</Button>)}
@@ -194,7 +214,7 @@ export function ReplayCard({ holdings, asset, asOf, names, markets }: { holdings
           </table></div>}
         <label className="check"><input type="checkbox" checked={allowWindow} onChange={(e) => setAllowWindow(e.target.checked)} />Replay entries even where the market’s trading window isn’t verified (the result marks them)</label>
         <div className="row rp-act">
-          <Button disabled={!config || !!fresh?.busy} onClick={() => void run()}>{fresh?.busy ? 'Replaying…' : 'Replay'}</Button>
+          <Button disabled={!authorized || !config || !!fresh?.busy} onClick={() => void run()}>{fresh?.busy ? 'Replaying…' : 'Replay'}</Button>
           <small className="t3" role="status">{positions.length === 0 ? 'Add at least one position.' : problems.length ? problems[0] + (problems.length > 1 ? ` (and ${problems.length - 1} more)` : '') : `${count(positions.length, 'position')}, ${day(startIso!)} to ${day(throughIso!)}`}</small>
         </div>
         {fresh?.error && <Callout tone="warn" icon="alert">Not replayed. {fresh.error}</Callout>}

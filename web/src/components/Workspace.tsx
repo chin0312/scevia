@@ -16,7 +16,7 @@ import { PLATFORM_NAME } from '../data/labels'
 import { fmtDate } from '../lib/finance'
 import { STATE_LABEL, STATE_TONE, STREAM_LABEL, ago, summaryState } from '../lib/freshness'
 import { accountName } from '../lib/useWorkspace'
-import { hasData, useActiveWorkspace } from '../lib/workspaceContext'
+import { NO_WORKSPACE, hasData, useActiveWorkspace } from '../lib/workspaceContext'
 import { Icon, type IconName } from './Icon'
 import { Menu, Modal, useToast } from './overlays'
 import { Button, Callout, Chip, PlatformBadge, cx } from './ui'
@@ -50,7 +50,7 @@ const modeTag = (s: WorkspaceSnapshot) => (s.summary.archivedAt ? 'Archived' : s
 
 export function PortfolioSelector() {
   const nav = useNavigate()
-  const { list, snapshot: s, select, create, createPaper, archive, restore } = useActiveWorkspace()
+  const { access, list, snapshot: s, select, create, createPaper, archive, restore } = useActiveWorkspace()
   const [creating, setCreating] = useState(false)
   const [creatingPaper, setCreatingPaper] = useState(false)
   const [lifecycle, setLifecycle] = useState<'archive' | 'restore' | null>(null)
@@ -91,9 +91,11 @@ export function PortfolioSelector() {
             {g.items.map((w) => item(w, close))}
           </div>
         ))}
-        <div className="menu-sep" />
+        {access === 'authenticated' && s.summary.id !== NO_WORKSPACE && <button type="button" role="menuitem" className="menu-i" onClick={() => { close(); select(NO_WORKSPACE); nav('/overview') }}>{s.summary.mode === 'demo' ? 'Leave Sample' : 'Portfolio setup'}</button>}
+        {(access === 'authenticated' || access === 'fixture') && <><div className="menu-sep" />
         <button type="button" role="menuitem" className="menu-i" disabled={!create} title={create ? undefined : 'Creating portfolios needs a Scevia account'} onClick={() => { close(); setCreating(true) }}><Icon name="plus" />Create portfolio{!create && <small className="t3" style={{ marginLeft: 'auto' }}>needs an account</small>}</button>
         <button type="button" role="menuitem" className="menu-i" disabled={!createPaper} title={createPaper ? undefined : 'Paper portfolios need the Scevia service'} onClick={() => { close(); setCreatingPaper(true) }}><Icon name="layers" />Create paper portfolio{!createPaper && <small className="t3" style={{ marginLeft: 'auto' }}>needs the Scevia service</small>}</button>
+        </>}
         {s.accounts.length > 0 && <>
           <div className="menu-sep" />
           <div className="menu-h">Accounts in {s.summary.name}</div>
@@ -135,7 +137,7 @@ function ArchiveDialog({ action, name, onClose, run }: { action: 'archive' | 're
 
 /** Paper portfolio: virtual native funding per venue and asset, from an inception date. Amounts are sent exactly as
  *  typed; the backend validates them. One client id per form makes a retry safe. */
-function CreatePaperPortfolio({ onClose, create }: { onClose: () => void; create: (i: PaperInput) => Promise<void> }) {
+export function CreatePaperPortfolio({ onClose, create }: { onClose: () => void; create: (i: PaperInput) => Promise<void> }) {
   const [name, setName] = useState('')
   const [inception, setInception] = useState(() => new Date().toISOString().slice(0, 10))
   const [rows, setRows] = useState<PaperFunding[]>([{ venue: 'kalshi', asset: 'USD', cash: '' }])
@@ -175,7 +177,7 @@ function CreatePaperPortfolio({ onClose, create }: { onClose: () => void; create
 }
 
 /** Name a new portfolio. Its sources (wallets, accounts, CSV files, manual records) are added afterwards. */
-function CreatePortfolio({ onClose, create }: { onClose: () => void; create: (name: string) => Promise<void> }) {
+export function CreatePortfolio({ onClose, create }: { onClose: () => void; create: (name: string) => Promise<void> }) {
   const [name, setName] = useState('')
   const [state, setState] = useState<'idle' | 'saving' | 'failed'>('idle')
   const toast = useToast()
@@ -239,10 +241,10 @@ export function DataStatus() {
 
 /** Shows the page only when the selected workspace has figures; otherwise its loading, unavailable or error state. */
 export function WorkspaceGate({ children }: { children: ReactNode }) {
-  const { snapshot: s, select, list } = useActiveWorkspace()
+  const { access, snapshot: s, select, list } = useActiveWorkspace()
   const { pathname } = useLocation()
   // Scenario Lab needs no portfolio: building from scratch and historical replays use virtual capital only.
-  if (hasData(s) || pathname.startsWith('/scenario-lab')) return <>{children}</>
+  if (access === 'signed-out' || access === 'unavailable' || s.summary.id === NO_WORKSPACE || hasData(s) || pathname.startsWith('/scenario-lab')) return <>{children}</>
   if (s.status === 'loading') return <div className="page-loading" aria-busy="true" aria-label={`Loading ${s.summary.name}`}><div className="skeleton" style={{ height: 240 }} /><div className="skeleton" style={{ height: 480 }} /></div>
   const demo = s.summary.mode === 'demo'
   return (

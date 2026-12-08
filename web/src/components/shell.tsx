@@ -186,8 +186,8 @@ function WorkspaceFromSettings({ children }: { children: ReactNode }) {
 /* Backend portfolios discover markets through the backend market catalog (search, links and native ids, resolved
    server-side); the Sample portfolio and development fixtures keep the bundled, labelled catalog. */
 function ActiveCatalog({ children }: { children: ReactNode }) {
-  const { snapshot: s } = useActiveWorkspace()
-  const catalog = s.live ? liveMarketCatalog() : devCatalog()
+  const { access, snapshot: s } = useActiveWorkspace()
+  const catalog = (s.live || access === 'authenticated') && s.summary.mode !== 'fixture' ? liveMarketCatalog() : devCatalog()
   return <MarketCatalogProvider catalog={catalog}>{children}</MarketCatalogProvider>
 }
 

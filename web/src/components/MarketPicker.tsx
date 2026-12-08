@@ -45,7 +45,7 @@ export function MarketSearch({ autoFocus = true, ...pick }: PickProps & { autoFo
   const [cat, setCat] = useState<string>('All categories')
   const [openOnly, setOpenOnly] = useState(!pick.allowClosed)
   // Results are keyed by the request that produced them; only results for the current query and venue are shown.
-  type Result = { q: string; prov: string; events: CatalogEvent[]; venues: VenuePage[]; pages: Partial<Record<Platform, number>> } | { q: string; prov: string; error: true }
+  type Result = { q: string; prov: string; openOnly: boolean; events: CatalogEvent[]; venues: VenuePage[]; pages: Partial<Record<Platform, number>> } | { q: string; prov: string; openOnly: boolean; error: true }
   const [state, setState] = useState<Result | null>(null)
   const [loading, setLoading] = useState(false)
   const [more, setMore] = useState<{ provider: Platform; q: string; prov: string; failed?: boolean } | null>(null)
@@ -56,22 +56,22 @@ export function MarketSearch({ autoFocus = true, ...pick }: PickProps & { autoFo
     setLoading(true)
     // Only the latest request may update the list (stale responses are dropped); a failure is shown, never an empty list.
     const t = window.setTimeout(() => {
-      const run = catalog.searchCoverage ? catalog.searchCoverage(q, { provider }) : catalog.search(q, { provider }).then((events) => ({ events, venues: [] }))
-      run.then((r) => { if (n === seq.current) { setState({ q, prov, ...r, events: mergeEvents([], r.events), pages: {} }); setLoading(false) } })
-        .catch(() => { if (n === seq.current) { setState({ q, prov, error: true }); setLoading(false) } })
+      const run = catalog.searchCoverage ? catalog.searchCoverage(q, { provider, status: openOnly ? 'active' : 'all' }) : catalog.search(q, { provider }).then((events) => ({ events, venues: [] }))
+      run.then((r) => { if (n === seq.current) { setState({ q, prov, openOnly, ...r, events: mergeEvents([], r.events), pages: {} }); setLoading(false) } })
+        .catch(() => { if (n === seq.current) { setState({ q, prov, openOnly, error: true }); setLoading(false) } })
     }, catalog.live ? 350 : 150)
     return () => window.clearTimeout(t)
-  }, [q, prov, retry, catalog]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [q, prov, openOnly, retry, catalog]) // eslint-disable-line react-hooks/exhaustive-deps
   // A closed dialog (or another service) can't receive an obsolete response.
   useEffect(() => () => { seq.current++ }, [])
-  const current = !!state && state.q === q && state.prov === prov
+  const current = !!state && state.q === q && state.prov === prov && state.openOnly === openOnly
   // More from one venue: same query, that venue's cursor and source, appended without duplicates. Bounded per venue
   // (the service limits catalog reads); a response for an older query or venue is dropped.
   const loadMore = (v: VenuePage) => {
     if (!state || !('events' in state) || !v.nextCursor || !catalog.searchCoverage) return
     const n = seq.current, base = state
     setMore({ provider: v.provider, q: base.q, prov: base.prov })
-    catalog.searchCoverage(base.q, { provider: v.provider, cursor: v.nextCursor, source: v.source ?? undefined }).then((r) => {
+    catalog.searchCoverage(base.q, { provider: v.provider, cursor: v.nextCursor, source: v.source ?? undefined, status: base.openOnly ? 'active' : 'all' }).then((r) => {
       if (n !== seq.current) return
       const page = r.venues.find((x) => x.provider === v.provider)
       setState({ ...base, events: mergeEvents(base.events, r.events), pages: { ...base.pages, [v.provider]: (base.pages[v.provider] ?? 0) + 1 },

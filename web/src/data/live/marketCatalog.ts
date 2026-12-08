@@ -178,8 +178,8 @@ export function backendMarketCatalog(transport: typeof fetch = fetch): MarketCat
   }
   // A continuation names one venue, its cursor unchanged and the source that issued it (the service refuses `auto` with
   // a cursor), with the same query.
-  const coverage = async (q: string, opts?: { provider?: Platform; cursor?: string; source?: string }) => {
-    const params = new URLSearchParams({ status: 'all' })
+  const coverage = async (q: string, opts?: { provider?: Platform; cursor?: string; source?: string; status?: 'active' | 'all' }) => {
+    const params = new URLSearchParams({ status: opts?.status ?? 'all' })
     if (q.trim().length >= 2) params.set('q', q.trim())
     if (opts?.provider) params.set('provider', providerCode(opts.provider))
     if (opts?.cursor && opts.provider) { params.set('cursor', opts.cursor); if (opts.source && ['predexon', 'prediction'].includes(opts.source)) params.set('source', opts.source) }

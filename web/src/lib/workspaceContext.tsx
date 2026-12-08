@@ -9,9 +9,14 @@ import { liveEnabled, liveWorkspaceService } from '../data/liveWorkspace'
 import { devRequested } from '../data/devWorkspaces'
 import { readStored, writeStored } from './storage'
 
+export const NO_WORKSPACE = 'none'
+const introduction: WorkspaceSummary = { id: NO_WORKSPACE, name: 'No portfolio', mode: 'actual', blurb: '', accountCount: null }
+export type Access = 'loading' | 'authenticated' | 'signed-out' | 'unavailable' | 'fixture'
+
 export const WORKSPACE_KEY = 'scevia-workspace'
 
 interface Ctx {
+  access: Access
   list: WorkspaceSummary[]
   snapshot: WorkspaceSnapshot
   select: (id: string) => void
@@ -37,22 +42,27 @@ const WorkspaceCtx = createContext<Ctx | null>(null)
 
 export function WorkspaceProvider({ children, service: given, autoRefreshMin = 0 }: { children: ReactNode; service?: WorkspaceService; autoRefreshMin?: number }) {
   const service = useMemo(() => given ?? (liveEnabled ? liveWorkspaceService() : bundledService()), [given])
-  const [list, setList] = useState<WorkspaceSummary[]>(() => [fixtureSnapshot().summary])
-  // With the backend connected the live Sample is the first thing shown; the bundled fixture is the default only without it.
-  // The development fixture is never restored into normal navigation with the backend connected; it needs the explicit
-  // development request (`?devWorkspaces=1`).
+  const native = !given && liveEnabled
+  const visitor = !given && !import.meta.env.DEV
+  const [access, setAccess] = useState<Access>(native ? 'loading' : visitor ? 'signed-out' : 'fixture')
+  const [list, setList] = useState<WorkspaceSummary[]>(() => native || visitor ? [] : [fixtureSnapshot().summary])
+  // A fresh live workspace opens a personal portfolio when one exists. Sample is selected explicitly.
+  const listRef = useRef(list)
+  listRef.current = list
+  const [storedSelection] = useState(() => readStored<string | null>(WORKSPACE_KEY, null, (v) => typeof v === 'string' && v.length < 100 ? v : null))
   const [selected] = useState(() => {
-    const stored = readStored<string>(WORKSPACE_KEY, !given && liveEnabled ? DEMO_ID : FIXTURE_ID, (v) => (typeof v === 'string' && v.length < 100 ? v : null))
-    return !given && liveEnabled && stored === FIXTURE_ID && !devRequested() ? DEMO_ID : stored
+    const stored = storedSelection ?? (native || visitor ? NO_WORKSPACE : FIXTURE_ID)
+    if (visitor) return NO_WORKSPACE
+    if (native && new URLSearchParams(window.location.search).get('workspace') === 'sample') return DEMO_ID
+    return native && stored === FIXTURE_ID && !devRequested() ? NO_WORKSPACE : stored
   })
   // The bundled fixture is available synchronously, so the first paint never flashes a loading state for it.
-  const [snapshot, setSnapshot] = useState<WorkspaceSnapshot>(() => (selected === FIXTURE_ID ? fixtureSnapshot() : placeholder({ id: selected, name: 'Portfolio', mode: 'actual', blurb: '', accountCount: null })))
+  const [snapshot, setSnapshot] = useState<WorkspaceSnapshot>(() => (selected === NO_WORKSPACE ? { ...placeholder(introduction), status: 'ready' } : selected === FIXTURE_ID ? fixtureSnapshot() : placeholder({ id: selected, name: 'Portfolio', mode: 'actual', blurb: '', accountCount: null })))
   const [lastRefresh, setLastRefresh] = useState<Ctx['lastRefresh']>(null)
   const req = useRef(0)
   const snapRef = useRef(snapshot)
   snapRef.current = snapshot
 
-  useEffect(() => { let live = true; service.list().then((l) => { if (live) setList(l) }).catch(() => {}); return () => { live = false } }, [service])
 
   const load = useCallback((id: string) => {
     const n = ++req.current
@@ -70,15 +80,44 @@ export function WorkspaceProvider({ children, service: given, autoRefreshMin = 0
 
   const select = useCallback((id: string) => {
     if (id === snapRef.current.summary.id && hasData(snapRef.current)) return
+    if (id === NO_WORKSPACE) {
+      ++req.current
+      writeStored(WORKSPACE_KEY, id)
+      setLastRefresh(null)
+      setSnapshot({ ...placeholder(introduction), status: 'ready' })
+      return
+    }
     writeStored(WORKSPACE_KEY, id)
     setLastRefresh(null)
-    const s = list.find((x) => x.id === id) ?? { id, name: 'Portfolio', mode: 'actual' as const, blurb: '', accountCount: null }
+    const s = listRef.current.find((x) => x.id === id) ?? { id, name: 'Portfolio', mode: 'actual' as const, blurb: '', accountCount: null }
     setSnapshot(placeholder(s))
     load(id)
-  }, [list, load])
+  }, [load])
+
+  useEffect(() => {
+    if (visitor) return
+    let active = true
+    service.list().then((items) => {
+      if (!active) return
+      setList(items)
+      if (!native) return
+      setAccess('authenticated')
+      const current = snapRef.current.summary.id
+      if ((current === NO_WORKSPACE && storedSelection == null) || (current !== NO_WORKSPACE && !items.some((item) => item.id === current))) {
+        const personal = items.find((item) => !item.archivedAt && (item.mode === 'actual' || item.mode === 'paper'))
+        select(personal?.id ?? NO_WORKSPACE)
+      }
+    }, (error: unknown) => {
+      if (!active || !native) return
+      setAccess(error && typeof error === 'object' && 'status' in error && error.status === 401 ? 'signed-out' : 'unavailable')
+    })
+    return () => { active = false }
+  // Initial owner discovery must not rerun on workspace selection.
+  }, [service, native, visitor, select, storedSelection])
 
   const refresh = useCallback(async () => {
     const cur = snapRef.current
+    if (cur.summary.id === NO_WORKSPACE) return null
     if (cur.status === 'loading' || cur.status === 'refreshing') return null
     const n = ++req.current
     setSnapshot({ ...cur, status: 'refreshing' })
@@ -135,14 +174,14 @@ export function WorkspaceProvider({ children, service: given, autoRefreshMin = 0
     setList((l) => l.map((x) => (x.id === id ? { ...x, archivedAt: null } : x)))
     setSnapshot((cur) => (cur.summary.id === id ? { ...cur, summary: { ...cur.summary, archivedAt: null } } : cur))
   } : undefined), [service])
-  const value = useMemo(() => ({ list, snapshot, select, refresh, lastRefresh, create, rename, createPaper, archive, restore }), [list, snapshot, select, refresh, lastRefresh, create, rename, createPaper, archive, restore])
+  const value = useMemo(() => ({ access, list, snapshot, select, refresh, lastRefresh, create, rename, createPaper, archive, restore }), [access, list, snapshot, select, refresh, lastRefresh, create, rename, createPaper, archive, restore])
   return <WorkspaceCtx.Provider value={value}>{children}</WorkspaceCtx.Provider>
 }
 
 /** The selected workspace. Outside a provider (unit tests of isolated components) it is the fixture. */
 export function useActiveWorkspace(): Ctx {
   const c = useContext(WorkspaceCtx)
-  return c ?? { list: [fixtureSnapshot().summary], snapshot: fixtureSnapshot(), select: () => {}, refresh: async () => null, lastRefresh: null }
+  return c ?? { access: 'fixture', list: [fixtureSnapshot().summary], snapshot: fixtureSnapshot(), select: () => {}, refresh: async () => null, lastRefresh: null }
 }
 
 /** True when the selected workspace has figures to show (ready, or refreshing with the previous data). */

@@ -503,3 +503,59 @@ test('Historical Replay has its own page, entered from the Lab’s home; nothing
   await expect(page.locator('#replay')).toContainText('Virtual funding')
   expect(calls.some((c) => c.includes('/replays/evaluate'))).toBe(false)
 })
+
+test('first-run workspace, actionable empty pages and explicit Sample selection on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const calls = await backend(page, (path) => {
+    if (path === 'product-capabilities') return { body: { profile: 'local', portfolioModes: ['actual', 'paper', 'sample'], sample: { sourceConfigured: true } } }
+    if (path === 'providers') return { body: { items: [], marketData: [] } }
+    return undefined
+  })
+  await page.goto('/overview')
+  await expect(page.getByRole('heading', { name: 'Build your first portfolio' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Add holdings manually' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Connect a portfolio' })).toHaveCount(0)
+  expect(calls.some((c) => c.includes('sample'))).toBe(false)
+  await page.getByRole('navigation', { name: 'Primary' }).getByText('Analytics', { exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Portfolio analytics' })).toBeVisible()
+  await page.getByRole('navigation', { name: 'Primary' }).getByText('Risk', { exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Understand your portfolio risk' })).toBeVisible()
+  await page.getByRole('button', { name: 'Explore Sample' }).click()
+  await expect(page.locator('.hero-fig')).toHaveText('$99.21USD')
+  await page.getByRole('button', { name: 'Portfolio: Sample portfolio' }).click()
+  await page.getByRole('menuitem', { name: 'Leave Sample' }).click()
+  await expect(page.getByRole('heading', { name: 'Build your first portfolio' })).toBeVisible()
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Build your first portfolio' })).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+})
+
+test('signed-out research forms stay editable and make no authoritative simulation calls', async ({ page }) => {
+  const calls = await backend(page, (path) => path === 'portfolios' ? { status: 401, body: { error: { code: 'unauthorized' } } } : undefined)
+  await page.goto('/overview')
+  await expect(page.getByText('Sign in through your Scevia session', { exact: false })).toBeVisible()
+  await page.getByRole('link', { name: 'Try a scenario example' }).click()
+  await page.getByLabel('Virtual account 1 starting cash').fill('500')
+  await expect(page.getByRole('button', { name: 'Start', exact: true })).toBeDisabled()
+  await page.goto('/scenario-lab/replay')
+  await page.getByLabel(/Funding 1 starting capital/).fill('700')
+  await expect(page.getByRole('button', { name: 'Replay', exact: true })).toBeDisabled()
+  expect(calls.some((c) => c.includes('simulations') || c.includes('sample'))).toBe(false)
+})
+
+test('authorized demo link opens the populated Sample without portfolio setup', async ({ page }) => {
+  await backend(page)
+  await page.goto('/overview?workspace=sample')
+  await expect(page.locator('.hero-fig')).toHaveText('$99.21USD')
+  await expect(page.getByRole('heading', { name: 'Build your first portfolio' })).toHaveCount(0)
+})
+
+test('existing owners without a saved tab selection open their own holdings', async ({ page }) => {
+  const calls = await backend(page, (path) => path === 'portfolios' ? { body: { items: [{ id: fx.PORTFOLIO, name: 'Personal positions', mode: 'actual', accountCount: 1 }] } } : undefined)
+  await page.goto('/overview')
+  await expect(page.getByRole('button', { name: 'Portfolio: Personal positions' })).toBeVisible()
+  await expect(page.locator('.hero-fig')).toHaveText('$99.21USD')
+  await page.reload()
+  await expect(page.locator('.hero-fig')).toHaveText('$99.21USD')
+  expect(calls.some((c) => c.includes('sample'))).toBe(false)
+})

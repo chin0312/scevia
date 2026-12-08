@@ -264,7 +264,7 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
       ] }
   }
   return {
-    list: () => summaries().catch(() => bundled.list()), load,
+    list: summaries, load,
     async create(name) {
       const r = await request('portfolios', { name }) as { id?: unknown; name?: unknown }
       if (typeof r?.id !== 'string' || typeof r.name !== 'string') throw new BackendError('invalid_response', 'invalid_portfolio')

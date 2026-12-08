@@ -85,42 +85,46 @@ const scopeChoice = new Map<string, string>()
 const scopeSubs = new Set<() => void>()
 const subscribeScope = (f: () => void) => { scopeSubs.add(f); return () => { scopeSubs.delete(f) } }
 export function setScopeChoice(portfolioId: string, v: string) { scopeChoice.set(portfolioId, v); scopeSubs.forEach((f) => f()) }
-export function useScope(live: LivePortfolio) {
-  const assets = live.scopes.map((s) => s.asset)
-  const chosen = useSyncExternalStore(subscribeScope, () => scopeChoice.get(live.portfolioId) ?? ALL_ASSETS)
+export function useScope(live: LivePortfolio | undefined) {
+  const scopes = live?.scopes ?? []
+  const portfolioId = live?.portfolioId ?? ''
+  const assets = scopes.map((s) => s.asset)
+  const chosen = useSyncExternalStore(subscribeScope, () => scopeChoice.get(portfolioId) ?? ALL_ASSETS)
   const value = assets.includes(chosen) ? chosen : ALL_ASSETS
   const all = value === ALL_ASSETS && assets.length > 1
-  const scope: LiveScope | undefined = all ? undefined : live.scopes.find((s) => s.asset === value) ?? live.scopes[0]
+  const scope: LiveScope | undefined = all ? undefined : scopes.find((s) => s.asset === value) ?? scopes[0]
   // The Fixture's portfolio filter (pills with open-position counts); here the parts of a portfolio are its settlement assets.
   const open = (s: LiveScope) => (s.exposure.ok ? s.exposure.value.instruments.filter((i) => i.lifecycle === 'open').length : undefined)
-  const counts: Record<string, number | undefined> = { All: live.scopes.reduce<number | undefined>((n, s) => (n == null || open(s) == null ? undefined : n + open(s)!), 0), ...Object.fromEntries(live.scopes.map((s) => [s.asset, open(s)])) }
-  const control = assets.length > 1 ? <Pills label="Settlement asset" options={['All', ...assets]} value={value === ALL_ASSETS ? 'All' : value} counts={counts} onChange={(v) => setScopeChoice(live.portfolioId, v === 'All' ? ALL_ASSETS : v)} /> : null
-  return { all, scope, scopes: live.scopes, control, label: all ? 'All assets' : scope?.asset ?? '' }
+  const counts: Record<string, number | undefined> = { All: scopes.reduce<number | undefined>((n, s) => (n == null || open(s) == null ? undefined : n + open(s)!), 0), ...Object.fromEntries(scopes.map((s) => [s.asset, open(s)])) }
+  const control = assets.length > 1 ? <Pills label="Settlement asset" options={['All', ...assets]} value={value === ALL_ASSETS ? 'All' : value} counts={counts} onChange={(v) => setScopeChoice(portfolioId, v === 'All' ? ALL_ASSETS : v)} /> : null
+  return { all, scope, scopes, control, label: all ? 'All assets' : scope?.asset ?? '' }
 }
 /** A page section that works per settlement asset: in the whole-portfolio view it takes the first asset with open
  *  holdings unless the reader picks another, and says so. Never a sum across assets. */
-export function useSectionAsset(live: LivePortfolio, all: boolean, scope: LiveScope | undefined) {
+export function useSectionAsset(live: LivePortfolio | undefined, all: boolean, scope: LiveScope | undefined) {
+  const scopes = live?.scopes ?? []
   const held = (s: LiveScope) => (s.exposure.ok ? s.exposure.value.instruments.length : 0)
-  const busiest = live.scopes.reduce<LiveScope | undefined>((best, s) => (!best || held(s) > held(best) ? s : best), undefined)
+  const busiest = scopes.reduce<LiveScope | undefined>((best, s) => (!best || held(s) > held(best) ? s : best), undefined)
   const [pick, setPick] = useState<string | null>(null)
-  const chosen = all ? live.scopes.find((s) => s.asset === pick) ?? busiest : scope
-  const control = all && live.scopes.length > 1 ? <Seg label="Settlement asset" options={live.scopes.map((s) => s.asset)} value={chosen?.asset ?? ''} onChange={setPick} /> : null
+  const chosen = all ? scopes.find((s) => s.asset === pick) ?? busiest : scope
+  const control = all && scopes.length > 1 ? <Seg label="Settlement asset" options={scopes.map((s) => s.asset)} value={chosen?.asset ?? ''} onChange={setPick} /> : null
   return { scope: chosen, control }
 }
 
 /** The backend valuation in the reporting currency (backend FX). Requested on a currency change without reloading the
  *  workspace; a revision that moved in between is reported instead of combined. */
-export function useReportingValuation(live: LivePortfolio) {
+export function useReportingValuation(live: LivePortfolio | undefined) {
   const { currency } = useReporting()
   const [state, setState] = useState<{ key: string; v: Valuation | null; failed: boolean }>({ key: '', v: null, failed: false })
-  const key = live.portfolioId + live.valuation.revision + currency
+  const key = live ? live.portfolioId + live.valuation.revision + currency : ''
   useEffect(() => {
     let on = true
+    if (!live) return
     reportingValuation(live, currency).then((v) => { if (on) setState({ key, v, failed: false }) }, () => { if (on) setState({ key, v: null, failed: true }) })
     return () => { on = false }
   }, [live, currency, key])
   const v = state.key === key ? state.v : null
-  const moved = !!v && (v.financialRevision !== live.valuation.financialRevision || v.marketRevision !== live.valuation.marketRevision)
+  const moved = !!live && !!v && (v.financialRevision !== live.valuation.financialRevision || v.marketRevision !== live.valuation.marketRevision)
   return { currency, valuation: v, loading: state.key !== key, failed: state.key === key && state.failed, moved }
 }
 export const reporting = (v: number | null, currency: string) => fmtReporting(v, currency)

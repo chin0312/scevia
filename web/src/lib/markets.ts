@@ -161,7 +161,7 @@ export interface MarketCatalog {
    *  whose results are already identified don't need it. */
   identify?(market: CatalogMarket, event: CatalogEvent): Promise<LinkResolution>
   /** Search with each venue's own coverage status (disabled, unavailable, filter unsupported), when the service reports it. */
-  searchCoverage?(query: string, opts?: { provider?: Platform; cursor?: string; source?: string }): Promise<{ events: CatalogEvent[]; venues: VenuePage[] }>
+  searchCoverage?(query: string, opts?: { provider?: Platform; cursor?: string; source?: string; status?: 'active' | 'all' }): Promise<{ events: CatalogEvent[]; venues: VenuePage[] }>
   /** Venues whose bare market ids can be resolved, for the venue choice next to a pasted id. */
   readonly idVenues?: Platform[]
 }
