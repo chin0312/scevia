@@ -534,13 +534,13 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         const cash = after.cash.find((row) => row.asset === settlement.asset)
         const expected = after.ledger.find((row) => row.eventId === JSON.stringify([settlement.venue, settlement.account, id]))
         const fundingShortfall = cash?.balance != null && new Decimal(cash.balance).lt(0) ? new Decimal(cash.balance).neg().toFixed() : null
-        const sameHoldings = digest(before.holdings.map((row) => [row.instrument, row.quantity, row.basis, row.pending]))
-          === digest(after.holdings.map((row) => [row.instrument, row.quantity, row.basis, row.pending]))
+        const sameHoldings = digest(before.holdings.map((row) => [row.instrument, row.quantity, row.basis, row.pendingQuantity]))
+          === digest(after.holdings.map((row) => [row.instrument, row.quantity, row.basis, row.pendingQuantity]))
         const eligible = !!expected && cash?.balance != null && !fundingShortfall && sameHoldings && after.discrepancies.length === 0
         if (preview) return { revision: revisionNow, eligible, adjustment: adjustment.toFixed(), correctedRate: proof.rate,
           otherUnresolvedConflicts: otherConflicts.length,
           projectedCashBasis: otherConflicts.length ? 'reviewed_postings_excluding_other_unresolved_claims' : 'selected_virtual_ledger',
-          virtualFunding: funding?.amount ?? null, projectedCash: cash?.balance ?? null, projectedRealized: cash?.realized ?? null, fundingShortfall,
+          virtualFunding: funding?.amount ?? null, projectedCash: cash?.balance ?? null, projectedRealized: cash?.realized ?? null, pendingAdjustment: expected?.entitlementDelta ?? null, fundingShortfall,
           remediation: fundingShortfall ? 'reviewed_virtual_funding_required' : null }
         if (!eligible || revision !== revisionNow) return null
       }

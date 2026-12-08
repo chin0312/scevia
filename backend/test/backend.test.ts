@@ -4967,7 +4967,7 @@ it('persists a delayed Paper entitlement and credits its redemption once due', a
   const now = Date.now()
   const when = (offset: number) => new Date(now + offset).toISOString()
   const paper = await post('/v1/portfolios/paper', { name: 'Delayed Paper credit', inception: when(-10000),
-    clientId: '00000000-0000-4000-8000-000000003801', settlementDelaySeconds: 2,
+    clientId: '00000000-0000-4000-8000-000000003801', settlementDelaySeconds: 5,
     funding: [{ venue: 'kalshi', asset: 'USD', cash: '100' }] })
   expect(paper.statusCode, paper.body).toBe(201)
   const root = '/v1/portfolios/' + paper.json().id
@@ -4979,6 +4979,8 @@ it('persists a delayed Paper entitlement and credits its redemption once due', a
   expect((await post(root + '/accounting/manual-records', { accountId: paper.json().funding[0].id, instrumentId: yes!.id,
     clientId: '00000000-0000-4000-8000-000000003802', event: { asset: 'USD', type: 'buy', quantity: '10',
       price: '0.5', fee: '0', timestamp: when(-5000) } })).statusCode).toBe(200)
+  const [no] = await database.insert(instruments).values({ marketId: market!.id, externalId: 'KX-DELAY:no',
+    outcomeName: 'NO', outcomeType: 'no', settlementAssetCode: 'USD' }).returning()
   const proof = new Date().toISOString()
   await database.insert(marketLifecycleEvidence).values({ marketId: market!.id, revision: 'fixture-delayed-credit',
     lifecycle: 'resolved', retrievedAt: new Date(proof), resolution: { winningInstrument: yes!.externalId,
@@ -4988,10 +4990,30 @@ it('persists a delayed Paper entitlement and credits its redemption once due', a
   expect((await persist()).json()).toEqual({ posted: 1 })
   expect((await persist()).json()).toEqual({ posted: 0 })
   expect(await read(proof)).toMatchObject({ cash: [{ balance: '95' }], holdings: [{ pending: '10' }] })
-  const due = new Date(Date.parse(proof) + 2000).toISOString()
+  const conflictAt = new Date()
+  const correctedAt = new Date(conflictAt.getTime() + 1)
+  const alternate = (at: Date) => ({ knownAt: at.toISOString(), winningInstrument: no!.externalId,
+    unitPayout: '1', source: 'kalshi_trade_api' })
+  await database.insert(marketLifecycleEvidence).values([
+    { marketId: market!.id, revision: 'delayed-dispute', lifecycle: 'resolved', retrievedAt: conflictAt, conflict: true, resolution: alternate(conflictAt) },
+    { marketId: market!.id, revision: 'delayed-corrected', lifecycle: 'resolved', retrievedAt: correctedAt, resolution: alternate(correctedAt) },
+  ])
+  const reviews = root + '/accounting/paper-settlement-reviews'
+  const queue = (await app.inject({ url: reviews, headers })).json()
+  const correction = { settlementId: queue.pending[0].settlementId, conflictRevision: 'delayed-dispute',
+    corroboratingRevision: 'delayed-corrected', note: 'Verified correction before virtual credit.', operation: 'correct' }
+  const quote = await post(reviews, { ...correction, preview: true })
+  expect(quote.json(), quote.body).toMatchObject({ eligible: true, adjustment: '-10', pendingAdjustment: '-10', projectedCash: '95', projectedRealized: '-5' })
+  const confirm = () => post(reviews, { ...correction, revision: quote.json().revision })
+  const decision = await confirm()
+  expect(decision.statusCode, decision.body).toBe(200)
+  expect((await confirm()).json()).toEqual(decision.json())
+  expect(await read(decision.json().recordedAt)).toMatchObject({ cash: [{ balance: '95', realized: '-5' }],
+    holdings: [{ pending: '0', pendingQuantity: '10' }] })
+  const due = new Date(Date.parse(proof) + 5000).toISOString()
   await new Promise((resolve) => setTimeout(resolve, Math.max(0, Date.parse(due) - Date.now()) + 15))
   expect((await persist()).json()).toEqual({ posted: 1 })
   expect((await persist()).json()).toEqual({ posted: 0 })
-  expect(await read(due)).toMatchObject({ cash: [{ balance: '105' }], holdings: [{ pending: '0' }] })
+  expect(await read(due)).toMatchObject({ cash: [{ balance: '95', realized: '-5' }], holdings: [{ pending: '0', pendingQuantity: '0' }] })
   expect(await read(proof)).toMatchObject({ cash: [{ balance: '95' }], holdings: [{ pending: '10' }] })
 }, 15000)

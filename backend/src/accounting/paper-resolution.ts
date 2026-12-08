@@ -41,8 +41,11 @@ export async function paperResolutionEvidence(db: Pick<Database, 'select'>, evid
     const common = { venue: position.venue, account: position.account, asset: position.asset, instrument: position.instrument,
       canonicalInstrumentId: position.instrument!, quantity: null, amount: null, fee: null, feeAsset: null }
     const timing = delaySeconds ? 'declared_simulated_time' as const : 'at_resolution_evidence' as const
-    const credit = (timestamp: string, revision: string) => {
-      const due = new Date(Date.parse(timestamp) + delaySeconds * 1000).toISOString()
+    const credit = (timestamp: string, revision: string, reviewedAt?: string) => {
+      const scheduled = new Date(Date.parse(timestamp) + delaySeconds * 1000).toISOString()
+      // A restored entitlement cannot produce spendable cash before its review was recorded.
+      const due = reviewedAt && reviewedAt >= scheduled
+        ? new Date(Date.parse(reviewedAt) + 1).toISOString() : scheduled
       if (due <= cutoff) result.push({ batchId: id, row: 2, acquisition: 'paper', observation: { ...common, id: id + ':credit',
         timestamp: due, sequence: 2, type: 'redemption', price: null, entitlementId: id, resolutionEvidenceRevision: revision,
         simulatedResolution: { effect: 'payout', timing } } })
@@ -69,7 +72,7 @@ export async function paperResolutionEvidence(db: Pick<Database, 'select'>, evid
       if (!conflicting && delaySeconds && settled.resolutionEvidenceRevision
         && !evidence.some(({ observation, unresolvedReason }) => !unresolvedReason && observation.type === 'redemption'
           && observation.id === id + ':credit' && observation.account === position.account)) {
-        credit(settled.timestamp, settled.resolutionEvidenceRevision)
+        credit(settled.timestamp, review?.paperResolutionReview?.corroboratingRevision ?? settled.resolutionEvidenceRevision, review?.timestamp)
       }
       continue
     }

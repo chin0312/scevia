@@ -168,15 +168,25 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
       const parent = eventIndex.get(parentId)
       const previous = effectivePaperRates.get(parentId) ?? parent?.price
       if (!parent || parent.type !== 'settlement' || parent.instrument !== event.instrument || parent.asset !== event.asset
-        || !parent.quantity || !parent.price || !event.instrument || !postedEvents.has(parentId) || !postedEvents.has(creditId)
+        || !parent.quantity || !parent.price || !event.instrument || !postedEvents.has(parentId)
         || !previous || (event.paperResolutionReview?.previousRate ?? parent.price) !== previous
         || !['0', '1'].includes(correctedRate) || !amount.eq(new Money(parent.quantity).mul(new Money(correctedRate).minus(previous)))) {
         reject('paper_resolution_adjustment_parent_unavailable'); continue
       }
-      effectivePaperRates.set(parentId, correctedRate)
-      delta = amount
-      realized = amount
       const holding = positionFor(event, event.instrument)
+      if (postedEvents.has(creditId)) {
+        delta = amount
+      } else {
+        const entitlement = holding.entitlements.get(parent.id!)
+        if (!entitlement || !entitlement.quantity.eq(parent.quantity) || !entitlement.rate.eq(previous)) {
+          reject('paper_resolution_adjustment_entitlement_unavailable'); continue
+        }
+        entitlement.rate = new Money(correctedRate)
+        holding.pending = holding.pending.plus(amount)
+        entitlementDelta = amount
+      }
+      effectivePaperRates.set(parentId, correctedRate)
+      realized = amount
       holding.grossRealized = holding.grossRealized?.plus(amount) ?? null
       holding.netRealized = holding.netRealized?.plus(amount) ?? null
     } else if (event.type === 'history_complete') {
