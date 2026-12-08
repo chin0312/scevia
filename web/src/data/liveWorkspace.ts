@@ -46,7 +46,27 @@ export const failureKind = (e: unknown) => toFailure(e).kind
 async function settle<T>(p: Promise<T>): Promise<Outcome<T>> { try { return { ok: true, value: await p } } catch (e) { return toFailure(e) } }
 
 /** A backend read (no body) or write (POST, or PATCH for the few reviewed update routes). */
-export async function backendRequest(path: string, body?: object, transport: typeof fetch = fetch, method?: 'PATCH'): Promise<unknown> {
+/* Read deduplication. Identical GETs share one in-flight request and its result for a short window, so components
+   mounting together (and React's development double-mount) don't repeat reads against the backend's rate limit. The
+   key is the full path with its query (portfolio, asset, accounts, cutoff), so no two scopes ever share a result; any
+   write clears the window so a read after a mutation always goes to the backend. Keyed per transport. */
+const READ_WINDOW_MS = 1500
+const reads = new WeakMap<typeof fetch, Map<string, { at: number; p: Promise<unknown> }>>()
+export function backendRequest(path: string, body?: object, transport: typeof fetch = fetch, method?: 'PATCH'): Promise<unknown> {
+  let mine = reads.get(transport)
+  if (!mine) { mine = new Map(); reads.set(transport, mine) }
+  if (body !== undefined) { mine.clear(); return send(path, body, transport, method) }
+  const now = Date.now(), hit = mine.get(path)
+  if (hit && now - hit.at < READ_WINDOW_MS) return hit.p
+  const p = send(path, undefined, transport)
+  const entry = { at: now, p }
+  mine.set(path, entry)
+  // A failure is never reused; a success is reused only within the window (measured from when the read started).
+  p.catch(() => { if (mine!.get(path) === entry) mine!.delete(path) })
+  if (mine.size > 300) mine.delete(mine.keys().next().value!)
+  return p
+}
+async function send(path: string, body: object | undefined, transport: typeof fetch, method?: 'PATCH'): Promise<unknown> {
   let response: Response
   try {
     response = await transport('/scevia-local/v1/' + path, {
@@ -83,6 +103,9 @@ export function eligiblePeriod(v: Valuation, asset: string): { from: string; bou
 
 export interface LiveScope {
   asset: string
+  /** The accounts that hold this asset (backend scope discovery). Sent as `accounts` so the backend values the asset
+   *  over its own accounts; without it the backend selects every account and withholds the value. */
+  accounts: string[]
   /** Start of the performance period, or null with the reason it isn't eligible. */
   period: { from: string; bounded: boolean } | { from: null; reason: string }
   performance: Outcome<Performance>
@@ -97,6 +120,9 @@ export interface LivePortfolio {
   scope: { status: 'available' | 'partial' | 'fallback'; issue: FailureKind | null }
   denominations: Outcome<{ asOf: string; groups: Denomination[]; unknownAccounts: number }>
   scopes: LiveScope[]
+  /** The last on-demand Sample refresh: the backend refreshes a bounded batch, so `attempted` is usually less than
+   *  `total`; markets outside the batch keep their earlier references. Null when no refresh ran in this load. */
+  refresh: { attempted: number; total: number; statuses: Record<string, number> } | null
 }
 
 export function liveWorkspaceService(transport: typeof fetch = fetch): WorkspaceService {
@@ -125,6 +151,7 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
     const checkedAt = new Date().toISOString()
     let portfolioId = id
     let refreshIssue: string | null = null
+    let refreshed: LivePortfolio['refresh'] = null
     if (id === DEMO_ID) {
       // Resume the owner's Sample, or initialize it through the backend's own workflow. An unavailable Sample is its
       // own state; the fixture is never put in its place.
@@ -138,8 +165,21 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
       portfolioId = demo.portfolioId
       sampleId = demo.portfolioId
       if (refresh) {
-        const result = await request('demo/refresh', { portfolioId, revision: demo.revision }) as { refresh?: unknown }
-        if (Array.isArray(result?.refresh) && result.refresh.some((row) => !row || typeof row !== 'object' || (row as { status?: unknown }).status !== 'observed')) refreshIssue = 'partial_market_refresh'
+        // A concurrent change (409 demo_workspace_changed) re-reads the current revision once; the workspace id and its
+        // hypothetical ledger are never replaced.
+        const run = (revision: string) => request('demo/refresh', { portfolioId, revision }) as Promise<{ refresh?: unknown; refreshCoverage?: unknown }>
+        const result = await run(demo.revision).catch(async (e: unknown) => {
+          if (!(e instanceof BackendError) || e.status !== 409) throw e
+          const again = readDemo(await request('sample'))
+          if (again.status !== 'available' || again.portfolioId !== portfolioId) throw e
+          return run(again.revision)
+        })
+        const rows = Array.isArray(result?.refresh) ? result.refresh : []
+        const statuses: Record<string, number> = {}
+        for (const row of rows) { const st = row && typeof row === 'object' && typeof (row as { status?: unknown }).status === 'string' ? (row as { status: string }).status : 'unknown'; statuses[st] = (statuses[st] ?? 0) + 1 }
+        const cov = result?.refreshCoverage as { attempted?: unknown; total?: unknown } | undefined
+        refreshed = { attempted: typeof cov?.attempted === 'number' ? cov.attempted : rows.length, total: typeof cov?.total === 'number' ? cov.total : rows.length, statuses }
+        if (Object.keys(statuses).some((st) => st !== 'observed')) refreshIssue = 'partial_market_refresh'
       }
     }
     const prefix = 'portfolios/' + encodeURIComponent(portfolioId)
@@ -153,14 +193,17 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
     const assets = scopeRes.ok ? scopeAssets(scopeRes.value) : [...new Set(valuation.cash.map((c) => c.asset))].sort()
     const scopes = await Promise.all(assets.map(async (asset): Promise<LiveScope> => {
       const period = eligiblePeriod(valuation, asset)
+      const accounts = [...new Set(scopeRes.ok ? scopeRes.value.accounts.filter((a) => a.assets.includes(asset)).map((a) => a.id)
+        : valuation.cash.filter((c) => c.asset === asset).map((c) => c.account))].sort()
+      const sel: Record<string, string> = accounts.length ? { accounts: accounts.join(',') } : {}
       const [exposure, performance] = await Promise.all([
-        settle(request(prefix + '/analytics/exposure?' + new URLSearchParams({ asset, asOf })).then(readExposure)),
-        period.from !== null ? settle(request(prefix + '/analytics/performance?' + new URLSearchParams({ asset, asOf, from: period.from })).then(readPerformance))
+        settle(request(prefix + '/analytics/exposure?' + new URLSearchParams({ asset, asOf, ...sel })).then(readExposure)),
+        period.from !== null ? settle(request(prefix + '/analytics/performance?' + new URLSearchParams({ asset, asOf, from: period.from, ...sel })).then(readPerformance))
           : Promise.resolve<Outcome<Performance>>({ ok: false, kind: 'not_eligible', code: period.reason }),
       ])
-      return { asset, period, exposure, performance, conflicts: revisionConflicts(performance.ok ? performance.value : null, exposure.ok ? exposure.value : null, asOf) }
+      return { asset, accounts, period, exposure, performance, conflicts: revisionConflicts(performance.ok ? performance.value : null, exposure.ok ? exposure.value : null, asOf) }
     }))
-    const live: LivePortfolio = { portfolioId, valuation, denominations, scopes,
+    const live: LivePortfolio = { portfolioId, valuation, denominations, scopes, refresh: refreshed,
       scope: scopeRes.ok ? { status: scopeRes.value.status, issue: null } : { status: 'fallback', issue: scopeRes.kind } }
     const opens = valuation.cash.flatMap((c) => c.openingInventoryAt ?? []).sort()
     const complete = valuation.reporting.completeValue != null

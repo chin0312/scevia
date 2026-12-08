@@ -53,12 +53,15 @@ export default function LiveOverview() {
   // The assets whose reference is missing are what make the all-asset total unavailable; name those, not the selected
   // asset when its own reference is fine (an identity or available reference).
   const missingRefs = (rep.valuation?.reporting.components ?? []).filter((c) => c.availability !== 'identity' && c.availability !== 'available').map((c) => c.asset).filter((a, i, all) => all.indexOf(a) === i)
-  const nativeTotal = cash.length === 1 ? cash[0].portfolioValue : null
+  // The asset's total across its accounts is the backend's denomination group value (never summed here).
+  const group = live.denominations.ok ? live.denominations.value.groups.find((g) => g.asset === asset) ?? null : null
+  const nativeTotal = group ? (group.complete ? group.value : null) : cash.length === 1 ? cash[0].portfolioValue : null
   const open = exp?.instruments.filter((i) => i.lifecycle === 'open') ?? []
   const slices = (exp?.byEvent.rows ?? []).map((r, i) => ({ key: r.id, label: names.get(r.id) ?? 'Unmapped event', value: num(r.knownValue) ?? 0, weight: r.weight, raw: r.knownValue, color: COLORS[i % COLORS.length] }))
   const soon = exp?.timeline?.buckets.filter((b) => b.positions > 0 && b.bucket !== 'unknown') ?? []
   const history = (perf?.history ?? []).map((p) => ({ t: p.asOf, v: num(p.value) }))
-  const marks = { observed: open.filter((i) => i.markStatus === 'observed').length, stale: open.filter((i) => i.markStatus === 'stale').length, none: open.filter((i) => i.mark == null).length }
+  // The backend's mark states are `estimated` (a current reference), `stale` and `unavailable`.
+  const marks = { observed: open.filter((i) => i.markStatus === 'estimated').length, stale: open.filter((i) => i.markStatus === 'stale').length, none: open.filter((i) => i.mark == null).length }
   // Positions by scheduled date (catalog hints), soonest first; the bucket each falls in comes from the backend.
   const dated = open.filter((i) => i.resolvesAt).sort((a, b) => a.resolvesAt!.localeCompare(b.resolvesAt!))
   const bucketOf = new Map((scope?.exposure.ok ? scope.exposure.value.timeline?.buckets ?? [] : []).flatMap((b) => b.instrumentIds.map((id) => [id, b.bucket] as const)))
@@ -111,12 +114,13 @@ export default function LiveOverview() {
             <CardHeader title="Summary" sub={`As of ${instant(v.asOf)}`} />
             <div className="card-b" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-5)' }}>
               <p className="summary" style={{ fontSize: 'var(--font-size-md)' }}>
-                {cash.length ? <>{native(nativeTotal, asset)} in {asset}: <b>{native(cash.map((c) => c.balance)[0], asset)}</b> cash{exp ? <> and <b>{native(exp.byEvent.denominator, asset)}</b> marked across {count(open.length, 'open position')}</> : ''}.</> : <>No {asset} balance in the valuation.</>}
-                {soon.length > 0 && <> {count(soon.reduce((n, b) => n + b.positions, 0), 'position')} {soon.length === 1 ? `are scheduled ${BUCKET_LABEL[soon[0].bucket].toLowerCase()}` : 'have scheduled dates'}.</>}
+                {cash.length ? <>{nativeTotal != null ? <>{native(nativeTotal, asset)} in {asset}: </> : null}{cash.map((c, i) => <span key={c.account}>{i ? (i === cash.length - 1 ? ' and ' : ', ') : ''}<b>{native(c.balance, asset)}</b>{cash.length > 1 ? ` (${venueName(c.venue)})` : ''}</span>)} cash{exp ? <> and <b>{native(exp.byEvent.denominator, asset)}</b> marked across {count(open.length, 'open position')}</> : ''}{nativeTotal == null ? `; the total in ${asset} is unavailable` : ''}.</> : <>No {asset} balance in the valuation.</>}
+                {soon.length > 0 && (() => { const n = soon.reduce((k, b) => k + b.positions, 0)
+                  return <> {count(n, 'position')} {soon.length === 1 ? `${n === 1 ? 'is' : 'are'} scheduled ${BUCKET_LABEL[soon[0].bucket].toLowerCase()}` : `${n === 1 ? 'has a' : 'have'} scheduled date${n === 1 ? '' : 's'}`}.</> })()}
                 </p>
               <ul className="changes">
                 {exp && <li><span className="ic" style={{ background: marks.stale ? 'var(--color-warn-bg)' : 'var(--color-bg-raised)', color: marks.stale ? 'var(--color-warn-fg)' : 'var(--color-text-secondary)' }}>{marks.stale ? '!' : '✓'}</span>
-                  <div><b>{marks.observed} of {count(open.length, 'mark')}</b> observed at the cutoff{marks.stale ? `, ${marks.stale} stale` : ''}{marks.none ? `, ${marks.none} unavailable` : ''}.<br /><Link to="/risk#liquidity">See order books in Risk →</Link></div></li>}
+                  <div><b>{marks.observed} of {count(open.length, 'mark')}</b> current at the cutoff (indicative references){marks.stale ? `, ${marks.stale} stale` : ''}{marks.none ? `, ${marks.none} unavailable` : ''}.<br /><Link to="/risk#liquidity">See order books in Risk →</Link></div></li>}
                 {perf && <li><span className="ic" style={{ background: (num(perf.ending.gain) ?? 0) < 0 ? 'var(--color-loss-bg)' : 'var(--color-gain-bg)', color: (num(perf.ending.gain) ?? 0) < 0 ? 'var(--color-loss-fg)' : 'var(--color-gain-fg)' }}>{(num(perf.ending.gain) ?? 0) < 0 ? '▼' : '▲'}</span>
                   <div>Investment gain since {day(perf.from)}: <b className={(num(perf.ending.gain) ?? 0) < 0 ? 'loss' : 'gain'}>{perf.ending.gain == null ? 'unavailable' : `${(num(perf.ending.gain) ?? 0) > 0 ? '+' : ''}${native(perf.ending.gain, asset)}`}</b>{perf.ending.quality === 'carry_forward_reference_estimate' ? ', an estimate' : ''}.<br /><Link to="/analytics#performance">Analyze in Analytics →</Link></div></li>}
                 <li><span className="ic" style={{ background: 'var(--color-bg-raised)', color: 'var(--color-text-secondary)' }}>⇄</span>

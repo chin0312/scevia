@@ -4,7 +4,11 @@
    backend's venue-level fallback is kept, but labelled as the venue's home page, never as the event or market. */
 
 export type OfficialKind = 'market' | 'event' | 'venue'
-export interface OfficialLink { kind: OfficialKind; url: string; venue: string; label: string; /** Why a venue-level link stands in for the item. */ note?: string }
+export interface OfficialLink { kind: OfficialKind; url: string; venue: string; label: string; /** Why a venue-level link stands in for the item. */ note?: string
+  /** The backend's verification of a direct link: which provider source bound it, and when. */
+  verified?: { source: string; at: string | null }
+  /** Set for a Jupiter item's separately mapped upstream market: the link is to that venue, not the execution venue. */
+  upstream?: boolean }
 export type OfficialLinkState =
   | { status: 'available'; link: OfficialLink }
   | { status: 'missing'; reason: string }
@@ -37,7 +41,23 @@ export function officialLink(navigation: unknown, venue: string): OfficialLinkSt
   const ok = validateOfficialUrl(url, venue)
   if (!ok) return { status: 'invalid', reason: `The link isn’t on ${name}’s own site, so it isn’t shown.` }
   const label = kind === 'market' ? 'View official market' : kind === 'event' ? 'View official event' : `Open ${name}`
-  return { status: 'available', link: { kind, url: ok.href, venue, label } }
+  const { source, verifiedAt } = navigation as { source?: unknown; verifiedAt?: unknown }
+  const verified = kind !== 'venue' && typeof source === 'string' && source ? { source, at: typeof verifiedAt === 'string' ? verifiedAt : null } : undefined
+  return { status: 'available', link: { kind, url: ok.href, venue, label, ...(verified ? { verified } : {}) } }
+}
+
+/** A Jupiter market's separately mapped upstream market (`upstreamNavigation`): the upstream venue's own pages, labelled
+ *  as upstream so they're never mistaken for the execution venue. Null when the backend maps no upstream. */
+export interface UpstreamNavigation { venue: string; nativeMarket: string | null; market: OfficialLinkState | null; event: OfficialLinkState | null }
+export function upstreamNavigation(raw: unknown): UpstreamNavigation | null {
+  if (!raw || typeof raw !== 'object') return null
+  const { venue, nativeMarket, market, event } = raw as { venue?: unknown; nativeMarket?: unknown; market?: unknown; event?: unknown }
+  if (typeof venue !== 'string' || !OFFICIAL_HOSTS[venue]) return null
+  const name = VENUE_NAME[venue] ?? venue
+  const relabel = (st: OfficialLinkState | null, what: string): OfficialLinkState | null => !st || st.status !== 'available' || st.link.kind === 'venue' ? null
+    : { status: 'available', link: { ...st.link, upstream: true, label: `View upstream ${what} on ${name}` } }
+  return { venue, nativeMarket: typeof nativeMarket === 'string' ? nativeMarket : null,
+    market: relabel(market ? officialLink(market, venue) : null, 'market'), event: relabel(event ? officialLink(event, venue) : null, 'event') }
 }
 
 /** The venue's own home page, for data with no backend link at all (the bundled sample's events). It comes from the

@@ -10,10 +10,12 @@ export function OfficialLinkAction({ state, quiet }: { state: OfficialLinkState 
   return (
     <span className="official-link">
       <a className="btn btn-sm btn-ghost" href={link.url} target="_blank" rel="noopener noreferrer external"
-        aria-label={`${link.label} (opens in a new tab)`}>
+        aria-label={`${link.label} (opens in a new tab)`}
+        title={link.verified ? `Link verified by ${link.verified.source.replaceAll('_', ' ')}${link.verified.at ? ` on ${new Date(link.verified.at).toUTCString().slice(5, 22)} UTC` : ''}` : undefined}>
         <Icon name="link" size={13} />{link.label}
       </a>
       {link.kind === 'venue' && !quiet && <small className="t3">The venue’s home page. {link.note ?? 'No verified direct link to this item yet.'}</small>}
+      {link.upstream && !quiet && <small className="t3">Mapped upstream market. Trades in this position execute on Jupiter, not here.</small>}
     </span>
   )
 }

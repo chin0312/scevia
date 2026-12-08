@@ -78,7 +78,9 @@ describe('typed read models', () => {
   it('flags results computed against a different cutoff or revision', () => {
     const p = readPerformance(fx.performance), e = readExposure(fx.exposure)
     expect(revisionConflicts(p, e, fx.AS_OF)).toEqual([])
-    expect(revisionConflicts(p, readExposure({ ...fx.exposure, catalogRevision: 'k2' }), fx.AS_OF)).toEqual(['catalog_revision'])
+    // Per-endpoint digests (catalog, evidence) differ by design; only the shared coverage revision must match.
+    expect(revisionConflicts(p, readExposure({ ...fx.exposure, catalogRevision: 'k2' }), fx.AS_OF)).toEqual([])
+    expect(revisionConflicts(p, readExposure({ ...fx.exposure, context: { ...fx.exposure.context, coverageRevision: 'c2' } }), fx.AS_OF)).toEqual(['coverage_revision'])
     expect(revisionConflicts(p, e, '2026-12-06T11:00:00.000Z')).toEqual(['performance_cutoff', 'exposure_cutoff'])
   })
   it('keeps every allocation dimension and basis the backend sends, and qualified payoffs after basis', () => {

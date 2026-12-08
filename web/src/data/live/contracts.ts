@@ -166,6 +166,8 @@ function periodic(v: unknown): Record<Periodicity, PeriodicReturn[]> | null {
       fills: tr && tr.fills != null ? nat(tr.fills, f + '.trading.fills') : null, grossNotional: tr ? optDec(tr.grossNotional, f + '.trading.grossNotional') : null, netExecutionFees: fe ? optDec(fe.netExecutionFees, f + '.fees.netExecutionFees') : null } })])) as Record<Periodicity, PeriodicReturn[]>
 }
 export interface Performance {
+  /** The account selection the backend evaluated (context.accounts); repeated on follow-up requests. */
+  accounts: string[]
   asset: string; from: string; asOf: string; evidenceRevision: string; coverageRevision: string; catalogRevision: string
   opening: ValuePoint; ending: ValuePoint; history: ValuePoint[]
   twr: RatioMetric; annualizedMwr: RatioMetric; annualizedVolatility: RatioMetric; maximumDrawdown: RatioMetric
@@ -249,10 +251,14 @@ export function readPerformance(raw: unknown): Performance {
   const v = obj(raw, 'performance'), ctx = obj(v.context, 'context'), r = obj(v.returns, 'returns')
   const trading = isObj(v.trading) ? v.trading : {}, fees = isObj(v.fees) ? v.fees : {}
   return {
+    accounts: Array.isArray(ctx.accounts) ? ctx.accounts.filter((a): a is string => typeof a === 'string') : [],
     asset: str(ctx.asset, 'context.asset'), from: str(v.from, 'from'), asOf: str(ctx.asOf, 'context.asOf'),
     evidenceRevision: str(ctx.evidenceRevision, 'context.evidenceRevision'), coverageRevision: str(ctx.coverageRevision, 'context.coverageRevision'),
     catalogRevision: str(v.catalogRevision, 'catalogRevision'),
-    opening: valuePoint(v.opening, 'opening'), ending: valuePoint(v.ending, 'ending'),
+    opening: valuePoint(v.opening, 'opening'),
+    // The period's ending gain is the bridge's net investment gain (the ending point itself carries none).
+    ending: (() => { const e = valuePoint(v.ending, 'ending'), b = isObj(v.bridge) && isObj(v.bridge.netInvestmentGain) ? v.bridge.netInvestmentGain : null
+      return e.gain == null && b ? { ...e, gain: optDec(b.value, 'bridge.netInvestmentGain.value') } : e })(),
     history: arr(v.history, 'history').map((p, i) => valuePoint(p, `history[${i}]`)),
     twr: ratioMetric(r.twr, 'returns.twr'), annualizedMwr: ratioMetric(r.annualizedMwr, 'returns.annualizedMwr'),
     annualizedVolatility: ratioMetric(r.annualizedVolatility, 'returns.annualizedVolatility'), maximumDrawdown: ratioMetric(r.maximumDrawdown, 'returns.maximumDrawdown'),
@@ -385,7 +391,9 @@ export function revisionConflicts(perf: Performance | null, exp: Exposure | null
   const out: string[] = []
   if (perf && perf.asOf !== valuationAsOf) out.push('performance_cutoff')
   if (exp && exp.asOf !== valuationAsOf) out.push('exposure_cutoff')
-  if (perf && exp && perf.evidenceRevision !== exp.evidenceRevision) out.push('evidence_revision')
-  if (perf && exp && perf.catalogRevision !== exp.catalogRevision) out.push('catalog_revision')
+  // Evidence and catalog revisions are digests over each endpoint's own selection (performance's depend on its `from`
+  // window, exposure's on the holdings at the cutoff), so they're never compared across endpoints. Account coverage is
+  // the shared input both read at one cutoff.
+  if (perf && exp && perf.coverageRevision !== exp.coverageRevision) out.push('coverage_revision')
   return out
 }

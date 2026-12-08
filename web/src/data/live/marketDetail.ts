@@ -7,7 +7,7 @@
    Ids are registered catalog UUIDs (a Sample capture's ids are owner-scoped aliases, `identity.kind=sample_capture`).
    Values the backend doesn't establish stay null. Results are cached briefly per id. */
 import { backendRequest } from '../liveWorkspace'
-import { officialLink, type OfficialLinkState } from '../../lib/officialLink'
+import { officialLink, upstreamNavigation, type OfficialLinkState, type UpstreamNavigation } from '../../lib/officialLink'
 import { ContractError } from './contracts'
 
 type Obj = Record<string, unknown>
@@ -23,6 +23,8 @@ export interface MarketDetail {
   identity: { kind: 'canonical' | 'sample_capture'; nativeId: string }
   canonicalMarketId: string | null; canonicalEventId: string | null
   official: OfficialLinkState
+  /** Jupiter only: the separately mapped upstream market (never the execution venue). */
+  upstream: UpstreamNavigation | null
   outcomes: { id: string; type: string | null; canonicalInstrumentId: string | null }[]
   lifecycle: string | null; lifecycleEvidence: 'available' | 'unavailable' | 'work_limit'
   opensAt: TimeEvidence; closesAt: TimeEvidence; expectedResolutionAt: string | null
@@ -65,7 +67,7 @@ export function readMarketDetail(raw: unknown): MarketDetail {
     id, venue, title: s(m.title), category: s(m.category), settlementRules: typeof m.settlementRules === 'string' ? m.settlementRules : null, settlementAsset: s(m.settlementAssetCode),
     event: { id: eventId, name: s(e.name), description: s(e.description), resolutionRules: s(e.resolutionRules), resolvesAt: s(e.resolvesAt) },
     identity: identity(v.identity, 'identity'), canonicalMarketId: s(v.canonicalMarketId), canonicalEventId: s(v.canonicalEventId),
-    official: officialLink(v.navigation, venue),
+    official: officialLink(v.navigation, venue), upstream: upstreamNavigation(v.upstreamNavigation),
     outcomes: (Array.isArray(v.outcomes) ? v.outcomes : []).filter(isObj).flatMap((o) => (s(o.id) ? [{ id: s(o.id)!, type: s(o.outcomeType), canonicalInstrumentId: s(o.canonicalInstrumentId) }] : [])),
     lifecycle: s(v.lifecycle), lifecycleEvidence,
     opensAt: time(tw.opensAt), closesAt: time(tw.closesAt), expectedResolutionAt: s(tw.expectedResolutionAt),

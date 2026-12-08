@@ -18,7 +18,8 @@ import { backendRequest } from '../../data/liveWorkspace'
 import { readLiveEvent, readLiveMarket, type EventDetail, type MarketDetail } from '../../data/live/marketDetail'
 import type { Exposure, InstrumentRow } from '../../data/live/contracts'
 import { colorAt } from '../../components/research/Treemap'
-import { contract, day, instant, native, num, pricePlaces, venueName } from './common'
+import { contract, day, instant, native, num, pricePlaces, useLive, venueName } from './common'
+import { readLivePositionTransactions, type PositionTransactions } from '../../data/live/positionDetail'
 
 export const positionKey = (i: InstrumentRow) => `${i.venue}|${i.account}|${i.instrument}`
 export const positionTitle = (i: InstrumentRow) => `${i.title ?? 'Unnamed instrument'}${i.outcome ? ` (${i.outcome.toUpperCase()})` : ''}`
@@ -76,6 +77,31 @@ function useMarketContext(i: InstrumentRow | undefined) {
   }, [i?.market, i?.event])
   return { market, event }
 }
+/** The position's own ledger transactions from the backend's canonical position detail (account + instrument). */
+function PositionLedger({ portfolioId, instrument, account, asset }: { portfolioId: string; instrument: string; account: string; asset: string }) {
+  const [st, setSt] = useState<PositionTransactions | 'error' | null>(null)
+  useEffect(() => {
+    let live = true
+    setSt(null)
+    readLivePositionTransactions(portfolioId, instrument, account).then((r) => live && setSt(r), () => live && setSt('error'))
+    return () => { live = false }
+  }, [portfolioId, instrument, account])
+  if (st === null) return <div className="skeleton" style={{ height: 96 }} aria-busy="true" />
+  if (st === 'error') return <p className="unavailable">This position’s transactions couldn’t be read from the backend.</p>
+  if (!st.items.length) return <p className="t3 dd-note">No recorded transactions for this position.</p>
+  return <>
+    <div className="dt-wrap"><table className="dt compact" aria-label="Position transactions">
+      <thead><tr><th scope="col">Date</th><th scope="col">Type</th><th scope="col" className="r">Quantity</th><th scope="col" className="r">Price</th><th scope="col" className="r">Fee</th></tr></thead>
+      <tbody>{st.items.map((x) => <tr key={x.key} className={x.inclusion !== 'included' ? 't3' : undefined}>
+        <td>{x.timestamp ? instant(x.timestamp) : 'Unavailable'}</td>
+        <td>{x.type ? x.type.replaceAll('_', ' ') : 'Unknown'}{x.hypothetical ? <small className="t3"> hypothetical</small> : null}{x.inclusion !== 'included' ? <small className="t3"> {x.inclusion.replaceAll('_', ' ')}</small> : null}</td>
+        <td className="r num">{x.quantity ?? '—'}</td><td className="r num">{x.price ?? '—'}</td>
+        <td className="r num">{x.fee == null ? 'Unknown' : native(x.fee, x.asset ?? asset)}</td></tr>)}</tbody>
+    </table></div>
+    <p className="t3 dd-note">{count(st.total, 'transaction')} in the ledger{st.total > st.items.length ? `, the latest ${st.items.length} shown` : ''}, reconstructed {instant(st.asOf)}.{st.mode === 'sample' ? ' Sample executions are hypothetical, at recorded reference prices.' : ''}</p>
+  </>
+}
+
 const linkState = (d: MarketDetail | EventDetail | 'error' | null, what: string): OfficialLinkState | null =>
   d === null ? null : d === 'error' ? { status: 'missing', reason: `The backend’s ${what} detail isn’t available.` } : d.official
 
@@ -106,6 +132,7 @@ function MarketHistory({ instrument, asOf }: { instrument: string; asOf: string 
 export function LivePositionDetail({ id, exp, asset, onClose, onBack }: { id: string; exp: Exposure; asset: string; onClose: () => void; onBack?: () => void }) {
   const i = exp.instruments.find((x) => positionKey(x) === id)
   const { market, event } = useMarketContext(i)
+  const { portfolioId } = useLive()
   if (!i) return <Drawer title="Position" onClose={onClose}><div className="empty"><p>This position is no longer in the portfolio.</p></div></Drawer>
   const t = i.tracked
   const same = i.event ? exp.instruments.filter((x) => x.event === i.event && positionKey(x) !== id) : []
@@ -137,7 +164,7 @@ export function LivePositionDetail({ id, exp, asset, onClose, onBack }: { id: st
       { label: 'Average execution price', value: t.averageExecutionPrice ?? 'Unavailable' },
       { label: 'Acquisition fees', value: native(t.acquisitionFees, asset) },
     ], body: <p className="t3 dd-note">Tracked results of the selected inventory on this account and instrument. Unknown fees leave the after-fee figures unavailable.</p> },
-    transactions: { body: <p className="t3 dd-note">This position’s records are in Portfolio, Transactions, filtered to its account.</p> },
+    transactions: { body: <PositionLedger portfolioId={portfolioId} instrument={i.instrument} account={i.account} asset={asset} /> },
     market: { facts: [
       { label: 'Mark', value: i.mark ?? 'Unavailable', foot: i.markStatus === 'stale' ? 'stale reference' : undefined },
       { label: 'Marked at', value: i.markAt ? instant(i.markAt) : 'Unavailable' },
@@ -173,13 +200,15 @@ export function LivePositionDetail({ id, exp, asset, onClose, onBack }: { id: st
     ], body: <p className="t3 dd-note">Payouts across outcomes, from verified settlement rules, are in Portfolio risk.</p> },
   }
   return (
-    <Drawer title={positionTitle(i)} sub={`${venueName(i.venue)}${i.category ? `, ${i.category}` : ''}`} onClose={onClose} size="research"
+    <Drawer title={positionTitle(i)} sub={`${md?.event.name && md.event.name !== i.title ? `${md.event.name} · ` : ''}${venueName(i.venue)}${i.category ? `, ${i.category}` : ''}`} onClose={onClose} size="research"
       actions={(() => {
         // The most specific verified page wins: the market's, then the event's; the venue's home page only when neither
         // exists. The event page sits beside a market page because they are different pages.
         const ms = linkState(market, 'market'), eventLink = ed && ed.official.status === 'available' && ed.official.link.kind === 'event' ? ed.official : null
         const marketDirect = ms?.status === 'available' && ms.link.kind === 'market'
-        return <>{(marketDirect || !eventLink) && <OfficialLinkAction state={ms} />}{eventLink && <OfficialLinkAction state={eventLink} />}</>
+        // A Jupiter market's mapped upstream page comes after the execution venue's, labelled as upstream.
+        const up = md?.upstream, upLink = up?.market ?? up?.event ?? null
+        return <>{(marketDirect || !eventLink) && <OfficialLinkAction state={ms} />}{eventLink && <OfficialLinkAction state={eventLink} />}{upLink && <OfficialLinkAction state={upLink} />}</>
       })()}>
       {onBack && <BackLink onBack={onBack} />}
       <PositionDeepDive m={m} />

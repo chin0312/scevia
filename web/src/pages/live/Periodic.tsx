@@ -98,7 +98,7 @@ export function ReturnWindowsCard({ perf, asset, portfolioId }: { perf: Performa
     let live = true
     const span = Date.parse(perf.asOf) - Date.parse(perf.from)
     const compareFrom = new Date(Date.parse(perf.from) - span).toISOString()
-    backendRequest(`portfolios/${encodeURIComponent(portfolioId)}/analytics/performance?${new URLSearchParams({ asset, asOf: perf.asOf, from: perf.from, compareFrom, compareThrough: perf.from })}`)
+    backendRequest(`portfolios/${encodeURIComponent(portfolioId)}/analytics/performance?${new URLSearchParams({ asset, asOf: perf.asOf, from: perf.from, compareFrom, compareThrough: perf.from, ...(perf.accounts.length ? { accounts: perf.accounts.join(',') } : {}) })}`)
       .then((r) => live && setCmp({ key, v: readPerformance(r).comparison, error: null }), (e: unknown) => live && setCmp({ key, v: null, error: e && typeof e === 'object' && 'code' in e ? String((e as { code: unknown }).code) : 'failed' }))
     return () => { live = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps

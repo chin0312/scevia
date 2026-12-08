@@ -16,7 +16,7 @@ const bundle = 'denomination-scenarios'
 const readRoutes = new RegExp(`^/(?:portfolios|sample|demo|providers|notifications|simulations|fx/reference|preferences/reporting`
   + `|simulations/${id}/replays|simulations/${id}/replays/${id}|markets/${id}|market-events/${id}|market-references|market-catalog`
   + `|market-evidence/hyperliquid|${scenarioBase}|${scenarioBase}/${id}|${scenarioBase}/${bundle}|${scenarioBase}/${bundle}/${id}`
-  + `|portfolios/${id}/(?:tracking|tracking/valuation|sources|imports|accounting/records|analytics/(?:exposure|performance|scope|denominations|trade-research|reporting-performance|allocation-history|resolved-positions)))$`)
+  + `|portfolios/${id}/(?:tracking|tracking/valuation|sources|imports|accounting/records|accounting/position-detail|analytics/(?:exposure|performance|scope|denominations|trade-research|reporting-performance|allocation-history|resolved-positions)))$`)
 // Writes: Sample initialization and refresh, research reads posted as JSON (reference history, aligned history,
 // market calibration), market identification, and the owner's own declarations: creating an Actual or Paper
 // portfolio, archiving or restoring it, manual accounts and records, CSV imports, record adjustments, Paper
@@ -37,6 +37,8 @@ const updateRoutes = new RegExp(`^/(?:portfolios/${id}(?:/accounts/${id}|/tracki
 export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
   const token = env.SCEVIA_LOCAL_BACKEND_TOKEN
+  // The documented local integration port (backend/docs/FRONTEND_INTEGRATION.md); loopback only.
+  const port = /^[0-9]{2,5}$/.test(env.SCEVIA_LOCAL_BACKEND_PORT ?? '') ? env.SCEVIA_LOCAL_BACKEND_PORT : '3087'
   const connect = command === 'serve' && mode === 'development' && env.VITE_SCEVIA_NATIVE === '1' && Boolean(token)
   return {
     plugins: [react(), {
@@ -61,7 +63,7 @@ export default defineConfig(({ command, mode }) => {
     }],
     resolve: { alias: { '@ds': designSystem } },
     server: { host: '127.0.0.1', port: 5173, fs: { allow: ['..'] }, ...(connect ? {
-      proxy: { [prefix]: { target: 'http://127.0.0.1:3001', headers: { authorization: 'Bearer ' + token },
+      proxy: { [prefix]: { target: 'http://127.0.0.1:' + port, headers: { authorization: 'Bearer ' + token },
         rewrite: (path: string) => path.slice('/scevia-local'.length) } },
     } : {}) },
     test: { include: ['src/**/*.test.ts'], environment: 'node' },

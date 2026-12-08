@@ -1,6 +1,7 @@
 /* Shared presentation for backend (authoritative) portfolio results: formatting of decimal strings in their own asset,
    qualifiers (estimate, stale, unavailable with reason), per-request failure notes and the reporting-currency view.
    Nothing here calculates a financial result; amounts are the backend's, and a missing one is unavailable. */
+import { count } from '../../lib/text'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { readDecimal } from '../../data/workspace'
 import { FAILURE_TEXT, reportingValuation, type LivePortfolio, type LiveScope, type Outcome } from '../../data/liveWorkspace'
@@ -84,12 +85,19 @@ export function useReportingValuation(live: LivePortfolio) {
 }
 export const reporting = (v: number | null, currency: string) => fmtReporting(v, currency)
 
+const REFRESH_STATUS: Record<string, string> = { refresh_pending: 'still being acquired', closed: 'closed (no new price)', provider_disabled: 'venue not enabled',
+  identity_conflict: 'identity needs review', acquisition_unavailable: 'unavailable from the venue', unavailable: 'without a current quote', partial: 'with a partial quote' }
+
 /** Notices shared by the live pages: stale retained data, partial refresh, scope fallback and revision conflicts. */
 export function LiveNotices({ live, scope }: { live: LivePortfolio; scope?: LiveScope }) {
   const { snapshot } = useActiveWorkspace()
   const out: ReactNode[] = []
   if (snapshot.reason === 'refresh_failed') out.push(<Callout key="stale" tone="warn">The last refresh failed. These are the previous backend results, valued {instant(live.valuation.asOf)}.</Callout>)
-  if (snapshot.reason === 'partial_market_refresh') out.push(<Callout key="partial" tone="warn">Some markets didn’t return fresh prices in the last refresh. Their marks are older references.</Callout>)
+  if (live.refresh) {
+    const r = live.refresh, st = r.statuses
+    const parts = Object.entries(st).filter(([k]) => k !== 'observed').map(([k, n]) => `${n} ${REFRESH_STATUS[k] ?? k.replaceAll('_', ' ')}`)
+    out.push(<Callout key="refresh" tone={parts.length ? 'warn' : undefined}>Refreshed {r.attempted} of {count(r.total, 'Sample market')}: {st.observed ?? 0} with a new reference{parts.length ? `, ${parts.join(', ')}` : ''}. The backend refreshes a bounded batch each time; other markets keep their earlier references and timestamps.</Callout>)
+  } else if (snapshot.reason === 'partial_market_refresh') out.push(<Callout key="partial" tone="warn">Some markets didn’t return fresh prices in the last refresh. Their marks are older references.</Callout>)
   if (live.scope.status === 'fallback') out.push(<Callout key="scope" tone="warn">The portfolio’s scope couldn’t be read ({FAILURE_TEXT[live.scope.issue!].toLowerCase()}), so only assets with a valuation are shown.</Callout>)
   if (live.scope.status === 'partial') out.push(<Callout key="scope-p">Some accounts in this portfolio have evidence for only part of their assets.</Callout>)
   if (scope?.conflicts.length) out.push(<Callout key="rev" tone="warn">Results for {scope.asset} were calculated from different evidence ({scope.conflicts.map((c) => c.replaceAll('_', ' ')).join(', ')}). Refresh to read them again together.</Callout>)
