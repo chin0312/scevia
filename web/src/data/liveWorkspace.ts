@@ -125,7 +125,29 @@ export interface LivePortfolio {
   scopes: LiveScope[]
   /** The last on-demand Sample refresh: the backend refreshes a bounded batch, so `attempted` is usually less than
    *  `total`; markets outside the batch keep their earlier references. Null when no refresh ran in this load. */
-  refresh: { attempted: number; total: number; statuses: Record<string, number> } | null
+  refresh: { attempted: number; total: number; statuses: Record<string, number>; pages: number; complete: boolean; stopped: string | null
+    coverage: Record<TrackingState, number> | null } | null
+}
+
+/** Tracking states of the Sample's catalog entries, from the backend's `trackingCoverage` (never inferred from a
+ *  successful refresh alone): disabled or unsupported venue, failed worker attempts, closed or resolved market
+ *  (`inactive`), observed (or partial) quote, pending (no attempt yet or still being acquired), and otherwise the
+ *  acquisition's own status. Whether an outcome has an eligible mark is decided by its reference, not here. */
+export type TrackingState = 'observed' | 'pending' | 'closed' | 'stale' | 'unavailable' | 'disabled' | 'failed'
+export function trackingSummary(tracking: unknown): Record<TrackingState, number> | null {
+  if (!Array.isArray(tracking)) return null
+  const out: Record<TrackingState, number> = { observed: 0, pending: 0, closed: 0, stale: 0, unavailable: 0, disabled: 0, failed: 0 }
+  for (const t of tracking) {
+    if (!t || typeof t !== 'object') continue
+    const e = t as { providerAvailability?: unknown; resolutionStatus?: unknown; acquisition?: { quoteStatus?: unknown; consecutiveFailures?: unknown } | null }
+    const q = e.acquisition?.quoteStatus
+    const state: TrackingState = e.providerAvailability !== undefined && e.providerAvailability !== 'enabled' ? 'disabled'
+      : typeof e.acquisition?.consecutiveFailures === 'number' && e.acquisition.consecutiveFailures > 0 ? 'failed'
+        : q === 'inactive' || q === 'closed' || (e.resolutionStatus !== undefined && e.resolutionStatus !== 'pending' && e.resolutionStatus !== null) ? 'closed'
+          : q === 'observed' || q === 'partial' ? 'observed' : q == null || q === 'refresh_pending' || q === 'pending' ? 'pending' : q === 'stale' ? 'stale' : 'unavailable'
+    out[state]++
+  }
+  return out
 }
 
 export function liveWorkspaceService(transport: typeof fetch = fetch): WorkspaceService {
@@ -146,6 +168,45 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
     const sample = portfolios.find((p) => p.id === sampleId)
     return [{ ...DEMO_SUMMARY, ...(sampleId ? { backendId: sampleId } : {}), ...(sample ? { capabilities: sample.capabilities, accountCount: sample.accountCount } : {}) },
       ...portfolios.filter((item) => item.mode === 'actual' || item.mode === 'paper'), ...(devRequested() ? [DEV_FIXTURE_SUMMARY] : [])]
+  }
+  /** A complete Sample refresh: pages from offset 0, passing back each returned revision and `nextOffset` until it is
+   *  null (up to four catalog entries a page). A concurrent change (409) re-reads the current revision once; the
+   *  workspace id and its hypothetical ledger are never replaced. A page the backend refuses (rate limit) ends the
+   *  sweep as incomplete with what was visited so far. Statuses are per visited entry, as the backend reports them;
+   *  `coverage` is the backend's tracking state of every catalog entry after the last page. */
+  async function sweep(portfolioId: string, start: string): Promise<NonNullable<LivePortfolio['refresh']>> {
+    type Page = { revision?: unknown; refresh?: unknown; refreshCoverage?: { attempted?: unknown; total?: unknown; nextOffset?: unknown }; trackingCoverage?: unknown }
+    const run = (revision: string, offset: number) => request('demo/refresh', { portfolioId, revision, offset }) as Promise<Page>
+    const statuses: Record<string, number> = {}
+    let revision = start, offset: number | null = 0, attempted = 0, total = 0, pages = 0, stopped: string | null = null
+    let tracking: unknown = null
+    while (offset !== null && pages < 40) {
+      const at: number = offset
+      let page: Page
+      try {
+        page = await run(revision, at).catch(async (e: unknown) => {
+          if (!(e instanceof BackendError) || e.status !== 409) throw e
+          const again = readDemo(await request('sample'))
+          if (again.status !== 'available' || again.portfolioId !== portfolioId) throw e
+          revision = again.revision
+          return run(revision, at)
+        })
+      } catch (e) {
+        if (pages === 0) throw e
+        stopped = e instanceof BackendError ? e.kind : 'refresh_failed'
+        break
+      }
+      pages++
+      const rows = Array.isArray(page?.refresh) ? page.refresh : []
+      for (const row of rows) { const st = row && typeof row === 'object' && typeof (row as { status?: unknown }).status === 'string' ? (row as { status: string }).status : 'unknown'; statuses[st] = (statuses[st] ?? 0) + 1 }
+      const cov = page?.refreshCoverage
+      attempted += typeof cov?.attempted === 'number' ? cov.attempted : rows.length
+      if (typeof cov?.total === 'number') total = cov.total
+      if (typeof page?.revision === 'string') revision = page.revision
+      if (page?.trackingCoverage !== undefined) tracking = page.trackingCoverage
+      offset = typeof cov?.nextOffset === 'number' && cov.nextOffset > at ? cov.nextOffset : null
+    }
+    return { attempted, total: total || attempted, statuses, pages, complete: offset === null && !stopped, stopped, coverage: trackingSummary(tracking) }
   }
   async function load(id: string, refresh = false): Promise<WorkspaceSnapshot> {
     if (id === FIXTURE_ID) return { ...(await bundled.load(id)), summary: DEV_FIXTURE_SUMMARY }
@@ -168,23 +229,8 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
       }
       portfolioId = demo.portfolioId
       sampleId = demo.portfolioId
-      if (refresh) {
-        // A concurrent change (409 demo_workspace_changed) re-reads the current revision once; the workspace id and its
-        // hypothetical ledger are never replaced.
-        const run = (revision: string) => request('demo/refresh', { portfolioId, revision }) as Promise<{ refresh?: unknown; refreshCoverage?: unknown }>
-        const result = await run(demo.revision).catch(async (e: unknown) => {
-          if (!(e instanceof BackendError) || e.status !== 409) throw e
-          const again = readDemo(await request('sample'))
-          if (again.status !== 'available' || again.portfolioId !== portfolioId) throw e
-          return run(again.revision)
-        })
-        const rows = Array.isArray(result?.refresh) ? result.refresh : []
-        const statuses: Record<string, number> = {}
-        for (const row of rows) { const st = row && typeof row === 'object' && typeof (row as { status?: unknown }).status === 'string' ? (row as { status: string }).status : 'unknown'; statuses[st] = (statuses[st] ?? 0) + 1 }
-        const cov = result?.refreshCoverage as { attempted?: unknown; total?: unknown } | undefined
-        refreshed = { attempted: typeof cov?.attempted === 'number' ? cov.attempted : rows.length, total: typeof cov?.total === 'number' ? cov.total : rows.length, statuses }
-        if (Object.keys(statuses).some((st) => st !== 'observed')) refreshIssue = 'partial_market_refresh'
-      }
+      if (refresh) refreshed = await sweep(portfolioId, demo.revision)
+      if (refreshed && (!refreshed.complete || Object.keys(refreshed.statuses).some((st) => st !== 'observed'))) refreshIssue = 'partial_market_refresh'
     }
     const prefix = 'portfolios/' + encodeURIComponent(portfolioId)
     // The valuation fixes the cutoff; every other result is requested at that same cutoff.

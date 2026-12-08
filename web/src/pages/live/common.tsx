@@ -4,7 +4,7 @@
 import { count } from '../../lib/text'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { readDecimal } from '../../data/workspace'
-import { FAILURE_TEXT, reportingValuation, type LivePortfolio, type LiveScope, type Outcome } from '../../data/liveWorkspace'
+import { FAILURE_TEXT, reportingValuation, type LivePortfolio, type LiveScope, type Outcome, type TrackingState } from '../../data/liveWorkspace'
 import type { Exposure, Quality, Valuation } from '../../data/live/contracts'
 import { fmtContractPrice, fmtNative, fmtReporting, pricePlaces } from '../../lib/format'
 import { useActiveWorkspace } from '../../lib/workspaceContext'
@@ -85,6 +85,8 @@ export function useReportingValuation(live: LivePortfolio) {
 }
 export const reporting = (v: number | null, currency: string) => fmtReporting(v, currency)
 
+const TRACKING_LABEL: Record<TrackingState, string> = { observed: 'observed', pending: 'pending', closed: 'closed or resolved', stale: 'stale',
+  unavailable: 'unavailable', disabled: 'venue disabled or unsupported', failed: 'with failed attempts' }
 const REFRESH_STATUS: Record<string, string> = { refresh_pending: 'still being acquired', closed: 'closed (no new price)', provider_disabled: 'venue not enabled',
   identity_conflict: 'identity needs review', acquisition_unavailable: 'unavailable from the venue', unavailable: 'without a current quote', partial: 'with a partial quote' }
 
@@ -96,7 +98,11 @@ export function LiveNotices({ live, scope }: { live: LivePortfolio; scope?: Live
   if (live.refresh) {
     const r = live.refresh, st = r.statuses
     const parts = Object.entries(st).filter(([k]) => k !== 'observed').map(([k, n]) => `${n} ${REFRESH_STATUS[k] ?? k.replaceAll('_', ' ')}`)
-    out.push(<Callout key="refresh" tone={parts.length ? 'warn' : undefined}>Refreshed {r.attempted} of {count(r.total, 'Sample market')}: {st.observed ?? 0} with a new reference{parts.length ? `, ${parts.join(', ')}` : ''}. The backend refreshes a bounded batch each time; other markets keep their earlier references and timestamps.</Callout>)
+    const cov = r.coverage ? (Object.entries(r.coverage) as [TrackingState, number][]).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${TRACKING_LABEL[k]}`) : []
+    out.push(<Callout key="refresh" tone={parts.length || !r.complete ? 'warn' : undefined}>
+      {r.complete ? `Refreshed all ${count(r.total, 'Sample market')} in ${count(r.pages, 'batch', 'batches')}` : `Refreshed ${r.attempted} of ${count(r.total, 'Sample market')} before the refresh stopped${r.stopped === 'rate_limited' ? ' (request limit; try again in a minute)' : ''}`}: {st.observed ?? 0} with a new reference{parts.length ? `, ${parts.join(', ')}` : ''}.
+      {cov.length > 0 && <> Tracking now: {cov.join(', ')}.</>} Each holding’s mark shows its own reference time; a new reference for one outcome doesn’t make every outcome current.
+    </Callout>)
   } else if (snapshot.reason === 'partial_market_refresh') out.push(<Callout key="partial" tone="warn">Some markets didn’t return fresh prices in the last refresh. Their marks are older references.</Callout>)
   if (live.scope.status === 'fallback') out.push(<Callout key="scope" tone="warn">The portfolio’s scope couldn’t be read ({FAILURE_TEXT[live.scope.issue!].toLowerCase()}), so only assets with a valuation are shown.</Callout>)
   if (live.scope.status === 'partial') out.push(<Callout key="scope-p">Some accounts in this portfolio have evidence for only part of their assets.</Callout>)

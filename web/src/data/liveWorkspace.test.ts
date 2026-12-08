@@ -46,6 +46,56 @@ describe('live workspace service', () => {
     expect(log.some((l) => l === 'POST demo/refresh')).toBe(true)
   })
 
+  it('refreshes the whole Sample in pages: offset 0, then each returned revision and nextOffset until null', async () => {
+    const log: string[] = [], bodies: { offset?: number; revision?: string }[] = []
+    const tracking = [
+      { providerAvailability: 'enabled', resolutionStatus: 'pending', acquisition: { quoteStatus: 'observed', consecutiveFailures: 0 } },
+      { providerAvailability: 'enabled', resolutionStatus: 'resolved', acquisition: { quoteStatus: 'inactive', consecutiveFailures: 0 } },
+      { providerAvailability: 'enabled', resolutionStatus: 'pending', acquisition: { quoteStatus: 'unavailable', consecutiveFailures: 3 } },
+      { providerAvailability: 'unsupported', resolutionStatus: 'pending', acquisition: null },
+      { providerAvailability: 'enabled', resolutionStatus: 'pending', acquisition: null },
+    ]
+    const transport = backend(undefined, log)
+    const paged: typeof fetch = async (input, options) => {
+      if (String(input).endsWith('/demo/refresh')) {
+        const b = JSON.parse(String(options?.body)) as { offset: number; revision: string }
+        bodies.push(b)
+        const next = b.offset + 4 < 10 ? b.offset + 4 : null
+        await transport(input, options) // marks the fake backend refreshed
+        return Response.json({ ...fx.demo, revision: 'r'.repeat(63) + String(b.offset / 4), refresh: Array.from({ length: Math.min(4, 10 - b.offset) }, (_, i) => ({ status: i === 0 && b.offset === 8 ? 'closed' : 'observed' })),
+          refreshCoverage: { attempted: Math.min(4, 10 - b.offset), total: 10, offset: b.offset, nextOffset: next }, trackingCoverage: tracking })
+      }
+      return transport(input, options)
+    }
+    const service = liveWorkspaceService(paged)
+    const snap = await service.load('demo')
+    const r = await service.refresh(snap)
+    expect(bodies.map((b) => b.offset)).toEqual([0, 4, 8])
+    expect(bodies[0].revision).toBe(fx.demo.revision)
+    expect(bodies[1].revision).toBe('r'.repeat(63) + '0')
+    expect(bodies[2].revision).toBe('r'.repeat(63) + '1')
+    expect(r.snapshot.live?.refresh).toMatchObject({ attempted: 10, total: 10, pages: 3, complete: true, stopped: null, statuses: { observed: 9, closed: 1 },
+      coverage: { observed: 1, closed: 1, failed: 1, disabled: 1, pending: 1, stale: 0, unavailable: 0 } })
+    expect(r.snapshot.reason).toBe('partial_market_refresh')
+  })
+
+  it('keeps the pages already refreshed when a later page is refused', async () => {
+    let n = 0
+    const base = backend()
+    const service = liveWorkspaceService(async (input, options) => {
+      if (String(input).endsWith('/demo/refresh')) {
+        n++
+        if (n === 2) return json(429, 'rate_limited')
+        await base(input, options)
+        return Response.json({ ...fx.demo, refresh: [{ status: 'observed' }], refreshCoverage: { attempted: 4, total: 16, offset: 0, nextOffset: 4 } })
+      }
+      return base(input, options)
+    })
+    const r = await service.refresh(await service.load('demo'))
+    expect(r.snapshot.live?.refresh).toMatchObject({ attempted: 4, total: 16, pages: 1, complete: false, stopped: 'rate_limited' })
+    expect(r.snapshot.reason).toBe('partial_market_refresh')
+  })
+
   it('keeps an unavailable Demo separate from the static Sample', async () => {
     const service = liveWorkspaceService(async (input) => String(input).endsWith('/portfolios')
       ? Response.json({ items: [] }) : Response.json({ status: 'unavailable', reason: 'capture_missing' }))

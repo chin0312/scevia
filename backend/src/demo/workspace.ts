@@ -260,6 +260,9 @@ export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?
           })
           if (normalized.kind !== 'market') throw new Error('invalid_demo_market')
           await upsertMarket(tx, market.provider, normalized)
+          // The captured catalog category belongs to this revision's own copy; category analytics read the catalog row.
+          if (market.category) await tx.update(markets).set({ category: market.category })
+            .where(and(eq(markets.providerCode, market.provider), eq(markets.externalId, externalMarketId)))
           if (manifest.evidenceKind === 'authorized_capture') {
             const [existing] = await tx.select({ id: markets.id }).from(markets)
               .where(and(eq(markets.providerCode, market.provider), eq(markets.externalId, market.nativeMarket))).limit(1)

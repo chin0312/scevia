@@ -837,6 +837,11 @@ describe('migrations and canonical persistence', () => {
       expect(created.statusCode, created.body).toBe(200)
       const { portfolioId, revision } = created.json()
       expect(created.json()).toMatchObject({ mode: 'fixture', capturedAt: new Date(capturedAt).toISOString(), transactions: 'hypothetical' })
+      // The captured catalog category is kept on the revision's own copy, where category analytics read it.
+      const copies = await database.select({ external: markets.externalId, category: markets.category }).from(markets)
+        .where(sql`${markets.externalId} like ${'simulation:' + revision + ':%'}`)
+      expect(Object.fromEntries(copies.map((row) => [row.external.split(':').slice(2).join(':'), row.category])))
+        .toEqual({ 'SAMPLE-OPEN': null, 'PM-CONDITION': 'Test', 'SAMPLE-CLOSED': null })
       expect((await demo(app, 'POST')).json().portfolioId).toBe(portfolioId)
       const otherId = (await demo(other, 'POST')).json().portfolioId
       expect(otherId).not.toBe(portfolioId)
