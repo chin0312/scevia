@@ -30,3 +30,4 @@ dist-ssr
 acceptance/screens/
 acceptance/*.jsonl
 acceptance/summary.json
+acceptance/cleanup.json

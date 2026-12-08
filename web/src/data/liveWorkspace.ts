@@ -3,6 +3,7 @@
    calculates a financial figure. Each request has its own outcome, so one failed or ineligible view never empties the
    others, and a failure is never shown as empty data or replaced by the Sample. */
 import { bundledService, DEMO_ID, DEMO_SUMMARY, DEV_FIXTURE_SUMMARY, FIXTURE_ID, readDemo, readPortfolioList, type WorkspaceService, type WorkspaceSnapshot, type WorkspaceSummary } from './workspace'
+import { devRequested } from './devWorkspaces'
 import { ContractError, readDenominations, readExposure, readPerformance, readScope, readValuation, revisionConflicts, scopeAssets,
   type Denomination, type Exposure, type Performance, type Valuation } from './live/contracts'
 
@@ -132,7 +133,8 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
   const request = (path: string, body?: object) => backendRequest(path, body, transport)
   // One user-facing Sample: the backend's /v1/sample workspace (its /v1/demo alias and earlier reset workspaces are
   // not listed separately). Actual and Paper portfolios come from the owner's list, archived ones included and marked.
-  // The bundled fixture stays selectable as a labelled development fixture.
+  // The bundled fixture is a labelled development fixture, listed only when this tab explicitly asked for development
+  // workspaces (`?devWorkspaces=1`); normal navigation never shows it.
   let sampleId: string | null = null
   const summaries = async (): Promise<WorkspaceSummary[]> => {
     const portfolios = readPortfolioList(await request('portfolios'))
@@ -143,7 +145,7 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
     }
     const sample = portfolios.find((p) => p.id === sampleId)
     return [{ ...DEMO_SUMMARY, ...(sampleId ? { backendId: sampleId } : {}), ...(sample ? { capabilities: sample.capabilities, accountCount: sample.accountCount } : {}) },
-      ...portfolios.filter((item) => item.mode === 'actual' || item.mode === 'paper'), DEV_FIXTURE_SUMMARY]
+      ...portfolios.filter((item) => item.mode === 'actual' || item.mode === 'paper'), ...(devRequested() ? [DEV_FIXTURE_SUMMARY] : [])]
   }
   async function load(id: string, refresh = false): Promise<WorkspaceSnapshot> {
     if (id === FIXTURE_ID) return { ...(await bundled.load(id)), summary: DEV_FIXTURE_SUMMARY }

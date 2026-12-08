@@ -127,12 +127,20 @@ export function devWorkspaceService(): WorkspaceService {
   }
 }
 
-/** The development service when this tab asked for it in a development build; otherwise undefined (bundled service). */
-export function devService(): WorkspaceService | undefined {
-  if (!import.meta.env.DEV || typeof window === 'undefined') return undefined
+/** True only when this tab explicitly asked for development workspaces in a development build (`?devWorkspaces=1`,
+ *  remembered for the tab). The bundled fixture is otherwise hidden from normal navigation. */
+export function devRequested(): boolean {
+  if (!import.meta.env.DEV || typeof window === 'undefined') return false
   try {
     if (new URLSearchParams(window.location.search).get('devWorkspaces') === '1') window.sessionStorage.setItem(DEV_FLAG, '1')
-    if (window.sessionStorage.getItem(DEV_FLAG) !== '1') return undefined
+    return window.sessionStorage.getItem(DEV_FLAG) === '1'
+  } catch { return false }
+}
+
+/** The development service when this tab asked for it in a development build; otherwise undefined (bundled service). */
+export function devService(): WorkspaceService | undefined {
+  if (!devRequested()) return undefined
+  try {
     registerVenues([DEV_VENUE])
     return (cached ??= devWorkspaceService())
   } catch { return undefined }

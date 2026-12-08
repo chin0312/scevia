@@ -6,6 +6,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { DEMO_ID, FIXTURE_ID, bundledService, fixtureSnapshot, type WorkspaceService, type WorkspaceSnapshot, type WorkspaceSummary } from '../data/workspace'
 import { liveEnabled, liveWorkspaceService } from '../data/liveWorkspace'
+import { devRequested } from '../data/devWorkspaces'
 import { readStored, writeStored } from './storage'
 
 export const WORKSPACE_KEY = 'scevia-workspace'
@@ -38,7 +39,12 @@ export function WorkspaceProvider({ children, service: given, autoRefreshMin = 0
   const service = useMemo(() => given ?? (liveEnabled ? liveWorkspaceService() : bundledService()), [given])
   const [list, setList] = useState<WorkspaceSummary[]>(() => [fixtureSnapshot().summary])
   // With the backend connected the live Sample is the first thing shown; the bundled fixture is the default only without it.
-  const [selected] = useState(() => readStored<string>(WORKSPACE_KEY, !given && liveEnabled ? DEMO_ID : FIXTURE_ID, (v) => (typeof v === 'string' && v.length < 100 ? v : null)))
+  // The development fixture is never restored into normal navigation with the backend connected; it needs the explicit
+  // development request (`?devWorkspaces=1`).
+  const [selected] = useState(() => {
+    const stored = readStored<string>(WORKSPACE_KEY, !given && liveEnabled ? DEMO_ID : FIXTURE_ID, (v) => (typeof v === 'string' && v.length < 100 ? v : null))
+    return !given && liveEnabled && stored === FIXTURE_ID && !devRequested() ? DEMO_ID : stored
+  })
   // The bundled fixture is available synchronously, so the first paint never flashes a loading state for it.
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot>(() => (selected === FIXTURE_ID ? fixtureSnapshot() : placeholder({ id: selected, name: 'Portfolio', mode: 'actual', blurb: '', accountCount: null })))
   const [lastRefresh, setLastRefresh] = useState<Ctx['lastRefresh']>(null)

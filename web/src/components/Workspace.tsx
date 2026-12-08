@@ -59,7 +59,7 @@ export function PortfolioSelector() {
   const active = list.filter((x) => !x.archivedAt)
   const groups: { label: string; items: typeof list; empty?: string }[] = [
     { label: 'Portfolios', items: active.filter((x) => x.mode === 'actual'), empty: create ? 'None yet.' : 'Your own portfolios appear here once you have a Scevia account.' },
-    { label: 'Paper portfolios', items: active.filter((x) => x.mode === 'paper') },
+    { label: 'Paper portfolios', items: active.filter((x) => x.mode === 'paper'), empty: createPaper ? 'None yet.' : undefined },
     { label: active.some((x) => x.mode === 'fixture' && (x.id !== FIXTURE_ID || active.some((y) => y.mode === 'demo'))) ? 'Sample and development fixtures' : 'Sample', items: [...active.filter((x) => x.mode === 'demo'), ...active.filter((x) => x.mode === 'fixture')] },
     { label: 'Archived', items: list.filter((x) => x.archivedAt) },
   ]

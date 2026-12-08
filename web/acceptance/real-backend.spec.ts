@@ -33,18 +33,34 @@ const pageErrors: string[] = []
 /** The page's own backend answers for the figures journeys compare against (latest per route). */
 const bodies = new Map<string, any>() // eslint-disable-line @typescript-eslint/no-explicit-any
 const KEEP = /tracking\/valuation|analytics\/performance|analytics\/overlap|accounting\/position-detail|accounting\/records$|analytics\/trade-research$|scenarios\/evaluate$|replays\/evaluate$/
+const existing = new Set<string>()
 const state: { sample?: string; actual?: string; paper?: string; collection?: string; holdings?: number } = {}
 
 test.beforeAll(async ({ browser }) => {
   writeFileSync('acceptance/report.jsonl', '')
-  ctx = await browser.newContext({ baseURL: 'http://127.0.0.1:5173', viewport: { width: 1440, height: 900 } })
+  ctx = await browser.newContext({ baseURL: test.info().project.use.baseURL ?? 'http://127.0.0.1:5174', viewport: { width: 1440, height: 900 } })
   page = await ctx.newPage()
   page.setDefaultTimeout(30_000)
   page.on('response', (r: Response) => { const u = new URL(r.url()); if (u.pathname.startsWith('/scevia-local/v1/')) { const path = u.pathname.slice(17); calls.push({ method: r.request().method(), path: path + u.search, status: r.status(), at: Date.now() })
     if (r.status() === 200 && KEEP.test(path)) void r.json().then((b) => bodies.set(path.replace(/^(portfolios|simulations)\/[^/]+\//, '') + '|' + (new URLSearchParams(u.search).get('asset') ?? ''), b), () => undefined) } })
   page.on('pageerror', (e) => pageErrors.push(String(e).split('\n')[0]))
+  // Every portfolio this run creates is identified by ID against the owner's list at the start, so teardown never
+  // depends on names and still runs after a failed journey.
+  const start = await api<{ items: { id: string }[] }>('GET', 'portfolios')
+  for (const p of start.body?.items ?? []) existing.add(p.id)
 })
 test.afterAll(async () => {
+  // Teardown, also after a failure: archive (the supported lifecycle operation) each Actual or Paper portfolio created
+  // by this run. The acceptance owner and database are already separate from the demonstration environment.
+  const cleanup: { id: string; status: number }[] = []
+  if (page) {
+    const now = await api<{ items: { id: string; mode: string; archivedAt: string | null; capabilities?: { archiveRestore: boolean } }[] }>('GET', 'portfolios').catch(() => null)
+    for (const p of now?.body?.items ?? []) {
+      if (existing.has(p.id) || p.archivedAt || !p.capabilities?.archiveRestore) continue
+      cleanup.push({ id: p.id, status: (await api('POST', `portfolios/${p.id}/archive`, {}).catch(() => ({ status: 0 }))).status })
+    }
+  }
+  writeFileSync('acceptance/cleanup.json', JSON.stringify({ run: RUN, archived: cleanup }, null, 2))
   const count = (s: string) => rows.filter((r) => r.status === s).length
   writeFileSync('acceptance/summary.json', JSON.stringify({ run: RUN, total: rows.length, pass: count('pass'), unavailable: count('unavailable'), blocked: count('blocked'), fail: 30 - rows.length,
     journeys: rows.map((r) => ({ journey: r.journey, title: r.title, status: r.status, evidence: r.evidence, blocker: r.blocker ?? null })) }, null, 2))
