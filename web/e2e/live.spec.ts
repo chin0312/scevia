@@ -512,28 +512,32 @@ test('first-run workspace, actionable empty pages and explicit Sample selection 
     return undefined
   })
   await page.goto('/overview')
-  await expect(page.getByRole('heading', { name: 'Build your first portfolio' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Add your first portfolio' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Add holdings manually' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Connect a portfolio' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Connect an account' })).toHaveCount(0)
   expect(calls.some((c) => c.includes('sample'))).toBe(false)
   await page.getByRole('navigation', { name: 'Primary' }).getByText('Analytics', { exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Portfolio analytics' })).toBeVisible()
+  await page.getByRole('button', { name: 'Add portfolio' }).click()
+  await expect(page.getByRole('button', { name: 'Add holdings manually' })).toBeVisible()
   await page.getByRole('navigation', { name: 'Primary' }).getByText('Risk', { exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Understand your portfolio risk' })).toBeVisible()
-  await page.getByRole('button', { name: 'Explore Sample' }).click()
+  await page.getByRole('button', { name: 'Add portfolio' }).click()
+  await expect(page.getByRole('button', { name: 'Create a paper portfolio' })).toBeVisible()
+  await page.getByRole('button', { name: 'Explore sample portfolio' }).click()
   await expect(page.locator('.hero-fig')).toHaveText('$99.21USD')
   await page.getByRole('button', { name: 'Portfolio: Sample portfolio' }).click()
   await page.getByRole('menuitem', { name: 'Leave Sample' }).click()
-  await expect(page.getByRole('heading', { name: 'Build your first portfolio' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Add your first portfolio' })).toBeVisible()
   await page.reload()
-  await expect(page.getByRole('heading', { name: 'Build your first portfolio' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Add your first portfolio' })).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })
 
 test('signed-out research forms stay editable and make no authoritative simulation calls', async ({ page }) => {
   const calls = await backend(page, (path) => path === 'portfolios' ? { status: 401, body: { error: { code: 'unauthorized' } } } : undefined)
   await page.goto('/overview')
-  await expect(page.getByText('Sign in through your Scevia session', { exact: false })).toBeVisible()
+  await expect(page.getByText('Sign in to add a portfolio', { exact: false })).toBeVisible()
   await page.getByRole('link', { name: 'Try a scenario example' }).click()
   await page.getByLabel('Virtual account 1 starting cash').fill('500')
   await expect(page.getByRole('button', { name: 'Start', exact: true })).toBeDisabled()
@@ -547,7 +551,7 @@ test('authorized demo link opens the populated Sample without portfolio setup', 
   await backend(page)
   await page.goto('/overview?workspace=sample')
   await expect(page.locator('.hero-fig')).toHaveText('$99.21USD')
-  await expect(page.getByRole('heading', { name: 'Build your first portfolio' })).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'Add your first portfolio' })).toHaveCount(0)
 })
 
 test('existing owners without a saved tab selection open their own holdings', async ({ page }) => {
@@ -558,4 +562,69 @@ test('existing owners without a saved tab selection open their own holdings', as
   await page.reload()
   await expect(page.locator('.hero-fig')).toHaveText('$99.21USD')
   expect(calls.some((c) => c.includes('sample'))).toBe(false)
+})
+
+test('independent examples load automatically, use backend evaluation, and protect edited drafts', async ({ page }) => {
+  const outcomes = [fx.BTC, fx.HYPE]
+  const observations = new Date(Date.now() - 4 * 86_400_000).toISOString()
+  const captures: unknown[] = [], scenarios: unknown[] = [], replays: unknown[] = []
+  page.on('request', (r) => {
+    if (r.url().endsWith('/scenarios/baseline')) captures.push(r.postDataJSON())
+    if (r.url().endsWith('/scenarios/evaluate')) scenarios.push(r.postDataJSON())
+    if (r.url().endsWith('/replays/evaluate')) replays.push(r.postDataJSON())
+  })
+  await backend(page, (path, q) => {
+    if (path === 'sample') return { body: { ...fx.demo,
+      markets: outcomes.map((o) => ({ provider: 'hyperliquid', nativeMarket: o.market, asset: 'USDC', lifecycle: 'open' })),
+      trackingCoverage: outcomes.map((o) => ({ provider: 'hyperliquid', nativeMarket: o.market, canonicalMarketId: o.event })),
+      quotes: outcomes.map((o) => ({ provider: 'hyperliquid', nativeMarket: o.market, effectiveAt: observations, canonicalEvidence: {} })),
+    } }
+    if (path === 'simulations') return { body: { collection: { id: fx.PORTFOLIO } } }
+    const outcome = outcomes.find((o) => path === 'markets/' + o.event)
+    if (outcome) return { body: { market: { id: outcome.event, providerCode: 'hyperliquid', title: outcome.title, settlementAssetCode: 'USDC' },
+      event: { id: outcome.event }, identity: { kind: 'canonical', nativeId: outcome.market }, lifecycle: 'open',
+      outcomes: [{ id: outcome.instrument, outcomeType: 'yes', canonicalInstrumentId: outcome.instrument }] } }
+    if (path === 'market-references') return { body: { references: outcomes.filter((o) => q.get('instruments')?.includes(o.instrument))
+      .map((o) => ({ instrumentId: o.instrument, price: '0.5', availability: 'recent_reference' })) } }
+    if (path === 'market-references/history') return { body: { observations: outcomes.map((o) => ({ instrumentId: o.instrument, price: '0.5', effectiveAt: observations })) } }
+    if (path.endsWith('/scenarios/baseline')) return { body: { methodology: 'weighted-average-scenario-v1', mode: 'scratch', asset: 'USDC', asOf: fx.AS_OF, baselineToken: 'a'.repeat(64),
+      buckets: [{ id: 'v1', venue: 'hyperliquid', account: 'virtual-v1', cash: '1000', inventoryComplete: true }],
+      holdings: [], instruments: outcomes.map((o) => ({ id: o.instrument, market: o.event, venue: 'hyperliquid', mark: '0.5', outcome: 'yes' })), revisions: {} } }
+    if (path.endsWith('/scenarios/evaluate')) return { body: { status: 'calculated', asset: 'USDC', mode: 'scratch', baselineAsOf: fx.AS_OF,
+      bridge: { startingValue: '1250', endingValue: '1250', fees: '0' }, settlement: { verified: { result: { status: 'unavailable' } } },
+      availability: {}, funding: [], operations: [], positions: [] } }
+    if (path.endsWith('/replays/evaluate')) return { body: { previewToken: 'a'.repeat(64), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      result: { summary: { currency: 'USD', starting: '1000', ending: '1100' } } } }
+    return undefined
+  })
+  await page.goto('/scenario-lab')
+  await expect(page.locator('#draft tbody tr')).toHaveCount(2)
+  await page.getByLabel('Virtual account 1 starting cash').fill('1250')
+  await page.getByLabel(/^Amount for /).first().fill('250')
+  await page.locator('#draft').getByRole('button', { name: 'Analyze', exact: true }).click()
+  await expect(page.locator('#result')).toContainText('1,250')
+  expect(JSON.stringify(captures.at(-1))).toContain('1250')
+  expect(JSON.stringify(scenarios[0])).toContain('250')
+  await page.reload()
+  await expect(page.getByLabel(/^Amount for /).first()).toHaveValue('250')
+  await page.getByRole('button', { name: 'Clear all', exact: true }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
+  await expect(page.getByLabel(/^Amount for /).first()).toHaveValue('250')
+  await page.getByRole('button', { name: 'Reset example', exact: true }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Reset example' }).click()
+  await expect(page.getByLabel(/^Amount for /).first()).toHaveValue('200')
+  await page.getByRole('button', { name: 'Clear all', exact: true }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Clear all' }).click()
+  await page.reload()
+  await expect(page.locator('#draft tbody tr')).toHaveCount(0)
+  await page.goto('/overview?workspace=sample')
+  await expect(page.locator('.hero-fig')).toHaveText('$99.21USD')
+  await page.getByRole('link', { name: 'Scenario Lab' }).click()
+  await page.getByRole('button', { name: 'Open independent example' }).click()
+  await expect(page.getByRole('button', { name: 'Reset example' })).toBeVisible()
+  await page.goto('/scenario-lab/replay')
+  await expect(page.getByLabel(/^Entry date for /)).toHaveCount(2)
+  await page.getByRole('button', { name: 'Replay', exact: true }).click()
+  await expect(page.locator('#replay')).toContainText('1,100')
+  expect(replays[0]).toMatchObject({ positions: [{ entry: { at: observations } }, { entry: { at: observations } }] })
 })

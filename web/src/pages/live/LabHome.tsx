@@ -2,23 +2,14 @@
    scratch with virtual capital, Historical Replay). Nothing is created until the reader picks a path. */
 import { useNavigate } from 'react-router-dom'
 import { Icon } from '../../components/Icon'
-import { Button, PlatformBadge, cx } from '../../components/ui'
-import { parseDecimal } from '../../lib/decimal'
+import { Button } from '../../components/ui'
 import { count } from '../../lib/text'
-import { venueName } from './common'
 
-interface VirtualBucket { id: string; venue: string; cash: string }
-
-export function LabHome({ value, cash, positions, events, loading, assets, sAsset, setSAsset, vb, setVb, vbOk, onCurrent, onScratch }: {
+export function LabHome({ value, cash, positions, events, loading, onCurrent, onScratch }: {
   value: string | null; cash: string | null; positions: number; events: number; loading: boolean
-  assets: Record<string, string[]>; sAsset: string; setSAsset: (a: string) => void; vb: VirtualBucket[]; setVb: (f: (v: VirtualBucket[]) => VirtualBucket[]) => void; vbOk: boolean
   onCurrent: () => void; onScratch: () => void
 }) {
   const nav = useNavigate()
-  const venues = assets[sAsset]
-  const cashOf = (venue: string) => vb.find((b) => b.venue === venue)?.cash ?? ''
-  const setCash = (venue: string, cash: string) => setVb((xs) => { const rest = xs.filter((x) => x.venue !== venue); return cash.trim() === '' && rest.length ? rest : [...rest, { id: `v-${venue}`, venue, cash }].sort((a, b) => venues.indexOf(a.venue) - venues.indexOf(b.venue)) })
-  const invalid = (venue: string) => { const v = cashOf(venue); return v.trim() !== '' && !parseDecimal(v).ok }
   return (
     <div className="lab-home">
       <section className="page-head anchor" id="summary">
@@ -38,20 +29,9 @@ export function LabHome({ value, cash, positions, events, loading, assets, sAsse
         </section>
         <section className="start-card" aria-labelledby="start-scratch">
           <div className="start-ic"><Icon name="plus" size={18} /></div>
-          <h2 id="start-scratch">Build from scratch</h2>
-          <p className="t2">Create a hypothetical portfolio with virtual funds.</p>
-          <fieldset className="setup-f"><legend className="l">Starting capital</legend>
-            <label className="add-field"><span className="l">Settles in</span>
-              <select className="select" value={sAsset} onChange={(e) => setSAsset(e.target.value)}>{Object.keys(assets).map((a) => <option key={a} value={a}>{a}</option>)}</select></label>
-            <div className="row" style={{ gap: 'var(--space-2)', flexWrap: 'wrap', marginTop: 'var(--space-2)' }}>
-              {venues.map((v) => (
-                <label key={v} className={cx('fund', invalid(v) && 'has-error')}><PlatformBadge p={v} size={18} />
-                  <input className="num-input" inputMode="decimal" placeholder={venueName(v)} aria-label={`Starting capital on ${venueName(v)} (${sAsset})`} value={cashOf(v)} aria-invalid={invalid(v)} onChange={(e) => setCash(v, e.target.value)} /></label>
-              ))}
-            </div>
-            {!vbOk && <small className="loss">Enter amounts such as 1000 or 1000.50.</small>}
-          </fieldset>
-          <Button icon="plus" disabled={!vbOk} onClick={onScratch}>Build from scratch</Button>
+          <h2 id="start-scratch">Independent example</h2>
+          <p className="t2">Explore an editable example with virtual funds and recorded market references.</p>
+          <Button icon="plus" onClick={onScratch}>Open independent example</Button>
         </section>
         <section className="start-card" aria-labelledby="start-replay">
           <div className="start-ic"><Icon name="clock" size={18} /></div>

@@ -1,9 +1,9 @@
 /* Historical Replay as its own page (the Fixture's /scenario-lab/replay): a start card, then the replay builder on the
    backend's independent simulations. A replay never changes this portfolio, its analytics or its risk. */
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useLocation, useSearchParams } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { SectionRail, useHashScroll, type RailSection } from '../../components/shell'
-import { Button, Card, PageHead } from '../../components/ui'
+import { PageHead } from '../../components/ui'
 import { describeInstruments, marketsFromScopes, type InstrumentInfo } from '../../data/live/instruments'
 import { ReplayCard } from './Replay'
 import { useActiveWorkspace } from '../../lib/workspaceContext'
@@ -17,9 +17,6 @@ export default function LiveReplayPage() {
   const { snapshot, access } = useActiveWorkspace()
   const live = snapshot.live
   const [cutoff] = useState(() => new Date().toISOString())
-  const [params] = useSearchParams()
-  const location = useLocation()
-  const [started, setStarted] = useState(() => !live || params.has('start') || (location.state as { start?: boolean } | null)?.start === true)
   const rows = useMemo(() => live?.scopes.flatMap((s) => (s.exposure.ok ? s.exposure.value.instruments : [])) ?? [], [live])
   const events = useBareEventNames(rows.map((i) => ({ title: i.title, event: i.event })))
   // Holdings outside the exposure result (closed or settled) are described through the instrument lookup.
@@ -34,19 +31,9 @@ export default function LiveReplayPage() {
       <SectionRail title="Historical Replay" sections={RAIL} />
       <main>
         <PageHead title="Historical Replay" />
-        {!started ? (
-          <Card id="replay"><div className="card-b">
-            <p className="t2">Test hypothetical trades over a past period, in markets that traded then.</p>
-            <div className="row" style={{ marginTop: 'var(--space-3)' }}>
-              <Button variant="primary" icon="clock" onClick={() => setStarted(true)}>Start a historical replay</Button>
-              <Link className="link" to="/scenario-lab">Back to Scenario Lab</Link>
-            </div>
-          </div></Card>
-        ) : (
-          <div>
-            <ReplayCard holdings={live?.valuation.holdings ?? []} asset={asset} asOf={live?.valuation.asOf ?? cutoff} independent={!live} authorized={access === 'authenticated'} names={(id) => titles.get(id) ?? 'Unnamed market'} markets={markets} />
-          </div>
-        )}
+        <ReplayCard holdings={live?.valuation.holdings ?? []} asset={asset} asOf={cutoff} authorized={access === 'authenticated'}
+          names={(id) => titles.get(id) ?? 'Unnamed market'} markets={markets} />
+        <Link className="link" to="/scenario-lab">Back to Scenario Lab</Link>
       </main>
     </div>
   )

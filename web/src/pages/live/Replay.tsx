@@ -17,6 +17,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Callout, Card, CardHeader, Chip, Seg, Tile } from '../../components/ui'
 import { Modal, useToast } from '../../components/overlays'
+import { readStored, writeStored } from '../../lib/storage'
 import { researchExample } from '../../data/live/onboardingExample'
 import { MarketSearch } from '../../components/MarketPicker'
 import { TimeChart } from '../../components/TimeChart'
@@ -66,21 +67,35 @@ type SizeMode = 'amount' | 'quantity' | 'weight'
 interface Bucket { id: string; venue: string; asset: string; capital: string }
 interface Pos {
   key: string; instrumentId: string; title: string; outcome: string | null; venue: string; bucket: string
-  entry: string; size: SizeMode; value: string; exec: 'reference' | 'assumed'; price: string; fee: FeeMode; feeValue: string
+  entry: string; entryAt?: string | null; size: SizeMode; value: string; exec: 'reference' | 'assumed'; price: string; fee: FeeMode; feeValue: string
   exit: string; exitQty: string
 }
 
-export function ReplayCard({ holdings, asset, asOf, names, markets, independent = false, authorized = true }: { independent?: boolean; authorized?: boolean; holdings: ValuedHolding[]; asset: string; asOf: string; names: (id: string) => string; markets?: Map<string, string> }) {
+const REPLAY_DRAFT_KEY = 'scevia-independent-replay-draft-v1'
+interface ReplayDraft { from: string; through: string; currency: string; mode: Mode; buckets: Bucket[]; positions: Pos[]; allowWindow: boolean }
+function readReplayDraft() {
+  return readStored<ReplayDraft | null>(REPLAY_DRAFT_KEY, null, (value) => {
+    const d = value as Partial<ReplayDraft> | null
+    return d && typeof d.from === 'string' && typeof d.through === 'string' && typeof d.currency === 'string' &&
+      (d.mode === 'Research' || d.mode === 'Knowledge at the time') &&
+      Array.isArray(d.buckets) && d.buckets.every((b) => b && typeof b.id === 'string' && typeof b.venue === 'string' && typeof b.asset === 'string' && typeof b.capital === 'string') &&
+      Array.isArray(d.positions) && d.positions.every((p) => p && typeof p.instrumentId === 'string' && typeof p.entry === 'string' && typeof p.value === 'string' && typeof p.title === 'string') ? d as ReplayDraft : null
+  })
+}
+
+export function ReplayCard({ holdings, asset, asOf, names, markets, authorized = true }: { authorized?: boolean; holdings: ValuedHolding[]; asset: string; asOf: string; names: (id: string) => string; markets?: Map<string, string> }) {
+  const [draft] = useState(readReplayDraft)
+  const [edited, setEdited] = useState(!!draft)
   const [tab, setTab] = useState<'Build' | 'Result' | 'Saved'>('Build')
   // The replay window ends at the cutoff the card opened with, so a background refresh never changes a preview's identity.
   const [cutoff] = useState(asOf)
-  const [mode, setMode] = useState<Mode>('Research')
-  const [from, setFrom] = useState(() => new Date(Date.parse(cutoff) - 60 * 86_400_000).toISOString().slice(0, 10))
-  const [through, setThrough] = useState(() => cutoff.slice(0, 10))
-  const [currency, setCurrency] = useState('USD')
-  const [buckets, setBuckets] = useState<Bucket[]>(() => [{ id: 'b1', venue: Object.entries(VENUE_ASSET).find(([, a]) => a === asset)?.[0] ?? 'polymarket', asset: VENUE_ASSET[Object.entries(VENUE_ASSET).find(([, a]) => a === asset)?.[0] ?? 'polymarket'], capital: '1000' }])
-  const [positions, setPositions] = useState<Pos[]>([])
-  const [allowWindow, setAllowWindow] = useState(false)
+  const [mode, setMode] = useState<Mode>(draft?.mode ?? 'Research')
+  const [from, setFrom] = useState(() => draft?.from ?? new Date(Date.parse(cutoff) - 60 * 86_400_000).toISOString().slice(0, 10))
+  const [through, setThrough] = useState(() => draft?.through ?? cutoff.slice(0, 10))
+  const [currency, setCurrency] = useState(draft?.currency ?? 'USD')
+  const [buckets, setBuckets] = useState<Bucket[]>(() => draft?.buckets ?? [{ id: 'b1', venue: Object.entries(VENUE_ASSET).find(([, a]) => a === asset)?.[0] ?? 'polymarket', asset: VENUE_ASSET[Object.entries(VENUE_ASSET).find(([, a]) => a === asset)?.[0] ?? 'polymarket'], capital: '1000' }])
+  const [positions, setPositions] = useState<Pos[]>(draft?.positions ?? [])
+  const [allowWindow, setAllowWindow] = useState(draft?.allowWindow ?? false)
   const [search, setSearch] = useState(false)
   const toast = useToast()
 
@@ -95,7 +110,8 @@ export function ReplayCard({ holdings, asset, asOf, names, markets, independent 
   const defaultEntry = startIso ? new Date(Date.parse(startIso) + 86_400_000).toISOString().slice(0, 10) : from
   const addPosition = (p: { instrumentId: string; title: string; outcome: string | null; venue: string; asset: string | null }) => {
     if (positions.some((x) => x.instrumentId === p.instrumentId)) return
-    let bucket = buckets.find((b) => b.venue === p.venue)
+    changed()
+    let bucket = buckets.find((b) => b.venue === p.venue && (!p.asset || b.asset === p.asset))
     if (!bucket) { bucket = { id: `b${Math.max(0, ...buckets.map((b) => Number(b.id.slice(1)) || 0)) + 1}`, venue: p.venue, asset: p.asset ?? VENUE_ASSET[p.venue] ?? 'USDC', capital: '0' }; setBuckets((bs) => [...bs, bucket!]) }
     setPositions((ps) => [...ps, { key: p.instrumentId, instrumentId: p.instrumentId, title: p.title, outcome: p.outcome, venue: p.venue, bucket: bucket!.id, entry: defaultEntry,
       size: 'amount', value: '', exec: 'reference', price: '', fee: 'unknown', feeValue: '', exit: '', exitQty: '' }])
@@ -106,7 +122,7 @@ export function ReplayCard({ holdings, asset, asOf, names, markets, independent 
   if (!rangeOk) problems.push(startIso == null || throughIso == null ? 'Enter valid start and end dates.' : 'The start must be before the end, and the end no later than the current cutoff.')
   for (const b of buckets) if (dec(b.capital) == null) problems.push(`${venueName(b.venue)} funding: enter the starting capital.`)
   for (const p of positions) {
-    const at = dateStart(p.entry)
+    const at = p.entryAt ?? dateStart(p.entry)
     if (!at || !startIso || !throughIso || Date.parse(at) <= Date.parse(startIso) || Date.parse(at) >= Date.parse(throughIso)) problems.push(`${p.title}: the entry date must be inside the replay window.`)
     if (dec(p.value) == null || Number(p.value) <= 0) problems.push(`${p.title}: enter the ${p.size === 'amount' ? 'amount' : p.size === 'quantity' ? 'contracts' : 'weight'}.`)
     if (p.size === 'weight' && Number(p.value) > 1) problems.push(`${p.title}: a weight is a fraction of the account (0.25 for 25%).`)
@@ -122,7 +138,7 @@ export function ReplayCard({ holdings, asset, asOf, names, markets, independent 
     buckets: buckets.filter((b) => positions.some((p) => p.bucket === b.id)).map((b) => ({ id: b.id, venue: b.venue, asset: b.asset, capital: dec(b.capital) })),
     positions: positions.map((p, i) => ({
       id: `p${i + 1}`, bucket: p.bucket, instrumentId: p.instrumentId,
-      entry: { at: dateStart(p.entry), execution: execOf(p), fee: feeOf(p), size: { mode: p.size, value: dec(p.value) } },
+      entry: { at: p.entryAt ?? dateStart(p.entry), execution: execOf(p), fee: feeOf(p), size: { mode: p.size, value: dec(p.value) } },
       ...(p.exit ? { exits: [{ at: dateStart(p.exit), quantity: dec(p.exitQty), execution: { mode: 'reference', maxAgeSeconds: 86_400 }, fee: feeOf(p) }] } : {}),
       remainder: 'hold', ...(allowWindow ? { allowUnverifiedWindow: true } : {}),
     })),
@@ -139,18 +155,43 @@ export function ReplayCard({ holdings, asset, asOf, names, markets, independent 
   }
   const [tick, setTick] = useState(0)
   const [example, setExample] = useState<'idle' | 'loading' | 'unavailable'>('idle')
+  const [confirmation, setConfirmation] = useState<'reset' | 'clear' | null>(null)
+  const seeded = useRef(!!draft)
+  const requestId = useRef(0)
   const loadExample = async () => {
+    const request = ++requestId.current
     setExample('loading')
     try {
-      const item = await researchExample(true)
-      if (!item?.entry) { setExample('unavailable'); return }
-      setFrom(new Date(Date.parse(item.entry) - 86_400_000).toISOString().slice(0, 10))
+      const items = (await researchExample(true)).filter((item) => item.entryAt && Date.parse(item.entryAt) < Date.parse(cutoff))
+      if (request !== requestId.current) return
+      if (!items.length) { setExample('unavailable'); return }
+      const earliest = Math.min(...items.map((item) => Date.parse(item.entryAt!)))
+      setFrom(new Date(earliest - 86_400_000).toISOString().slice(0, 10))
       setThrough(cutoff.slice(0, 10))
-      setBuckets([{ id: 'b1', venue: item.venue, asset: item.asset, capital: '1000' }])
-      setPositions([{ key: item.instrumentId, ...item, entry: item.entry, bucket: 'b1', size: 'amount', value: '200', exec: 'reference', price: '', fee: 'zero', feeValue: '', exit: '', exitQty: '' }])
+      const buckets = [...new Map(items.map((item) => [item.venue + '|' + item.asset, item])).values()]
+        .map((item, i) => ({ id: 'b' + (i + 1), venue: item.venue, asset: item.asset, capital: '1000' }))
+      setBuckets(buckets)
+      setPositions(items.map((item) => ({ key: item.instrumentId, ...item, entry: item.entryAt!.slice(0, 10),
+        bucket: buckets.find((bucket) => bucket.venue === item.venue && bucket.asset === item.asset)!.id,
+        size: 'amount', value: '200', exec: 'reference', price: '', fee: 'zero', feeValue: '', exit: '', exitQty: '' })))
+      setAllowWindow(true)
+      setEdited(true)
       setState(null)
       setExample('idle')
-    } catch { setExample('unavailable') }
+    } catch { if (request === requestId.current) setExample('unavailable') }
+  }
+  useEffect(() => {
+    if (!authorized || seeded.current) return
+    seeded.current = true
+    void loadExample()
+  }, [authorized]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (authorized && edited) writeStored(REPLAY_DRAFT_KEY, { from, through, currency, mode, buckets, positions, allowWindow })
+  }, [authorized, edited, from, through, currency, mode, buckets, positions, allowWindow])
+  const changed = () => { ++requestId.current; setEdited(true); if (example === 'loading') setExample('idle') }
+  const clear = () => {
+    changed(); setPositions([]); setState(null); setAllowWindow(false)
+    setBuckets([{ id: 'b1', venue: 'kalshi', asset: 'USD', capital: '' }])
   }
   const titleOf = (id: string | null) => (id ? positions.find((p) => p.instrumentId === id)?.title ?? null : null)
 
@@ -159,12 +200,15 @@ export function ReplayCard({ holdings, asset, asOf, names, markets, independent 
       <CardHeader title="Historical replay" sub="What if you had held these positions over a past period. Hypothetical: it never changes this portfolio."
         info="Build it from any catalog market with virtual funding. The backend prices each operation from its own reference history and freezes the result. Fees stay unknown unless you set them, and a missing price leaves that operation out, never guessed."
         right={<Seg label="Replay view" options={['Build', 'Result', 'Saved'] as const} value={tab} onChange={setTab} disabled={(o) => (o === 'Saved' && !authorized ? 'Sign in first' : o === 'Result' && !last ? 'Replay first' : null)} />} />
-      {tab === 'Build' && <div className="card-b">
-        {independent && <div className="row" style={{ flexWrap: 'wrap', gap: 'var(--space-2)' }}>
-          {authorized ? <Button disabled={example === 'loading'} onClick={() => void loadExample()}>{example === 'loading' ? 'Checking history…' : 'Load a historical example'}</Button> : <p className="t2">Sign in to select markets, evaluate or save. Funding and dates are editable here.</p>}
-          {positions.length > 0 && <Button variant="ghost" onClick={() => { setPositions([]); setState(null); setBuckets([{ id: 'b1', venue: 'kalshi', asset: 'USD', capital: '1000' }]) }}>Build from scratch</Button>}
-          {example === 'unavailable' && <small role="status">No eligible historical example returned. Choose a market with history.</small>}
-        </div>}
+      {tab === 'Build' && <div className="card-b" onChangeCapture={changed}>
+        <div className="row" style={{ flexWrap: 'wrap', gap: 'var(--space-2)' }}>
+          {authorized ? <>
+            <Button variant="ghost" disabled={example === 'loading'} onClick={() => edited ? setConfirmation('reset') : void loadExample()}>Reset example</Button>
+            <Button variant="ghost" onClick={() => setConfirmation('clear')}>Clear all</Button>
+          </> : <p className="t2">Sign in to select markets, evaluate or save. You can edit funding and dates here.</p>}
+          {example === 'loading' && <small role="status">Checking example history…</small>}
+          {example === 'unavailable' && <small role="status">Example history is unavailable. Choose another market to build your replay.</small>}
+        </div>
         <div className="comp-bar"  style={{ flexWrap: 'wrap' }}>
           <span className="tool">Mode<Seg label="Replay mode" options={['Research', 'Knowledge at the time'] as const} value={mode} onChange={setMode} /></span>
           <label className="tool">From<input className="text-input" type="date" value={from} max={through} onChange={(e) => setFrom(e.target.value)} aria-invalid={!rangeOk} /></label>
@@ -199,7 +243,7 @@ export function ReplayCard({ holdings, asset, asOf, names, markets, independent 
               return <tr key={p.key}>
                 <td className="mkt"><b>{p.title}</b>{p.outcome && <> <Chip tone={p.outcome.toUpperCase() === 'YES' ? 'yes' : 'no'}>{p.outcome.toUpperCase()}</Chip></>}<small className="t3" style={{ display: 'block' }}>{venueName(p.venue)}</small></td>
                 <td>{opts.length ? <select className="select" aria-label={`Account for ${p.title}`} value={p.bucket} onChange={(e) => edit(p.key, { bucket: e.target.value })}>{opts.map((b) => <option key={b.id} value={b.id}>{venueName(b.venue)} {b.asset}</option>)}</select> : <small className="t3 warn-t">Add {venueName(p.venue)} funding</small>}</td>
-                <td><input className="text-input" type="date" aria-label={`Entry date for ${p.title}`} value={p.entry} min={from} max={through} onChange={(e) => edit(p.key, { entry: e.target.value })} /></td>
+                <td><input className="text-input" type="date" aria-label={`Entry date for ${p.title}`} value={p.entry} min={from} max={through} onChange={(e) => edit(p.key, { entry: e.target.value, entryAt: null })} /></td>
                 <td><span className="row"><select className="select" aria-label={`Size for ${p.title}`} value={p.size} onChange={(e) => edit(p.key, { size: e.target.value as SizeMode })}><option value="amount">Amount</option><option value="quantity">Contracts</option><option value="weight">Share of account</option></select>
                   <input className="num-input" inputMode="decimal" aria-label={`${p.size === 'amount' ? 'Amount' : p.size === 'quantity' ? 'Contracts' : 'Share'} for ${p.title}`} placeholder={p.size === 'weight' ? '0.25' : '0'} value={p.value} onChange={(e) => edit(p.key, { value: e.target.value })} /></span></td>
                 <td><span className="row"><select className="select" aria-label={`Price for ${p.title}`} value={p.exec} onChange={(e) => edit(p.key, { exec: e.target.value as Pos['exec'] })}><option value="reference">Reference on that date</option><option value="assumed">My price</option></select>
@@ -208,7 +252,7 @@ export function ReplayCard({ holdings, asset, asOf, names, markets, independent 
                   {(p.fee === 'fixed' || p.fee === 'rate') && <input className="num-input" inputMode="decimal" aria-label={`Fee ${p.fee === 'rate' ? 'rate' : 'amount'} for ${p.title}`} placeholder={p.fee === 'rate' ? '0.02' : '0.00'} value={p.feeValue} onChange={(e) => edit(p.key, { feeValue: e.target.value })} />}</span></td>
                 <td><span className="row"><input className="text-input" type="date" aria-label={`Exit date for ${p.title}`} value={p.exit} min={p.entry} max={through} onChange={(e) => edit(p.key, { exit: e.target.value })} />
                   {p.exit && <input className="num-input" inputMode="decimal" aria-label={`Contracts sold at exit for ${p.title}`} placeholder="Contracts" value={p.exitQty} onChange={(e) => edit(p.key, { exitQty: e.target.value })} />}</span></td>
-                <td><Button size="sm" variant="ghost" aria-label={`Remove ${p.title}`} onClick={() => setPositions((ps) => ps.filter((x) => x.key !== p.key))}>Remove</Button></td>
+                <td><Button size="sm" variant="ghost" aria-label={`Remove ${p.title}`} onClick={() => { changed(); setPositions((ps) => ps.filter((x) => x.key !== p.key)) }}>Remove</Button></td>
               </tr>
             })}</tbody>
           </table></div>}
@@ -225,6 +269,14 @@ export function ReplayCard({ holdings, asset, asOf, names, markets, independent 
         <SaveReplay preview={last.preview} onSaved={() => { setTick((t) => t + 1); toast('Replay saved') }} />
       </div>}
       {tab === 'Saved' && <div className="card-b"><SavedReplays tick={tick} onChanged={() => setTick((t) => t + 1)} /></div>}
+      {confirmation && <Modal title={confirmation === 'reset' ? 'Reset this example?' : 'Clear this replay?'} onClose={() => setConfirmation(null)}
+        footer={<><Button variant="ghost" onClick={() => setConfirmation(null)}>Cancel</Button><Button variant="primary" onClick={() => {
+          if (confirmation === 'reset') void loadExample()
+          else clear()
+          setConfirmation(null)
+        }}>{confirmation === 'reset' ? 'Reset example' : 'Clear all'}</Button></>}>
+        <p>Changes to this draft will be replaced. Saved replays stay available.</p>
+      </Modal>}
       {search && <Modal title="Add a market to the replay" sub="Any catalog market, open or closed. Choose one outcome." width={720} onClose={() => setSearch(false)} footer={<Button variant="ghost" onClick={() => setSearch(false)}>Done</Button>}>
         <MarketSearch allowClosed isPicked={(p) => !!p.i.canonicalOutcomeId && positions.some((x) => x.instrumentId === p.i.canonicalOutcomeId)}
           blocked={(p) => (p.i.canonicalOutcomeId && positions.some((x) => x.instrumentId === p.i.canonicalOutcomeId) ? 'In this replay' : null)}
