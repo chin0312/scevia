@@ -35,3 +35,14 @@ it('binds the exact account, makes fee exclusion explicit and rejects incomplete
   })
   expect(applyExample({ ...example, steps: [step, { ...step, account: 'missing' }] }, baseline)).toBeNull()
 })
+
+it('keeps live position examples available when a reporting FX reference is missing', () => {
+  const sport = { ...row('jupiter', 'nba', '3'), category: 'Sports', mark: '0.2' }
+  const stale = { ...sport, instrument: 'stale', knownMarketValue: null }
+  const examples = liveExamples([{ asset: 'JUPUSD', rows: [sport, stale] }], new Map())
+  expect(examples).toEqual([
+    expect.objectContaining({ id: 'exit-longshots', steps: [{ account: 'jupiter', instrument: 'nba', factor: 0 }] }),
+    expect.objectContaining({ name: 'Halve an eligible position', steps: [{ account: 'jupiter', instrument: 'nba', factor: 0.5 }] }),
+  ])
+  expect(liveExamples([{ asset: 'JUPUSD', rows: [stale] }], new Map())).toEqual([])
+})

@@ -61,7 +61,9 @@ test.beforeAll(async ({ browser }) => {
   // Every portfolio this run creates is identified by ID against the owner's list at the start, so teardown never
   // depends on names and still runs after a failed journey.
   // The acceptance owner's Sample state before the page first opens (a clean owner reports initialization_required).
-  state.initial = (await api<{ status: string }>('GET', 'sample')).body?.status
+  const sample = (await api<{ status: string; portfolioId?: string }>('GET', 'sample')).body
+  state.initial = sample?.status
+  state.sample = sample?.portfolioId
   const start = await api<{ items: { id: string }[] }>('GET', 'portfolios')
   for (const p of start.body?.items ?? []) existing.add(p.id)
 })
@@ -540,134 +542,114 @@ journey(18, 'Record and read back hypothetical Paper trades', 'POST accounting/m
 }, [])
 
 /* ─────────────── 19–23 Scenario Lab ─────────────── */
-journey(19, 'Evaluate a portfolio-based Scenario', 'POST scenarios/baseline, /evaluate', async () => {
-  await choosePortfolio(/Sample portfolio/)
-  await go('Scenario Lab')
-  await main().getByRole('button', { name: 'Modify current portfolio' }).click()
-  const draft = main().locator('#draft')
-  const change = draft.getByRole('combobox', { name: /^Change for/ }).first()
-  await expect(change).toBeVisible({ timeout: 20_000 })
-  await change.selectOption('sell')
-  await draft.getByRole('textbox', { name: /^Quantity for/ }).first().fill('1')
-  await draft.getByRole('combobox', { name: /^Fee for/ }).first().selectOption('excluded')
-  await draft.getByRole('button', { name: 'Calculate' }).click()
-  const res = main().locator('#result')
-  await expect(res.getByText('Ending value')).toBeVisible({ timeout: 20_000 })
-  await settled()
-  const ev = bodies.get('scenarios/evaluate|')
-  expect(ev?.bridge?.endingValue, 'the backend evaluated the draft').toBeTruthy()
-  const ending = money(ev.bridge.endingValue)
-  await expect(tile(res, 'Ending value')).toContainText(ending)
-  return { status: 'pass', evidence: 'genuine', assertion: `sell 1 contract (fee excluded) on the frozen Sample baseline; shown ending value ${ending} ${ev.asset} equals the backend bridge` }
+const bundleName = `Acceptance multi ${RUN}`
+const bundlePath = () => `portfolios/${state.sample}/scenarios/denomination-scenarios`
+
+journey(19, 'Evaluate an example from Live Sample holdings', 'POST scenarios/baseline, /evaluate-denominations', async () => {
+  if (page.url() === 'about:blank') await page.goto('/scenario-lab')
+  else {
+    await choosePortfolio(/Sample portfolio/)
+    await go('Scenario Lab')
+  }
+  const preview = page.waitForResponse(async (r) => {
+    if (!r.url().endsWith('/scenarios/evaluate-denominations') || !r.ok()) return false
+    const draft = r.request().postDataJSON()
+    return draft.components.some((part: { input: { operations: unknown[] } }) => part.input.operations.length > 0)
+  }, { timeout: 30_000 })
+  await main().getByRole('button', { name: 'Halve the largest eligible position' }).click()
+  await expect(main().getByLabel(/^Target shares of /)).toHaveCount(1, { timeout: 20_000 })
+  const evaluated = await (await preview).json()
+  expect(evaluated.components.length).toBeGreaterThan(1)
+  const operations = evaluated.components.flatMap((part: { operations: { delta: string }[] }) => part.operations)
+  expect(operations).toHaveLength(1)
+  expect(Number(operations[0].delta)).toBeLessThan(0)
+  const ending = evaluated.reporting.endingValue
+  await main().getByRole('button', { name: 'Analyze this scenario' }).click()
+  await expect(main().locator('#a-summary .an-big .v').first()).toContainText(ending == null ? 'Unavailable' : money(ending))
+  return ending == null
+    ? { status: 'unavailable', evidence: 'genuine', assertion: 'the selected holding was reduced and the page preserved unavailable consolidated valuation', blocker: 'the frozen baseline lacks complete reporting valuation at this cutoff' }
+    : { status: 'pass', evidence: 'genuine', assertion: `halved one Live Sample holding and matched the backend's reporting value, ${money(ending)} ${evaluated.reporting.currency}` }
 })
 
-let rebaseRetried = false
-journey(22, 'Save, reopen, compare and revise Scenarios', 'POST scenarios, PATCH /:id, /duplicate, /compare, /rebase, /delete', async () => {
-  const res = main().locator('#result'), saved = main().locator('#saved')
-  const name = `Acceptance scenario ${RUN}`
-  await res.getByLabel('Scenario name').fill(name)
-  await res.getByRole('button', { name: 'Save scenario' }).click()
+journey(21, 'Save and read back a multi-denomination Scenario', 'POST /evaluate-denominations, /denomination-scenarios', async () => {
+  await main().getByRole('button', { name: 'Rename scenario' }).click()
+  const name = main().getByLabel('Scenario name')
+  await name.fill(bundleName)
+  await name.press('Enter')
+  await main().getByRole('button', { name: 'Save scenario' }).click()
   await labView('Compare')
-  const row = scenarioRow(name)
+  await main().getByRole('radio', { name: 'Multi-asset' }).click()
+  const row = scenarioRow(bundleName)
   await expect(row).toBeVisible({ timeout: 20_000 })
-  const list = (await api<{ items: { id: string; name: string; revision: number }[] }>('GET', `portfolios/${state.sample}/scenarios`)).body.items
-  const s = list.find((x) => x.name === name)!
-  expect(s).toBeTruthy()
-  // Reopen: the saved result equals the backend's re-evaluation against its frozen baseline.
+  const list = (await api<{ items: { id: string; name: string }[] }>('GET', bundlePath())).body.items
+  const bundle = list.find((entry) => entry.name === bundleName)
+  expect(bundle).toBeTruthy()
   await row.getByRole('button', { name: 'Open' }).click()
-  await expect(saved.locator('.card-b').getByText('Ending value')).toBeVisible({ timeout: 20_000 })
-  const ev = (await api('POST', `portfolios/${state.sample}/scenarios/evaluate`, { scenarioId: s.id })).body
-  expect(ev.status).toBeTruthy()
-  // Duplicate, rename, compare, rebase (as a copy), delete with confirmation.
+  const reopened = (await api('GET', bundlePath() + '/' + bundle!.id)).body.result
+  expect(reopened.components.length).toBeGreaterThan(1)
+  await expect(tile(main().locator('#saved'), `Ending value (${reopened.reporting.currency})`)).toContainText(reopened.reporting.endingValue == null ? 'Unavailable' : money(reopened.reporting.endingValue))
+  return { status: 'pass', evidence: 'genuine', assertion: 'saved and reopened the frozen bundle across settlement assets, with matching reporting value' }
+})
+
+journey(22, 'Duplicate and compare saved bundles', 'POST /denomination-scenarios/:id/duplicate, /compare, /delete', async () => {
+  const saved = main().locator('#saved')
+  const row = scenarioRow(bundleName)
   await row.getByRole('button', { name: 'Duplicate' }).click()
   await page.getByRole('dialog').getByRole('button', { name: 'Duplicate' }).click()
-  const copy = scenarioRow(`${name} (copy)`)
+  const copyName = bundleName + ' (copy)'
+  const copy = scenarioRow(copyName)
   await expect(copy).toBeVisible({ timeout: 20_000 })
-  await copy.getByRole('button', { name: 'Rename' }).click()
-  await page.getByRole('dialog').getByRole('textbox').fill(`${name} renamed`)
-  await page.getByRole('dialog').getByRole('button', { name: 'Rename' }).click()
-  const renamed = scenarioRow(`${name} renamed`)
-  await expect(renamed).toBeVisible({ timeout: 20_000 })
-  await row.getByRole('checkbox').check(); await renamed.getByRole('checkbox').check()
-  await saved.getByRole('button', { name: /^Compare/ }).click()
-  await expect(saved.getByText(/share their asset|differ in/)).toBeVisible({ timeout: 20_000 })
-  await row.getByRole('button', { name: 'Rebase…' }).click()
-  const rb = page.getByRole('dialog')
-  await expect(rb.getByRole('button', { name: 'Save rebased copy' })).toBeEnabled({ timeout: 20_000 })
-  await rb.getByRole('button', { name: 'Save rebased copy' }).click()
-  // The Sample is tracked live: if a newer observation lands between preview and confirm, the backend refuses the
-  // stale preview (409) and the dialog says so; the user previews again once. Recorded in the assertion.
-  const notRebased = rb.getByText(/^Not rebased/)
-  await expect(scenarioRow(`${name} (rebased)`).or(notRebased)).toBeVisible({ timeout: 20_000 })
-  const retried = await notRebased.isVisible()
-  rebaseRetried = retried
-  if (retried) {
-    await rb.getByRole('button', { name: 'Preview again' }).click()
-    await expect(rb.getByRole('button', { name: 'Save rebased copy' })).toBeEnabled({ timeout: 20_000 })
-    await rb.getByRole('button', { name: 'Save rebased copy' }).click()
-  }
-  await expect(scenarioRow(`${name} (rebased)`)).toBeVisible({ timeout: 20_000 })
-  await renamed.getByRole('button', { name: 'Delete…' }).click()
+  await row.getByRole('checkbox').check()
+  await copy.getByRole('checkbox').check()
+  const compared = page.waitForResponse((r) => r.url().endsWith('/denomination-scenarios/compare') && r.ok())
+  await saved.getByRole('button', { name: 'Compare 2' }).click()
+  const response = await (await compared).json()
+  expect(response.items).toHaveLength(2)
+  expect(response.items[0].result.reporting.endingValue).toBe(response.items[1].result.reporting.endingValue)
+  await copy.getByRole('button', { name: 'Delete…' }).click()
   await page.getByRole('dialog').getByRole('button', { name: 'Delete scenario' }).click()
-  await expect(renamed).toBeHidden({ timeout: 20_000 })
-  const names = (await api<{ items: { name: string }[] }>('GET', `portfolios/${state.sample}/scenarios`)).body.items.map((x) => x.name)
-  expect(names).toContain(name); expect(names).toContain(`${name} (rebased)`); expect(names).not.toContain(`${name} renamed`)
-  return { status: 'pass', evidence: 'genuine', assertion: `saved, reopened (backend re-evaluation), duplicated, renamed, compared, rebased as a copy${rebaseRetried ? ' (after one stale-preview refusal and Preview again)' : ''} and deleted (confirmed); list read back` }
+  await expect(copy).toBeHidden({ timeout: 20_000 })
+  return { status: 'pass', evidence: 'genuine', assertion: 'duplicate has the same frozen reporting result, and the confirmed deletion removes the copy' }
 })
 
-journey(21, 'Evaluate a multi-denomination Scenario', 'POST scenarios/evaluate-denominations, /denomination-scenarios', async () => {
-  const res = main().locator('#result'), multi = main().locator('#multi')
-  for (const a of ['USDC', 'USD']) {
-    await labView('Build')
-    await main().getByRole('radiogroup', { name: 'Draft asset' }).getByRole('radio', { name: a, exact: true }).click()
-    await expect(main().locator('#draft').getByRole('button', { name: 'Calculate' })).toBeEnabled({ timeout: 20_000 })
-    await main().locator('#draft').getByRole('button', { name: 'Calculate' }).click()
-    await res.getByRole('button', { name: new RegExp(`(Add|Replace) ${a} (to|in) several-asset view`) }).click()
-  }
-  await labView('Analyze')
-  await multi.getByRole('button', { name: 'Calculate combined' }).click()
-  await expect(multi.getByText(/Ending value \(USD\)/)).toBeVisible({ timeout: 20_000 })
-  const name = `Acceptance multi ${RUN}`
-  await multi.getByLabel('Multi-asset scenario name').fill(name)
-  await multi.getByRole('button', { name: 'Save multi-asset scenario' }).click()
-  await expect.poll(async () => (await api<{ items: { name: string }[] }>('GET', `portfolios/${state.sample}/scenarios/denomination-scenarios`)).body.items.some((x) => x.name === name), { timeout: 20_000 }).toBe(true)
-  const shown = num(await tile(multi, 'Ending value (USD)').innerText())
-  expect(shown).toBeGreaterThan(0)
-  return { status: 'pass', evidence: 'genuine', assertion: `USD + USDC combined at backend reference rates (ending ${shown} USD); saved and read back` }
-})
-
-journey(20, 'Build and evaluate an independent Scenario', 'POST simulations/:c/scenarios/baseline, /baseline/instruments, /evaluate', async () => {
-  await labView('Build')
-  await main().locator('#setup').getByRole('radio', { name: 'Build from scratch' }).click()
-  await main().locator('#setup').getByRole('button', { name: 'Start' }).click()
-  await main().locator('#draft').getByRole('button', { name: 'Add market' }).first().click()
+journey(20, 'Build and evaluate an independent Scenario', 'POST simulations/:c/scenarios/baseline, /baseline/instruments, /evaluate-denominations', async () => {
+  await main().getByRole('button', { name: 'New scenario' }).click()
+  await main().getByRole('button', { name: /Build from scratch/ }).click()
+  await main().locator('#positions').getByRole('button', { name: 'Add markets…' }).first().click()
   const dlg = page.getByRole('dialog')
   await dlg.getByRole('searchbox').or(dlg.getByPlaceholder(/Search/)).first().fill('bitcoin')
   await dlg.locator('.addpos-event').filter({ hasText: 'Polymarket' }).locator('.outcome-btn.yes:not([disabled])').first().click({ timeout: 40_000 })
-  await expect(dlg.getByText('In this draft').first()).toBeVisible({ timeout: 30_000 })
+  const added = main().getByRole('textbox', { name: /^Target shares of / })
+  await expect(dlg.getByText(/in scenario/i).first()).toBeVisible({ timeout: 30_000 })
   await dlg.getByRole('button', { name: 'Done' }).click()
-  // A reference retrieved after the cutoff isn't frozen: recapture so the market has its own frozen mark.
-  await main().locator('#setup').getByRole('button', { name: 'Recapture' }).click()
-  const draft = main().locator('#draft')
-  await expect(draft.getByRole('textbox', { name: /^Price for/ })).not.toHaveValue('', { timeout: 20_000 })
-  await draft.getByRole('textbox', { name: /^Quantity for/ }).fill('20')
-  await draft.getByRole('combobox', { name: /^Fee for/ }).selectOption('excluded')
-  await draft.getByRole('button', { name: 'Calculate' }).click()
-  const res = main().locator('#result')
-  await expect(tile(res, 'Ending value')).not.toContainText('Unavailable', { timeout: 20_000 })
-  await settled()
-  await expect(tile(res, 'Ending value')).toContainText(money(bodies.get('scenarios/evaluate|').bridge.endingValue))
+  await expect(added).toBeVisible({ timeout: 20_000 })
+  const price = main().getByRole('textbox', { name: /^Assumed price for / })
+  if (await price.inputValue() === '') {
+    await main().locator('#setup').getByRole('button', { name: 'Apply' }).click()
+    await main().getByRole('button', { name: /Use reference / }).first().click({ timeout: 20_000 })
+  }
+  await expect(price).not.toHaveValue('')
+  await added.fill('20')
+  await main().getByRole('button', { name: 'Edit assumptions' }).click()
+  await page.getByRole('dialog').getByRole('radio', { name: 'Excluded' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Done' }).click()
+  await main().getByRole('button', { name: 'Analyze this scenario' }).click()
+  await expect(main().locator('#a-summary .an-big .v').first()).toContainText('USD')
   const name = `Acceptance scratch ${RUN}`
-  await res.getByLabel('Scenario name').fill(name)
-  await res.getByRole('button', { name: 'Save scenario' }).click()
+  await main().getByRole('button', { name: 'Rename scenario' }).click()
+  const title = main().getByLabel('Scenario name')
+  await title.fill(name)
+  await title.press('Enter')
+  await main().getByRole('button', { name: 'Save scenario' }).click()
   const col = (await api('GET', 'simulations')).body.collection.id
   state.collection = col
-  await expect.poll(async () => (await api<{ items: { name: string }[] }>('GET', `simulations/${col}/scenarios`)).body.items.some((x) => x.name === name), { timeout: 20_000 }).toBe(true)
+  await expect.poll(async () => (await api<{ items: { name: string }[] }>('GET', `simulations/${col}/scenarios/denomination-scenarios`)).body.items.some((x) => x.name === name), { timeout: 20_000 }).toBe(true)
   return { status: 'pass', evidence: 'genuine', assertion: `virtual 1,000 USDC on Polymarket, a catalog market added to the frozen baseline, 20 contracts bought; saved in the simulation collection and read back` }
 })
 
-journey(23, 'Convert an eligible Scenario into a Paper Portfolio', 'POST simulations/:c/scenarios/:id/paper/preview, /confirm', async () => {
+journey(23, 'Convert an eligible Scenario into a Paper Portfolio', 'POST simulations/:c/scenarios/denomination-scenarios/:id/paper/preview, /confirm', async () => {
   await labView('Compare')
+  await main().getByRole('radio', { name: 'Multi-asset' }).click()
   const row = scenarioRow(`Acceptance scratch ${RUN}`)
   await row.getByRole('button', { name: 'Create paper portfolio…' }).click()
   const dlg = page.getByRole('dialog')

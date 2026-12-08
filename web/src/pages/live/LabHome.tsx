@@ -66,9 +66,10 @@ export function LabHome({ value, cash, positions, events, loading, vb, setVb, vb
           <Button icon="clock" onClick={() => nav('/scenario-lab/replay', { state: { start: true } })}>Start Historical Replay</Button>
         </section>
       </div>
-      {examples.length > 0 && onExample && <section className="home-ex" aria-labelledby="ex-h">
-        <h3 id="ex-h" className="caps">Or explore an example</h3>
-        <div className="row" style={{ flexWrap: 'wrap' }}>{examples.map((ex) => <Button key={ex.id} size="sm" variant="ghost" icon="flask" onClick={() => onExample(ex)}>{ex.name}</Button>)}</div>
+      {onExample && <section className="home-ex" aria-labelledby="ex-h">
+        <h3 id="ex-h" className="caps">Examples from this portfolio</h3>
+        {examples.length ? <div className="row" style={{ flexWrap: 'wrap' }}>{examples.map((ex) => <Button key={ex.id} size="sm" variant="ghost" icon="flask" onClick={() => onExample(ex)}>{ex.name}</Button>)}</div>
+          : <p className="t3">Examples need an open holding with an eligible market price. Refresh this portfolio or open the Live Sample.</p>}
       </section>}
     </div>
   )

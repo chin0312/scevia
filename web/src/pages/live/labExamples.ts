@@ -17,16 +17,20 @@ export function liveExamples(scopes: Scope[], reportingRates: ReadonlyMap<string
     const mark = n(row.mark), quantity = n(row.quantity), marketValue = n(row.knownMarketValue)
     const rate = n(reportingRates.get(asset))
     return row.lifecycle === 'open' && mark != null && mark > 0 && mark < 1 && quantity != null && quantity > 0
-      && marketValue != null && marketValue > 0 && rate != null && rate > 0 ? [{ row, value: marketValue * rate }] : []
-  })).sort((a, b) => b.value - a.value || a.row.account.localeCompare(b.row.account) || a.row.instrument.localeCompare(b.row.instrument))
+      && marketValue != null && marketValue > 0 ? [{ row, asset, value: rate != null && rate > 0 ? marketValue * rate : null }] : []
+  })).sort((a, b) => a.asset.localeCompare(b.asset) || a.row.account.localeCompare(b.row.account) || a.row.instrument.localeCompare(b.row.instrument))
+  const comparable = eligible.filter((h) => h.value !== null).sort((a, b) => b.value! - a.value!)
   const rows = eligible.map(({ row }) => row)
-  const rates = rows.find(monetaryPolicy), crypto = rows.filter((r) => r.category === 'Crypto')
+  const rates = [...comparable.map(({ row }) => row), ...rows].find(monetaryPolicy)
+  const crypto = rows.filter((r) => r.category === 'Crypto')
   const longshots = rows.filter((r) => r.category === 'Sports' && Number(r.mark) < 0.3)
-  const largest = rows.at(0)
+  const canHalve = (r: InstrumentRow) => Number(r.quantity) >= 0.02
+  const largest = comparable.find(({ row }) => canHalve(row))?.row
+  const singleHolding = largest ?? rows.find(canHalve)
   return [
     ...(rates && crypto.length ? [{ id: 'trim-crypto', name: 'Trim eligible crypto, add to rates', steps: [...crypto.map((r) => step(r, 0.5)), step(rates, 1.5)] }] : []),
     ...(longshots.length ? [{ id: 'exit-longshots', name: 'Exit eligible sports longshots', steps: longshots.map((r) => step(r, 0)) }] : []),
-    ...(largest ? [{ id: 'reduce-largest', name: 'Halve the largest eligible position', steps: [step(largest, 0.5)] }] : []),
+    ...(singleHolding ? [{ id: 'reduce-largest', name: largest ? 'Halve the largest eligible position' : 'Halve an eligible position', steps: [step(singleHolding, 0.5)] }] : []),
   ]
 }
 

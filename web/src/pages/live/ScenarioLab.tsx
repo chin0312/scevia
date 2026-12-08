@@ -267,9 +267,10 @@ export default function LiveScenarioLab() {
   const [search, setSearch] = useState(false)
   const [assume, setAssume] = useState(false)
   const switchStart = (s: Start) => { setStart(s); setAdded([]); setChanges([]); setFunding({}); setOutcomes({}); setHyp([]); setRes(null); setSavedKey(null) }
-  // Examples (the Fixture's): an unsaved draft prefilled from a rule over this portfolio's own positions, applied once a
-  // baseline of every asset is frozen.
-  const examples = useMemo(() => liveExamples(live.scopes.flatMap((s) => (s.exposure.ok ? [{ asset: s.asset, rows: s.exposure.value.instruments }] : [])), new Map([[live.valuation.reporting.currency, '1'], ...live.valuation.reporting.components.map((c) => [c.asset, c.rate] as const)])), [live])
+  const examples = useMemo(() => liveExamples(
+    live.scopes.flatMap((s) => s.exposure.ok ? [{ asset: s.asset, rows: s.exposure.value.instruments }] : []),
+    new Map([...live.valuation.reporting.components.map((c) => [c.asset, c.rate] as const), [live.valuation.reporting.currency, '1']]),
+  ), [live])
   const [pendingEx, setPendingEx] = useState<LiveExample | null>(null)
   const startExample = (ex: LiveExample) => {
     switchStart('This portfolio'); setMode('Shares'); setTitle(ex.name); setPendingEx(ex); setStage('Build')

@@ -12,6 +12,9 @@ Status as of December 9, 2026 (Singapore). The final demo gate is still open.
 - The consolidated Scenario browser contract test verified editing a holding, evaluating, saving and comparing. Live acquisition and browser contract tests are separate.
 - Historical carry, source-specific mark expiry and stale carry age are separated. Historical Allocation uses retrospective labels for descriptive research, and knowledge mode rejects that classification clock. Composition uses backend returned position keys to avoid classification requests per holding.
 
+- The Live Sample's three portfolio examples were opened and analyzed in the browser against the compiled backend. Position eligibility comes from the selected portfolio's holdings and market references. A missing FX rate limits cross-asset ranking without hiding usable native examples. The Sample workspace was not modified.
+- Saved scenarios created by the consolidated builder appear under Multi-asset, including those created from an independent starting portfolio. The acceptance harness now uses that route for bundle save, readback, duplicate and compare.
+
 ## Finish before demo sign-off
 
 1. Complete the production-budget Real Backend browser acceptance and the full Fixture browser suite against the same stable build. Do not count the previous four-journey run as full acceptance. An earlier DeepDive run compared transaction rows against the one-row classification request. The harness now selects the transaction request. Check the latest test output before proceeding.

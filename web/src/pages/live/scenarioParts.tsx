@@ -141,7 +141,7 @@ export function SavedScenarios({ root, scratch, tick, name, onChanged }: { root:
   return (
     <Card id="saved" flush>
       <CardHeader title="Saved scenarios" sub="Each keeps its own frozen baseline; reopening it doesn’t use newer prices."
-        right={<span className="row">{!scratch && <Seg label="Saved kind" options={['Scenarios', 'Multi-asset'] as const} value={tab} onChange={switchTab} />}
+        right={<span className="row"><Seg label="Saved kind" options={['Scenarios', 'Multi-asset'] as const} value={tab} onChange={switchTab} />
           <Button size="sm" variant="ghost" disabled={picked.length < 2 || picked.length > max} onClick={() => void compare()}>Compare{picked.length >= 2 ? ` ${picked.length}` : ''}</Button></span>} />
       <div className="dt-wrap">
         <table className="dt">
