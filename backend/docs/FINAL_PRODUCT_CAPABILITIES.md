@@ -39,5 +39,6 @@ The ordinary-server 16-market curated rerun reconciled all seven eligible open p
 - [ ] Finish authoritative classification parity across discovery, details, Sample, Actual, Paper and research. Cover subcategory, contract type and reviewed provider mappings.
 - [ ] Finish the page-by-page audit against the latest PR #1, including every relevant fixture and live interaction. Replace or explicitly remove remaining unsupported controls.
 - [x] Verify populated classification and composition results on the accepted private 16-market Sample.
-- [ ] Verify full ordinary-server baseline and restart, hosted startup against TLS PostgreSQL, and final PostgreSQL CI.
+- [x] Run the ordinary-server baseline, including restart and populated database migration. The checkpoint run passed 34/34. Run the independent hosted startup and migration smoke against trusted TLS PostgreSQL.
+- [ ] Revalidate the retained product scope and PostgreSQL CI at the final consolidation revision.
 - [ ] Confirm merged full-stack build, the selected identity provider, PostgreSQL TLS and source-by-source hosted acquisition permissions. No service or public data distribution is authorized by this checklist.

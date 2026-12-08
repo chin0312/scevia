@@ -3396,6 +3396,12 @@ describe('provider contracts and API security', () => {
       DEV_AUTH_TOKEN: TOKEN,
       CORS_ORIGINS: 'https://app.example.test',
     })).toThrow('Remove development credentials from hosted deployment')
+    for (const override of ['sslmode=disable', 'sslmode=no-verify', 'uselibpqcompat=true']) {
+      expect(() => loadConfig({
+        DATABASE_URL: 'postgresql://scevia:secret@db.example.test/scevia?' + override,
+        DB_SSL: 'true',
+      })).toThrow('without TLS overrides in DATABASE_URL')
+    }
   })
 
   it('returns actual stored values while enforcing owner scope, pagination, and OpenAPI', async () => {

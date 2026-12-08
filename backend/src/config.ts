@@ -80,6 +80,12 @@ export interface ServerConfig extends DatabaseConfig {
 
 export function loadDatabaseConfig(env: NodeJS.ProcessEnv = process.env): DatabaseConfig {
   const parsed = databaseEnvironmentSchema.parse(env)
+  const url = new URL(parsed.DATABASE_URL)
+  if (!['postgresql:', 'postgres:'].includes(url.protocol)) throw new Error('DATABASE_URL must use PostgreSQL')
+  // pg merges connection-string parameters after the explicit TLS object.
+  if (parsed.DB_SSL && [...url.searchParams.keys()].some((key) => /^ssl|^uselibpqcompat$/i.test(key))) {
+    throw new Error('Use DB_SSL and trusted CA configuration without TLS overrides in DATABASE_URL')
+  }
   return { url: parsed.DATABASE_URL, ssl: parsed.DB_SSL }
 }
 
