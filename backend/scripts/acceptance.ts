@@ -38,7 +38,7 @@ type Plan = {
   markets: { provider: 'polymarket' | 'kalshi' | 'hyperliquid' | 'jupiter'; market: string; source?: 'native'; follow?: boolean }[]
   history: { from: string; through: string }
   curatedSample?: { revision: string; marketCount: number; from: string; tradeExitCount: number;
-    cash: Array<{ venue: string; asset: string; balance: string }>; resolvedPayout: string; replay?: Json }
+    cash: Array<{ venue: string; asset: string; balance: string }>; resolvedPayout: string; replay?: Json; alignedPair?: { instruments: [string, string]; from: string; through: string } }
   fallback?: { instrumentId: string; source: 'predexon' | 'prediction' }[]
   discovery: { polymarket: string; kalshi: string; jupiter: string }
   stress: Json
@@ -923,8 +923,17 @@ async function curatedSampleJourney() {
       through: new Date(gridThrough).toISOString(), frequency: 'hourly', method: 'historical_close',
       comparisonBasis: 'reporting_currency', currency: 'USD',
     })
-    const pair = correlation.pairs[0]
-    check(correlation.total === 24 && (pair.coefficient !== null || pair.reason), 'curated correlation result lacks evidence qualification')
+    const recentPair = correlation.pairs[0]
+    check(correlation.total === 24 && (recentPair.coefficient !== null || recentPair.reason), 'curated correlation result lacks evidence qualification')
+    let pair = recentPair
+    if (expected.alignedPair) {
+      const aligned = await v1('POST', '/market-references/aligned', {
+        ...expected.alignedPair, frequency: 'hourly', method: 'historical_close', comparisonBasis: 'native',
+      })
+      pair = aligned.pairs[0]
+      check(pair?.coefficient != null && new Decimal(pair.coefficient).abs().lte(1) && pair.pairedChanges >= 3,
+        'curated archival pair has insufficient genuine aligned changes: ' + JSON.stringify(pair))
+    }
     const scenarioTrial = async () => {
       const holding = after.holdings.find((row: Json) => row.venue === 'kalshi' && row.mark != null && new Decimal(row.quantity).gt(0))
       check(holding, 'curated Sample scenario holding unavailable')
