@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import { Decimal } from 'decimal.js'
 import { z } from 'zod'
 import { jupiterEventCategory, jupiterEventFilter, jupiterForecastId } from './market-data.js'
@@ -165,17 +166,25 @@ export class JupiterPredictionService {
 
   /** Serializes requests at the paced interval, so paginated account reads stay under the key's rate limit. */
   private async pace(signal: AbortSignal) {
-    const wait = this.nextRequestAt - Date.now()
-    this.nextRequestAt = Math.max(Date.now(), this.nextRequestAt) + this.minIntervalMs
-    if (wait > 0) await new Promise((resolve, reject) => {
-      const timer = setTimeout(resolve, wait)
-      signal.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('jupiter_response_unavailable')) }, { once: true })
-    })
+    signal.throwIfAborted()
+    const now = Date.now()
+    const slot = Math.max(now, this.nextRequestAt)
+    const next = slot + this.minIntervalMs
+    this.nextRequestAt = next
+    try {
+      if (slot > now) await delay(slot - now, undefined, { signal })
+      signal.throwIfAborted()
+    } catch (error) {
+      // Release a cancelled tail reservation without moving slots already assigned to other callers.
+      if (this.nextRequestAt === next) this.nextRequestAt = slot
+      throw error
+    }
   }
 
   private async get(path: string, signal: AbortSignal, limit = 512_000): Promise<unknown> {
     let response: Response | undefined
     for (let attempt = 0; attempt < 2; attempt++) {
+      signal.throwIfAborted()
       await this.budget?.reserve('jupiter')
       await this.pace(signal)
       try {

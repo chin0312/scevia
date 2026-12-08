@@ -15,6 +15,10 @@ import { replayAccounting } from '../accounting/ledger.js'
 import { accountKey, availableAt, demoMarketFingerprint, executionAt, marketKey, readDemoDataset } from './dataset.js'
 
 export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?: { path: string; cacheMs: number; allowFixture: boolean }, live?: { refresh: ReturnType<typeof registerMarketEvidence>; hyperliquid: boolean; manifold: boolean; kalshi?: boolean; polymarket?: boolean; jupiter?: boolean }) {
+  const providerAvailability = (provider: string) => {
+    if (!['hyperliquid', 'manifold', 'kalshi', 'polymarket', 'jupiter'].includes(provider)) return 'unsupported'
+    return live?.[provider as 'hyperliquid' | 'manifold' | 'kalshi' | 'polymarket' | 'jupiter'] ? 'enabled' : 'disabled'
+  }
   let cache: { value: Promise<Awaited<ReturnType<typeof readDemoDataset>>>; expires: number } | undefined
   const dataset = async () => {
     if (!settings) return null
@@ -27,7 +31,9 @@ export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?
     return {
       status: 'available', portfolioId: row.id, mode: row.demo.dataset.evidenceKind === 'fixture' ? 'fixture' : 'demo',
       revision: row.demo.revision, catalogRevision: row.demo.catalogRevision ?? row.demo.revision, capturedAt: row.demo.dataset.capturedAt,
-      marketEvidence: 'captured', transactions: 'hypothetical', trackingCoverage: current.trackingCoverage, markets: current.dataset.markets.map((market) => ({
+      marketEvidence: 'captured', transactions: 'hypothetical', trackingCoverage: current.trackingCoverage.map((market) => ({
+        ...market, providerAvailability: providerAvailability(market.provider),
+      })), markets: current.dataset.markets.map((market) => ({
         ...market, latestRetrievedAt: row.demo.marketRetrievedAt?.[marketKey(market)] ?? market.retrievedAt,
       })),
       trades: row.demo.dataset.trades.map((trade) => {
@@ -52,31 +58,37 @@ export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?
     return existing ? payload(existing) : await dataset() ? { status: 'initialization_required' } : unavailable
   })
   app.post<{ Body: unknown }>('/demo/refresh', { config: { rateLimit: { max: 8, timeWindow: '1 minute' } } }, async (request, reply) => {
-    const body = z.object({ portfolioId: z.uuid(), revision: z.string().length(64) }).strict().safeParse(request.body)
+    const body = z.object({ portfolioId: z.uuid(), revision: z.string().length(64), offset: z.number().int().min(0).max(500).optional() }).strict().safeParse(request.body)
     if (!body.success) return reply.code(422).send({ error: { code: 'invalid_demo_request' } })
-    const { portfolioId, revision } = body.data
+    const { portfolioId, revision, offset: requestedOffset } = body.data
     const [selected] = await db.select({ id: portfolios.id, demo: portfolios.demo }).from(portfolios)
       .where(and(eq(portfolios.id, portfolioId), eq(portfolios.ownerId, request.principalId!))).limit(1)
     if (!selected?.demo) return reply.code(404).send({ error: { code: 'not_found' } })
     if (selected.demo.revision !== revision) return reply.code(409).send({ error: { code: 'demo_workspace_changed' } })
-    const runtimeMarkets = selected.demo.dataset.evidenceKind === 'authorized_capture'
-      ? selected.demo.dataset.markets.filter((market) => market.provider === 'hyperliquid' || market.provider === 'manifold'
-        || market.provider === 'kalshi' && live?.kalshi || market.provider === 'polymarket' && live?.polymarket
-        || market.provider === 'jupiter' && live?.jupiter) : []
+    const runtimeMarkets = selected.demo.dataset.evidenceKind === 'authorized_capture' ? selected.demo.dataset.markets : []
     const refresh: Array<{ provider: string; market: string; status: string }> = []
-    if (runtimeMarkets.length && live) {
-      const offset = Math.floor(Date.now() / 30_000) % runtimeMarkets.length
-      const ordered = [...runtimeMarkets.slice(offset), ...runtimeMarkets.slice(0, offset)]
+    const offset = requestedOffset ?? (runtimeMarkets.length ? Math.floor(Date.now() / 30_000) % runtimeMarkets.length : 0)
+    const candidates = requestedOffset === undefined
+      ? [...runtimeMarkets.slice(offset), ...runtimeMarkets.slice(0, offset)].slice(0, 4)
+      : runtimeMarkets.slice(offset, offset + 4)
+    const refreshCoverage = {
+      attempted: candidates.length, total: runtimeMarkets.length,
+      ...(requestedOffset !== undefined ? { offset, nextOffset: offset + candidates.length < runtimeMarkets.length
+        ? offset + candidates.length : null } : {}),
+    }
+    if (candidates.length) {
       // Acquisition is shared across requests. Keep waiting bounded without cancelling work another reader may need.
       let timer: ReturnType<typeof setTimeout> | undefined
       const deadline = new Promise<'refresh_pending'>((resolve) => {
         timer = setTimeout(() => resolve('refresh_pending'), 6_000)
       })
       try {
-        refresh.push(...await Promise.all(ordered.slice(0, 4).map(async (market) => {
+        refresh.push(...await Promise.all(candidates.map(async (market) => {
           const provider = market.provider as 'hyperliquid' | 'manifold' | 'kalshi' | 'polymarket' | 'jupiter'
           const identity = { provider, market: market.nativeMarket }
-          if (!live[provider]) return { ...identity, status: 'provider_disabled' }
+          const availability = providerAvailability(provider)
+          if (!live || availability !== 'enabled') return { ...identity,
+            status: availability === 'unsupported' ? 'provider_unsupported' : 'provider_disabled' }
           if (market.lifecycle !== 'open' || market.tradingClosesAt && Date.parse(market.tradingClosesAt) <= Date.now()) {
             return { ...identity, status: 'closed' }
           }
@@ -90,12 +102,12 @@ export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?
       }
       if (runtimeMarkets.length === selected.demo.dataset.markets.length
         && runtimeMarkets.every((market) => market.provider === 'hyperliquid' || market.provider === 'manifold')) return { ...await payload({ id: selected.id, demo: selected.demo }), refresh,
-        refreshCoverage: { attempted: refresh.length, total: runtimeMarkets.length } }
+        refreshCoverage }
     }
     const capture = await dataset()
     if (!capture) {
       if (runtimeMarkets.length) return { ...await payload({ id: selected.id, demo: selected.demo }), refresh,
-        refreshCoverage: { attempted: refresh.length, total: runtimeMarkets.length } }
+        refreshCoverage }
       return reply.code(503).send(unavailable)
     }
     const result = await db.transaction(async (tx) => {
@@ -190,7 +202,7 @@ export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?
     if (result.status === 'resolution_conflict') return reply.code(409).send({ error: { code: 'demo_resolution_conflict' } })
     if (result.status === 'limit') return reply.code(422).send({ error: { code: 'demo_quote_limit' } })
     const updated = await payload(result.row)
-    return refresh.length ? { ...updated, refresh, refreshCoverage: { attempted: refresh.length, total: runtimeMarkets.length } } : updated
+    return refresh.length || requestedOffset !== undefined ? { ...updated, refresh, refreshCoverage } : updated
   })
   for (const path of ['/demo', '/sample']) app.post<{ Body: unknown }>(path, async (request, reply) => {
     const body = z.object({ resetFromPortfolioId: z.uuid().optional() }).strict().safeParse(request.body ?? {})

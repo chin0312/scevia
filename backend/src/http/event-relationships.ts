@@ -36,24 +36,25 @@ export function registerEventRelationships(app: FastifyInstance, db: Database, r
     }
     const { expectedRevision, relationshipClass, review, evidence } = parsed.data
     const [eventAId, eventBId] = [parsed.data.eventAId, parsed.data.eventBId].sort() as [string, string]
-    return db.transaction(async (tx) => {
+    const outcome = await db.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'scevia:event-review:' + eventAId + ':' + eventBId}, 0))`)
       const canonical = await tx.select({ externalId: events.externalId }).from(events)
         .where(inArray(events.id, [eventAId, eventBId]))
       if (canonical.length !== 2 || canonical.some((event) => event.externalId.startsWith('simulation:'))) {
-        return reply.code(422).send({ error: { code: 'canonical_event_pair_required' } })
+        return { status: 422, body: { error: { code: 'canonical_event_pair_required' } } }
       }
       const [prior] = await tx.select().from(revisions).where(and(eq(revisions.eventAId, eventAId), eq(revisions.eventBId, eventBId)))
         .orderBy(desc(revisions.revision)).limit(1)
       if ((prior?.revision ?? 0) !== expectedRevision) {
-        return reply.code(409).send({ error: { code: 'event_relationship_revision_conflict' } })
+        return { status: 409, body: { error: { code: 'event_relationship_revision_conflict' } } }
       }
       await tx.insert(users).values({ id: reviewer, authSubject: 'development:' + reviewer }).onConflictDoNothing()
       const recordedAt = new Date()
       const revision = expectedRevision + 1
       await tx.insert(revisions).values({ eventAId, eventBId, revision, relationshipClass, review, evidence, reviewer, recordedAt })
-      return reply.code(201).send({ eventAId, eventBId, revision, supersedes: prior?.revision ?? null,
-        relationshipClass, review, evidence, recordedAt })
+      return { status: 201, body: { eventAId, eventBId, revision, supersedes: prior?.revision ?? null,
+        relationshipClass, review, evidence, recordedAt } }
     })
+    return reply.code(outcome.status).send(outcome.body)
   })
 }

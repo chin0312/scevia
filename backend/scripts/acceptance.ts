@@ -38,7 +38,7 @@ type Plan = {
   markets: { provider: 'polymarket' | 'kalshi' | 'hyperliquid' | 'jupiter'; market: string; source?: 'native'; follow?: boolean }[]
   history: { from: string; through: string }
   curatedSample?: { revision: string; marketCount: number; from: string; tradeExitCount: number;
-    cash: Array<{ venue: string; asset: string; balance: string }>; resolvedPayout: string; replay?: Json }
+    cash: Array<{ venue: string; asset: string; balance: string }>; resolvedPayout: string; replay?: Json; requirePopulatedHistory?: boolean; minimumCalibrationSamples?: number; alignedPair?: { instruments: [string, string]; from: string; through: string } }
   fallback?: { instrumentId: string; source: 'predexon' | 'prediction' }[]
   discovery: { polymarket: string; kalshi: string; jupiter: string }
   stress: Json
@@ -804,11 +804,18 @@ async function curatedSampleJourney() {
     const period = { from: expected.from, asOf }
     const resolved = await v1('GET', root + '/analytics/resolved-positions?' + new URLSearchParams({ ...period, asset: 'USD' }))
     const payout = resolved.items.reduce((total: Decimal, item: Json) => total.add(item.grossPayout ?? 0), new Decimal(0))
-    check(payout.eq(expected.resolvedPayout) && resolved.calibration.sampleCount > 0, 'resolved Sample payout or calibration mismatch')
+    check(payout.eq(expected.resolvedPayout) && resolved.calibration.sampleCount >= (expected.minimumCalibrationSamples ?? 1),
+      'resolved Sample payout or calibration mismatch')
     const research = await v1('GET', root + '/analytics/trade-research?' + new URLSearchParams({ ...period, currency: 'USD',
       groupBy: 'holdingDurationBand', secondaryGroupBy: 'preExitPositionSizeBand' }))
     check(research.sampleCount === expected.tradeExitCount && research.items.some((item: Json) => item.reporting?.netRealized != null),
       'curated Sample exits or converted results unavailable')
+    const convertedExits = research.items.flatMap((row: Json) => row.reporting?.netRealized == null
+      ? [] : [new Decimal(row.reporting.netRealized)])
+    const profitableExits = convertedExits.filter((result: Decimal) => result.gt(0)).length
+    const losingExits = convertedExits.filter((result: Decimal) => result.lt(0)).length
+    if (expected.requirePopulatedHistory) check(profitableExits > 0 && losingExits > 0,
+      'curated converted trade research lacks profitable or losing exits')
     check(research.groups.reduce((sum: number, row: Json) => sum + row.sampleCount, 0) === expected.tradeExitCount
       && research.items.some((row: Json) => row.averageEntryExecutionPrice != null && row.positionSizeBeforeExit != null),
       'curated cohort or scatter data unavailable')
@@ -819,7 +826,25 @@ async function curatedSampleJourney() {
     check(denominator.gt(0) && overlap.ratio !== null, 'curated Sample overlap unavailable')
     const mappedWeight = denominator.minus(overlap.left.unmappedKnownValue).div(denominator)
     check(new Decimal(overlap.ratio).minus(mappedWeight).abs().lt('0.000000000001'), 'curated Sample self overlap did not reconcile')
-    const refreshed = await v1('POST', '/demo/refresh', { portfolioId: sample.portfolioId, revision: sample.revision })
+    let refreshed = sample
+    let refreshOffset: number | null = 0
+    const refreshResults: Json[] = []
+    const refreshedIdentities = new Set<string>()
+    while (refreshOffset !== null) {
+      refreshed = await v1('POST', '/demo/refresh', { portfolioId: sample.portfolioId, revision: refreshed.revision, offset: refreshOffset })
+      const coverage = refreshed.refreshCoverage
+      check(coverage?.offset === refreshOffset && coverage.attempted <= 4 && refreshed.portfolioId === sample.portfolioId,
+        'curated refresh continuation returned inconsistent coverage')
+      for (const row of refreshed.refresh) {
+        const identity = JSON.stringify([row.provider, row.market])
+        check(!refreshedIdentities.has(identity), 'curated refresh attempted the same market twice in one sweep')
+        refreshedIdentities.add(identity)
+        refreshResults.push(row)
+      }
+      check(coverage.nextOffset === null || coverage.nextOffset > refreshOffset, 'curated refresh did not advance')
+      refreshOffset = coverage.nextOffset
+    }
+    check(refreshedIdentities.size === refreshed.refreshCoverage.total, 'curated refresh sweep missed a configured market')
     const after = await v1('GET', root + '/accounting?view=detail')
     const quantities = (value: Json) => value.holdings.map((row: Json) => [row.account, row.instrument, row.quantity])
       .sort((left: string[], right: string[]) => JSON.stringify(left).localeCompare(JSON.stringify(right)))
@@ -874,6 +899,7 @@ async function curatedSampleJourney() {
     }
     const cashComposition = await latestComposition('cash_inclusive')
     const cashPoint = cashComposition.items.findLast((item: Json) => item.rows?.length >= 4)
+    if (expected.requirePopulatedHistory) check(cashPoint, 'curated cash-inclusive venue composition is unavailable')
     if (!cashPoint) check(cashComposition.items.some((item: Json) =>
       item.reason === 'complete_cash_and_inventory_unavailable' || item.missingConversions > 0),
     'curated cash-inclusive composition lacks a coverage reason')
@@ -885,19 +911,28 @@ async function curatedSampleJourney() {
     check(new Decimal(compositionPoint.denominator).eq(compositionTotal), 'curated historical venue composition does not reconcile')
     const performance = await v1('GET', root + '/analytics/reporting-performance?' + new URLSearchParams({ ...period, currency: 'USD' }))
     check(performance.history.length > 1 && performance.native.length >= 3, 'curated performance coverage unavailable')
+    const eligibleReturnPoints = performance.history.filter((point: Json) => point.twr != null).length
+    if (expected.requirePopulatedHistory) check(eligibleReturnPoints > 1, 'curated consolidated returns are unavailable')
     const risk = await v1('GET', root + '/analytics/exposure?' + new URLSearchParams({ asset: 'USD', asOf }))
     check(risk.exposure.instruments.some((item: Json) => new Decimal(item.quantity).gt(0)), 'curated native exposure unavailable')
-    const resolvedHolding = resolved.items.find((row: Json) => row.selectedOutcomeOccurred === true && row.instrument)
-    check(resolvedHolding, 'curated winning settlement instrument unavailable')
-    const settledPosition = await v1('GET', root + '/accounting/position-detail?instrumentId=' + resolvedHolding.instrument)
-    const settledMarket = await v1('GET', '/markets/' + settledPosition.catalog.marketId)
-    const settledCanonical = settledMarket.outcomes.find((row: Json) => row.id === resolvedHolding.instrument)?.canonicalInstrumentId
-    const historicalEntry = settledPosition.transactions.items.find((row: Json) => row.observation.type === 'buy')
-    check(settledCanonical && historicalEntry, 'curated historical calibration identity unavailable')
-    const marketCalibration = await v1('POST', '/market-references/calibration', {
-      instruments: [settledCanonical], forecastAt: historicalEntry.observation.timestamp, resolvedThrough: asOf, method: 'historical_close',
-    })
-    check(marketCalibration.sampleCount + marketCalibration.excluded.length === 1, 'curated market calibration did not qualify its sample')
+    const resolvedHoldings = resolved.items.filter((row: Json) => row.selectedOutcomeOccurred === true && row.instrument)
+    check(resolvedHoldings.length > 0, 'curated winning settlement instrument unavailable')
+    const marketCalibration: { sampleCount: number; excluded: Json[] } = { sampleCount: 0, excluded: [] }
+    for (const resolvedHolding of resolvedHoldings) {
+      const settledPosition = await v1('GET', root + '/accounting/position-detail?instrumentId=' + resolvedHolding.instrument)
+      const settledMarket = await v1('GET', '/markets/' + settledPosition.catalog.marketId)
+      const settledCanonical = settledMarket.outcomes.find((row: Json) => row.id === resolvedHolding.instrument)?.canonicalInstrumentId
+      const historicalEntry = settledPosition.transactions.items.find((row: Json) => row.observation.type === 'buy')
+      check(settledCanonical && historicalEntry, 'curated historical calibration identity unavailable')
+      const observation = await v1('POST', '/market-references/calibration', {
+        instruments: [settledCanonical], forecastAt: historicalEntry.observation.timestamp, resolvedThrough: asOf, method: 'historical_close',
+      })
+      check(observation.sampleCount + observation.excluded.length === 1, 'curated market calibration did not qualify its sample')
+      marketCalibration.sampleCount += observation.sampleCount
+      marketCalibration.excluded.push(...observation.excluded)
+    }
+    if (expected.minimumCalibrationSamples !== undefined) check(marketCalibration.sampleCount >= expected.minimumCalibrationSamples,
+      'curated market calibration has insufficient verified samples')
     const hour = 3_600_000
     const gridThrough = Math.floor(Date.parse(through) / hour) * hour
     const correlation = await v1('POST', '/market-references/aligned', {
@@ -905,8 +940,17 @@ async function curatedSampleJourney() {
       through: new Date(gridThrough).toISOString(), frequency: 'hourly', method: 'historical_close',
       comparisonBasis: 'reporting_currency', currency: 'USD',
     })
-    const pair = correlation.pairs[0]
-    check(correlation.total === 24 && (pair.coefficient !== null || pair.reason), 'curated correlation result lacks evidence qualification')
+    const recentPair = correlation.pairs[0]
+    check(correlation.total === 24 && (recentPair.coefficient !== null || recentPair.reason), 'curated correlation result lacks evidence qualification')
+    let pair = recentPair
+    if (expected.alignedPair) {
+      const aligned = await v1('POST', '/market-references/aligned', {
+        ...expected.alignedPair, frequency: 'hourly', method: 'historical_close', comparisonBasis: 'native',
+      })
+      pair = aligned.pairs[0]
+      check(pair?.coefficient != null && new Decimal(pair.coefficient).abs().lte(1) && pair.pairedChanges >= 3,
+        'curated archival pair has insufficient genuine aligned changes: ' + JSON.stringify(pair))
+    }
     const scenarioTrial = async () => {
       const holding = after.holdings.find((row: Json) => row.venue === 'kalshi' && row.mark != null && new Decimal(row.quantity).gt(0))
       check(holding, 'curated Sample scenario holding unavailable')
@@ -969,8 +1013,10 @@ async function curatedSampleJourney() {
       frozenReplay, cashInclusiveComposition: cashPoint ? 'available' : cashComposition.items.at(-1)?.reason ?? 'qualified',
       marketCalibration: { samples: marketCalibration.sampleCount, exclusions: marketCalibration.excluded.map((row: Json) => row.reason) },
       correlation: { pairedChanges: pair.pairedChanges, coefficient: pair.coefficient, reason: pair.reason },
-      compositionPoints: composition.items.length, performancePoints: performance.history.length, markets: expected.marketCount, exits: research.sampleCount, payout: payout.toFixed(), calibration: resolved.calibration.sampleCount,
-      overlap: overlap.ratio, refresh: refreshed.refreshCoverage }
+      compositionPoints: composition.items.length, performancePoints: performance.history.length,
+      eligibleReturnPoints,
+      endingReturnQualification: performance.ending?.ineligibleReason ?? null, markets: expected.marketCount, exits: research.sampleCount, profitableExits, losingExits, payout: payout.toFixed(), calibration: resolved.calibration.sampleCount,
+      overlap: overlap.ratio, refresh: { total: refreshedIdentities.size, results: refreshResults } }
   })
 }
 
