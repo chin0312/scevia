@@ -66,3 +66,17 @@ The Jupiter market metadata can be retrieved before its book. The worker previou
 The common-inception dataset is the documented configuration for new demonstration workspaces. It retains the original authorized observations and hypothetical executions. In an isolated clone the held Jupiter retry was brought due to avoid waiting out previous runs' accumulated backoff. The first observed cycle then reported an eligible mark for each of the seven open holdings, 4004.834533658834 USD consolidated value, and 101 eligible return points with an eligible ending return. Repeated and restarted readings are tracked separately below.
 
 Two prospective live Jupiter replacements returned observed order books but zero eligible observations from the requested seven-day archive. The existing discovery-only entry remains explicitly unqualified pending a better-evidenced replacement.
+
+### Repeated valuation and restart
+
+The same common-inception workspace returned the following results. Each completed reading used eligible marks for all seven active holdings, and the restart preserved the portfolio, catalog revision and hypothetical trades.
+
+| Check | Consolidated USD value | Eligible return points | Ending return |
+| --- | ---: | ---: | --- |
+| First completed cycle | 4004.834533658834 | 101 | Available |
+| Following ordinary cycle | 4004.776069505834 | 101 | Available |
+| Read after server restart | 4004.77797790723 | 101 | Available |
+
+The held Jupiter book advanced on the first two cycles. The restarted read retained the latest eligible book within the existing freshness window. A fresh worker acquisition after restart still needs a separate observation. The curated research query produced 12 exits, including four positive and six negative converted net results. The remaining two were outside those positive/negative counts. The portfolio and market calibration were populated with one independently verified settled market. A single outcome remains limited evidence for calibration even though the calculation is usable.
+
+To repeat the restart check, initialize a disposable workspace using the common-inception configuration. With continuous tracking enabled, record Sample identity, the active position marks, held market quote clocks, and `reporting-performance` ending coverage for two ordinary worker intervals. Stop and restart the built backend using the same database and authorized capture. Repeat the reads and confirm that holdings and hypothetical trades remain unchanged while the worker advances quote clocks. Use the existing startup flags and provider budgets. A recent quote retained across restart and a fresh quote acquired after restart are different checks.

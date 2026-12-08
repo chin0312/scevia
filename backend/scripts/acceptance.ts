@@ -809,6 +809,12 @@ async function curatedSampleJourney() {
       groupBy: 'holdingDurationBand', secondaryGroupBy: 'preExitPositionSizeBand' }))
     check(research.sampleCount === expected.tradeExitCount && research.items.some((item: Json) => item.reporting?.netRealized != null),
       'curated Sample exits or converted results unavailable')
+    const convertedExits = research.items.flatMap((row: Json) => row.reporting?.netRealized == null
+      ? [] : [new Decimal(row.reporting.netRealized)])
+    const profitableExits = convertedExits.filter((result: Decimal) => result.gt(0)).length
+    const losingExits = convertedExits.filter((result: Decimal) => result.lt(0)).length
+    if (expected.requirePopulatedHistory) check(profitableExits > 0 && losingExits > 0,
+      'curated converted trade research lacks profitable or losing exits')
     check(research.groups.reduce((sum: number, row: Json) => sum + row.sampleCount, 0) === expected.tradeExitCount
       && research.items.some((row: Json) => row.averageEntryExecutionPrice != null && row.positionSizeBeforeExit != null),
       'curated cohort or scatter data unavailable')
@@ -1001,7 +1007,7 @@ async function curatedSampleJourney() {
       correlation: { pairedChanges: pair.pairedChanges, coefficient: pair.coefficient, reason: pair.reason },
       compositionPoints: composition.items.length, performancePoints: performance.history.length,
       eligibleReturnPoints,
-      endingReturnQualification: performance.ending?.ineligibleReason ?? null, markets: expected.marketCount, exits: research.sampleCount, payout: payout.toFixed(), calibration: resolved.calibration.sampleCount,
+      endingReturnQualification: performance.ending?.ineligibleReason ?? null, markets: expected.marketCount, exits: research.sampleCount, profitableExits, losingExits, payout: payout.toFixed(), calibration: resolved.calibration.sampleCount,
       overlap: overlap.ratio, refresh: { total: refreshedIdentities.size, results: refreshResults } }
   })
 }

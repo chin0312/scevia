@@ -201,11 +201,15 @@ export class TrackingWorker {
           leaseUntil: null, leaseToken: null, nextAttemptAt: nextTime(new Date(), interval, 0) }).where(key)
       })
     } catch (error) {
+      if (signal.aborted) {
+        await this.db.update(marketTracking).set({ leaseToken: null, leaseUntil: null }).where(key)
+        return true
+      }
       const consecutiveFailures = job.job.failures + 1
       const knownReasons = new Set(['tracking_market_scope', 'tracking_market_unavailable', 'tracking_acquisition_source_missing',
         'tracking_provider_unavailable', 'tracking_resolution_identity', 'tracking_conflicting_observation', 'jupiter_not_found',
         'jupiter_rate_limited', 'jupiter_response_unavailable', 'jupiter_market_identity', 'provider_budget_exceeded'])
-      const reason = signal.aborted ? 'worker_stopping' : taskSignal.aborted ? 'worker_deadline_exceeded'
+      const reason = taskSignal.aborted ? 'worker_deadline_exceeded'
         : error instanceof z.ZodError ? 'invalid_provider_evidence'
           : error instanceof Error && knownReasons.has(error.message) ? error.message : 'acquisition_failed'
       await this.db.update(marketTracking).set({ failures: consecutiveFailures, leaseToken: null, leaseUntil: null,
