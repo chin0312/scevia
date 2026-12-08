@@ -29,3 +29,4 @@ dist-ssr
 /blob-report/
 acceptance/screens/
 acceptance/*.jsonl
+acceptance/summary.json

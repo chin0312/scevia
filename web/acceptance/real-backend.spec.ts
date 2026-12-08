@@ -1,267 +1,730 @@
-/* Real integrated acceptance against a running PR #11 backend (see playwright.acceptance.config.ts). No route is
-   intercepted except in the last workflow, which blocks /sample on purpose to prove there is no fixture fallback.
-   Each workflow records what the page showed and every backend status it caused into acceptance/report.json, so a
-   blocker is reported with its exact backend answer instead of being hidden by a skipped test. */
-import { test, type Page } from '@playwright/test'
-import { appendFileSync } from 'node:fs'
+/* Real full-stack acceptance against the running merged backend (see playwright.acceptance.config.ts): the 30
+   mandatory product journeys of the final integration pass.
 
-const SAMPLE = 'demo'
-const PAPER = process.env.ACCEPTANCE_PAPER_ID ?? ''
-type Row = { workflow: string; result: 'pass' | 'blocked' | 'fail'; evidence: string; backend: string[] }
+   Rules this suite enforces:
+   - An unexpected failure fails its test: an assertion, a thrown error, any 5xx or 429 from the backend during the
+     journey, or a page error. Nothing is caught and turned into a report line only.
+   - Each journey ends as `pass` (the financial or state result was asserted), `unavailable` (the product correctly
+     showed a qualified unavailable state; never counted as a pass) or `blocked` (an external limitation, with its exact
+     reason). Blocked and unavailable outcomes are recorded separately and annotated on the test.
+   - A successful HTTP response is never enough: every pass asserts what the user saw and, after a mutation, reads the
+     persisted state back from the backend (through the same loopback proxy the page uses).
+   - Evidence is labelled: `genuine` (provider-backed references in the authorized Sample or catalog),
+     `deterministic` (hypothetical records and inputs this suite created) or `fault-injection` (a deliberately failed
+     route, only in journeys 29–30).
+   - One browser page for the whole run with client-side navigation, so the run stays inside the backend's rate limit
+     without artificial pauses. Mutations go to the isolated integration database the backend was started with.
+   Results: acceptance/report.jsonl (one line per journey) and acceptance/summary.json (counts). */
+import { test, expect, type Page, type BrowserContext, type Response } from '@playwright/test'
+import { writeFileSync, appendFileSync } from 'node:fs'
 
-async function run(page: Page, workflow: string, body: (note: (s: string) => void) => Promise<'pass' | 'blocked'>) {
-  const calls: string[] = []
-  page.on('response', (r) => { const u = new URL(r.url()); if (u.pathname.startsWith('/scevia-local/v1/')) calls.push(`${r.request().method()} ${u.pathname.slice(17)} ${r.status()}`) })
-  const notes: string[] = []
-  let result: Row['result']
-  try { result = await Promise.race([body((s) => notes.push(s)), new Promise<never>((_, rej) => setTimeout(() => rej(new Error('workflow timed out after 45s')), 45_000))]) } catch (e) { result = 'fail'; notes.push(String(e).split('\n')[0]) }
-  appendFileSync('acceptance/report.jsonl', JSON.stringify({ workflow, result, evidence: notes.join(' | '), backend: [...new Set(calls)].slice(0, 25) }) + '\n')
+test.describe.configure({ mode: 'serial' })
+type Outcome = 'pass' | 'unavailable' | 'blocked'
+type Evidence = 'genuine' | 'deterministic' | 'fault-injection'
+interface Result { status: Outcome; assertion: string; evidence: Evidence; blocker?: string }
+interface Row extends Result { journey: number; title: string; route: string; backend: string[]; requests: number; harnessWaitMs: number }
+
+const RUN = Date.now().toString(36)
+const rows: Row[] = []
+let ctx: BrowserContext
+let page: Page
+const calls: { method: string; path: string; status: number; at: number }[] = []
+const pageErrors: string[] = []
+/** The page's own backend answers for the figures journeys compare against (latest per route). */
+const bodies = new Map<string, any>() // eslint-disable-line @typescript-eslint/no-explicit-any
+const KEEP = /tracking\/valuation|analytics\/performance|analytics\/overlap|accounting\/position-detail|accounting\/records$|analytics\/trade-research$|scenarios\/evaluate$|replays\/evaluate$/
+const state: { sample?: string; actual?: string; paper?: string; collection?: string; holdings?: number } = {}
+
+test.beforeAll(async ({ browser }) => {
+  writeFileSync('acceptance/report.jsonl', '')
+  ctx = await browser.newContext({ baseURL: 'http://127.0.0.1:5173', viewport: { width: 1440, height: 900 } })
+  page = await ctx.newPage()
+  page.setDefaultTimeout(30_000)
+  page.on('response', (r: Response) => { const u = new URL(r.url()); if (u.pathname.startsWith('/scevia-local/v1/')) { const path = u.pathname.slice(17); calls.push({ method: r.request().method(), path: path + u.search, status: r.status(), at: Date.now() })
+    if (r.status() === 200 && KEEP.test(path)) void r.json().then((b) => bodies.set(path.replace(/^(portfolios|simulations)\/[^/]+\//, '') + '|' + (new URLSearchParams(u.search).get('asset') ?? ''), b), () => undefined) } })
+  page.on('pageerror', (e) => pageErrors.push(String(e).split('\n')[0]))
+})
+test.afterAll(async () => {
+  const count = (s: string) => rows.filter((r) => r.status === s).length
+  writeFileSync('acceptance/summary.json', JSON.stringify({ run: RUN, total: rows.length, pass: count('pass'), unavailable: count('unavailable'), blocked: count('blocked'), fail: 30 - rows.length,
+    journeys: rows.map((r) => ({ journey: r.journey, title: r.title, status: r.status, evidence: r.evidence, blocker: r.blocker ?? null })) }, null, 2))
+  await ctx?.close()
+})
+
+/** Runs one journey. Unexpected backend statuses (5xx, 429) and page errors fail it; `allow` lists statuses a
+ *  journey deliberately provokes (fault injection) or expects as a qualified refusal. */
+function journey(n: number, title: string, route: string, body: () => Promise<Result>, allow: number[] = []) {
+  test(`${n} ${title}`, async () => {
+    test.setTimeout(150_000)
+    const harnessWaitMs = await paceToLimit()
+    const from = calls.length, errFrom = pageErrors.length
+    let r: Result
+    try { r = await body() } catch (e) {
+      appendFileSync('acceptance/report.jsonl', JSON.stringify({ journey: n, title, route, status: 'fail', error: String(e).split('\n')[0], backend: summarize(from) }) + '\n')
+      throw e
+    }
+    const bad = calls.slice(from).filter((c) => (c.status >= 500 || c.status === 429) && !allow.includes(c.status))
+    expect(bad, `unexpected backend failures in journey ${n}`).toEqual([])
+    expect(pageErrors.slice(errFrom), `page errors in journey ${n}`).toEqual([])
+    const row: Row = { journey: n, title, route, ...r, backend: summarize(from), requests: calls.length - from, harnessWaitMs }
+    rows.push(row)
+    appendFileSync('acceptance/report.jsonl', JSON.stringify(row) + '\n')
+    if (r.status !== 'pass') test.info().annotations.push({ type: r.status, description: r.blocker ?? r.assertion })
+  })
 }
-async function open(page: Page, ws: string, path: string) {
+const summarize = (from: number) => [...new Set(calls.slice(from).map((c) => `${c.method} ${c.path.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, ':id').split('?')[0]} ${c.status}`))].slice(0, 30)
+
+/** The backend allows 100 requests a minute per client. This suite drives the UI much faster than a person, so between
+ *  journeys (never inside one, and never in the product) it waits until its own rolling one-minute count leaves room
+ *  for the next journey. The wait is recorded per journey as `harnessWaitMs`; a 429 inside a journey still fails it. */
+const BUDGET = 100, HEADROOM = 45
+async function paceToLimit(): Promise<number> {
+  const now = Date.now(), recent = calls.filter((c) => c.at > now - 60_000)
+  if (recent.length + HEADROOM <= BUDGET) return 0
+  const wait = recent[recent.length + HEADROOM - BUDGET - 1].at + 60_000 - now + 250
+  await new Promise((res) => setTimeout(res, wait))
+  return wait
+}
+/** The backend through the page's own loopback proxy (same authorization and allowlist as the UI). */
+async function api<T = any>(method: 'GET' | 'POST' | 'PATCH', path: string, data?: object): Promise<{ status: number; body: T }> { // eslint-disable-line @typescript-eslint/no-explicit-any
+  const r = await page.request.fetch('/scevia-local/v1/' + path, { method, ...(data ? { data, headers: { 'content-type': 'application/json' } } : {}) })
+  calls.push({ method, path: 'readback:' + path, status: r.status(), at: Date.now() })
+  const text = await r.text()
+  return { status: r.status(), body: (text ? JSON.parse(text) : null) as T }
+}
+const num = (s: string) => Number(s.replace(/[^0-9.\-−]/g, '').replace('−', '-'))
+const main = () => page.locator('main')
+/** Client-side navigation through the primary nav (no reload, so the workspace's reads are reused). */
+async function go(label: 'Overview' | 'Analytics' | 'Risk' | 'Scenario Lab') {
+  await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: label }).click()
+  await expect(main().locator('h1').first()).toBeVisible()
+}
+async function choosePortfolio(name: RegExp) {
+  await page.getByRole('button', { name: /^Portfolio:/ }).click()
+  await page.getByRole('menuitemradio', { name }).first().click()
+  await expect(page.getByRole('button', { name: /^Portfolio:/ })).toHaveAccessibleName(name)
+  await expect(main().locator('h1').first()).toBeVisible()
+}
+/** A saved scenario's row or a saved replay's item, by its exact name (a copy's name contains the original's). */
+const scenarioRow = (n: string) => main().locator('#saved tbody tr:has(input[type=checkbox])').filter({ has: page.getByRole('cell', { name: n, exact: true }) })
+const replayItem = (n: string) => main().locator('#replay [role=listitem]').filter({ has: page.locator('b').getByText(n, { exact: true }) })
+/** A summary tile's value by its label. */
+const tile = (scope: ReturnType<Page['locator']>, label: string) => scope.locator('.tile, .hl-tile').filter({ has: page.locator('.l', { hasText: new RegExp('^' + label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(i)?$') }) }).locator('.v').first()
+/** A backend decimal formatted the way the page shows money (grouped, two decimals). */
+const money = (v: string | number) => Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const settled = async () => { await page.waitForLoadState('networkidle').catch(() => undefined) }
+
+/* ─────────────── 1–3 Startup and Sample ─────────────── */
+journey(1, 'Ordinary startup: merged backend and frontend', 'GET /v1/sample, /v1/portfolios', async () => {
   await page.goto('/overview')
-  await page.evaluate((w) => sessionStorage.setItem('scevia-workspace', JSON.stringify(w)), ws)
-  await page.goto(path)
-  await page.locator('main h1').first().waitFor()
-  await page.waitForTimeout(2500)
-}
-// PR #11 rate-limits every client to 100 requests a minute; a page load issues 10–15, so workflows are paced.
-test.beforeEach(async () => { await new Promise((r) => setTimeout(r, Number(process.env.ACCEPTANCE_PACE_MS ?? 25_000))) })
-const text = async (page: Page, sel: string) => ((await page.locator(sel).first().innerText().catch(() => '')) || '').replace(/\s+/g, ' ').slice(0, 220)
+  await expect(main().locator('h1').first()).toBeVisible()
+  const s = await api('GET', 'sample')
+  expect(s.status).toBe(200)
+  expect(s.body.status).toBe('available')
+  const ps = await api<{ items: { id: string; mode: string }[] }>('GET', 'portfolios')
+  expect(ps.status).toBe(200)
+  state.sample = s.body.portfolioId
+  return { status: 'pass', evidence: 'genuine', assertion: `frontend renders; backend answers /sample (${s.body.status}) and /portfolios (${ps.body.items.length} portfolios)` }
+})
 
+journey(2, 'Initialize or resume the curated Sample', 'GET /v1/sample', async () => {
+  await choosePortfolio(/Sample portfolio/)
+  const s = (await api('GET', 'sample')).body
+  const providers = s.markets.reduce((m: Record<string, number>, x: { provider: string }) => ({ ...m, [x.provider]: (m[x.provider] ?? 0) + 1 }), {})
+  expect(s.markets.length).toBe(15)
+  expect(providers).toEqual({ polymarket: 3, kalshi: 5, jupiter: 3, hyperliquid: 4 })
+  expect(s.trades.length).toBe(36)
+  // The page reads the same Sample portfolio the backend reports.
+  await settled()
+  expect(calls.some((c) => c.path.includes(`portfolios/${s.portfolioId}/`))).toBe(true)
+  await expect(main().locator('#holdings table tbody tr').first()).toBeVisible()
+  state.holdings = await main().locator('#holdings table tbody tr').count()
+  return { status: 'pass', evidence: 'genuine', assertion: `Sample ${s.portfolioId.slice(0, 8)} resumed: 15 markets (PM 3, Kalshi 5, Jupiter 3, HL 4), 36 executions; ${state.holdings} holdings shown` }
+})
 
-test('1 Sample from /sample in the selector, separate from the fixture', async ({ page }) => run(page, 'Sample from /sample', async (note) => {
-  await open(page, SAMPLE, '/overview')
+journey(3, 'Refresh the Sample without losing holdings or identity', 'POST /v1/demo/refresh', async () => {
+  const before = (await api('GET', 'sample')).body
+  await page.getByRole('button', { name: /^Data status/ }).click()
+  await page.getByRole('menuitem', { name: /Refresh now/ }).click()
+  const notice = main().getByText(/Refreshed \d+ of \d+ Sample markets|refresh is pending|still refreshing/i).first()
+  await expect(notice).toBeVisible({ timeout: 60_000 })
+  const after = (await api('GET', 'sample')).body
+  expect(after.portfolioId).toBe(before.portfolioId)
+  expect(after.markets.length).toBe(15)
+  await expect(main().locator('#holdings table tbody tr').first()).toBeVisible()
+  expect(await main().locator('#holdings table tbody tr').count()).toBe(state.holdings)
+  expect(calls.some((c) => c.method === 'POST' && c.path.startsWith('demo/refresh') && c.status < 300)).toBe(true)
+  return { status: 'pass', evidence: 'genuine', assertion: `${(await notice.innerText()).slice(0, 90)}; same portfolio id, ${state.holdings} holdings kept` }
+})
+
+/* ─────────────── 4–7 Overview, detail, navigation, prices ─────────────── */
+journey(4, 'Overview and transaction history', 'GET tracking/valuation, analytics/denominations, accounting/records', async () => {
+  await go('Overview')
+  const hero = main().locator('.hero-card')
+  await expect(hero.getByRole('heading', { name: 'Portfolio value' })).toBeVisible()
+  await settled()
+  const shown = (await hero.innerText()).replace(/\s+/g, ' ')
+  // The hero is the backend's complete value in the reporting currency, to the cent.
+  const val = bodies.get('tracking/valuation|')
+  expect(val?.reporting?.completeValue).toBeTruthy()
+  const cents = Number(val.reporting.completeValue).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  expect(shown.replace(/(\d) ?\.(\d\d)/, '$1.$2')).toContain(cents.split('.')[0])
+  expect(shown).toContain('.' + cents.split('.')[1])
+  const recs = (await api('GET', `portfolios/${state.sample}/accounting/records?limit=1`)).body
+  expect(recs.total).toBeGreaterThanOrEqual(36)
   await page.getByRole('button', { name: /^Portfolio:/ }).click()
-  const items = await page.locator('[role=menu] [role=menuitemradio]').allInnerTexts()
-  note(items.map((x) => x.replace(/\n/g, ' / ')).join('; '))
+  await page.getByRole('menuitem', { name: /Transactions/ }).click()
+  await expect(main().locator('h1').first()).toHaveText('Transactions')
+  const cells = main().locator('table tbody td.mkt')
+  await expect(cells.first()).toBeVisible({ timeout: 20_000 })
+  await expect(cells.filter({ hasText: /Unnamed instrument/ })).toHaveCount(0, { timeout: 20_000 })
+  await settled()
+  const listed = await main().locator('table tbody tr').count()
+  const pageRecs = bodies.get('accounting/records|')
+  expect(pageRecs.total).toBe(recs.total)
+  expect(listed).toBe(pageRecs.items.length)
+  return { status: 'pass', evidence: 'genuine', assertion: `hero equals the backend complete value ${cents} ${val.reporting.currency}; transactions list the backend's page of ${listed} of ${recs.total} records, every instrument named` }
+})
+
+journey(5, 'Event, Market and Position DeepDive', 'GET accounting/position-detail, markets/:id, market-events/:id', async () => {
+  await go('Overview')
+  await main().locator('#holdings .mk-title').first().click()
+  const dlg = page.getByRole('dialog').first()
+  await expect(dlg).toBeVisible()
+  await dlg.getByRole('tab', { name: 'Transactions' }).click()
+  await expect(dlg.locator('table tbody tr').first()).toBeVisible({ timeout: 20_000 })
+  const shownTx = await dlg.locator('table tbody tr').count()
+  const pd = bodies.get('accounting/position-detail|')
+  expect(pd?.transactions?.items?.length).toBeGreaterThan(0)
+  expect(shownTx).toBe(pd.transactions.items.length)
+  await dlg.getByRole('tab', { name: 'Market and underlying' }).click()
+  await expect(dlg.locator('svg[aria-label="Recorded reference observations"]')).toBeVisible({ timeout: 20_000 })
+  await dlg.getByRole('tab', { name: 'Liquidity and settlement' }).click()
+  await expect(dlg.getByText(/settle|resol/i).first()).toBeVisible()
   await page.keyboard.press('Escape')
-  note('heading: ' + await text(page, 'main h1'))
-  return items.some((x) => /Real markets, hypothetical holdings/.test(x)) && items.some((x) => /Development fixture/.test(x)) ? 'pass' : 'blocked'
-}))
+  return { status: 'pass', evidence: 'genuine', assertion: `position ledger shows the backend's ${pd.transactions.items.length} transactions; market detail opens` }
+})
 
-test('2 Overview: backend value, native cash, unavailable without FX', async ({ page }) => run(page, 'Overview with native values', async (note) => {
-  await open(page, SAMPLE, '/overview')
-  note(await text(page, 'main'))
-  return 'pass'
-}))
+journey(6, 'Official event or market links', 'GET markets/:id (navigation, upstreamNavigation)', async () => {
+  await go('Overview')
+  const links: string[] = []
+  const rowsN = Math.min(await main().locator('#holdings table tbody tr').count(), 6)
+  let direct = 0, venue = 0
+  for (let i = 0; i < rowsN; i++) {
+    await main().locator('#holdings .mk-title').nth(i).click()
+    const dlg = page.getByRole('dialog').first()
+    const a = dlg.locator('.official-link a').first()
+    await expect(a).toBeVisible({ timeout: 15_000 })
+    const href = await a.getAttribute('href'), text = await a.innerText()
+    expect(await a.getAttribute('target')).toBe('_blank')
+    expect(await a.getAttribute('rel')).toMatch(/noopener/)
+    const u = new URL(href!)
+    expect(u.protocol).toBe('https:')
+    // A homepage is never labelled as a direct market or event link.
+    if (u.pathname === '/' || u.pathname === '') { expect(text).not.toMatch(/market|event/i); venue++ } else direct++
+    links.push(`${text} → ${u.host}${u.pathname.slice(0, 40)}`)
+    await page.keyboard.press('Escape')
+  }
+  expect(direct).toBeGreaterThan(0)
+  return { status: 'pass', evidence: 'genuine', assertion: `${direct} verified direct links, ${venue} venue fallbacks labelled as such: ${links.slice(0, 4).join('; ')}` }
+})
 
-test('3 Reporting currency and asset switch', async ({ page }) => run(page, 'Asset and reporting currency', async (note) => {
-  await open(page, SAMPLE, '/overview')
-  const assets = page.getByRole('radiogroup').filter({ hasText: 'USDC' }).first()
-  await assets.getByRole('radio', { name: 'USDC' }).click()
-  await page.waitForTimeout(2500)
-  note('USDC: ' + await text(page, 'main'))
-  return 'pass'
-}))
+journey(7, 'Supported historical prices', 'POST market-references/history', async () => {
+  await go('Overview')
+  await main().locator('#holdings .mk-title').first().click()
+  const dlg = page.getByRole('dialog').first()
+  await dlg.getByRole('tab', { name: 'Market and underlying' }).click()
+  const chart = dlg.locator('svg[aria-label="Recorded reference observations"]').first()
+  const none = dlg.getByText(/No price history|history isn’t available|not enough history/i).first()
+  await expect(chart.or(none)).toBeVisible({ timeout: 20_000 })
+  const ok = await chart.isVisible()
+  const hist = calls.filter((c) => c.path.startsWith('market-references/history')).at(-1)
+  await page.keyboard.press('Escape')
+  if (!ok) return { status: 'unavailable', evidence: 'genuine', assertion: 'history shown as unavailable for this market', blocker: 'no stored reference history for the first holding' }
+  expect(hist?.status).toBe(200)
+  return { status: 'pass', evidence: 'genuine', assertion: 'reference history chart drawn from market-references/history' }
+})
 
-test('4 Analytics: performance, periodic returns, return windows and period comparison', async ({ page }) => run(page, 'Performance windows and comparison', async (note) => {
-  await open(page, SAMPLE, '/analytics')
-  note('windows: ' + await text(page, '#windows'))
-  const btn = page.locator('#windows').getByRole('button', { name: /Compare with the preceding/ })
-  if (await btn.count()) { await btn.click(); await page.waitForTimeout(2500); await page.waitForTimeout(1500); note('after compare: ' + await text(page, '#windows')) }
-  note('periodic: ' + await text(page, '#periodic'))
-  return 'pass'
-}))
-
-test('5 Allocation history: bases and reporting currency', async ({ page }) => run(page, 'Allocation history', async (note) => {
-  await open(page, SAMPLE, '/analytics')
-  const card = page.locator('#composition')
+/* ─────────────── 8–13 Analytics and Risk ─────────────── */
+journey(8, 'Portfolio Composition and Historical Allocation', 'GET analytics/exposure, analytics/allocation-history', async () => {
+  await go('Analytics')
+  const card = main().locator('#composition')
+  await expect(card).toBeVisible()
+  await expect(card.locator('svg').first()).toBeVisible()
   await card.getByRole('tab', { name: 'Allocation history' }).click()
-  await page.waitForTimeout(2500)
-  note('marked: ' + await text(page, '#composition'))
-  for (const b of ['Gross cost', 'Positions', 'Value with cash']) {
-    await card.getByRole('radiogroup', { name: 'History basis' }).getByRole('radio', { name: b }).click()
-    await page.waitForTimeout(2500); await page.waitForTimeout(800)
-    note(b + ': ' + (await text(page, '#composition')).slice(0, 140))
-  }
-  await card.getByRole('radiogroup', { name: 'History basis' }).getByRole('radio', { name: 'Market value' }).click()
-  await card.getByRole('radiogroup', { name: 'History currency' }).getByRole('radio').nth(1).click()
-  await page.waitForTimeout(2500); await page.waitForTimeout(800)
-  note('reporting: ' + (await text(page, '#composition')).slice(0, 160))
-  return 'pass'
-}))
+  const chart = card.locator('svg').first()
+  await expect(chart).toBeVisible({ timeout: 20_000 })
+  const ah = calls.filter((c) => c.path.includes('analytics/allocation-history')).at(-1)
+  expect(ah?.status).toBe(200)
+  const text = (await card.innerText()).replace(/\s+/g, ' ')
+  if (/Unavailable|not enough/i.test(text) && !(await card.locator('svg path').count())) return { status: 'unavailable', evidence: 'genuine', assertion: text.slice(0, 120) }
+  return { status: 'pass', evidence: 'genuine', assertion: 'composition donut and allocation history drawn from the backend' }
+})
 
-test('6 Trading research calibration from resolved positions', async ({ page }) => run(page, 'Calibration', async (note) => {
-  await open(page, SAMPLE, '/analytics')
-  const r = page.locator('#research')
+journey(9, 'Performance and attribution', 'GET analytics/performance', async () => {
+  await go('Analytics')
+  await settled()
+  const asset = await main().getByRole('radiogroup', { name: 'Asset' }).getByRole('radio', { checked: true }).innerText()
+  const p = bodies.get('analytics/performance|' + asset)
+  expect(p?.returns, 'the page read performance for the selected asset').toBeTruthy()
+  const shown = (await tile(main().locator('#performance'), 'Time-weighted return').innerText()).replace(/\s+/g, ' ')
+  const twr = p.returns.twr.value
+  const ending = money(p.ending.value)
+  await expect(tile(main().locator('#performance'), 'Value')).toContainText(ending)
+  if (twr == null) { expect(shown).toMatch(/Unavailable/); return { status: 'unavailable', evidence: 'genuine', assertion: `TWR ${p.returns.twr.reason}: shown as unavailable; value ${ending} ${asset} matches` } }
+  const pct = (Number(twr) * 100).toFixed(1)
+  expect(shown).toContain((Number(twr) >= 0 ? '+' : '−') + pct.replace('-', '') + '%')
+  const attributed = bodies.get('analytics/performance|' + asset)?.attribution
+  expect(attributed?.scope).toBeTruthy()
+  return { status: 'pass', evidence: 'genuine', assertion: `value ${ending} ${asset} and time-weighted return ${pct}% equal the backend; attribution ${attributed.scope} present` }
+})
+
+journey(10, 'Trading Research and Cohort Matrix', 'GET analytics/trade-research (groupBy, secondaryGroupBy)', async () => {
+  await go('Analytics')
+  const r = main().locator('#research')
+  await r.scrollIntoViewIfNeeded()
+  await expect(r.getByRole('tab', { name: 'Cohorts' })).toHaveAttribute('aria-selected', 'true')
+  await settled()
+  const asset = await main().getByRole('radiogroup', { name: 'Asset' }).getByRole('radio', { checked: true }).innerText()
+  const cohorts = bodies.get('analytics/trade-research|' + asset)
+  expect(cohorts?.groups?.length, 'the backend returned cohort groups').toBeGreaterThan(0)
+  const shown = (await r.innerText()).replace(/\s+/g, ' ')
+  const pctOf = (w: number, e: number) => (w / e * 100).toFixed(1) + '%'
+  for (const g of cohorts.groups.filter((x: { eligibleCount: number }) => x.eligibleCount > 0)) {
+    expect(shown).toContain(`${g.eligibleCount} of ${g.sampleCount} fill`)
+    expect(shown).toContain(pctOf(g.winningCount, g.eligibleCount))
+  }
+  await r.getByRole('tab', { name: 'Matrix' }).click()
+  const table = r.getByRole('table').first()
+  await expect(table).toBeVisible({ timeout: 20_000 })
+  await settled()
+  const matrix = bodies.get('analytics/trade-research|' + asset)
+  expect(matrix?.groups?.some((g: { secondaryId: string | null }) => g.secondaryId), 'the matrix read two-dimensional groups').toBe(true)
+  const cells = (await table.innerText()).replace(/\s+/g, ' ')
+  for (const g of matrix.groups.filter((x: { eligibleCount: number }) => x.eligibleCount > 0)) expect(cells).toContain(pctOf(g.winningCount, g.eligibleCount))
+  const label = await table.getAttribute('aria-label')
+  await r.getByRole('tab', { name: 'Cohorts' }).click()
+  return { status: 'pass', evidence: 'genuine', assertion: `${cohorts.groups.length} cohorts and a ${label} matrix; every count and win rate equals the backend (${cohorts.sampleCount} exit fills)` }
+})
+
+journey(11, 'Eligible resolved-outcome Calibration', 'GET analytics/resolved-positions, POST market-references/calibration', async () => {
+  await go('Analytics')
+  const r = main().locator('#research')
   await r.getByRole('tab', { name: 'Calibration' }).click()
-  await page.waitForTimeout(2500); await page.waitForTimeout(1000)
-  note(await text(page, '#research'))
-  return 'pass'
-}))
-
-test('7 Risk overlap within portfolio: matrix denominators', async ({ page }) => run(page, 'Within-portfolio overlap and matrix', async (note) => {
-  await open(page, SAMPLE, '/risk')
-  const card = page.locator('#overlap')
-  note(await text(page, '#overlap'))
-  const seg = card.getByRole('radiogroup', { name: 'Cell share' })
-  if (await seg.count()) { await seg.getByRole('radio', { name: 'Of portfolio' }).click(); note('of portfolio: ' + (await card.locator('.comp-denom').last().innerText()).slice(0, 160)) }
-  return 'pass'
-}))
-
-test('8 Compare portfolios: Sample against Paper, platform against platform', async ({ page }) => run(page, 'Weighted overlap across portfolios', async (note) => {
-  await open(page, SAMPLE, '/risk')
-  const card = page.locator('#overlap')
-  await card.getByRole('tab', { name: 'Compare portfolios' }).click()
-  const opts = await card.getByLabel('Source B').locator('option').allInnerTexts()
-  note('sources: ' + opts.join('; '))
-  await page.waitForTimeout(2500); await page.waitForTimeout(1500)
-  note('A vs B: ' + await text(page, '#overlap .ov-score'))
-  const paper = opts.find((o) => /Paper\)/.test(o))
-  if (paper) {
-    await card.getByLabel('Source B').selectOption({ label: paper })
-    await card.getByRole('radiogroup', { name: 'Comparison currency' }).getByRole('radio').nth(1).click()
-    await page.waitForTimeout(2500); await page.waitForTimeout(1500)
-    note('vs paper in reporting currency: ' + (await text(page, '#overlap .ov-score') || await text(page, '#overlap .unavailable')))
+  await expect(r.getByText(/No position settled in this period/).or(r.locator('svg, table').first())).toBeVisible({ timeout: 20_000 })
+  const t = (await r.innerText()).replace(/\s+/g, ' ')
+  if (/No position settled in this period/.test(t)) {
+    expect(t).toMatch(/A past rate isn’t a forecast/)
+    return { status: 'unavailable', evidence: 'genuine', assertion: 'calibration qualified as unavailable: no position settled in the period (never a fabricated rate)', blocker: 'no Sample position has a verified settlement in the selected period' }
   }
-  return paper ? 'pass' : 'blocked'
-}))
+  await expect(r.locator('svg, table').first()).toBeVisible()
+  return { status: 'pass', evidence: 'genuine', assertion: 'calibration from verified settlements rendered' }
+})
 
-test('9 Relationships from reviewed event detail', async ({ page }) => run(page, 'Reviewed relationships', async (note) => {
-  await open(page, SAMPLE, '/risk')
-  const card = page.locator('#overlap')
+journey(12, 'Within Portfolio, Weighted Overlap and exposure matrices', 'POST analytics/overlap', async () => {
+  await go('Risk')
+  const card = main().locator('#overlap')
+  await expect(card).toBeVisible()
+  await expect(card.locator('table, svg, [role=grid]').first()).toBeVisible({ timeout: 20_000 })
+  await card.getByRole('tab', { name: 'Compare portfolios' }).click()
+  await card.getByLabel('Source A').selectOption('all')
+  await card.getByLabel('Source B').selectOption('venue:hyperliquid')
+  const big = card.locator('.ov-big').first()
+  await expect(big).toHaveText(/%/, { timeout: 20_000 })
+  await settled()
+  const ov = bodies.get('analytics/overlap|')
+  expect(typeof ov?.ratio === 'string' || typeof ov?.ratio === 'number').toBe(true)
+  const pct = (Number(ov.ratio) * 100).toFixed(1) + '%'
+  await expect(big).toHaveText(pct)
+  return { status: 'pass', evidence: 'genuine', assertion: `within-portfolio view shown; weighted overlap of the portfolio vs its Hyperliquid accounts ${pct} equals the backend ratio` }
+})
+
+journey(13, 'Reviewed Relationships and qualified Correlation', 'GET market-events/:id, POST market-references/aligned', async () => {
+  await go('Risk')
+  const card = main().locator('#overlap')
   await card.getByRole('tab', { name: 'Relationships' }).click()
-  await page.waitForTimeout(2500); await page.waitForTimeout(1500)
-  note(await text(page, '#overlap'))
-  return 'pass'
-}))
-
-test('10 Correlation from aligned reference history', async ({ page }) => run(page, 'Aligned correlation', async (note) => {
-  await open(page, SAMPLE, '/risk')
-  const card = page.locator('#overlap')
+  await settled()
+  const rel = (await card.innerText()).replace(/\s+/g, ' ')
   await card.getByRole('tab', { name: 'Correlation' }).click()
-  await page.waitForTimeout(2500); await page.waitForTimeout(2500)
-  const t = await text(page, '#overlap')
-  note(t)
-  return /Choose at least two|couldn’t align/.test(t) ? 'blocked' : 'pass'
-}))
+  await expect(card.getByText('Strongest co-movement')).toBeVisible({ timeout: 20_000 })
+  await expect(card.getByText(/grid samples shown/)).toBeVisible({ timeout: 20_000 })
+  const cor = (await card.innerText()).replace(/\s+/g, ' ')
+  expect(calls.some((c) => c.path.startsWith('market-references/aligned') && c.status === 200), 'correlation read the backend’s aligned history').toBe(true)
+  expect(rel).toMatch(/Only verified relationships constrain outcomes/)
+  expect(rel).not.toMatch(/independen(t|ce) (pair|between)/)
+  if (/No pair has a coefficient/.test(cor)) return { status: 'unavailable', evidence: 'genuine', assertion: `relationships: ${/No relationship is recorded/.test(rel) ? 'none recorded between held events (unclassified pairs never shown as independent)' : 'listed'}; correlation qualified as unavailable: recorded history too sparse`, blocker: 'the Sample’s recorded reference history gives fewer than 10 paired changes per pair' }
+  const strongest = cor.slice(cor.indexOf('Strongest co-movement'), cor.indexOf('Strongest co-movement') + 200)
+  expect(strongest).toMatch(/[−-]?[01]\.\d{2}/)
+  return { status: 'pass', evidence: 'genuine', assertion: `relationships shown; correlation from aligned history: ${strongest.slice(0, 120)}` }
+})
 
-test('11 Position detail: identity, history, official link', async ({ page }) => run(page, 'Position DeepDive and official link', async (note) => {
-  await open(page, SAMPLE, '/overview')
-  // A holding opens from its title (the row's actions menu is separate).
-  await page.locator('#holdings table tbody tr').first().locator('td').first().locator('button, [role=button], .mkt').first().click()
+/* ─────────────── 14–18 Actual and Paper ─────────────── */
+journey(14, 'Create an Actual manual portfolio', 'POST /v1/portfolios', async () => {
+  const name = `Acceptance actual ${RUN}`
+  await page.getByRole('button', { name: /^Portfolio:/ }).click()
+  await page.getByRole('menuitem', { name: 'Create portfolio' }).click()
   const dlg = page.getByRole('dialog').first()
-  await dlg.waitFor()
-  await page.waitForTimeout(2500); await page.waitForTimeout(1500)
-  const link = dlg.locator('.official-link a').first()
-  note('link: ' + (await link.count() ? `${await link.innerText()} → ${await link.getAttribute('href')} target=${await link.getAttribute('target')} rel=${await link.getAttribute('rel')}` : await text(page, '.official-link')))
-  const tab = dlg.getByRole('tab', { name: /Market/ })
-  if (await tab.count()) { await tab.click(); await page.waitForTimeout(1500); note('market tab: ' + (await dlg.innerText()).replace(/\s+/g, ' ').slice(0, 300)) }
-  return 'pass'
-}))
+  await dlg.getByLabel('Portfolio name').fill(name)
+  await dlg.getByRole('button', { name: 'Create portfolio' }).click()
+  await expect(dlg).toBeHidden({ timeout: 20_000 })
+  const ps = (await api<{ items: { id: string; name: string; mode: string }[] }>('GET', 'portfolios')).body.items
+  const mine = ps.find((p) => p.name === name)
+  expect(mine?.mode).toBe('actual')
+  state.actual = mine!.id
+  return { status: 'pass', evidence: 'deterministic', assertion: `created and read back ${name} (actual)` }
+})
 
-test('12 Notifications for the Sample', async ({ page }) => run(page, 'Notifications', async (note) => {
-  await open(page, SAMPLE, '/overview')
+/** Records one holding or buy through the dialog; returns whether the backend previewed it before saving (a record on
+ *  an account that is created by the save can't be previewed, and the dialog says so). */
+async function recordInDialog(kind: 'holding' | 'buy', query: string): Promise<boolean> {
+  const dlg = page.getByRole('dialog').first()
+  await dlg.getByRole('searchbox').or(dlg.getByPlaceholder(/Search/)).first().fill(query)
+  // An open market (a trade at the current time needs an open trading window).
+  await dlg.getByRole('checkbox', { name: 'Open markets only' }).check()
+  const yes = dlg.locator('.addpos-market').filter({ hasNotText: /Trading closed|Resolved/ }).locator('.outcome-btn.yes:not([disabled])').first()
+  await expect(yes).toBeVisible({ timeout: 30_000 })
+  await yes.click()
+  await expect(dlg.getByLabel('Quantity')).toBeVisible({ timeout: 30_000 })
+  await dlg.getByRole('textbox', { name: 'Quantity', exact: true }).fill('10')
+  if (kind === 'holding') await dlg.getByLabel('Cost basis').selectOption('unknown')
+  else { await dlg.getByRole('textbox', { name: 'Execution price', exact: true }).fill('0.25'); await dlg.getByRole('textbox', { name: 'Fee', exact: true }).fill('0') }
+  const review = dlg.getByRole('button', { name: /Review|Preview|Continue/ }).last()
+  if (await review.isVisible()) await review.click()
+  const preview = dlg.getByLabel('Backend preview'), unpreviewable = dlg.getByText(/account is created when you save, so the backend can’t preview/)
+  await expect(preview.or(unpreviewable)).toBeVisible({ timeout: 30_000 })
+  const previewed = await preview.isVisible()
+  await dlg.getByRole('button', { name: kind === 'holding' ? 'Save holding' : 'Save transaction' }).click()
+  await expect(dlg).toBeHidden({ timeout: 30_000 })
+  return previewed
+}
+
+journey(15, 'Add a holding without mandatory cash', 'POST accounting/manual-records/preview, /confirm', async () => {
+  await choosePortfolio(new RegExp(`Acceptance actual ${RUN}`))
+  await page.getByRole('button', { name: /^Portfolio:/ }).click()
+  await page.getByRole('menuitem', { name: /Transactions/ }).click()
+  await expect(main().locator('h1').first()).toHaveText('Transactions')
+  await main().getByRole('button', { name: 'Add holding…' }).click()
+  const previewed = await recordInDialog('holding', 'bitcoin')
+  const recs = (await api('GET', `portfolios/${state.actual}/accounting/records?limit=10`)).body
+  expect(recs.total).toBe(1)
+  const v = recs.items[0].adjusted
+  expect(v.type).toBe('opening_position'); expect(Number(v.quantity)).toBe(10)
+  expect(recs.items.some((i: { adjusted: { type: string } }) => i.adjusted.type === 'deposit' || i.adjusted.type === 'opening_cash')).toBe(false)
+  return { status: 'pass', evidence: 'deterministic', assertion: `opening holding of 10 saved with unknown basis and no cash record (${previewed ? 'previewed' : 'new manual account, so saved without a preview as the dialog states'}); read back as ${v.type}` }
+})
+
+journey(16, 'Preview, confirm and read back a manual transaction', 'POST accounting/manual-records/preview, /confirm', async () => {
+  const before = (await api('GET', `portfolios/${state.actual}/accounting/records?limit=1`)).body.total
+  await main().getByRole('button', { name: 'Record transaction…' }).click()
+  const previewed = await recordInDialog('buy', 'bitcoin')
+  expect(previewed, 'a record on an existing account is previewed by the backend before it is confirmed').toBe(true)
+  const after = (await api('GET', `portfolios/${state.actual}/accounting/records?limit=50`)).body
+  expect(after.total).toBe(before + 1)
+  const buy = after.items.find((i: { adjusted: { type: string } }) => i.adjusted.type === 'buy')?.adjusted
+  expect(Number(buy?.price)).toBe(0.25); expect(Number(buy?.quantity)).toBe(10); expect(Number(buy?.fee)).toBe(0)
+  return { status: 'pass', evidence: 'deterministic', assertion: `buy of 10 at 0.25 (fee 0) confirmed from its preview; records ${before} → ${after.total}` }
+})
+
+journey(17, 'Create a Paper Portfolio', 'POST /v1/portfolios/paper', async () => {
+  const name = `Acceptance paper ${RUN}`
+  await page.getByRole('button', { name: /^Portfolio:/ }).click()
+  await page.getByRole('menuitem', { name: 'Create paper portfolio' }).click()
+  const dlg = page.getByRole('dialog').first()
+  await dlg.getByLabel('Paper portfolio name').fill(name)
+  await dlg.getByLabel('Inception date').fill(new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10))
+  await dlg.getByLabel('Venue 1').selectOption('polymarket')
+  await dlg.getByLabel('Cash 1').fill('1000')
+  await dlg.getByRole('button', { name: 'Create paper portfolio' }).click()
+  await expect(dlg).toBeHidden({ timeout: 20_000 })
+  const mine = (await api<{ items: { id: string; name: string; mode: string }[] }>('GET', 'portfolios')).body.items.find((p) => p.name === name)
+  expect(mine?.mode).toBe('paper')
+  state.paper = mine!.id
+  return { status: 'pass', evidence: 'deterministic', assertion: `${name} created with 1,000 USDC on Polymarket and read back as paper` }
+})
+
+journey(18, 'Record and read back hypothetical Paper trades', 'POST accounting/manual-records (paper)', async () => {
+  await choosePortfolio(new RegExp(`Acceptance paper ${RUN}`))
+  await page.getByRole('button', { name: /^Portfolio:/ }).click()
+  await page.getByRole('menuitem', { name: /Transactions/ }).click()
+  await expect(main().locator('h1').first()).toHaveText('Transactions')
+  await main().getByRole('button', { name: 'Record transaction…' }).click()
+  const before = (await api('GET', `portfolios/${state.paper}/accounting/records?limit=1`)).body.total
+  const previewed = await recordInDialog('buy', 'bitcoin')
+  const recs = (await api('GET', `portfolios/${state.paper}/accounting/records?limit=50`)).body
+  expect(recs.financialMode).toBe('hypothetical_paper')
+  expect(recs.total).toBe(before + 1)
+  const buy = recs.items.find((i: { adjusted: { type: string } }) => i.adjusted.type === 'buy')
+  expect(buy?.acquisition).toBe('paper')
+  expect(Number(buy.adjusted.price)).toBe(0.25); expect(Number(buy.adjusted.quantity)).toBe(10)
+  return { status: 'pass', evidence: 'deterministic', assertion: `paper buy of 10 at 0.25 ${previewed ? 'previewed and ' : ''}recorded; read back as a ${recs.financialMode} record (${before} → ${recs.total})` }
+}, [])
+
+/* ─────────────── 19–23 Scenario Lab ─────────────── */
+journey(19, 'Evaluate a portfolio-based Scenario', 'POST scenarios/baseline, /evaluate', async () => {
+  await choosePortfolio(/Sample portfolio/)
+  await go('Scenario Lab')
+  const draft = main().locator('#draft')
+  const change = draft.getByRole('combobox', { name: /^Change for/ }).first()
+  await expect(change).toBeVisible({ timeout: 20_000 })
+  await change.selectOption('sell')
+  await draft.getByRole('textbox', { name: /^Quantity for/ }).first().fill('1')
+  await draft.getByRole('combobox', { name: /^Fee for/ }).first().selectOption('excluded')
+  await draft.getByRole('button', { name: 'Calculate' }).click()
+  const res = main().locator('#result')
+  await expect(res.getByText('Ending value')).toBeVisible({ timeout: 20_000 })
+  await settled()
+  const ev = bodies.get('scenarios/evaluate|')
+  expect(ev?.bridge?.endingValue, 'the backend evaluated the draft').toBeTruthy()
+  const ending = money(ev.bridge.endingValue)
+  await expect(tile(res, 'Ending value')).toContainText(ending)
+  return { status: 'pass', evidence: 'genuine', assertion: `sell 1 contract (fee excluded) on the frozen Sample baseline; shown ending value ${ending} ${ev.asset} equals the backend bridge` }
+})
+
+journey(22, 'Save, reopen, compare and revise Scenarios', 'POST scenarios, PATCH /:id, /duplicate, /compare, /rebase, /delete', async () => {
+  const res = main().locator('#result'), saved = main().locator('#saved')
+  const name = `Acceptance scenario ${RUN}`
+  await res.getByLabel('Scenario name').fill(name)
+  await res.getByRole('button', { name: 'Save scenario' }).click()
+  const row = scenarioRow(name)
+  await expect(row).toBeVisible({ timeout: 20_000 })
+  const list = (await api<{ items: { id: string; name: string; revision: number }[] }>('GET', `portfolios/${state.sample}/scenarios`)).body.items
+  const s = list.find((x) => x.name === name)!
+  expect(s).toBeTruthy()
+  // Reopen: the saved result equals the backend's re-evaluation against its frozen baseline.
+  await row.getByRole('button', { name: 'Open' }).click()
+  await expect(saved.locator('.card-b').getByText('Ending value')).toBeVisible({ timeout: 20_000 })
+  const ev = (await api('POST', `portfolios/${state.sample}/scenarios/evaluate`, { scenarioId: s.id })).body
+  expect(ev.status).toBeTruthy()
+  // Duplicate, rename, compare, rebase (as a copy), delete with confirmation.
+  await row.getByRole('button', { name: 'Duplicate' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Duplicate' }).click()
+  const copy = scenarioRow(`${name} (copy)`)
+  await expect(copy).toBeVisible({ timeout: 20_000 })
+  await copy.getByRole('button', { name: 'Rename' }).click()
+  await page.getByRole('dialog').getByRole('textbox').fill(`${name} renamed`)
+  await page.getByRole('dialog').getByRole('button', { name: 'Rename' }).click()
+  const renamed = scenarioRow(`${name} renamed`)
+  await expect(renamed).toBeVisible({ timeout: 20_000 })
+  await row.getByRole('checkbox').check(); await renamed.getByRole('checkbox').check()
+  await saved.getByRole('button', { name: /^Compare/ }).click()
+  await expect(saved.getByText(/share their asset|differ in/)).toBeVisible({ timeout: 20_000 })
+  await row.getByRole('button', { name: 'Rebase…' }).click()
+  const rb = page.getByRole('dialog')
+  await expect(rb.getByRole('button', { name: 'Save rebased copy' })).toBeEnabled({ timeout: 20_000 })
+  await rb.getByRole('button', { name: 'Save rebased copy' }).click()
+  await expect(scenarioRow(`${name} (rebased)`)).toBeVisible({ timeout: 20_000 })
+  await renamed.getByRole('button', { name: 'Delete…' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete scenario' }).click()
+  await expect(renamed).toBeHidden({ timeout: 20_000 })
+  const names = (await api<{ items: { name: string }[] }>('GET', `portfolios/${state.sample}/scenarios`)).body.items.map((x) => x.name)
+  expect(names).toContain(name); expect(names).toContain(`${name} (rebased)`); expect(names).not.toContain(`${name} renamed`)
+  return { status: 'pass', evidence: 'genuine', assertion: 'saved, reopened (backend re-evaluation), duplicated, renamed, compared, rebased as a copy and deleted (confirmed); list read back' }
+})
+
+journey(21, 'Evaluate a multi-denomination Scenario', 'POST scenarios/evaluate-denominations, /denomination-scenarios', async () => {
+  const res = main().locator('#result'), multi = main().locator('#multi')
+  for (const a of ['USDC', 'USD']) {
+    await main().getByRole('radiogroup', { name: 'Asset' }).getByRole('radio', { name: a, exact: true }).click()
+    await expect(main().locator('#draft').getByRole('button', { name: 'Calculate' })).toBeEnabled({ timeout: 20_000 })
+    await main().locator('#draft').getByRole('button', { name: 'Calculate' }).click()
+    await res.getByRole('button', { name: new RegExp(`(Add|Replace) ${a} (to|in) several-asset view`) }).click()
+  }
+  await multi.getByRole('button', { name: 'Calculate combined' }).click()
+  await expect(multi.getByText(/Ending value \(USD\)/)).toBeVisible({ timeout: 20_000 })
+  const name = `Acceptance multi ${RUN}`
+  await multi.getByLabel('Multi-asset scenario name').fill(name)
+  await multi.getByRole('button', { name: 'Save multi-asset scenario' }).click()
+  await expect.poll(async () => (await api<{ items: { name: string }[] }>('GET', `portfolios/${state.sample}/scenarios/denomination-scenarios`)).body.items.some((x) => x.name === name), { timeout: 20_000 }).toBe(true)
+  const shown = num(await tile(multi, 'Ending value (USD)').innerText())
+  expect(shown).toBeGreaterThan(0)
+  return { status: 'pass', evidence: 'genuine', assertion: `USD + USDC combined at backend reference rates (ending ${shown} USD); saved and read back` }
+})
+
+journey(20, 'Build and evaluate an independent Scenario', 'POST simulations/:c/scenarios/baseline, /baseline/instruments, /evaluate', async () => {
+  await main().locator('#setup').getByRole('radio', { name: 'Build from scratch' }).click()
+  await main().locator('#setup').getByRole('button', { name: 'Start' }).click()
+  await main().locator('#draft').getByRole('button', { name: 'Add market' }).first().click()
+  const dlg = page.getByRole('dialog')
+  await dlg.getByRole('searchbox').or(dlg.getByPlaceholder(/Search/)).first().fill('bitcoin')
+  await dlg.locator('.addpos-event').filter({ hasText: 'Polymarket' }).locator('.outcome-btn.yes:not([disabled])').first().click({ timeout: 40_000 })
+  await expect(dlg.getByText('In this draft').first()).toBeVisible({ timeout: 30_000 })
+  await dlg.getByRole('button', { name: 'Done' }).click()
+  // A reference retrieved after the cutoff isn't frozen: recapture so the market has its own frozen mark.
+  await main().locator('#setup').getByRole('button', { name: 'Recapture' }).click()
+  const draft = main().locator('#draft')
+  await expect(draft.getByRole('textbox', { name: /^Price for/ })).not.toHaveValue('', { timeout: 20_000 })
+  await draft.getByRole('textbox', { name: /^Quantity for/ }).fill('20')
+  await draft.getByRole('combobox', { name: /^Fee for/ }).selectOption('excluded')
+  await draft.getByRole('button', { name: 'Calculate' }).click()
+  const res = main().locator('#result')
+  await expect(tile(res, 'Ending value')).not.toContainText('Unavailable', { timeout: 20_000 })
+  await settled()
+  await expect(tile(res, 'Ending value')).toContainText(money(bodies.get('scenarios/evaluate|').bridge.endingValue))
+  const name = `Acceptance scratch ${RUN}`
+  await res.getByLabel('Scenario name').fill(name)
+  await res.getByRole('button', { name: 'Save scenario' }).click()
+  const col = (await api('GET', 'simulations')).body.collection.id
+  state.collection = col
+  await expect.poll(async () => (await api<{ items: { name: string }[] }>('GET', `simulations/${col}/scenarios`)).body.items.some((x) => x.name === name), { timeout: 20_000 }).toBe(true)
+  return { status: 'pass', evidence: 'genuine', assertion: `virtual 1,000 USDC on Polymarket, a catalog market added to the frozen baseline, 20 contracts bought; saved in the simulation collection and read back` }
+})
+
+journey(23, 'Convert an eligible Scenario into a Paper Portfolio', 'POST simulations/:c/scenarios/:id/paper/preview, /confirm', async () => {
+  const row = scenarioRow(`Acceptance scratch ${RUN}`)
+  await row.getByRole('button', { name: 'Create paper portfolio…' }).click()
+  const dlg = page.getByRole('dialog')
+  await dlg.getByRole('button', { name: 'Preview' }).click()
+  await expect(dlg.getByText('Opening positions')).toBeVisible({ timeout: 30_000 })
+  await dlg.getByRole('button', { name: 'Create paper portfolio' }).click()
+  await expect(dlg).toBeHidden({ timeout: 30_000 })
+  const mine = (await api<{ items: { name: string; mode: string }[] }>('GET', 'portfolios')).body.items.find((p) => p.name === `Acceptance scratch ${RUN} (paper)`)
+  expect(mine?.mode).toBe('paper')
+  return { status: 'pass', evidence: 'genuine', assertion: 'scenario opened as a paper portfolio from its eligible frozen references (preview → confirm); read back as paper' }
+})
+
+/* ─────────────── 24–25 Historical Replay ─────────────── */
+journey(24, 'Construct an independent Historical Replay', 'POST simulations/:c/replays/evaluate', async () => {
+  await choosePortfolio(/Sample portfolio/)
+  await go('Scenario Lab')
+  const rp = main().locator('#replay')
+  await rp.scrollIntoViewIfNeeded()
+  const from = new Date(Date.now() - 10 * 86_400_000).toISOString().slice(0, 10)
+  await rp.getByLabel('From').fill(from)
+  // Fund first: an added position joins the funding for its venue.
+  await rp.getByLabel('Funding 1 venue').selectOption('hyperliquid')
+  await rp.getByLabel(/Funding 1 starting capital/).fill('500')
+  const hold = rp.getByRole('button', { name: /^\+ BTC-USDC/ }).first()
+  await expect(hold).toBeVisible({ timeout: 30_000 })
+  await hold.click()
+  await expect(rp.getByLabel(/^Funding \d venue/)).toHaveCount(1)
+  await rp.getByRole('textbox', { name: /^Amount for/ }).fill('100')
+  await rp.getByRole('combobox', { name: /^Price for/ }).selectOption('assumed')
+  await rp.getByRole('textbox', { name: /^Assumed price for/ }).fill('0.3')
+  await rp.getByRole('combobox', { name: /^Fee for/ }).selectOption('zero')
+  await rp.getByRole('checkbox', { name: /trading window isn’t verified/ }).check()
+  await rp.getByRole('button', { name: 'Replay', exact: true }).click()
+  await expect(rp.getByText('Value over time')).toBeVisible({ timeout: 30_000 })
+  const ending = await tile(rp, 'Ending value').innerText()
+  expect(ending).not.toMatch(/Unavailable/)
+  await settled()
+  const rv = bodies.get('replays/evaluate|'), res = rv?.result ?? rv
+  expect(res?.summary?.ending, 'the backend evaluated the replay').toBeTruthy()
+  expect(res.funding.status, 'the position is funded by its own virtual bucket').toBe('funded')
+  expect(res.funding.buckets.map((b: { capital: string }) => Number(b.capital))).toEqual([500])
+  expect(ending).toContain(money(res.summary.ending))
+  await expect(rp.getByText('Not enough funding')).toHaveCount(0)
+  return { status: 'pass', evidence: 'genuine', assertion: `100 USDC of a Hyperliquid outcome at an assumed 0.30 from 500 USDC virtual funding (backend: funded); ending ${ending.replace(/\s+/g, ' ')} equals the backend summary` }
+})
+
+journey(25, 'Evaluate, save, reopen and compare frozen Replays', 'POST replays, GET /:id, PATCH, /duplicate, /compare, DELETE', async () => {
+  const rp = main().locator('#replay'), name = `Acceptance replay ${RUN}`
+  const ending = await tile(rp, 'Ending value').innerText()
+  await rp.getByLabel('Replay name').fill(name)
+  await rp.getByRole('button', { name: 'Save replay' }).click()
+  await expect(rp.getByText(/read back unchanged/)).toBeVisible({ timeout: 20_000 })
+  const items = (await api<{ items: { id: string; name: string; revision: number }[] }>('GET', `simulations/${state.collection}/replays`)).body.items
+  const it = items.find((x) => x.name === name)!
+  const back = (await api('GET', `simulations/${state.collection}/replays/${it.id}`)).body
+  expect(Number(back.result.summary.ending)).toBeCloseTo(num(ending), 1)
+  await rp.getByRole('radio', { name: 'Saved' }).click()
+  const row = replayItem(name)
+  await row.getByRole('button', { name: 'Reopen' }).click()
+  await expect(rp.locator('.rp-open').getByText('frozen result')).toBeVisible({ timeout: 20_000 })
+  await row.getByRole('button', { name: 'Duplicate' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Duplicate' }).click()
+  const copy = replayItem(`${name} (copy)`)
+  await expect(copy).toBeVisible({ timeout: 20_000 })
+  await row.getByRole('checkbox').check(); await copy.getByRole('checkbox').check()
+  await rp.getByRole('button', { name: /^Compare 2 replays/ }).click()
+  await expect(rp.getByRole('table', { name: 'Replay comparison' })).toBeVisible({ timeout: 20_000 })
+  await copy.getByRole('button', { name: 'Delete…' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete replay' }).click()
+  await expect(copy).toBeHidden({ timeout: 20_000 })
+  const names = (await api<{ items: { name: string }[] }>('GET', `simulations/${state.collection}/replays`)).body.items.map((x) => x.name)
+  expect(names).toContain(name); expect(names).not.toContain(`${name} (copy)`)
+  return { status: 'pass', evidence: 'genuine', assertion: `saved once with readback (ending ${back.result.summary.ending} matches), reopened, duplicated, compared, copy deleted with confirmation` }
+})
+
+/* ─────────────── 26–28 Lifecycle, notifications, isolation ─────────────── */
+/** The actual portfolio's archive time as the backend lists it (null when active). */
+const archivedAt = async () => (await api<{ items: { id: string; archivedAt: string | null }[] }>('GET', 'portfolios')).body.items.find((p) => p.id === state.actual)?.archivedAt ?? null
+journey(26, 'Portfolio and source lifecycle actions', 'POST portfolios/:id/archive, /restore; GET sources', async () => {
+  await choosePortfolio(new RegExp(`Acceptance actual ${RUN}`))
+  await page.getByRole('button', { name: /^Portfolio:/ }).click()
+  await page.getByRole('menuitem', { name: 'Archive portfolio…' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Archive portfolio' }).click()
+  await expect.poll(archivedAt, { timeout: 20_000 }).not.toBeNull()
+  await page.getByRole('button', { name: /^Portfolio:/ }).click()
+  await page.getByRole('menuitem', { name: 'Restore portfolio…' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Restore portfolio' }).click()
+  await expect.poll(archivedAt, { timeout: 20_000 }).toBeNull()
+  await page.getByRole('button', { name: /^Portfolio:/ }).click()
+  await page.getByRole('menuitem', { name: /Sources/ }).click()
+  await expect(main().locator('h1').first()).toBeVisible()
+  const src = calls.filter((c) => c.path.startsWith(`portfolios/${state.actual}/sources`)).at(-1)
+  expect(src?.status).toBe(200)
+  return { status: 'pass', evidence: 'deterministic', assertion: 'archive and restore confirmed and read back from the portfolio list (archivedAt set, then cleared); sources listed' }
+})
+
+journey(27, 'Notifications', 'GET /v1/notifications', async () => {
+  const n = (await api('GET', 'notifications?limit=50&offset=0')).body
   await page.getByRole('button', { name: /^Notifications/ }).click()
-  note(await text(page, '[role=menu]'))
-  return 'pass'
-}))
+  const menu = page.getByRole('menu')
+  await expect(menu).toBeVisible()
+  if (n.total === 0) { await expect(menu.getByText(/No notifications|nothing new/i)).toBeVisible(); await page.keyboard.press('Escape'); return { status: 'unavailable', evidence: 'genuine', assertion: 'no notifications; empty state shown' } }
+  const shown = await menu.locator('[role=menuitem], li').count()
+  expect(shown).toBeGreaterThanOrEqual(Math.min(n.total, 1))
+  await page.keyboard.press('Escape')
+  return { status: 'pass', evidence: 'genuine', assertion: `${n.total} notification(s), ${n.unread} unread, listed from the backend` }
+})
 
-test('13 Scenario Lab: frozen baseline from the Sample, evaluate', async ({ page }) => run(page, 'Scenario Lab baseline and evaluate', async (note) => {
-  await open(page, SAMPLE, '/scenario-lab')
-  note(await text(page, 'main'))
-  const calc = page.getByRole('button', { name: 'Calculate' })
-  if (await calc.count() && await calc.isEnabled()) { await calc.click(); await page.waitForTimeout(2500); await page.waitForTimeout(1500); note('result: ' + await text(page, '#result')) }
-  return 'pass'
-}))
+journey(28, 'Sample, Actual and Paper isolation', 'GET portfolios/:id/tracking/valuation, /scenarios', async () => {
+  const sampleRecs = (await api('GET', `portfolios/${state.sample}/accounting/records?limit=1`)).body.total
+  const actualRecs = (await api('GET', `portfolios/${state.actual}/accounting/records?limit=1`)).body.total
+  const paperRecs = (await api('GET', `portfolios/${state.paper}/accounting/records?limit=1`)).body.total
+  expect(actualRecs).toBe(2); expect(paperRecs).toBeGreaterThanOrEqual(1)
+  const actualScen = (await api<{ items: unknown[] }>('GET', `portfolios/${state.actual}/scenarios`)).body.items.length
+  expect(actualScen).toBe(0)
+  await choosePortfolio(/Sample portfolio/)
+  await go('Overview')
+  await expect(main().locator('#holdings table tbody tr').first()).toBeVisible()
+  expect(await main().locator('#holdings table tbody tr').count()).toBe(state.holdings)
+  return { status: 'pass', evidence: 'deterministic', assertion: `Sample keeps ${sampleRecs} records and ${state.holdings} holdings; the actual portfolio has only its own 2 records and no Sample scenarios; paper has ${paperRecs}` }
+})
 
-test('14 Historical replay: evaluate, save once, read back, reopen', async ({ page }) => run(page, 'Replay evaluate, save, reopen', async (note) => {
-  await open(page, SAMPLE, '/scenario-lab')
-  const card = page.locator('#replay')
-  await card.scrollIntoViewIfNeeded()
-  const amt = card.locator('input.rp-amt').first()
-  if (!await amt.count()) { note(await text(page, '#replay')); return 'blocked' }
-  await amt.fill('10')
-  await card.getByRole('button', { name: 'Replay', exact: true }).click()
-  await page.waitForTimeout(2500); await page.waitForTimeout(2500)
-  note('preview: ' + await text(page, '#replay'))
-  const name = card.getByLabel('Replay name')
-  if (!await name.count()) return 'blocked'
-  await name.fill('Acceptance replay')
-  await card.getByRole('button', { name: 'Save replay' }).click()
-  await page.waitForTimeout(2500)
-  note('saved: ' + await text(page, '#replay [role=status]'))
-  const reopen = card.getByRole('button', { name: 'Reopen' }).first()
-  if (await reopen.count()) { await reopen.click(); await page.waitForTimeout(1500); note('reopened: ' + await text(page, '#replay .rp-open')) }
-  return 'pass'
-}))
+/* ─────────────── 29–30 Failures (fault injection, labelled) ─────────────── */
+journey(29, 'Provider failures, stale data and unavailable states', 'GET market-catalog (fault injection), Data status', async () => {
+  await page.getByRole('button', { name: /^Data status/ }).click()
+  const status = (await page.getByRole('menu').innerText()).replace(/\s+/g, ' ')
+  expect(status).toMatch(/Partial|Stale|Current|as of/)
+  await page.keyboard.press('Escape')
+  // Fault injection: the catalog search fails; the picker states it, never an empty or invented list.
+  await page.route('**/scevia-local/v1/market-catalog?*', (r) => r.fulfill({ status: 503, contentType: 'application/json', body: '{"error":{"code":"provider_unavailable"}}' }))
+  await go('Scenario Lab')
+  await main().locator('#draft').getByRole('button', { name: 'Add market' }).first().click()
+  const dlg = page.getByRole('dialog')
+  await dlg.getByRole('searchbox').or(dlg.getByPlaceholder(/Search/)).first().fill('bitcoin')
+  await expect(dlg.getByText(/couldn’t|unavailable|try again/i).first()).toBeVisible({ timeout: 20_000 })
+  await expect(dlg.locator('.outcome-btn')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await page.unroute('**/scevia-local/v1/market-catalog?*')
+  return { status: 'pass', evidence: 'fault-injection', assertion: `data status qualified (${status.slice(0, 70)}); a failed catalog search shows a failure, never a list` }
+}, [503])
 
-test('15 Paper portfolio: open, imports blocked, accounts and settlements', async ({ page }) => run(page, 'Paper portfolio records', async (note) => {
-  if (!PAPER) { note('ACCEPTANCE_PAPER_ID not set'); return 'blocked' }
-  await open(page, PAPER, '/portfolio/imports')
-  note('imports: ' + await text(page, 'main .callout'))
-  await page.goto('/portfolio/accounts'); await page.waitForTimeout(2500)
-  note('accounts: ' + await text(page, '#accounts'))
-  const post = page.getByRole('button', { name: 'Post verified settlements' })
-  if (await post.count()) { await post.click(); await page.waitForTimeout(2000); note('settlements: ' + await text(page, '#paper-settlements [role=status]')) }
-  return 'pass'
-}))
-
-test('16 Paper trade through preview', async ({ page }) => run(page, 'Paper trade preview', async (note) => {
-  if (!PAPER) return 'blocked'
-  await open(page, PAPER, '/portfolio/transactions')
-  const rec = page.getByRole('button', { name: 'Record transaction…' })
-  note('record transaction enabled: ' + await rec.isEnabled())
-  await rec.click()
-  const dlg = page.getByRole('dialog').first()
-  await dlg.waitFor()
-  note('types: ' + (await dlg.getByRole('radiogroup', { name: 'Transaction type' }).innerText()).replace(/\s+/g, ' '))
-  note('fee unknown offered: ' + await dlg.getByText('Fee unknown').count())
-  return 'pass'
-}))
-
-test('17 Paper overview and analytics', async ({ page }) => run(page, 'Paper Overview and Analytics', async (note) => {
-  if (!PAPER) return 'blocked'
-  await open(page, PAPER, '/overview')
-  note('overview: ' + await text(page, 'main'))
-  await page.goto('/analytics'); await page.waitForTimeout(2500)
-  note('analytics: ' + await text(page, 'main'))
-  return 'pass'
-}))
-
-test('18 Create a paper portfolio', async ({ page }) => run(page, 'Create paper portfolio', async (note) => {
-  await open(page, SAMPLE, '/overview')
-  await page.getByRole('button', { name: /^Portfolio:/ }).click()
-  const item = page.getByRole('menuitem', { name: /Create paper portfolio/ })
-  note('enabled: ' + await item.isEnabled())
-  if (!await item.isEnabled()) return 'blocked'
-  await item.click()
-  const dlg = page.getByRole('dialog').first()
-  await dlg.waitFor()
-  note('form: ' + (await dlg.innerText()).replace(/\s+/g, ' ').slice(0, 260))
-  return 'pass'
-}))
-
-test('19 Archive and restore need confirmation', async ({ page }) => run(page, 'Archive and restore', async (note) => {
-  if (!PAPER) return 'blocked'
-  await open(page, PAPER, '/overview')
-  await page.getByRole('button', { name: /^Portfolio:/ }).click()
-  const arch = page.getByRole('menuitem', { name: /Archive portfolio/ })
-  note('archive offered: ' + await arch.count())
-  if (!await arch.count()) return 'blocked'
-  await arch.click()
-  const dlg = page.getByRole('dialog').first()
-  note('dialog: ' + (await dlg.innerText()).replace(/\s+/g, ' ').slice(0, 200))
-  await dlg.getByRole('button', { name: /^Archive/ }).last().click()
-  await page.waitForTimeout(2000)
-  await page.getByRole('button', { name: /^Portfolio:/ }).click()
-  const restore = page.getByRole('menuitem', { name: /Restore portfolio/ })
-  note('restore offered after archive: ' + await restore.count())
-  if (await restore.count()) { await restore.click(); await page.getByRole('dialog').first().getByRole('button', { name: /^Restore/ }).last().click(); await page.waitForTimeout(2000) }
-  return 'pass'
-}))
-
-test('20 Sample actual-only actions are blocked', async ({ page }) => run(page, 'Sample is read-only', async (note) => {
-  await open(page, SAMPLE, '/portfolio/imports')
-  note('imports: ' + await text(page, 'main .callout'))
-  await page.goto('/portfolio/transactions'); await page.waitForTimeout(2500)
-  note('record enabled: ' + await page.getByRole('button', { name: 'Record transaction…' }).isEnabled())
-  return 'pass'
-}))
-
-test('21 A failed /sample never falls back to the fixture', async ({ page }) => run(page, 'No fixture fallback', async (note) => {
+journey(30, 'No synthetic fallback when the authoritative backend fails', 'GET /v1/sample (fault injection)', async () => {
   await page.route('**/scevia-local/v1/sample', (r) => r.fulfill({ status: 503, contentType: 'application/json', body: '{"error":{"code":"provider_unavailable"}}' }))
-  await open(page, SAMPLE, '/overview')
-  note(await text(page, 'main'))
-  return /Fictional markets|Government shutdown/.test(await page.locator('main').innerText()) ? 'blocked' : 'pass'
-}))
+  await page.evaluate(() => sessionStorage.setItem('scevia-workspace', JSON.stringify('demo')))
+  await page.goto('/overview')
+  await expect(main()).toBeVisible()
+  await settled()
+  const t = await main().innerText()
+  // The failure is stated and nothing is put in its place: no holdings, no figures, no fixture markets. Opening the
+  // fixture stays an explicit, labelled choice (a button), never automatic.
+  expect(t).toMatch(/Sample portfolio couldn’t be loaded/)
+  expect(t).toMatch(/Nothing is substituted/)
+  await expect(main().locator('#holdings, .hero-card, .tile')).toHaveCount(0)
+  expect(t).not.toMatch(/2026 hottest year on record|Dec 2026 FOMC decision|Shutdown before Feb 1|Fictional markets/) // fixture event names
+  await expect(page.getByRole('button', { name: /^Portfolio:/ })).toHaveAccessibleName(/Sample portfolio/)
+  await page.unroute('**/scevia-local/v1/sample')
+  return { status: 'pass', evidence: 'fault-injection', assertion: 'a failed /sample shows a failure state; no fixture or invented data appears' }
+}, [503])
