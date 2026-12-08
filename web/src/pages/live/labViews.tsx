@@ -119,8 +119,9 @@ export function PositionsCard({ changes, info, baseline, result, mode, onMode, e
           <span role="columnheader">Assumed price</span><span role="columnheader" className="r">Notional</span><span role="columnheader" className="r">Est. fee</span><span role="columnheader"><span className="sr-only">Remove</span></span></div>}
         {changes.map((c, k) => {
           const h = heldOf(c)
+          const op = result?.operations.find((o) => o.bucket === c.bucket && o.instrument === c.instrument)
           return <Row key={c.key} c={c} info={info(c.instrument)} held={h ? h.quantity : null} mark={markOf(c.instrument)} mode={mode} error={errors[c.key] ?? null} asset={assetOfId(c.bucket) ?? asset} account={accountOf(c.bucket)}
-            op={result?.operations.find((o) => o.bucket === c.bucket && o.instrument === c.instrument)} selected={sel.has(c.key)}
+            op={op?.nativeAmounts ? { ...op, ...op.nativeAmounts } : op} selected={sel.has(c.key)}
             onSelect={(on) => setSel((s) => { const x = new Set(s); if (on) x.add(c.key); else x.delete(c.key); return x })}
             onChange={(next) => onChanges((cs) => cs.map((x, i) => (i === k ? next : x)))} onRemove={() => onChanges((cs) => cs.filter((_, i) => i !== k))} />
         })}
@@ -139,7 +140,7 @@ export const changePct = (d: string | null) => { const n = num(d); return n == n
 
 export function CashValue({ r, busy, error, asset, venueOf, onAnalyze, onCover }: { r: Evaluation | null; busy: boolean; error: string | null; asset: string; venueOf: (bucket: string) => string; onAnalyze: () => void; onCover: (bucket: string, amount: string) => void }) {
   const f = r?.funding ?? []
-  const buys = sum(f.map((x) => x.purchases)), sells = sum(f.map((x) => x.grossSales)), short = f.filter((x) => n0(x.shortfall) > 0)
+  const buys = sum(f.map((x) => x.purchases)), sells = sum(f.map((x) => x.grossSales)), short = f.filter((x) => n0(x.nativeShortfall ?? x.shortfall) > 0)
   const end = sum(f.map((x) => x.endingCash))
   return (
     <Card id="build-summary" className="build-summary">
@@ -150,13 +151,13 @@ export function CashValue({ r, busy, error, asset, venueOf, onAnalyze, onCover }
         {r && <>
           <Line l="Starting cash" v={native(sum(f.map((x) => x.startingCash)), asset)} />
           {n0(r.bridge.addedCapital) > 0 && <Line sub l="incl. added capital" v={native(r.bridge.addedCapital, asset)} />}
-          <Line l="Purchases" v={n0(buys) ? `−${native(buys, asset)}` : native('0', asset)} />
-          <Line l="Sales" v={n0(sells) ? `+${native(sells, asset)}` : native('0', asset)} />
+          <Line l="Purchases" v={buys != null && n0(buys) ? `−${native(buys, asset)}` : native(buys, asset)} />
+          <Line l="Sales" v={sells != null && n0(sells) ? `+${native(sells, asset)}` : native(sells, asset)} />
           <Line l={<>Est. fees{r.bridge.fees == null && <span className="stale"> unknown</span>}</>} v={r.bridge.fees == null ? 'Unknown' : n0(r.bridge.fees) ? `−${native(r.bridge.fees, asset)}` : native('0', asset)} />
           <Line l={<b>Cash after trades</b>} v={<b>{native(end, asset)}</b>} tone={n0(end) < 0 ? 'loss' : undefined} />
           {f.length > 1 && f.map((x) => <Line key={x.bucket} sub l={venueName(venueOf(x.bucket))} v={native(x.endingCash, asset)} tone={n0(x.endingCash) < 0 ? 'loss' : undefined} />)}
-          {short.length > 0 && <div className="bs-warn" role="status"><Icon name="alert" size={14} /><span><b>Funding shortfall.</b> Needs {short.map((x) => `${native(x.shortfall, asset)} more on ${venueName(venueOf(x.bucket))}`).join(' and ')}. Cash isn’t moved between venues and nothing is borrowed.
-            <span className="row" style={{ flexWrap: 'wrap', gap: 'var(--space-2)', marginTop: 'var(--space-2)' }}>{short.map((x) => <Button key={x.bucket} size="sm" onClick={() => onCover(x.bucket, x.shortfall!)}>Add {native(x.shortfall, asset)} on {venueName(venueOf(x.bucket))}</Button>)}</span></span></div>}
+          {short.length > 0 && <div className="bs-warn" role="status"><Icon name="alert" size={14} /><span><b>Funding shortfall.</b> Needs {short.map((x) => `${native(x.nativeShortfall ?? x.shortfall, assetOfId(x.bucket) ?? asset)} more on ${venueName(venueOf(x.bucket))}`).join(' and ')}. Cash isn’t moved between venues and nothing is borrowed.
+            <span className="row" style={{ flexWrap: 'wrap', gap: 'var(--space-2)', marginTop: 'var(--space-2)' }}>{short.map((x) => <Button key={x.bucket} size="sm" onClick={() => onCover(x.bucket, (x.nativeShortfall ?? x.shortfall)!)}>Add {native(x.nativeShortfall ?? x.shortfall, assetOfId(x.bucket) ?? asset)} on {venueName(venueOf(x.bucket))}</Button>)}</span></span></div>}
           <div className="bs-sep" />
           <Line l={<>Value at reference marks <InfoTip text="Cash plus positions at the frozen reference prices. A trade at your assumed price changes it only by the gap to the mark and fees." /></>} v={native(r.bridge.endingValue, asset)} />
           <Line sub l="change from start" v={changePct(r.bridge.normalizedChange)} tone={num(r.bridge.normalizedChange) == null || Math.abs(num(r.bridge.normalizedChange)!) < 0.00005 ? undefined : num(r.bridge.normalizedChange)! > 0 ? 'gain' : 'loss'} />

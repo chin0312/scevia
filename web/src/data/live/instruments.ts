@@ -16,7 +16,7 @@ type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v)
 const s = (v: unknown) => (typeof v === 'string' && v ? v : null)
 
-export interface InstrumentInfo { id: string; venue: string | null; nativeMarket: string | null; lifecycle: string | null; title: string | null; outcome: 'YES' | 'NO' | null }
+export interface InstrumentInfo { id: string; venue: string | null; asset?: string | null; nativeMarket: string | null; lifecycle: string | null; title: string | null; outcome: 'YES' | 'NO' | null }
 const cache = new Map<string, Promise<InstrumentInfo>>()
 const heldCache = new Map<string, Promise<InstrumentInfo>>()
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -51,7 +51,7 @@ export async function describeInstruments(ids: string[], transport: typeof fetch
     for (const id of batch) {
       cache.set(id, refs.then(async (byId): Promise<InstrumentInfo> => {
         const r = byId.get(id), venue = s(r?.provider), market = s(r?.nativeMarket)
-        const base: InstrumentInfo = { id, venue, nativeMarket: market, lifecycle: s(r?.lifecycle), title: null, outcome: null }
+        const base: InstrumentInfo = { id, venue, asset: s(r?.asset), nativeMarket: market, lifecycle: s(r?.lifecycle), title: null, outcome: null }
         if (!venue || !market) return base
         const key = venue + '|' + market
         if (!markets.has(key)) markets.set(key, backendRequest('market-catalog/resolve', { provider: venue, market }, transport).then((x) => (isObj(x) ? x : null), () => null))

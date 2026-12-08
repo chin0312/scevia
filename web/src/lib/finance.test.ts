@@ -409,7 +409,9 @@ describe('composition and overlap (Sample)', () => {
     // ETH ETF flows references two underlyings: one exclusive "Multiple underlyings" group, never split or double counted.
     const u = FIXTURE.compositionOf('all', 'underlying', 'value')
     expect(u.rows.find((r) => r.key === 'multiple')?.ids).toEqual(['eth'])
-    expect(u.rows.find((r) => r.key === 'none')?.label).toBe('No financial underlying')
+    expect(u.rows.find((r) => r.key === 'none')).toBeUndefined()
+    expect(u.rows.find((r) => r.key === 'NBA')?.ids).toEqual(expect.arrayContaining(['cel', 'jcel']))
+    expect(u.rows.find((r) => r.key === 'NFL')?.label).toBe('NFL')
     expect(u.rows.reduce((a, r) => a + (r.weight ?? 0), 0)).toBeCloseTo(1, 9)
   })
   it('repeated exposure: one denominator per level, opaque groups never repeat, parts add to 1', async () => {
@@ -434,9 +436,10 @@ describe('composition and overlap (Sample)', () => {
     const { FIXTURE } = await import('./fixtureFinance')
     const c = FIXTURE.compareSources({ kind: 'all', id: 'all' }, { kind: 'venue', id: 'pm' }, 'underlying', 'value')
     expect(c.regions.both.keys).not.toContain('none')
-    expect(c.rows.find((r) => r.key === 'none')?.shared).toBeNull()
+    expect(c.rows.some((r) => r.key === 'none')).toBe(false)
+    expect(c.regions.both.keys).toContain('NBA')
     close(c.overlap!.value, c.rows.reduce((a, r) => a + (r.shared ?? 0), 0), 1e-9)
-    // Two Sports events share category (known) but have no financial underlying: "none" is not a shared underlying.
+    // Two Sports events share a category but have different league subjects.
     const e = FIXTURE.eventAttributes(['cel', 'chf'])
     expect(e.shared.category).toBe(true)
     expect(e.shared.underlying).toBe(false)

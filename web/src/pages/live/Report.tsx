@@ -132,6 +132,9 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
         {start && end ? <TimeChart label={`${main.series[0].label}, ${short(start)} to ${short(end)}`} series={main.series} bars={bars} includeZero={main.zero}
           domain={[start, end]} yFmt={main.yFmt} hover={hover} onHover={setHover} onSelect={onRange} readout={readout} h={280} />
           : <p className="unavailable">Needs at least two valuations in the period.</p>}
+        {rp.history.some((p) => p.marketQuality?.carried || p.marketQuality?.staleCarried) && <p className="t3">
+          Value, returns and drawdown include carried market references. References older than seven days are marked stale in the series data.
+        </p>}
         <div className="perf-dd">
           <div className="perf-sub">Drawdown from prior peak <small className="t3">time-weighted</small></div>
           {start && end && dd.some((p) => p.v != null) ? <TimeChart label="Drawdown from prior peak" series={[{ id: 'dd', label: 'Drawdown', color: 'var(--color-loss-fg)', points: dd, area: 0.15 }]}

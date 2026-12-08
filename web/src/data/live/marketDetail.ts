@@ -31,6 +31,7 @@ export interface MarketDetail {
   resolution: { evidenceRevision: string; retrievedAt: string | null; winner: string | null; knownAt: string | null } | null
   relationships: ReviewedRelationship[]
   asOf: string
+  underlyingSubject?: string | null
 }
 export interface EventDetail {
   id: string; venue: string; name: string | null; description: string | null; resolutionRules: string | null; resolvesAt: string | null
@@ -75,6 +76,7 @@ export function readMarketDetail(raw: unknown): MarketDetail {
     opensAt: time(tw.opensAt), closesAt: time(tw.closesAt), expectedResolutionAt: s(tw.expectedResolutionAt),
     resolution: res && s(res.evidenceRevision) ? { evidenceRevision: s(res.evidenceRevision)!, retrievedAt: s(res.retrievedAt), winner: s(res.winningInstrument), knownAt: s(res.knownAt) } : null,
     relationships: relationships(v.relationships), asOf: s(v.asOf) ?? '',
+    ...(isObj(v.classification) ? { underlyingSubject: s(v.classification.underlyingSubject) } : {}),
   }
 }
 export function readEventDetail(raw: unknown): EventDetail {

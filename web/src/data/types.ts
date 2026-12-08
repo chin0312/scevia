@@ -60,6 +60,8 @@ export interface RiskEvent {
   subcategory?: string | null
   /** Financial underlyings the event references; [] = none (e.g. a sports result), null = not recorded. */
   underlying?: string[] | null
+  /** Recorded descriptive event subject for Composition. */
+  underlyingSubject?: string
   geography?: Geography | null
   /** Payoff structure; every sample market is a binary YES/NO contract. */
   contract?: 'Binary' | null

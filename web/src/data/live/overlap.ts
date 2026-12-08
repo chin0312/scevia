@@ -23,7 +23,7 @@ const weight = (v: unknown, f: string): number | null => {
   return n
 }
 
-export const OVERLAP_DIMENSIONS = ['byCategory', 'byEvent', 'byMarket', 'byInstrument', 'byVenue', 'byUnderlying', 'byReviewedEvent', 'byEquivalentContract'] as const
+export const OVERLAP_DIMENSIONS = ['byCategory', 'byEvent', 'byMarket', 'byInstrument', 'byVenue', 'byUnderlying', 'byUnderlyingSubject', 'byReviewedEvent', 'byEquivalentContract'] as const
 export type LiveOverlapDimension = (typeof OVERLAP_DIMENSIONS)[number]
 /** Common basis: marked value, gross acquisition notional, or fee-inclusive basis. */
 export type LiveOverlapBasis = 'marked_value' | 'gross_acquisition_notional' | 'fee_inclusive_basis'

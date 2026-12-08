@@ -205,3 +205,7 @@ Restored from PR #13 in the Fixture's layouts: every backend composition dimensi
 Navigation is platform-first: All | Polymarket | Kalshi | Jupiter | Hyperliquid, with official marks and per-venue holding counts. A venue scope sends `venue=` to the reads that support it and never assumes two settlement assets are interchangeable.
 
 Refresh pacing: `POST /demo/refresh` allows 8 calls a minute and refreshes 4 markets per call, so the 36-market Sample needs 9 calls. A page refused by that limit is retried once after the one-minute window and the sweep continues from the same offset; a second refusal ends the sweep as incomplete and says so.
+
+### Historical qualifications and Composition subjects
+
+Reporting Performance discloses carried and stale-carried references per point. Historical Allocation uses descriptive classification at the request cutoff and exposes mark quality alongside coverage. The one-cutoff Composition response supplies each group's exact position keys for drill-down, avoiding individual detail reads. Use `byUnderlyingSubject` for Composition's Underlying dimension. It keeps financial mappings and can group known subjects such as NBA, NFL and Premier League. Underlying Overlap can compare these same descriptive themes. The comparison qualifies subject coverage. Correlation, stress and settlement use their own observed or reviewed financial evidence.

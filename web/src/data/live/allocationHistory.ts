@@ -23,14 +23,15 @@ const optNat = (v: unknown, f: string) => (v == null ? null : nat(v, f))
 const dec = (v: unknown, f: string): Dec => { if (typeof v !== 'string' || readDecimal(v) == null) throw new ContractError(f); return v }
 const optDec = (v: unknown, f: string): Dec | null => (v == null ? null : dec(v, f))
 
-export const HISTORY_DIMENSIONS = ['byCategory', 'byVenue', 'byAccount', 'byOutcome', 'bySettlementAsset', 'byUnderlying', 'byRegion', 'byResolutionHorizon', 'bySubcategory', 'byContractType', 'byEvent', 'byMarket', 'byInstrument', 'byPosition'] as const
+export const HISTORY_DIMENSIONS = ['byCategory', 'byVenue', 'byAccount', 'byOutcome', 'bySettlementAsset', 'byUnderlying', 'byUnderlyingSubject', 'byRegion', 'byResolutionHorizon', 'bySubcategory', 'byContractType', 'byEvent', 'byMarket', 'byInstrument', 'byPosition'] as const
 export type HistoryDimension = (typeof HISTORY_DIMENSIONS)[number]
 export type HistoryBasis = 'marked_value' | 'fee_inclusive_basis' | 'gross_acquisition_notional' | 'position_count' | 'cash_inclusive'
 export type Sampling = 'daily' | 'weekly' | 'monthly'
 export interface AllocationItem {
   asOf: string; availability: 'known_marked_scope' | 'known_subset' | 'unavailable'; reason: string | null
-  denominator: Dec | null; rows: { id: string; knownValue: Dec; weight: number | null }[]
+  denominator: Dec | null; rows: { id: string; knownValue: Dec; weight: number | null; positionKeys?: string[] }[]
   unmarkedPositions: number | null; unavailablePositions: number | null; unmappedPositions: number | null; missingConversions: number | null
+  carriedReferenceCount?: number | null; staleCarriedReferenceCount?: number | null
   /** The backend's concentration of this item's rows (HHI, effective count, top shares), when it returns one. */
   concentration: Concentration | null
 }
@@ -54,9 +55,11 @@ export function readAllocationHistory(raw: unknown): AllocationHistory {
       if (availability !== 'known_marked_scope' && availability !== 'known_subset' && availability !== 'unavailable') throw new ContractError(f + '.availability')
       if (!Array.isArray(o.rows)) throw new ContractError(f + '.rows')
       return { asOf: str(o.asOf, f + '.asOf'), availability, reason: typeof o.reason === 'string' ? o.reason : null, denominator: optDec(o.denominator, f + '.denominator'),
-        rows: o.rows.map((r, j) => { const ro = obj(r, `${f}.rows[${j}]`); return { id: str(ro.id, `${f}.rows[${j}].id`), knownValue: dec(ro.knownValue, `${f}.rows[${j}].knownValue`), weight: ratio(ro.weight)?.value ?? null } }),
+        rows: o.rows.map((r, j) => { const ro = obj(r, `${f}.rows[${j}]`); return { id: str(ro.id, `${f}.rows[${j}].id`), knownValue: dec(ro.knownValue, `${f}.rows[${j}].knownValue`), weight: ratio(ro.weight)?.value ?? null, ...(Array.isArray(ro.positionKeys) ? { positionKeys: ro.positionKeys.map((key) => str(key, f + '.positionKeys')) } : {}) } }),
         unmarkedPositions: optNat(o.unmarkedPositions, f + '.unmarkedPositions'), unavailablePositions: optNat(o.unavailablePositions, f + '.unavailablePositions'),
         unmappedPositions: optNat(o.unmappedPositions, f + '.unmappedPositions'), missingConversions: optNat(o.missingConversions, f + '.missingConversions'),
+        carriedReferenceCount: optNat(o.carriedReferenceCount, f + '.carriedReferenceCount'),
+        staleCarriedReferenceCount: optNat(o.staleCarriedReferenceCount, f + '.staleCarriedReferenceCount'),
         concentration: readConcentration(o.concentration, f + '.concentration') } }) }
 }
 

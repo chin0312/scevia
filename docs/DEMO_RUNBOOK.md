@@ -5,13 +5,13 @@ Local, private demonstration of the Scevia MVP. Nothing here deploys publicly. N
 ## Start
 
 1. Backend (demonstration database `scevia_demo`, port 3087), from the backend checkout after `npm run build`:
-   `NODE_ENV=development HOST=127.0.0.1 PORT=3087 CORS_ORIGINS=http://localhost:5173 DEMO_CAPTURE_AUTHORIZED=YES DEMO_DATASET_PATH="$PWD/.local-demo/curated-expanded.json" node dist/server.js`, with `DATABASE_URL` pointing at `scevia_demo` (from your local `.env`; the provider key name there is `PREDICTION_COM_API_KEY`).
-2. Frontend, in `web/`: `npm run dev`, then open http://localhost:5173/overview. `web/.env.local` (mode 600) holds the local backend URL and token.
+   `NODE_ENV=development HOST=127.0.0.1 PORT=3087 CORS_ORIGINS=http://localhost:5173 DEMO_CAPTURE_AUTHORIZED=YES DEMO_DATASET_PATH="$PWD/.local-demo/curated-overlap.json" node dist/server.js`, with `DATABASE_URL` pointing at `scevia_demo` (from your local `.env`; the provider key name there is `PREDICTION_COM_API_KEY`).
+2. Frontend, in `web/`: `VITE_SCEVIA_NATIVE=1 npm run dev`, then open http://localhost:5173/overview. `web/.env.local` (mode 600) holds the local backend URL and token.
 3. The Sample appears as "Sample portfolio". The Development fixture is only shown with `?devWorkspaces=1` in a development build.
 
 ## Before the demo
 
-- Refresh marks: the data-status pill in the top bar → *Refresh now*. The frontend follows `refreshCoverage.nextOffset` through 9 batches of 4 until all 36 markets are covered and reports each market's tracking state. The backend allows 8 refresh batches a minute, so a full refresh pauses once for about a minute (the status pill keeps spinning) and then continues; it takes about 90 seconds. Historical marks go stale after one day, so refresh on the day of the demo.
+- Refresh marks: the data-status pill in the top bar → *Refresh now*. The frontend follows `refreshCoverage.nextOffset` through successive pages of up to four markets, until all 47 markets have been attempted and reports each market's tracking state. The backend allows 8 refresh batches a minute, so a full refresh pauses once for about a minute (the status pill keeps spinning) and then continues; it takes more than a minute when a request limit is reached. Current quote eligibility follows the source’s freshness policy. A completed sweep can still report stale, closed or failed markets.
 - Rate limits: about 100 requests a minute per client; market history about 10 a minute; allocation history about 8 a minute. If a page shows "rate limited", wait a minute and use *Try again*. Avoid opening many research tabs in quick succession.
 
 ## Reset
@@ -49,3 +49,17 @@ Local, private demonstration of the Scevia MVP. Nothing here deploys publicly. N
 23. Historical Replay: enter held instruments on a past date, evaluate, save.
 24. Portfolio: accounts, sources, transactions, coverage (read-only Sample).
 25. Settings reporting currency, Notifications, Help; close on Overview.
+
+## Private capture and database
+
+The active capture is `curated-overlap.json`, captured at 2026-12-08 18:52 UTC. It contains 47 markets (7 Polymarket, 21 Kalshi, 10 Jupiter, 9 Hyperliquid), 105 captured quote rows and 100 hypothetical executions. The local file's SHA-256 is `f022b05cd9082bcb81d9a131a9cf7a198001bb40e02d5edb1475531fc5f35d01`. Previous captures remain available for rollback.
+
+The capture and PostgreSQL evidence are separate inputs. Use the existing authorized `scevia_demo` database as the source for an approved, access-controlled PostgreSQL custom-format export. Store the export and capture outside Git with owner-only permissions. For the same trusted local owner, restore into a new empty database with `pg_restore --no-owner`, run `npm run db:migrate` against that database, then compile and start the services above. Preserve the original owner identity in this private rehearsal. The operator must use an export approved for the intended audience and retention. Historical marks, canonical identity aliases, FX, binary reviews, reviewed market relationships and persisted results come from PostgreSQL. A copy of just the JSON is insufficient. Without an approved full export, a fresh environment needs a separately prepared evidence import.
+
+Read `GET /v1/sample` before any reset. A persisted Sample takes precedence over the configured capture path. Compare its capture timestamp, catalog revision and trade count. A Sample recreated from JSON can have a different catalog revision and may lose access to previously reviewed aliases. Run acceptance with a separate database and endpoint. Do not reset the demo workspace to launch acceptance.
+
+## Fixture backup
+
+Run `VITE_SCEVIA_NATIVE=0 npm run dev` in `web/` and open `/overview?devWorkspaces=1` in a separate local browser context. Choose the fictional Sample. Show Overview and platform scopes, Analytics and Composition, Risk and Overlap, then build and compare a hypothetical Scenario and run Replay. Identify the records as fictional. If the Live Sample is partial, switch explicitly to this backup and identify the changed workspace.
+
+The compiled build uses same-origin `/v1/`. Hosted identity-provider sign-in and owner provisioning remain separate release checks under the [deployment runbook](../backend/docs/DEPLOYMENT_READINESS.md).

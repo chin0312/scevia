@@ -19,7 +19,7 @@ export function consolidatePerformance(evidence: Evidence[], rates: Rates, asset
     const scopes = [...new Map(evidence.filter(({ observation }) => observation.asset === asset)
       .map(({ observation }) => [scope(observation), { venue: observation.venue, account: observation.account }])).values()]
     const data = analyzePerformance(evidence, [...new Set(scopes.map((item) => item.account))], asset, from, through, scopes,
-      [...new Set([...times.flatMap((time) => [before(time), time]), ...(replay?.cutoffs ?? [])])], replay?.projectAt, { carryForward: true })
+      [...new Set([...times.flatMap((time) => [before(time), time]), ...(replay?.cutoffs ?? [])])], replay?.projectAt, { carryForward: !replay })
     return { asset, data, points: new Map([...data.history, ...data.anchors].map((value) => [value.asOf, value])) }
   })
   const at = (time: string) => {
@@ -40,7 +40,15 @@ export function consolidatePerformance(evidence: Evidence[], rates: Rates, asset
       return { knownSubtotal: known.length ? known.reduce((total, value) => total.plus(value), new D(0)).toFixed() : null, references,
         unavailablePositions: values.reduce((total, { subtotal }) => total + subtotal.unavailablePositions, 0) }
     }
-    return { asOf: time, ...amounts, ...(!replay ? { trackedHoldings: {
+    const carriedReferenceCount = points.reduce((total, { point }) => total + (point?.carriedReferenceCount ?? 0), 0)
+    const staleCarriedReferenceCount = points.reduce((total, { point }) => total + (point?.staleCarriedReferenceCount ?? 0), 0)
+    const oldestReferenceMarkAt = points.flatMap(({ point }) => point?.oldestReferenceMarkAt ?? []).sort().at(0) ?? null
+    return { asOf: time, ...amounts, ...(!replay ? { marketReferenceQuality: {
+      carriedReferenceCount, staleCarriedReferenceCount, oldestReferenceMarkAt,
+      valuationQuality: !completeFinancial || amounts.completeValue === null ? 'unavailable'
+        : points.some(({ point }) => point?.valuationQuality === 'carry_forward_reference_estimate')
+          ? 'carry_forward_reference_estimate' : 'reconstructed_selected_value',
+    } } : {}), ...(!replay ? { trackedHoldings: {
       scope: 'selected_tracked_inventory', markedValue: tracked('markedValue'), grossUnrealized: tracked('grossUnrealized'),
       netUnrealized: tracked('netUnrealized'), grossRealized: tracked('grossRealized'), netRealized: tracked('netRealized'),
     } } : {}), completeValue: completeFinancial ? amounts.completeValue : null,

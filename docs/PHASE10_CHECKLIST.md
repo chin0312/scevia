@@ -212,3 +212,14 @@ Final run on PR HEAD `16ce6da` against backend `9d11e2c` (127.0.0.1:3087, isolat
 | 28 | Sample, Actual and Paper isolation | pass | GET portfolios/:id/tracking/valuation, /scenarios | Sample keeps 84 records and 4 holdings; the actual portfolio has only its own 2 records and no Sample scenarios; paper has 4 | deterministic | — |
 | 29 | Provider failures, stale data and unavailable states | pass | GET market-catalog (fault injection), Data status | data status qualified (Data status Sample portfolio, valued as of Dec 8, 2026 Market data Sha); a failed catalog search shows a failure, never a list | fault-injection | — |
 | 30 | No synthetic fallback when the authoritative backend fails | pass | GET /v1/sample (fault injection) | a failed /sample shows a failure state; no fixture or invented data appears | fault-injection | — |
+
+## Demo freeze continuation
+
+- [x] Preserve bounded current quote and last-trade eligibility while making historical carry visible in native and reporting history.
+- [x] Route scenario funding and trades by native denomination. Keep financial totals in the reporting currency and preserve explicit example fee assumptions.
+- [x] Add Lab source-routing, example identity and consolidated Scenario browser regressions.
+- [x] Identify the expanded capture and distinguish its database evidence from the earlier 15-market workspace.
+- [x] Add descriptive event subjects for Composition Underlying. Retain financial evidence independently.
+- [ ] Complete genuine refresh, financial reconciliation and the full production-budget browser run on the final expanded workspace.
+- [ ] Verify all Fixture and Live journeys at desktop and mobile widths, Scenario and Replay persistence and Paper conversion before declaring the freeze.
+- [!] Hosted browser identity-provider wiring and authorized hosted data import remain separate release gates.

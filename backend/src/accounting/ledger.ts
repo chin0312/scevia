@@ -490,7 +490,7 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
     // window, a non-live mark after 24 hours), stale after 7 days (still valued).
     const carried = ({ markAt, marketReference }: typeof positions extends Map<string, infer Holding> ? Holding : never) => {
       if (!options.carryForward || markAt === null || isQualifiedLastTrade(marketReference)) return null
-      const age = Date.parse(asOf) - Date.parse(markAt)
+      const age = Date.parse(asOf) - Date.parse(marketReference?.observedAt ?? markAt)
       const expired = marketReference && isLiveReferenceSource(marketReference.source)
         ? liveReferenceExpired({ source: marketReference.source, effectiveAt: markAt, observedAt: marketReference.observedAt }, asOf) : age > CARRIED_MS
       return age > STALE_CARRIED_MS ? 'stale_carried_reference' : expired ? 'carried_forward_reference' : null

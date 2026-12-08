@@ -123,6 +123,11 @@ describe('weighted-average replay', () => {
     expect(replayAccounting(rows, '2026-11-25T04:01:00.000Z').holdings).toMatchObject([{ mark: '0.6', markStatus: 'estimated' }])
     // After it expires, the archival close (still within 24 hours) values the position, never zero.
     expect(replayAccounting(rows, time(6)).holdings).toMatchObject([{ mark: '0.5', markStatus: 'estimated', marketValue: '5' }])
+    const historical = (cutoff: string) => replayAccounting(rows, cutoff, false, { carryForward: true }).holdings
+    expect(historical('2026-11-25T02:30:00.000Z')).toMatchObject([{ mark: null, marketValue: null }])
+    expect(historical('2026-11-25T03:30:00.000Z')).toMatchObject([{ mark: '0.5', marketValue: '5' }])
+    expect(historical(time(6))).toMatchObject([{ mark: '0.6', marketValue: '6', valuationQualification: 'carried_forward_reference' }])
+    expect(historical('2026-12-03T00:00:00.000Z')).toMatchObject([{ mark: '0.6', marketValue: '6', valuationQualification: 'stale_carried_reference' }])
     // With no archival mark left in its window, the value is unavailable.
     expect(replayAccounting(rows, '2026-11-26T03:30:00.000Z').holdings).toMatchObject([{ markStatus: 'stale', marketValue: null }])
   })

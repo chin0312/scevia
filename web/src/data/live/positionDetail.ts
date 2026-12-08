@@ -34,13 +34,13 @@ export function readLivePositionTransactions(portfolioId: string, instrumentId: 
 /** The backend's classification of a position's market at a cutoff (PR #13): reviewed facts and stated provenance.
  *  A missing fact is null (Region: `Unclassified`); nothing is inferred from the title. */
 export interface PositionClassification {
-  category: string | null; subcategory: string | null; region: string | null; underlying: string | null
+  category: string | null; subcategory: string | null; region: string | null; underlying: string | null; underlyingSubject?: string | null
   contractType: string | null; resolutionHorizon: string | null
 }
 export function readClassification(raw: unknown): PositionClassification | null {
   if (!isObj(raw) || !isObj(raw.classification)) return null
   const c = raw.classification, region = isObj(c.region) ? s(c.region.value) : s(c.region)
-  return { category: s(c.category), subcategory: s(c.subcategory), region, underlying: s(c.underlying), contractType: s(c.contractType),
+  return { category: s(c.category), subcategory: s(c.subcategory), region, underlying: s(c.underlying), ...(Object.hasOwn(c, 'underlyingSubject') ? { underlyingSubject: s(c.underlyingSubject) } : {}), contractType: s(c.contractType),
     resolutionHorizon: s(c.resolutionHorizon) ?? (isObj(c.resolutionHorizon) ? s(c.resolutionHorizon.bucket) : null) }
 }
 const classCache = new Map<string, Promise<PositionClassification | null>>()

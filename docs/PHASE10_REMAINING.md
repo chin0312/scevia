@@ -55,3 +55,15 @@ This is a snapshot of unfinished work, committed with the code as it stands. Not
    - Push and update the PR description.
    - Final report.
    - Reminder: the `.env` key `PREDICTION.COM_API_KEY` must be renamed `PREDICTION_COM_API_KEY`.
+
+## Freeze verification checkpoint
+
+- The rebuilt runtime on port 3087 uses the dedicated `scevia_demo` database and `curated-overlap.json`. The earlier port 3087 run pointed at `scevia_phase10` and served an older persisted 15-market workspace. Sample startup resumes persisted state. The intended capture has 47 markets and 100 executions.
+- Historical marks keep the latest eligible observation. Current Composition uses strict eligibility. Reporting performance and Historical Allocation expose carry quality. Historical knowledge mode rejects retrospective classification. Allocation's one-cutoff rows now include exact drill-down keys, avoiding one request per position.
+- Scenario funding and operations preserve native denominations. The reporting bridge, normalized return inputs and joint settlement retain their backend scope. The covered shortfall action tops up the native amount. The consolidated browser contract test covers change, analysis, save and compare.
+- Composition's Underlying dimension now recognizes evidenced event subjects such as NBA and NFL without changing financial-underlying, stress or settlement mappings.
+- Local backend check passed 255 tests and frontend check passed 387 tests, with lint, types, builds, design checks and contrast included. Local demo migrations applied. Test database data stays isolated from the demonstration workspace.
+- Still required for the freeze: the complete 100-request-budget browser suite, live refresh and valuation for the expanded capture, independent financial and reference-coverage reconciliation, Scenario/Paper/Replay persistence and the six-width comparison. An earlier browser suite failed on stale Sample expectations and is superseded by the 47-market acceptance configuration. The earlier demo runtime also encountered HTTP 429 and a partial valuation.
+- Hosted sign-in, approved shareable data import and external provider authorization remain separate deployment gates. Production serves same-origin API routes with no synthetic workspace fallback.
+
+- On the isolated clone of `scevia_demo`, real-browser journeys 1–4 passed at the 100-request budget before the final thematic round. The Sample retained 33 open holdings and 100 captured executions. A 12-page ordinary refresh attempted all 47 markets and produced 33 new references. The Overview matched the backend's complete 4,046.65 USD valuation. The first DeepDive run exposed a harness collision between a one-row classification request and the transaction request. The harness now compares against the transaction read. The complete suite and six-width check still need to pass with a stable final build.

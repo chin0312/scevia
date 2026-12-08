@@ -71,9 +71,9 @@ export async function extendBaseline(root: ScenarioRoot, b: Baseline, catalog: s
 export interface Evaluation {
   status: 'calculated' | 'partial' | 'underfunded' | string; asset: string; baselineAsOf: string
   availability: Record<string, string | boolean>
-  bridge: { startingValue: string | null; addedCapital: string | null; executionEffect: string | null; fees: string | null; remarkEffect: string | null; endingValue: string | null; normalizedChange: string | null }
-  funding: { bucket: string; startingCash: string | null; purchases: string | null; grossSales: string | null; fees: string | null; endingCash: string | null; shortfall: string | null }[]
-  operations: { bucket: string; instrument: string; delta: string | null; notional: string | null; feeAmount: string | null; feeStatus: string | null; realized: string | null }[]
+  bridge: { startingValue: string | null; withdrawnCapital?: string | null; addedCapital: string | null; executionEffect: string | null; fees: string | null; remarkEffect: string | null; endingValue: string | null; normalizedChange: string | null }
+  funding: { bucket: string; startingCash: string | null; purchases: string | null; grossSales: string | null; fees: string | null; endingCash: string | null; shortfall: string | null; nativeShortfall?: string | null }[]
+  operations: { bucket: string; instrument: string; delta: string | null; notional: string | null; feeAmount: string | null; feeStatus: string | null; realized: string | null; nativeAmounts?: { notional: string | null; feeAmount: string | null } }[]
   positions: { bucket: string; instrument: string; initialQuantity: string | null; quantity: string | null; mark: string | null; value: string | null; basis: string | null; unrealized: string | null }[]
   settlement: { verified: Range; conditional: Range }
   additionalCapitalRequired: string | null; knownAdditionalCapitalRequired: string | null
@@ -93,7 +93,7 @@ export function readEvaluation(r: unknown): Evaluation {
   return {
     status: s(r.status)!, asset: s(r.asset) ?? '', baselineAsOf: s(r.baselineAsOf) ?? '',
     availability: isObj(r.availability) ? (r.availability as Record<string, string | boolean>) : {},
-    bridge: { startingValue: s(b.startingValue), addedCapital: s(b.addedCapital), executionEffect: s(b.executionEffect), fees: s(b.fees), remarkEffect: s(b.remarkEffect), endingValue: s(b.endingValue), normalizedChange: s(b.normalizedChange) },
+    bridge: { startingValue: s(b.startingValue), withdrawnCapital: s(b.withdrawnCapital), addedCapital: s(b.addedCapital), executionEffect: s(b.executionEffect), fees: s(b.fees), remarkEffect: s(b.remarkEffect), endingValue: s(b.endingValue), normalizedChange: s(b.normalizedChange) },
     funding: arr(r.funding).map((f) => ({ bucket: s(f.bucket) ?? '', startingCash: s(f.actualOrScratchStartingCash), purchases: s(f.purchases), grossSales: s(f.grossSales), fees: s(f.fees), endingCash: s(f.endingCash), shortfall: s(f.shortfall) })),
     operations: arr(r.operations).map((o) => ({ bucket: s(o.bucket) ?? '', instrument: s(o.instrument) ?? '', delta: s(o.delta), notional: s(o.notional), feeAmount: s(o.feeAmount), feeStatus: s(o.feeStatus), realized: s(o.realized) })),
     positions: arr(r.positions).map((p) => ({ bucket: s(p.bucket) ?? '', instrument: s(p.instrument) ?? '', initialQuantity: s(p.initialQuantity), quantity: s(p.quantity), mark: s(p.mark), value: s(p.value), basis: s(p.basis), unrealized: s(p.unrealized) })),

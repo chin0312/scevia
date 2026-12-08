@@ -12,7 +12,6 @@ import { DonutLegend, PairedBars, stableColors, type LegendSlice } from '../../c
 import { AttributeTable, CompareItems, ExposureMatrix, MultiPicker, OverlapDonuts, OverlapExplorer, OverlapLevels, RelationshipsView, RepeatedView, type MatrixMeasure, type OverlapLevel, type RelRow, type RepeatedModel } from '../risk/overlap'
 import { Heatmap } from '../../components/research/charts'
 import { readAllocation, type HistoryDimension } from '../../data/live/allocationHistory'
-import { readPositionClassification } from '../../data/live/positionDetail'
 import { readLiveEvent, readLiveMarket, type EventDetail } from '../../data/live/marketDetail'
 import { gridFloor, readLiveAligned, type AlignedResult, type AlignedTransformation } from '../../data/live/aligned'
 import type { RelClass } from '../../data/types'
@@ -27,7 +26,7 @@ import { marketTitle, native, num, useRead, venueName } from './common'
 const LEVELS = ['instrument', 'event', 'underlying', 'category'] as const
 type Level = (typeof LEVELS)[number]
 const LEVEL_LABEL: Record<Level, string> = { instrument: 'Instrument', event: 'Event', underlying: 'Underlying', category: 'Category' }
-const LEVEL_DIM: Record<Level, HistoryDimension> = { instrument: 'byInstrument', event: 'byEvent', underlying: 'byUnderlying', category: 'byCategory' }
+const LEVEL_DIM: Record<Level, HistoryDimension> = { instrument: 'byInstrument', event: 'byEvent', underlying: 'byUnderlyingSubject', category: 'byCategory' }
 const p1 = (w: number | null) => (w == null ? 'Unavailable' : pct(w * 100))
 
 /** A position of this portfolio that it held earlier (quantity now zero), with its catalog market. */
@@ -82,13 +81,6 @@ function useSnapshot({ portfolioId, asOf, currency, venue }: Ctx, dimension: His
   const r = useRead(q && JSON.stringify(['ov', portfolioId, q]), () => readAllocation(portfolioId, q!))
   return { item: r.value?.items.at(-1) ?? null, loading: r.loading, error: r.error }
 }
-/** Each position's reviewed underlying (backend position classification at the cutoff), read only when needed. */
-function useUnderlyings(held: Held[], portfolioId: string, asOf: string, on: boolean) {
-  const key = on ? JSON.stringify([portfolioId, asOf, held.map((h) => positionKey(h.i))]) : null
-  const r = useRead(key, () => Promise.all(held.map((h) => readPositionClassification(portfolioId, h.i.instrument, h.i.account, asOf)
-    .then((c) => [positionKey(h.i), c?.underlying ?? null] as const, () => [positionKey(h.i), null] as const))).then((xs) => new Map(xs)))
-  return r.value
-}
 const groupLabel = (held: Held[], level: Level | 'market', id: string, events?: Map<string, string>) => {
   if (level === 'category') return id
   if (level === 'event' && events?.get(id)) return events.get(id)!
@@ -105,11 +97,11 @@ function Within({ onOpen, ...ctx }: Ctx & { onOpen: (o: LiveOpen) => void }) {
   const alloc = useSnapshot(ctx, LEVEL_DIM[level])
   const positions = useSnapshot(ctx, 'byPosition')
   const cols = useSnapshot(ctx, across === 'Platform' ? 'byVenue' : 'byAccount')
-  const und = useUnderlyings(held, ctx.portfolioId, ctx.asOf, level === 'underlying')
+  const subjectGroups = new Map(alloc.item?.rows.flatMap((r) => (r.positionKeys ?? []).map((key) => [key, r.id] as const)))
   const money = (v: string | number | null | undefined) => (v == null ? 'Unavailable' : native(String(v), currency))
   const valueOf = (i: InstrumentRow) => num(positions.item?.rows.find((r) => r.id === JSON.stringify([i.venue, i.account, i.instrument]))?.knownValue ?? null)
   // A group key: unmapped, unclassified, "multiple" or "none" values are opaque and never form a repeated group.
-  const keyOf = (i: InstrumentRow) => { const k = level === 'event' ? (i.event ? ctx.eventGroups.get(i.event) ?? i.event : null) : level === 'category' ? i.category : level === 'underlying' ? und?.get(positionKey(i)) ?? null : i.instrument; return k && comparableKey(k) ? k : null }
+  const keyOf = (i: InstrumentRow) => { const k = level === 'event' ? (i.event ? ctx.eventGroups.get(i.event) ?? i.event : null) : level === 'category' ? i.category : level === 'underlying' ? subjectGroups.get(JSON.stringify([i.venue, i.account, i.instrument])) ?? null : i.instrument; return k && comparableKey(k) ? k : null }
   const groups = new Map<string, Held[]>()
   for (const h of held) { const k = keyOf(h.i); if (k) groups.set(k, [...(groups.get(k) ?? []), h]) }
   const repeats = (g: Held[]) => (level === 'instrument' ? new Set(g.map((h) => `${h.i.venue}|${h.i.account}`)).size > 1 : g.length > 1)
@@ -135,9 +127,7 @@ function Within({ onOpen, ...ctx }: Ctx & { onOpen: (o: LiveOpen) => void }) {
     counts: { repeated: affected.length, unclassified: held.filter((h) => !keyOf(h.i)).length, single: held.filter((h) => keyOf(h.i) && !affected.includes(h)).length },
     rows: rep.sort((a, b) => (b.w ?? 0) - (a.w ?? 0)).map((r) => ({ key: r.id, label: groupLabel(held, level, r.id, ctx.events), amount: money(valueOfKey(r.id)), weight: r.w, count: r.g.length,
       sub: `${count(r.g.length, 'position')}, ${count(new Set(r.g.map((h) => h.i.venue)).size, 'platform')}${new Set(r.g.map((h) => h.i.outcome)).size > 1 ? ', opposing outcomes' : ''}` })),
-    // Positions outside every group, named by what they are: at the underlying level a reviewed "none" is a classification.
-    otherLabel: (() => { const raw = held.filter((h) => !keyOf(h.i)).map((h) => (level === 'underlying' ? und?.get(positionKey(h.i)) ?? null : null))
-      return level === 'underlying' && raw.length && raw.every((k) => k === 'none') ? 'No financial underlying' : level === 'underlying' && raw.every((k) => k === 'none' || k === 'multiple') ? 'No financial or several underlyings' : undefined })(),
+    otherLabel: level === 'underlying' ? 'Subject coverage gap' : undefined,
     onOpen: (k) => { const g = groups.get(k); if (g) openGroup(k, g, `Repeated ${LEVEL_LABEL[level].toLowerCase()} exposure`) },
   }
   // Matrix: by default each column is its own denominator, the backend's known marked value of that platform or
@@ -157,7 +147,7 @@ function Within({ onOpen, ...ctx }: Ctx & { onOpen: (o: LiveOpen) => void }) {
   }
   return <>
     <div className="comp-bar"><Seg label="Overlap level" options={LEVELS} value={level} onChange={setLevel} render={(o) => LEVEL_LABEL[o]} /></div>
-    {alloc.loading || (level === 'underlying' && !und) ? <div className="skeleton" style={{ height: 160 }} aria-busy="true" aria-label="Loading overlap" />
+    {alloc.loading ? <div className="skeleton" style={{ height: 160 }} aria-busy="true" aria-label="Loading overlap" />
       : !it || it.availability === 'unavailable' ? <p className="unavailable">The {LEVEL_LABEL[level].toLowerCase()} allocation couldn’t be loaded.{alloc.error ? ` ${alloc.error}` : ''}</p>
       : <RepeatedView level={level} m={m} basis={`known marked value in ${currency}`} noun="this portfolio" />}
     {it && (unmapped > 0 || unmarked > 0) && <p className="t3 comp-denom">{[unmarked ? `${count(unmarked, 'position')} without a current mark` : '', unmapped ? `${count(unmapped, 'position')} without a ${LEVEL_LABEL[level].toLowerCase()}` : ''].filter(Boolean).join(' and ')} {unmarked + unmapped === 1 ? 'is' : 'are'} outside every group, so shares are of the known marked value.</p>}
@@ -237,7 +227,7 @@ function CompareLive(ctx: Ctx) {
    assets are compared in a reporting currency with the backend's FX; scenarios aren't a source this endpoint accepts. */
 export interface ComparablePortfolio { id: string; label: string; mode: string }
 // "Event" compares reviewed events: one real-world event listed on several platforms (confirmed equivalent) is one group.
-const DIMS: { id: LiveOverlapDimension; label: string }[] = [{ id: 'byCategory', label: 'Category' }, { id: 'byReviewedEvent', label: 'Event' }, { id: 'byMarket', label: 'Market' }, { id: 'byInstrument', label: 'Instrument' }, { id: 'byVenue', label: 'Platform' }]
+const DIMS: { id: LiveOverlapDimension; label: string }[] = [{ id: 'byCategory', label: 'Category' }, { id: 'byUnderlyingSubject', label: 'Underlying' }, { id: 'byReviewedEvent', label: 'Event' }, { id: 'byMarket', label: 'Market' }, { id: 'byInstrument', label: 'Instrument' }, { id: 'byVenue', label: 'Platform' }]
 const BASES: { id: LiveOverlapBasis; label: string }[] = [{ id: 'marked_value', label: 'Market value' }, { id: 'gross_acquisition_notional', label: 'Gross cost' }, { id: 'fee_inclusive_basis', label: 'Cost with fees' }]
 const VIEWS = ['Overlap', 'Composition', 'Exposure difference'] as const
 function ComparePortfolios({ held, portfolioId, asOf, currency: reporting, revision, portfolios, events: evNames }: Ctx & { revision: string; portfolios: ComparablePortfolio[] }) {
@@ -270,7 +260,7 @@ function ComparePortfolios({ held, portfolioId, asOf, currency: reporting, revis
       .then((r) => live && setState({ key, r }), (e: unknown) => live && setState({ key, error: e && typeof e === 'object' && 'code' in e ? String((e as { code: unknown }).code) : 'failed' }))
     return () => { live = false }
   }, [portfolioId, asOf, dim, basis, reporting, A, B, key, revision])
-  const level = dim === 'byCategory' ? 'category' : dim === 'byEvent' || dim === 'byReviewedEvent' ? 'event' : dim === 'byMarket' ? 'market' : dim === 'byUnderlying' ? 'underlying' : 'instrument'
+  const level = dim === 'byCategory' ? 'category' : dim === 'byEvent' || dim === 'byReviewedEvent' ? 'event' : dim === 'byMarket' ? 'market' : (dim === 'byUnderlying' || dim === 'byUnderlyingSubject') ? 'underlying' : 'instrument'
   const r = state?.key === key ? state.r : undefined
   const label = (id: string) => (dim === 'byVenue' ? venueName(id) : groupLabel(held, level, id, evNames) === 'Unmapped' && crossPortfolio ? `${DIMS.find((d) => d.id === dim)!.label} ${id.slice(0, 8)}` : groupLabel(held, level, id, evNames))
   const rows = (r?.rows ?? []).map((x) => ({ key: x.id, label: label(x.id), a: x.left, b: x.right, shared: x.shared }))

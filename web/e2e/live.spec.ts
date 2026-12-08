@@ -454,46 +454,60 @@ test('Scenario Lab: a frozen backend baseline, an explicit change with an unknow
   const TOKEN = 'f'.repeat(64)
   const evaluations: unknown[] = []
   const result = (ending: string, change: string | null, status = 'calculated') => ({ status, asset: 'USDC', mode: 'actual', baselineAsOf: fx.AS_OF, availability: { funding: 'available', fees: 'unavailable', underfunded: status === 'underfunded' },
-    bridge: { startingValue: '99.221185', addedCapital: '0', executionEffect: '-0.1', fees: null, remarkEffect: '0', endingValue: ending, normalizedChange: change },
+    bridge: { startingValue: '99.221185', addedCapital: '0', withdrawnCapital: '0', executionEffect: '-0.1', fees: null, remarkEffect: '0', endingValue: ending, normalizedChange: change },
     funding: [{ bucket: 'b1', actualOrScratchStartingCash: '91.35431', purchases: '0', grossSales: '3.0', fees: null, endingCash: '94.35431', shortfall: '0' }],
     operations: [], positions: [{ bucket: 'b1', instrument: fx.BTC.instrument, initialQuantity: '10', quantity: '0', mark: '0.31991', value: '0', basis: null, unrealized: null }],
     settlement: { verified: { coverage: 'complete_selected_scope', cashInclusive: { worst: '94.35', best: '101.35' }, result: { status: 'exact' } }, conditional: {} }, additionalCapitalRequired: '0', knownAdditionalCapitalRequired: '0' })
+  const bundle = (ending: string) => ({
+    previewDigest: TOKEN,
+    components: [result(ending, '-0.003')],
+    reporting: { currency: 'USD', startingValue: '99.221185', endingValue: ending, investmentGain: '-0.321185', fees: null, references: { USDC: { rate: '1' } } },
+  })
   let saved = [{ id: '11111111-2222-4333-8444-555555555555', name: 'Trim HYPE', revision: 1, updatedAt: '2026-12-06T12:00:00Z' }]
   await backend(page, (path, _q, method) => {
     if (path.endsWith('/scenarios/baseline')) return { body: { methodology: 'weighted-average-scenario-v1', mode: 'actual', asset: 'USDC', asOf: fx.AS_OF, baselineToken: TOKEN,
       buckets: [{ id: 'b1', venue: 'hyperliquid', account: 'acct', cash: '91.35431', pending: '0', inventoryComplete: true }],
-      holdings: [{ bucket: 'b1', instrument: fx.BTC.instrument, quantity: '10', basis: '2.8793', mark: '0.31991' }], instruments: [{ id: fx.BTC.instrument, mark: '0.31991', outcome: 'YES' }], revisions: {} } }
-    if (path.endsWith('/scenarios/evaluate')) return { body: result('98.9', '-0.003') }
-    if (path.endsWith('/scenarios/compare')) return { body: { compatibility: { sameAsset: true, sameFinancialBaseline: false, sameFeeMethodology: true }, items: saved.map((s, i) => ({ id: s.id, name: s.name, revision: 1, result: result(i ? '98.9' : '100.1', i ? '-0.003' : null, i ? 'calculated' : 'underfunded') })) } }
-    if (path.endsWith('/scenarios') && method === 'POST') { const s = { id: '99999999-2222-4333-8444-555555555555', name: 'Exit BTC', revision: 1, updatedAt: '2026-12-07T12:00:00Z' }; saved = [...saved, s]; return { status: 201, body: s } }
-    if (path.endsWith('/scenarios')) return { body: { items: saved } }
+      holdings: [{ bucket: 'b1', instrument: fx.BTC.instrument, quantity: '10', quantityKnown: true, basis: '2.8793', mark: '0.31991' }], instruments: [{ id: fx.BTC.instrument, mark: '0.31991', outcome: 'YES' }], revisions: {} } }
+    if (path.endsWith('/scenarios/evaluate-denominations')) return { body: bundle('98.9') }
+    if (path.endsWith('/denomination-scenarios/compare')) return { body: { compatibleAssets: true, sameReportingAssumptions: true, items: saved.map((s, i) => ({ ...s, result: bundle(i ? '98.9' : '100.1') })) } }
+    if (path.endsWith('/denomination-scenarios') && method === 'POST') { const s = { id: '99999999-2222-4333-8444-555555555555', name: 'Exit BTC', revision: 1, updatedAt: '2026-12-07T12:00:00Z' }; saved = [...saved, s]; return { status: 201, body: s } }
+    if (path.endsWith('/denomination-scenarios')) return { body: { items: saved } }
+    if (path.endsWith('/scenarios')) return { body: { items: [] } }
     return undefined
   })
-  page.on('request', (r) => { if (r.url().endsWith('/scenarios/evaluate')) evaluations.push(r.postDataJSON()) })
+  page.on('request', (r) => { if (r.url().endsWith('/scenarios/evaluate-denominations')) evaluations.push(r.postDataJSON()) })
   await openDemo(page, '/scenario-lab')
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Scenario Lab')
-  // The Lab opens on its starting paths; nothing is frozen until one is chosen.
+  // The home may preview the unchanged baseline. No adjustment is applied until Build.
   await expect(page.locator('.start-card')).toHaveCount(3)
-  expect(evaluations).toHaveLength(0)
+  expect(evaluations).not.toContainEqual(expect.objectContaining({ components: expect.arrayContaining([
+    expect.objectContaining({ input: expect.objectContaining({ operations: expect.arrayContaining([expect.anything()]) }) }),
+  ]) }))
   await page.getByRole('button', { name: 'Modify current portfolio' }).click()
   await expect(page.getByRole('tablist', { name: 'Scenario views' }).getByRole('tab')).toHaveText(['Build', 'Analyze', 'Compare'])
-  const change = page.getByLabel(/^Change for /)
-  await change.selectOption('exit')
-  await expect(page.getByLabel(/^Price for /)).toHaveValue('0.31991') // the frozen mark, editable
-  await expect(page.getByLabel(/^Fee for /)).toHaveValue('unavailable') // never assumed zero
-  await page.locator('#draft').getByRole('button', { name: 'Calculate' }).click()
-  await expect(page.locator('#result')).toContainText('98.90')
-  await expect(page.locator('#result')).toContainText('Unknown') // fees
-  expect(evaluations[0]).toMatchObject({ baselineToken: TOKEN, input: { operations: [{ kind: 'exit', price: '0.31991', fee: { mode: 'unavailable' } }] } })
+  await page.getByRole('button', { name: 'Add markets…' }).first().click()
+  await page.getByRole('dialog').getByRole('checkbox', { name: /^Select / }).first().check()
+  await page.getByRole('button', { name: 'Add 1 position' }).click()
+  await page.getByLabel(/^Target shares of /).fill('0')
+  await page.getByRole('button', { name: 'Analyze this scenario' }).click()
+  await expect(page.getByText(/98\.90/).first()).toBeVisible()
+  await expect.poll(() => evaluations).toEqual(expect.arrayContaining([expect.objectContaining({
+    components: expect.arrayContaining([expect.objectContaining({
+      baselineToken: TOKEN, input: expect.objectContaining({ operations: expect.arrayContaining([expect.objectContaining({ price: '0.31991' })]) }),
+    })]),
+  })]))
+  await page.getByRole('button', { name: 'Rename scenario' }).click()
   await page.getByLabel('Scenario name').fill('Exit BTC')
+  await page.getByLabel('Scenario name').press('Enter')
   await page.getByRole('button', { name: 'Save scenario' }).click()
   await page.getByRole('tablist', { name: 'Scenario views' }).getByRole('tab', { name: 'Compare' }).click()
+  await page.getByRole('radio', { name: 'Multi-asset' }).click()
   await expect(page.locator('#saved')).toContainText('Exit BTC')
   await page.getByLabel('Compare Trim HYPE').check()
   await page.getByLabel('Compare Exit BTC').check()
   await page.getByRole('button', { name: /^Compare/ }).click()
-  await expect(page.locator('#saved')).toContainText('same financial baseline')
-  await expect(page.locator('#saved tr', { hasText: 'Not enough cash' })).toContainText('Unavailable') // underfunded: no % change
+  await expect(page.locator('#saved')).toContainText('98.90')
+  await expect(page.locator('#saved')).toContainText('100.10')
 })
 
 test('Historical Replay has its own page, entered from the Lab’s home; nothing is evaluated until built', async ({ page }) => {

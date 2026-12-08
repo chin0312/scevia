@@ -5208,6 +5208,18 @@ it('classifies exact event subjects without treating venue or company location a
   })
 })
 
+it('groups eligible sports subjects for Composition without changing financial mappings', async () => {
+  const { compositionUnderlying } = await import('../src/tracking/classification.js')
+  expect(compositionUnderlying('none', 'kalshi', 'KXNBA-27', 'Sports', 'Pro Basketball Finals', null)).toBe('subject_nba')
+  expect(compositionUnderlying(null, 'jupiter', 'POLY-123', 'Sports', 'NBA: 2027 Champion', null)).toBe('subject_nba')
+  expect(compositionUnderlying(null, 'polymarket', '123', 'Sports', 'Super Bowl winner', null)).toBe('subject_nfl')
+  expect(compositionUnderlying(null, 'polymarket', '123', 'Politics', 'NFL mention', null)).toBeNull()
+  expect(compositionUnderlying('bitcoin', 'kalshi', 'KXNBA-27', 'Sports', 'NBA: 2027 Champion', null)).toBe('bitcoin')
+  expect(compositionUnderlying('none', 'polymarket', '123', 'Sports', 'Who will win?', null)).toBeNull()
+  expect(compositionUnderlying(null, 'polymarket', '123', 'Sports', 'Formula 1 winner', null)).toBe('subject_formula_1')
+  expect(compositionUnderlying(null, 'polymarket', '123', 'Technology', 'Will OpenAI launch a model?', null)).toBe('subject_openai')
+})
+
 it('records reviewed event classifications and settlement constraints once, and classifies with them', async () => {
   const app = await buildApp({ database, config: { ...testConfig(), coingeckoUnderlyingKey: 'fixture-pro-key' } })
   openApps.push(app)

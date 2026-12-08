@@ -7,7 +7,8 @@ import { devRequested } from './devWorkspaces'
 import { ContractError, readDenominations, readExposure, readPerformance, readScope, readValuation, revisionConflicts, scopeAssets,
   type Denomination, type Exposure, type Performance, type Valuation } from './live/contracts'
 
-export const liveEnabled = import.meta.env.DEV && import.meta.env.VITE_SCEVIA_NATIVE === '1'
+export const liveEnabled = import.meta.env.PROD || (import.meta.env.DEV && import.meta.env.VITE_SCEVIA_NATIVE === '1')
+const apiPrefix = import.meta.env.PROD ? '/v1/' : '/scevia-local/v1/'
 
 /** Why a backend result isn't shown. `not_eligible` is not a failure: the evidence doesn't support the view. */
 export type FailureKind = 'authorization' | 'not_found' | 'unavailable_evidence' | 'provider' | 'rate_limited' | 'backend' | 'invalid_response' | 'network' | 'not_eligible'
@@ -73,7 +74,7 @@ export function backendRequest(path: string, body?: object, transport: typeof fe
 async function send(path: string, body: object | undefined, transport: typeof fetch, method?: 'PATCH' | 'DELETE'): Promise<unknown> {
   let response: Response
   try {
-    response = await transport('/scevia-local/v1/' + path, {
+    response = await transport(apiPrefix + path, {
       method: method === 'DELETE' ? 'DELETE' : body === undefined ? 'GET' : method ?? 'POST',
       ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(20_000), cache: 'no-store',
@@ -289,7 +290,7 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
       ] }
   }
   return {
-    list: () => summaries().catch(() => bundled.list()), load,
+    list: () => summaries().catch(() => [DEMO_SUMMARY, ...(devRequested() ? [DEV_FIXTURE_SUMMARY] : [])]), load,
     async create(name) {
       const r = await request('portfolios', { name }) as { id?: unknown; name?: unknown }
       if (typeof r?.id !== 'string' || typeof r.name !== 'string') throw new BackendError('invalid_response', 'invalid_portfolio')

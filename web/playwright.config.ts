@@ -21,6 +21,7 @@ export default defineConfig({
   webServer: [{
     command: 'npx vite --port 4173 --strictPort',
     url: 'http://localhost:4173',
+    env: { VITE_SCEVIA_NATIVE: '', SCEVIA_LOCAL_BACKEND_TOKEN: '' },
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,
   }, {

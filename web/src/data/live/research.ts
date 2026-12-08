@@ -75,7 +75,7 @@ export async function readTradeResearch(portfolioId: string, q: { asset: string 
 
 /** One consolidated point in the reporting currency: the backend's complete value (null when some asset has no
  *  conversion or valuation) and its known subtotal, with the point's own eligibility. */
-export interface ReportingPoint { asOf: string; completeValue: string | null; knownSubtotal: string | null; eligible: boolean; reason: string | null; twr: string | null; drawdown: string | null
+export interface ReportingPoint { marketQuality?: { carried: number; staleCarried: number }; asOf: string; completeValue: string | null; knownSubtotal: string | null; eligible: boolean; reason: string | null; twr: string | null; drawdown: string | null
   /** Tracked holdings at the point, in the reporting currency (known subtotals; positions not included are counted). */
   realized: TrackedTotal; unrealized: TrackedTotal; marked: TrackedTotal; grossRealized: TrackedTotal
   /** The backend's trailing windows ending at this point (7 … 365 days); a window without an exact boundary keeps its coverage. */
@@ -96,6 +96,8 @@ export interface ReportingPerformance {
 }
 const total = (v: unknown): TrackedTotal => (isObj(v) ? { knownSubtotal: s(v.knownSubtotal), unavailablePositions: optCnt(v.unavailablePositions) } : { knownSubtotal: null, unavailablePositions: null })
 const point = (o: Obj): ReportingPoint | null => { const asOf = s(o.asOf); return asOf ? { asOf, completeValue: s(o.completeValue), knownSubtotal: s(o.knownSubtotal), eligible: o.eligible === true, reason: s(o.ineligibleReason),
+  ...(isObj(o.marketReferenceQuality) ? { marketQuality: { carried: optCnt(o.marketReferenceQuality.carriedReferenceCount) ?? 0,
+    staleCarried: optCnt(o.marketReferenceQuality.staleCarriedReferenceCount) ?? 0 } } : {}),
   twr: s(o.twr), drawdown: isObj(o.drawdown) ? s(o.drawdown.value) : s(o.drawdown),
   ...(() => { const th = isObj(o.trackedHoldings) ? o.trackedHoldings : {}; return { realized: total(th.netRealized), unrealized: total(th.netUnrealized), marked: total(th.markedValue), grossRealized: total(th.grossRealized) } })(),
   rolling: arr(o.rollingReturns).flatMap((t) => (typeof t.windowDays === 'number' ? [{ windowDays: t.windowDays, from: s(t.from), value: s(t.value), coverage: s(t.coverage) }] : [])) } : null }

@@ -801,7 +801,7 @@ export function createFinance(P: PortfolioData) {
       case 'position': return [p.id, `${p.market} (${p.side})`]
       case 'category': return p.category ? [p.category, p.category] : g(UNCLASSIFIED)
       case 'subcategory': return ev?.subcategory ? [ev.subcategory, ev.subcategory] : g(UNCLASSIFIED)
-      case 'underlying': return g(underlyingOf(ev?.underlying))
+      case 'underlying': return ev?.underlyingSubject && !ev.underlying?.length ? [ev.underlyingSubject, ev.underlyingSubject] : g(underlyingOf(ev?.underlying))
       case 'region': return g(regionOf(ev?.geography))
       case 'platform': return [p.platform, venueName(p.platform)]
       case 'outcome': return [p.side, p.side]

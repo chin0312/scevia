@@ -10,7 +10,7 @@ import { Icon } from '../../components/Icon'
 import { LineChart } from '../../components/charts'
 import { OfficialLinkAction } from '../../components/OfficialLink'
 import { PositionDeepDive, type DeepDiveModel } from '../../components/PositionDeepDive'
-import { horizonOf } from '../../lib/classification'
+import { horizonOf, UNDERLYING_LABEL } from '../../lib/classification'
 import { count } from '../../lib/text'
 import { collectHistory, type HistoryPageDto, type HistoryResult } from '../../lib/references'
 import type { OfficialLinkState } from '../../lib/officialLink'
@@ -160,6 +160,9 @@ export function LivePositionDetail({ id, exp, asset, onClose, onBack }: { id: st
   const signed = (d: string | null | undefined) => { const n = num(d); return n == null ? undefined : n > 0 ? 'gain' as const : n < 0 ? 'loss' as const : undefined }
   const horizon = horizonOf(i.resolvesAt, exp.asOf)
   const md = market && market !== 'error' ? market : null
+  const positionSubject = cl && cl !== 'error' ? cl.underlyingSubject ?? cl.underlying : null
+  const subject = positionSubject && positionSubject !== 'none' ? positionSubject : null
+  const subjectLabel = (key: string | null | undefined) => key ? UNDERLYING_LABEL[key] ?? humanize(key) : 'Subject not established'
   const ed = event && event !== 'error' ? event : null
   const sample = md?.identity.kind === 'sample_capture'
   const when = (x: { value: string | null; status: string }) => (x.value ? instant(x.value) : x.status === 'conflicting' ? 'Conflicting evidence' : 'Unavailable')
@@ -191,6 +194,7 @@ export function LivePositionDetail({ id, exp, asset, onClose, onBack }: { id: st
       { label: 'Expected resolution', value: md?.expectedResolutionAt ? instant(md.expectedResolutionAt) : 'Unavailable' },
       { label: 'Verified resolution', value: md?.resolution ? `Resolved${md.resolution.knownAt ? ` ${instant(md.resolution.knownAt)}` : ''}` : 'None verified', foot: md?.resolution ? 'independently verified evidence' : 'closing alone establishes no payout' },
       { label: 'Native identity', value: md ? <span className="mono">{md.identity.nativeId}</span> : 'Unavailable' },
+      { label: 'Underlying', value: market === null ? 'Loading' : subjectLabel(md?.underlyingSubject ?? subject) },
       { label: 'Event', value: ed?.name ?? md?.event.name ?? 'Unavailable' },
     ], body: <>
       <h5 className="caps">Reference history</h5>
@@ -205,7 +209,7 @@ export function LivePositionDetail({ id, exp, asset, onClose, onBack }: { id: st
       { label: 'Category', value: i.category ?? 'Unclassified', foot: cls(cl, 'subcategory') ?? undefined },
       { label: 'Platform', value: venueName(i.venue) },
       { label: 'Region', value: cls(cl, 'region') ?? (cl === null ? 'Loading' : 'Unclassified') },
-      { label: 'Underlying', value: cls(cl, 'underlying') ?? (cl === null ? 'Loading' : 'Unclassified') },
+      { label: 'Underlying', value: cl === null ? 'Loading' : subjectLabel(subject) },
       { label: 'Contract type', value: cls(cl, 'contractType') ?? (cl === null ? 'Loading' : 'Unclassified') },
     ], body: <>
       {same.length === 0 ? <p className="t3 dd-note">No other position on this event.</p> : <>

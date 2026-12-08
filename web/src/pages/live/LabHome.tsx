@@ -8,7 +8,7 @@ import { count } from '../../lib/text'
 import { venueName } from './common'
 import type { LiveExample } from './labExamples'
 
-interface VirtualBucket { id: string; venue: string; cash: string }
+import { defaultFundingAsset, type VirtualBucket } from './labMulti'
 
 export function LabHome({ value, cash, positions, events, loading, vb, setVb, vbOk, onCurrent, onScratch, examples = [], onExample }: {
   value: string | null; cash: string | null; positions: number; events: number; loading: boolean
@@ -20,7 +20,7 @@ export function LabHome({ value, cash, positions, events, loading, vb, setVb, vb
   // Every platform; each one's capital settles in its own asset (no asset choice).
   const venues = ['polymarket', 'kalshi', 'jupiter', 'hyperliquid']
   const cashOf = (venue: string) => vb.find((b) => b.venue === venue)?.cash ?? ''
-  const setCash = (venue: string, cash: string) => setVb((xs) => { const rest = xs.filter((x) => x.venue !== venue); return cash.trim() === '' && rest.length ? rest : [...rest, { id: `v-${venue}`, venue, cash }].sort((a, b) => venues.indexOf(a.venue) - venues.indexOf(b.venue)) })
+  const setCash = (venue: string, cash: string) => setVb((xs) => { const rest = xs.filter((x) => x.venue !== venue); return cash.trim() === '' && rest.length ? rest : [...rest, { id: `v-${venue}`, venue, asset: xs.find((x) => x.venue === venue)?.asset ?? defaultFundingAsset(venue), cash }].sort((a, b) => venues.indexOf(a.venue) - venues.indexOf(b.venue)) })
   const invalid = (venue: string) => { const v = cashOf(venue); return v.trim() !== '' && !parseDecimal(v).ok }
   return (
     <div className="lab-home">

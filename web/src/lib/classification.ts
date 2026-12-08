@@ -44,6 +44,12 @@ export function regionOf(g: Geography | null | undefined): Group {
 export const underlyingOf = (u: readonly string[] | null | undefined) => exclusive(u, 'No financial underlying', 'Multiple underlyings')
 /** The backend's reviewed underlying ids as people read them; `none` is an event with no financial underlying. */
 export const UNDERLYING_LABEL: Record<string, string> = {
+  subject_nba: 'NBA', subject_wnba: 'WNBA', subject_nfl: 'NFL', subject_mlb: 'MLB', subject_nhl: 'NHL',
+  subject_ufc: 'UFC', subject_formula_1: 'Formula 1', subject_openai: 'OpenAI',
+  subject_us_presidential_elections: 'US presidential elections', subject_us_congress: 'US Congress', subject_us_federal_budget: 'US federal budget',
+  subject_premier_league: 'Premier League', subject_fifa_world_cup: 'FIFA World Cup', subject_wimbledon: 'Wimbledon',
+  subject_basketball: 'Basketball', subject_football: 'American football', subject_soccer: 'Soccer', subject_tennis: 'Tennis',
+  subject_elections: 'Elections', subject_awards: 'Awards', subject_artificial_intelligence: 'Artificial intelligence', subject_geopolitics: 'Geopolitics',
   none: 'No financial underlying', us_federal_funds_rate: 'US federal funds rate', uk_bank_rate: 'UK Bank Rate', us_cpi: 'US CPI',
   us_unemployment_rate: 'US unemployment rate', us_real_gdp: 'US real GDP', uk_real_gdp: 'UK real GDP', japan_real_gdp: 'Japan real GDP',
   global_surface_temperature: 'Global surface temperature', bitcoin: 'Bitcoin', ethereum: 'Ether', solana: 'Solana', hyperliquid: 'HYPE',

@@ -125,7 +125,7 @@ export function registerMarketDetail(app: FastifyInstance, db: Database) {
         })), outcomesTruncated: outcomes.length > 100, relationships, asOf: cutoff,
         classification: classifyMarket(market.providerCode, eventAlias?.nativeId ?? event.externalId, market.category ?? capturedCategory ?? null,
           latest?.expectedResolutionAt ?? (event.updatedAt.toISOString() <= cutoff ? event.resolvesAt : null), cutoff, underlying, Boolean(binary), market.title,
-          canonical ? (await reviewedEventsByMarket(tx, [canonical.id], cutoff)).get(canonical.id) ?? null : null),
+          canonical ? (await reviewedEventsByMarket(tx, [canonical.id], cutoff)).get(canonical.id) ?? null : null, market.title + ' ' + event.name),
         metadataContext: 'current_catalog_metadata', lifecycleContext: 'locally_observed_by_cutoff',
         lifecycle: latest?.lifecycle ?? null,
         tradingWindow: {

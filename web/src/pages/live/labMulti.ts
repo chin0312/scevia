@@ -4,10 +4,13 @@
    are namespaced by asset, changes are routed back to their asset, and the result is shown in the reporting currency.
    No figure is computed here beyond converting the backend's amounts at the backend's rates and summing them. */
 import { add, mul, div } from '../../lib/decimal'
+import { venueInfo } from '../../data/venues'
 import type { Baseline, DenominationResult, Evaluation, JointRange, Range, ScenarioInput } from '../../data/live/scenarios'
 
-/** The settlement asset each venue's markets settle in. */
-export const ASSET_OF_VENUE: Record<string, string> = { kalshi: 'USD', polymarket: 'USDC', hyperliquid: 'USDC', jupiter: 'JUPUSD' }
+/** Choices for new funding only. A market routes using its own canonical denomination. */
+export const fundingAssets = (id: string) => venueInfo(id).settlementAssets
+export const defaultFundingAsset = (id: string) => fundingAssets(id)[0] ?? ''
+export interface VirtualBucket { id: string; venue: string; asset: string; cash: string }
 const SEP = '~'
 export const nsId = (asset: string, id: string) => `${asset}${SEP}${id}`
 export const assetOfId = (key: string) => (key.includes(SEP) ? key.slice(0, key.indexOf(SEP)) : null)
@@ -48,20 +51,21 @@ const STATUS_ORDER = ['underfunded', 'partial', 'calculated']
  *  reporting rates; a missing rate or amount stays unavailable. Quantities and per-share prices stay as they are. */
 export function mergeEvaluation(d: DenominationResult): Evaluation {
   const rateOf = (asset: string) => d.rates.find((r) => r.asset === asset)?.rate ?? null
-  const conv = (v: string | null, asset: string) => { const r = rateOf(asset); return v == null || r == null ? null : mul(v, r) }
+  const conv = (v: string | null, asset: string) => { const r = rateOf(asset); return v != null && Number(v) === 0 ? '0' : v == null || r == null ? null : mul(v, r) }
   const sum = (pick: (e: Evaluation) => string | null) => d.components.reduce<string | null>((acc, e) => { const v = conv(pick(e), e.asset); return acc == null || v == null ? null : add(acc, v) }, '0')
   const cs = d.components
-  const start = sum((e) => e.bridge.startingValue), added = sum((e) => e.bridge.addedCapital), ending = sum((e) => e.bridge.endingValue)
-  const budget = start != null && added != null ? add(start, added) : null
+  const start = d.startingValue, ending = d.endingValue
+  const added = sum((e) => e.bridge.addedCapital), withdrawn = sum((e) => e.bridge.withdrawnCapital ?? null)
+  const budget = start != null && added != null && withdrawn != null ? add(add(start, added), mul(withdrawn, '-1')) : null
   return {
     status: STATUS_ORDER.find((s) => cs.some((e) => e.status === s)) ?? cs[0]?.status ?? 'partial', asset: d.currency, baselineAsOf: cs[0]?.baselineAsOf ?? '',
     availability: Object.assign({}, ...cs.map((e) => e.availability), cs.some((e) => e.availability.valuation === 'partial') ? { valuation: 'partial' } : {}),
-    bridge: { startingValue: start, addedCapital: added, executionEffect: sum((e) => e.bridge.executionEffect), fees: sum((e) => e.bridge.fees),
+    bridge: { startingValue: start, addedCapital: added, withdrawnCapital: withdrawn, executionEffect: sum((e) => e.bridge.executionEffect), fees: d.fees,
       remarkEffect: sum((e) => e.bridge.remarkEffect), endingValue: ending,
-      normalizedChange: cs.every((e) => e.bridge.normalizedChange != null) && ending != null && budget != null && Number(budget) > 0 ? (() => { const r = div(ending, budget); return r == null ? null : add(r, '-1') })() : null },
+      normalizedChange: cs.every((e) => e.bridge.normalizedChange != null) && d.investmentGain != null && budget != null && Number(budget) > 0 ? div(d.investmentGain, budget) : null },
     funding: cs.flatMap((e) => e.funding.map((f) => ({ bucket: nsId(e.asset, f.bucket), startingCash: conv(f.startingCash, e.asset), purchases: conv(f.purchases, e.asset), grossSales: conv(f.grossSales, e.asset),
-      fees: conv(f.fees, e.asset), endingCash: conv(f.endingCash, e.asset), shortfall: conv(f.shortfall, e.asset) }))),
-    operations: cs.flatMap((e) => e.operations.map((o) => ({ ...o, bucket: nsId(e.asset, o.bucket), notional: conv(o.notional, e.asset), feeAmount: conv(o.feeAmount, e.asset), realized: conv(o.realized, e.asset) }))),
+      fees: conv(f.fees, e.asset), endingCash: conv(f.endingCash, e.asset), shortfall: conv(f.shortfall, e.asset), nativeShortfall: f.shortfall }))),
+    operations: cs.flatMap((e) => e.operations.map((o) => ({ ...o, bucket: nsId(e.asset, o.bucket), nativeAmounts: { notional: o.notional, feeAmount: o.feeAmount }, notional: conv(o.notional, e.asset), feeAmount: conv(o.feeAmount, e.asset), realized: conv(o.realized, e.asset) }))),
     positions: cs.flatMap((e) => e.positions.map((p) => ({ ...p, bucket: nsId(e.asset, p.bucket), value: conv(p.value, e.asset), basis: conv(p.basis, e.asset), unrealized: conv(p.unrealized, e.asset) }))),
     settlement: { verified: range(d.joint?.verified, 'reviewed_rules'), conditional: range(d.joint?.conditional, 'scenario_assumptions') },
     additionalCapitalRequired: sum((e) => e.additionalCapitalRequired), knownAdditionalCapitalRequired: sum((e) => e.knownAdditionalCapitalRequired),

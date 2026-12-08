@@ -4,12 +4,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { CompositionExplorer, type CompositionViewRow, type HistoryInput } from '../../components/Composition'
 import { DIMENSIONS, DIMENSION_LABEL, HORIZONS, PRIMARY_DIMENSIONS, UNDERLYING_LABEL, type Dimension } from '../../lib/classification'
-import { readAllocation, type AllocationHistory, type AllocationQuery, type HistoryBasis, type HistoryDimension } from '../../data/live/allocationHistory'
+import { readAllocation, type AllocationHistory, type AllocationItem, type AllocationQuery, type HistoryBasis, type HistoryDimension } from '../../data/live/allocationHistory'
 import { useReporting } from '../../lib/reporting'
 import { FAILURE_TEXT, failureKind } from '../../data/liveWorkspace'
 import { Card, CardHeader, Seg, Tabs, cx } from '../../components/ui'
 import { LivePositionDetail } from './PositionDetail'
-import { readPositionClassification, type PositionClassification } from '../../data/live/positionDetail'
 import type { TreeNode } from '../../components/research/Treemap'
 import { count } from '../../lib/text'
 import { TRACKED_METRICS, type AllocationDimension, type Exposure, type InstrumentRow, type Performance, type TrackedGroup, type TrackedMetric } from '../../data/live/contracts'
@@ -49,11 +48,10 @@ const HIST_BASES: { id: HistoryBasis; label: string; note: string }[] = [
 const NEEDS_METADATA = 'needs backend classification'
 /** Where each dimension's current groups come from: the exposure response, a one-cutoff allocation snapshot, or nowhere. */
 const EXPOSURE_DIM: Partial<Record<Dimension, AllocationDimension>> = { category: 'byCategory', platform: 'byVenue', account: 'byAccount' }
-const SNAPSHOT_DIM: Partial<Record<Dimension, HistoryDimension>> = { category: 'byCategory', underlying: 'byUnderlying', region: 'byRegion', platform: 'byVenue', outcome: 'byOutcome',
+const SNAPSHOT_DIM: Partial<Record<Dimension, HistoryDimension>> = { category: 'byCategory', underlying: 'byUnderlyingSubject', region: 'byRegion', platform: 'byVenue', outcome: 'byOutcome',
   subcategory: 'bySubcategory', horizon: 'byResolutionHorizon', settlement: 'bySettlementAsset', contract: 'byContractType', account: 'byAccount' }
 const HIST_DIMS: Dimension[] = ['category', 'underlying', 'region', 'platform', 'outcome', 'subcategory', 'contract', 'horizon', 'account']
 /** Dimensions whose membership comes from the backend's per-position classification (position detail), not exposure. */
-const CLASSIFIED: Partial<Record<Dimension, keyof PositionClassification>> = { underlying: 'underlying', region: 'region', subcategory: 'subcategory', contract: 'contractType', horizon: 'resolutionHorizon' }
 /** A backend classification id as people read it (`monetary_policy` → Monetary policy); horizons use the Risk bucket names. */
 export const classLabel = (d: Dimension, id: string) => id === 'unmapped' || id === 'Unclassified' || id === 'unknown' && d !== 'horizon' ? 'Unclassified'
   : d === 'underlying' ? UNDERLYING_LABEL[id] ?? id.replaceAll('_', ' ')
@@ -118,7 +116,7 @@ export function LiveComposition({ exp, asset, portfolioId, asOf, from }: { exp: 
     if (snap.error) return { ...none, unavailable: `${DIMENSION_LABEL[dim]} couldn’t be loaded. ${snap.error}` }
     const it = snap.v!.items[0]
     if (!it || it.availability === 'unavailable') return { ...none, unavailable: reasonText(it?.reason ?? 'unavailable') }
-    const counts = [it.unmarkedPositions ? `${count(it.unmarkedPositions, 'position')} without a mark` : '', it.unavailablePositions ? `${count(it.unavailablePositions, 'position')} without a ${basis === 'cost' ? 'known cost basis' : 'value'}` : '', it.unmappedPositions ? `${count(it.unmappedPositions, 'position')} unclassified` : ''].filter(Boolean)
+    const counts = [it.unmarkedPositions ? `${count(it.unmarkedPositions, 'position')} without a mark` : '', it.unavailablePositions ? `${count(it.unavailablePositions, 'position')} without a ${basis === 'cost' ? 'known cost basis' : 'value'}` : '', it.unmappedPositions ? `${count(it.unmappedPositions, 'position')} without established metadata` : ''].filter(Boolean)
     return { rows: it.rows.map((r) => rowOf(r.id, r.knownValue, r.weight)),
       denominator: `${basis === 'cost' ? 'Known cost basis, including fees,' : 'Known marked value'} of open positions: ${native(it.denominator, asset)}${it.availability === 'known_subset' ? ' (known values only)' : ''}`,
       note: counts.length ? `${counts.join(', ')}.` : null, unavailable: null }
@@ -152,7 +150,7 @@ export function LiveComposition({ exp, asset, portfolioId, asOf, from }: { exp: 
     const h = hist && !('loading' in hist) ? hist.v : null
     if (!h) return ''
     const sum = (k: 'unmarkedPositions' | 'unmappedPositions' | 'missingConversions') => Math.max(0, ...h.items.map((it) => it[k] ?? 0))
-    const parts = [sum('unmarkedPositions') ? `up to ${count(sum('unmarkedPositions'), 'unmarked position')}` : '', sum('unmappedPositions') ? `up to ${count(sum('unmappedPositions'), 'unclassified position')}` : '', sum('missingConversions') ? `up to ${count(sum('missingConversions'), 'missing conversion')}` : ''].filter(Boolean)
+    const parts = [sum('unmarkedPositions') ? `up to ${count(sum('unmarkedPositions'), 'unmarked position')}` : '', sum('unmappedPositions') ? `up to ${count(sum('unmappedPositions'), 'position without established metadata')}` : '', sum('missingConversions') ? `up to ${count(sum('missingConversions'), 'missing conversion')}` : ''].filter(Boolean)
     return parts.length ? `Coverage: ${parts.join(', ')} at a cutoff, excluded there.` : ''
   }, [hist])
   const drill = exp && open ? membersOf(dim, open) ?? [] : []
@@ -174,7 +172,7 @@ export function LiveComposition({ exp, asset, portfolioId, asOf, from }: { exp: 
           <Seg label="History currency" options={['native', 'reporting'] as const} value={hBasis === 'position_count' ? 'native' : hUnit} onChange={setHUnit} disabled={(o) => (o === 'reporting' && hBasis === 'position_count' ? 'Position counts have no currency' : null)} render={(o) => (o === 'native' ? `${asset} only` : `All assets in ${reporting}`)} />
         </>,
         loading: !!hist && 'loading' in hist, unavailable: !from ? 'Allocation history needs an eligible period opening.' : hist?.error ? `Allocation history couldn’t be loaded. ${hist.error}` : null,
-        note: <>{HIST_BASES.find((b) => b.id === hBasis)!.note} Each cutoff uses the positions held then and the classification known then. Shares are the backend’s, of its stated denominator; they aren’t rescaled to 100%.{historyCoverage ? ` ${historyCoverage}` : ''}</> }} />
+        note: <>{HIST_BASES.find((b) => b.id === hBasis)!.note} Each cutoff uses the positions held then and the latest reviewed classifications.{historyData && hist?.v?.items.some((it) => (it.carriedReferenceCount ?? 0) + (it.staleCarriedReferenceCount ?? 0) > 0) ? ' Some estimates carry forward earlier prices.' : ''} Shares are the backend’s, of its stated denominator; they aren’t rescaled to 100%.{historyCoverage ? ` ${historyCoverage}` : ''}</> }} />
     {deep && exp && <LivePositionDetail id={deep} exp={exp} asset={asset} onClose={() => setDeep(null)} />}
     {exp && open && <Card id="composition-positions" flush>
       <CardHeader title={`Positions in ${view.rows?.find((r) => r.key === open)?.label ?? 'this group'}`} sub={`${count(drill.length, 'position')}, ${BASIS_LABEL[basis].toLowerCase()}`} right={<button type="button" className="link" onClick={() => setOpen(null)}>Close</button>} />
@@ -276,27 +274,13 @@ export function AllAssetsComposition({ scopes, portfolioId, asOf, from, currency
   const parents = useAllocation(portfolioId, basis === 'value' ? { ...base, currency, dimension: treeDim, basis: 'marked_value' } : null)
   const leaves = useAllocation(portfolioId, basis === 'value' ? { ...base, currency, dimension: 'byPosition' as HistoryDimension, basis: 'marked_value' } : null)
   const hist = useAllocation(portfolioId, from ? { asset: '', ...(counted(hBasis) ? {} : { currency }), asOf, from, dimension: SNAPSHOT_DIM[histDim]!, basis: hBasis, ...sel } : null)
-  // Classification of each open position (backend position detail at the cutoff), read only when a classified
-  // dimension or the Region hierarchy needs membership.
-  const needClass = !!CLASSIFIED[dim] || hier === 'region'
-  const classKey = needClass ? JSON.stringify([portfolioId, asOf, instruments.map((x) => key3(x.i))]) : null
-  const [classes, setClasses] = useState<{ key: string; m: Map<string, PositionClassification | null> } | null>(null)
-  useEffect(() => {
-    if (!classKey) return
-    let on = true
-    Promise.all(instruments.map((x) => readPositionClassification(portfolioId, x.i.instrument, x.i.account, asOf).then((c) => [key3(x.i), c] as const, () => [key3(x.i), null] as const)))
-      .then((xs) => on && setClasses({ key: classKey, m: new Map(xs) }))
-    return () => { on = false }
-  }, [classKey]) // eslint-disable-line react-hooks/exhaustive-deps
-  const classOf = (i: InstrumentRow) => (classes && classes.key === classKey ? classes.m.get(key3(i)) ?? null : undefined)
   const money = (v: string | number | null | undefined) => (v == null ? 'Unavailable' : native(String(v), currency))
   const amount = (v: string | number | null | undefined) => (counted(snapBasis) ? (v == null ? 'Unavailable' : count(Number(v), 'position')) : money(v))
   const positionOf = (key: string) => { try { const [v, account, instrument] = JSON.parse(key) as string[]; return instruments.find((x) => x.i.venue === v && x.i.account === account && x.i.instrument === instrument) ?? null } catch { return null } }
-  const membersOf = (d: Dimension, id: string) => instruments.filter(({ i, asset }) => {
-    const field = CLASSIFIED[d]
-    if (field) { const c = classOf(i); const v = c?.[field] ?? null; return c !== undefined && (v ?? (d === 'region' ? 'Unclassified' : 'unmapped')) === id }
-    return d === 'category' ? (i.category ?? 'unmapped') === id : d === 'platform' ? i.venue === id : d === 'outcome' ? i.outcome?.toLowerCase() === id.toLowerCase()
-      : d === 'settlement' ? asset === id : d === 'account' ? JSON.stringify([i.venue, i.account]) === id : false })
+  const positionKeys = (rows: AllocationItem['rows'] | undefined, group: string) =>
+    rows?.find((row) => row.id === group)?.positionKeys ?? []
+  const membersOf = (id: string) =>
+    positionKeys(snap?.v?.items.at(-1)?.rows, id).flatMap((key) => positionOf(key) ?? [])
   const labelFor = (d: Dimension, id: string) => d === 'platform' ? venueName(id) : d === 'outcome' ? id.toUpperCase()
     : d === 'account' ? (() => { try { return `${venueName((JSON.parse(id) as string[])[0])} account` } catch { return 'Account' } })() : classLabel(d, id)
   const view = useMemo((): { rows: CompositionViewRow[] | null; denominator: string | null; unavailable: string | null; note: string | null } => {
@@ -308,19 +292,18 @@ export function AllAssetsComposition({ scopes, portfolioId, asOf, from, currency
     if (!it || it.availability === 'unavailable') return { ...none, unavailable: reasonText(it?.reason ?? 'unavailable') }
     const counts = [it.unmarkedPositions ? `${count(it.unmarkedPositions, 'position')} without a mark` : '', it.unavailablePositions ? `${count(it.unavailablePositions, 'position')} without a ${basis === 'value' ? 'value' : 'known cost'}` : '',
       it.missingConversions ? `${count(it.missingConversions, 'position')} without a ${currency} reference` : ''].filter(Boolean)
-    return { rows: it.rows.map((r) => { const m = membersOf(dim, r.id); return { key: r.id, label: labelFor(dim, r.id), amount: amount(r.knownValue), value: num(r.knownValue), weight: r.weight, count: m.length || undefined, openable: m.length > 0 } })
+    return { rows: it.rows.map((r) => { const m = membersOf(r.id); return { key: r.id, label: labelFor(dim, r.id), amount: amount(r.knownValue), value: num(r.knownValue), weight: r.weight, count: m.length || undefined, openable: m.length > 0 } })
       .sort((a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity)),
       denominator: `${BASIS_DENOMINATOR[basis]}${counted(snapBasis) ? '' : ` in ${currency}`}: ${amount(it.denominator)}${it.availability === 'known_subset' ? ' (known values only)' : ''}`,
-      note: [counts.length ? `${counts.join(', ')}; excluded.` : '', it.unmappedPositions ? `${count(it.unmappedPositions, 'position')} without a reviewed ${DIMENSION_LABEL[dim].toLowerCase()}, kept in Unclassified.` : ''].filter(Boolean).join(' ') || null, unavailable: null }
-  }, [snap, dim, basis, snapDim, currency, instruments, classes]) // eslint-disable-line react-hooks/exhaustive-deps
+      note: [counts.length ? `${counts.join(', ')}; excluded.` : '', it.unmappedPositions ? dim === 'underlying' ? `${count(it.unmappedPositions, 'position')} without an established subject, excluded from this breakdown.` : `${count(it.unmappedPositions, 'position')} without a reviewed ${DIMENSION_LABEL[dim].toLowerCase()}, kept in Unclassified.` : ''].filter(Boolean).join(' ') || null, unavailable: null }
+  }, [snap, dim, basis, snapDim, currency, instruments]) // eslint-disable-line react-hooks/exhaustive-deps
   const root = useMemo((): TreeNode | null => {
     const p = parents && !('loading' in parents) ? parents.v?.items.at(-1) : null, l = leaves && !('loading' in leaves) ? leaves.v?.items.at(-1) : null
     if (!p || !l || p.availability === 'unavailable' || l.availability === 'unavailable') return null
-    if (hier === 'region' && !(classes && classes.key === classKey)) return null
-    const group = (x: { i: InstrumentRow }) => (hier === 'venue' ? x.i.venue : hier === 'event' ? x.i.event : hier === 'region' ? classOf(x.i)?.region ?? 'Unclassified' : x.i.category) ?? 'unmapped'
+    const groupOf = new Map(p.rows.flatMap((row) => (row.positionKeys ?? []).map((key) => [key, row.id] as const)))
     const leafOf = (leaf: { id: string; knownValue: string | null }) => { const x = positionOf(leaf.id); return x ? { x, node: { key: leaf.id, label: titleOf(x.i), value: num(leaf.knownValue) ?? 0, leafId: leaf.id } } : null }
     const kids = p.rows.map((r) => {
-      const mine = l.rows.flatMap((leaf) => { const y = leafOf(leaf); return y && group(y.x) === r.id ? [y] : [] })
+      const mine = l.rows.flatMap((leaf) => { const y = leafOf(leaf); return y && groupOf.get(y.node.key) === r.id ? [y] : [] })
       // Region: Region → Event → Position (no country level).
       const children = hier === 'region'
         ? [...mine.reduce((m, y) => m.set(y.x.i.event ?? y.x.i.instrument, [...(m.get(y.x.i.event ?? y.x.i.instrument) ?? []), y]), new Map<string, typeof mine>()).entries()]
@@ -329,7 +312,7 @@ export function AllAssetsComposition({ scopes, portfolioId, asOf, from, currency
       return { key: `g:${r.id}`, label: hier === 'venue' ? venueName(r.id) : hier === 'event' ? instruments.find((x) => x.i.event === r.id)?.i.title ?? 'Unmapped event' : classLabel(hier === 'region' ? 'region' : 'category', r.id), value: num(r.knownValue) ?? 0, children }
     })
     return { key: 'root', label: 'Open positions', value: num(p.denominator) ?? 0, children: kids }
-  }, [parents, leaves, hier, instruments, classes]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [parents, leaves, hier, instruments]) // eslint-disable-line react-hooks/exhaustive-deps
   const historyData = useMemo((): HistoryInput | null => {
     const h = hist && !('loading' in hist) ? hist.v : null
     if (!h || !h.items.length) return null
@@ -339,7 +322,7 @@ export function AllAssetsComposition({ scopes, portfolioId, asOf, from, currency
         values: h.items.map((it) => it.availability === 'unavailable' ? null : num(it.rows.find((r) => r.id === id)?.knownValue ?? '0')),
         weights: h.items.map((it) => it.availability === 'unavailable' ? null : it.rows.find((r) => r.id === id)?.weight ?? 0) })) }
   }, [hist, histDim]) // eslint-disable-line react-hooks/exhaustive-deps
-  const drill = open ? membersOf(dim, open) : []
+  const drill = open ? membersOf(open) : []
   const openLeaf = (key: string) => { const x = positionOf(key); if (x) setDeep({ id: key3(x.i), asset: x.asset }) }
   const deepExp = deep ? scopes.find((s) => s.asset === deep.asset)?.exp ?? null : null
   return <>
@@ -353,11 +336,11 @@ export function AllAssetsComposition({ scopes, portfolioId, asOf, from, currency
       onOpen={(k) => setOpen((o) => (o === k ? null : k))}
       fmtAmount={(v) => amount(v)}
       tree={{ hierarchies: HIERARCHIES, hierarchy: hier, onHierarchy: setHier, root: basis === 'value' ? root : null, onLeaf: (n) => n.leafId && openLeaf(n.leafId),
-        unavailable: basis !== 'value' ? 'The treemap sizes positions by the backend’s marked value; other bases are shown in the donut and bars.' : !root && parents && !('loading' in parents) && leaves && !('loading' in leaves) && !(hier === 'region' && !(classes && classes.key === classKey)) ? 'The backend didn’t return the allocation this hierarchy needs.' : null }}
+        unavailable: basis !== 'value' ? 'The treemap sizes positions by the backend’s marked value; other bases are shown in the donut and bars.' : !root && parents && !('loading' in parents) && leaves && !('loading' in leaves) ? 'The backend didn’t return the allocation this hierarchy needs.' : null }}
       history={{ dims: HIST_DIMS.map((d) => ({ id: d, label: DIMENSION_LABEL[d] })), dim: histDim, onDim: (d) => setHistDim(d as Dimension), fmt: (v) => (counted(hBasis) ? count(v, 'position') : money(v)), data: historyData,
         controls: <Seg label="History basis" options={HIST_BASES.filter((b) => b.id !== 'cash_inclusive').map((b) => b.id)} value={hBasis} onChange={setHBasis} render={(o) => HIST_BASES.find((b) => b.id === o)!.label} />,
         loading: !!hist && 'loading' in hist, unavailable: !from ? 'Allocation history needs an eligible period opening.' : hist?.error ? `Allocation history couldn’t be loaded. ${hist.error}` : null,
-        note: <>{HIST_BASES.find((b) => b.id === hBasis)!.note} {counted(hBasis) ? '' : `Converted by the backend into ${currency} at each cutoff. `}Each cutoff uses the positions held then and the classification known then.</> }} />
+        note: <>{HIST_BASES.find((b) => b.id === hBasis)!.note} {counted(hBasis) ? '' : `Converted by the backend into ${currency} at each cutoff. `}Each cutoff uses the positions held then and the latest reviewed classifications.{historyData && hist?.v?.items.some((it) => (it.carriedReferenceCount ?? 0) + (it.staleCarriedReferenceCount ?? 0) > 0) ? ' Some estimates carry forward earlier prices.' : ''}</> }} />
     {deep && deepExp && <LivePositionDetail id={deep.id} exp={deepExp} asset={deep.asset} onClose={() => setDeep(null)} />}
     {open && <Card id="composition-positions" flush>
       <CardHeader title={`Positions in ${view.rows?.find((r) => r.key === open)?.label ?? 'this group'}`} sub={`${count(drill.length, 'position')}, each in its own settlement asset`} right={<button type="button" className="link" onClick={() => setOpen(null)}>Close</button>} />

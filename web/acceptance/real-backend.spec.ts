@@ -28,6 +28,7 @@ interface Row extends Result { journey: number; title: string; route: string; ba
 const RUN = Date.now().toString(36)
 /** The 30 mandatory journeys and the Phase 10 product journeys (31 onwards). */
 const JOURNEYS = 36
+const SAMPLE = { markets: 47, trades: 100, providers: { polymarket: 7, kalshi: 21, jupiter: 10, hyperliquid: 9 } }
 const rows: Row[] = []
 let ctx: BrowserContext
 let page: Page
@@ -55,7 +56,7 @@ test.beforeAll(async ({ browser }) => {
     if (r.status() === 200 && path.endsWith('analytics/allocation-history')) void r.json().then((b) => allocs.push({ q: u.searchParams, body: b }), () => undefined)
     if (r.status() === 200 && path === 'market-references/aligned') void r.json().then((b) => aligned.push({ req: r.request().postDataJSON(), body: b }), () => undefined)
     if (r.status() === 200 && path.endsWith('analytics/reporting-performance')) void r.json().then((b) => reports.push({ asOf: u.searchParams.get('asOf') ?? '', from: u.searchParams.get('from') ?? '', body: b }), () => undefined)
-    if (r.status() === 200 && KEEP.test(path)) void r.json().then((b) => { const sp = new URLSearchParams(u.search), k = path.replace(/^(portfolios|simulations)\/[^/]+\//, '') + '|' + (sp.get('asset') ?? ''); bodies.set(k, b); if (sp.get('groupBy')) bodies.set(`${k}|${sp.get('groupBy')}|${sp.get('secondaryGroupBy') ?? ''}`, b) }, () => undefined) } })
+    if (r.status() === 200 && KEEP.test(path) && (!path.endsWith('/accounting/position-detail') || u.searchParams.get('limit') === '50')) void r.json().then((b) => { const sp = new URLSearchParams(u.search), k = path.replace(/^(portfolios|simulations)\/[^/]+\//, '') + '|' + (sp.get('asset') ?? ''); bodies.set(k, b); if (sp.get('groupBy')) bodies.set(`${k}|${sp.get('groupBy')}|${sp.get('secondaryGroupBy') ?? ''}`, b) }, () => undefined) } })
   page.on('pageerror', (e) => pageErrors.push(String(e).split('\n')[0]))
   // Every portfolio this run creates is identified by ID against the owner's list at the start, so teardown never
   // depends on names and still runs after a failed journey.
@@ -173,33 +174,36 @@ journey(2, 'Initialize or resume the curated Sample', 'GET /v1/sample', async ()
   await choosePortfolio(/Sample portfolio/)
   const s = (await api('GET', 'sample')).body
   const providers = s.markets.reduce((m: Record<string, number>, x: { provider: string }) => ({ ...m, [x.provider]: (m[x.provider] ?? 0) + 1 }), {})
-  expect(s.markets.length).toBe(36)
-  expect(providers).toEqual({ polymarket: 7, kalshi: 17, jupiter: 6, hyperliquid: 6 })
-  expect(s.trades.length).toBe(98)
+  expect(s.markets.length).toBe(SAMPLE.markets)
+  expect(providers).toEqual(SAMPLE.providers)
+  expect(s.trades.length).toBe(SAMPLE.trades)
   // The page reads the same Sample portfolio the backend reports.
   await settled()
   expect(calls.some((c) => c.path.includes(`portfolios/${s.portfolioId}/`))).toBe(true)
   await expect(main().locator('#holdings table tbody tr').first()).toBeVisible()
   state.holdings = await main().locator('#holdings table tbody tr').count()
   // The whole portfolio by default: every open holding on every venue, in every settlement asset.
-  expect(state.holdings).toBe(18)
+  const valuation = (await api('GET', `portfolios/${s.portfolioId}/tracking/valuation`)).body
+  const eligible = valuation.holdings.filter((holding: { quantity: string }) => Number(holding.quantity) > 0)
+  expect(eligible.length).toBeGreaterThan(0)
+  expect(state.holdings).toBe(eligible.length)
   await expect(scopeGroup().getByRole('radio', { checked: true })).toHaveText(/^All\s*\d*$/)
-  return { status: 'pass', evidence: 'genuine', assertion: `Sample ${s.portfolioId.slice(0, 8)} ready: 36 markets (PM 7, Kalshi 17, Jupiter 6, HL 6), 98 executions; all ${state.holdings} open holdings shown across assets by default` }
+  return { status: 'pass', evidence: 'genuine', assertion: `Sample ${s.portfolioId.slice(0, 8)} ready: ${SAMPLE.markets} markets across four providers, ${SAMPLE.trades} executions; all ${state.holdings} open holdings shown across assets by default` }
 })
 
 journey(3, 'Refresh the Sample without losing holdings or identity', 'POST /v1/demo/refresh', async () => {
   const before = (await api('GET', 'sample')).body
   await page.getByRole('button', { name: /^Data status/ }).click()
   await page.getByRole('menuitem', { name: /Refresh now/ }).click()
-  const notice = main().getByText(/Refreshed all 36 Sample markets in \d+ batches|Refreshed \d+ of 36 Sample markets/).first()
+  const notice = main().getByText(new RegExp(`Refreshed all ${SAMPLE.markets} Sample markets|Refreshed [0-9]+ of ${SAMPLE.markets} Sample markets`)).first()
   await expect(notice).toBeVisible({ timeout: 130_000 })
   const after = (await api('GET', 'sample')).body
   expect(after.portfolioId).toBe(before.portfolioId)
-  expect(after.markets.length).toBe(36)
+  expect(after.markets.length).toBe(SAMPLE.markets)
   // The refresh continues through every page of markets (offset → nextOffset), not only the first batch.
   const pages = calls.filter((c) => c.method === 'POST' && c.path.startsWith('demo/refresh') && c.status < 300).length
-  expect(await notice.innerText()).toMatch(/Refreshed all 36 Sample markets/)
-  // 36 markets need 9 pages and the backend allows 8 a minute: the page waits out the limit once and continues, so a
+  expect(await notice.innerText()).toContain(`Refreshed all ${SAMPLE.markets} Sample markets`)
+  // The expanded capture exceeds the per-minute refresh page limit. The client waits and continues, so a
   // refused page followed by a complete sweep is the product's pacing, not a failure.
   const paced = calls.filter((c) => c.method === 'POST' && c.path.startsWith('demo/refresh') && c.status === 429)
   for (const c of paced) c.retried = true
@@ -821,8 +825,8 @@ journey(32, 'One platform scope shared across pages', 'GET analytics/exposure, a
   await expect(main().locator('.page-head')).toContainText('Hyperliquid')
   await scopeRadio('All').click()
   await go('Overview')
-  await expect(main().locator('#holdings table tbody tr')).toHaveCount(18)
-  return { status: 'pass', evidence: 'genuine', assertion: `all 18 holdings across four venues and three assets; Hyperliquid chosen on Overview (${n} holdings, no Polymarket USDC) carries to Risk, and back to All` }
+  await expect(main().locator('#holdings table tbody tr')).toHaveCount(state.holdings!)
+  return { status: 'pass', evidence: 'genuine', assertion: `all ${state.holdings} holdings across four venues and three assets; Hyperliquid chosen on Overview (${n} holdings, no Polymarket USDC) carries to Risk, and back to All` }
 })
 
 journey(33, 'Recently closed positions and activity', 'GET tracking/valuation, accounting/records', async () => {

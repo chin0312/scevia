@@ -37,7 +37,7 @@ const WorkspaceCtx = createContext<Ctx | null>(null)
 
 export function WorkspaceProvider({ children, service: given, autoRefreshMin = 0 }: { children: ReactNode; service?: WorkspaceService; autoRefreshMin?: number }) {
   const service = useMemo(() => given ?? (liveEnabled ? liveWorkspaceService() : bundledService()), [given])
-  const [list, setList] = useState<WorkspaceSummary[]>(() => [fixtureSnapshot().summary])
+  const [list, setList] = useState<WorkspaceSummary[]>(() => !given && liveEnabled ? [] : [fixtureSnapshot().summary])
   // With the backend connected the live Sample is the first thing shown; the bundled fixture is the default only without it.
   // The development fixture is never restored into normal navigation with the backend connected; it needs the explicit
   // development request (`?devWorkspaces=1`).
