@@ -316,7 +316,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const [workspace] = await tx.select({ demo: portfolios.demo, paper: portfolios.paper }).from(portfolios).where(eq(portfolios.id, portfolioId))
       const demo = workspace?.demo ? await trackedDemoCapture(tx, workspace.demo, cutoff) : null
       const resolutions = demo ? await demoResolutionEvidence(tx, portfolioId, demo, provider.accounts) : []
-      return [confirmed, provider, latest, last?.revision ?? 0, resolutions, demo, Boolean(workspace?.paper)] as const
+      return [confirmed, provider, latest, last?.revision ?? 0, resolutions, demo, workspace?.paper ?? null] as const
     }
     const [confirmed, provider, latest, decisionRevision, demoResolutions, demoCapture, paper] = await readAll(read)
     const sources = new Map(provider.evidence.flatMap((item) =>
@@ -367,7 +367,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       rawEvidence.filter((item) => !('batchId' in item) || item.batchId !== preview?.id), decisionMap)
       : { changes: new Map<string, PortfolioDecision>(), report: [] }
     const applied = applyDecisions(rawEvidence, new Map([...decisionMap, ...replacement.changes]))
-    const resolutions = paper ? await paperResolutionEvidence(read, applied.evidence, cutoff) : demoResolutions
+    const resolutions = paper ? await paperResolutionEvidence(read, applied.evidence, cutoff, paper.settlementDelaySeconds) : demoResolutions
     if (demoCapture && demoCapture.trackingCoverage.some((market) => market.lifecycleThrough > demoCapture.dataset.capturedAt)) {
       const portfolioState = replayAccounting([...applied.evidence.filter((row) => row.observation.type !== 'mark'), ...resolutions], cutoff)
       const holdings = portfolioState.holdings.filter((row) => new Decimal(row.quantity).gt(0))
@@ -423,8 +423,9 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       rows.push(event)
       groups.set(group, rows)
     }
-    const entries = [...groups].filter(([, rows]) => rows.length === 2).map(([key, rows]) => ({
-      portfolioId, contentHash: 'paper-settlement:' + key, associatedAccountId: rows[0]!.account,
+    const entries = [...groups].filter(([, rows]) => rows.length === 2 || rows.length === 1 &&
+      rows[0]?.simulatedResolution?.timing === 'declared_simulated_time').map(([key, rows]) => ({
+      portfolioId, contentHash: 'paper-settlement:' + key + (rows.length === 1 ? ':' + rows[0]!.type : ''), associatedAccountId: rows[0]!.account,
       observations: rows.map(({ economicId: _id, authority: _authority, managedHistory: _managed, sources: _sources,
         marketReference: _reference, ...event }) => ({ ...event, ...(event.instrument ? { canonicalInstrumentId: event.instrument } : {}) })),
       confirmedAt: new Date(asOf), expiresAt: new Date(asOf), manual: true,
@@ -854,7 +855,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     const next = new Map([...input.decisionMap, ...changes])
     const asOf = new Date().toISOString()
     const adjusted = input.paper ? applyDecisions(input.rawEvidence, next).evidence : null
-    const adjustedResolutions = adjusted ? await paperResolutionEvidence(read ?? database, adjusted, asOf) : input.resolutions
+    const adjustedResolutions = adjusted ? await paperResolutionEvidence(read ?? database, adjusted, asOf, input.paper?.settlementDelaySeconds) : input.resolutions
     if (adjusted) {
       const ledgerBefore = replayAccounting(input.evidence, asOf).ledger
       const projection = replayAccounting([...adjusted, ...adjustedResolutions], asOf)

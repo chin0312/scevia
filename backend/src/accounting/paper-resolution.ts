@@ -7,7 +7,7 @@ import { conflictingResolution, verifiedBinaryResolution, lifecycleAt } from '..
 import { digest } from './decisions.js'
 import type { Evidence, FinancialObservation } from './model.js'
 
-export async function paperResolutionEvidence(db: Pick<Database, 'select'>, evidence: Evidence[], cutoff: string): Promise<Evidence[]> {
+export async function paperResolutionEvidence(db: Pick<Database, 'select'>, evidence: Evidence[], cutoff: string, delaySeconds = 0): Promise<Evidence[]> {
   const verified = canonicalInstrumentKeys(evidence, cutoff)
   const positions = new Map<string, FinancialObservation>()
   for (const { observation: row, unresolvedReason } of evidence) {
@@ -40,6 +40,13 @@ export async function paperResolutionEvidence(db: Pick<Database, 'select'>, evid
     const id = 'paper-resolution:' + digest(identity)
     const common = { venue: position.venue, account: position.account, asset: position.asset, instrument: position.instrument,
       canonicalInstrumentId: position.instrument!, quantity: null, amount: null, fee: null, feeAsset: null }
+    const timing = delaySeconds ? 'declared_simulated_time' as const : 'at_resolution_evidence' as const
+    const credit = (timestamp: string, revision: string) => {
+      const due = new Date(Date.parse(timestamp) + delaySeconds * 1000).toISOString()
+      if (due <= cutoff) result.push({ batchId: id, row: 2, acquisition: 'paper', observation: { ...common, id: id + ':credit',
+        timestamp: due, sequence: 2, type: 'redemption', price: null, entitlementId: id, resolutionEvidenceRevision: revision,
+        simulatedResolution: { effect: 'payout', timing } } })
+    }
     const settled = posted.get(id)
     if (settled) {
       const review = latestPaperReview(evidence, settled, cutoff)
@@ -59,16 +66,19 @@ export async function paperResolutionEvidence(db: Pick<Database, 'select'>, evid
           ...common, id: id + ':review', timestamp: conflicting.retrievedAt.toISOString(), type: 'unresolved_activity',
           sequence: null, price: null, relatedEventId: id, resolutionEvidenceRevision: conflicting.revision,
         } })
+      if (!conflicting && delaySeconds && settled.resolutionEvidenceRevision
+        && !evidence.some(({ observation, unresolvedReason }) => !unresolvedReason && observation.type === 'redemption'
+          && observation.id === id + ':credit' && observation.account === position.account)) {
+        credit(settled.timestamp, settled.resolutionEvidenceRevision)
+      }
       continue
     }
     if (proof?.resolution && winningLeg) {
       const timestamp = [proof.retrievedAt.toISOString(), proof.resolution.knownAt].sort().at(-1)!
       result.push({ batchId: id, row: 1, acquisition: 'paper', observation: { ...common, id, timestamp, sequence: 1,
         type: 'settlement', price: leg.native === winner ? '1' : '0', resolutionEvidenceRevision: proof.revision,
-        simulatedResolution: { effect: 'entitlement', timing: 'at_resolution_evidence' } } })
-      result.push({ batchId: id, row: 2, acquisition: 'paper', observation: { ...common, id: id + ':credit', timestamp, sequence: 2,
-        type: 'redemption', price: null, entitlementId: id, resolutionEvidenceRevision: proof.revision,
-        simulatedResolution: { effect: 'payout', timing: 'at_resolution_evidence' } } })
+        simulatedResolution: { effect: 'entitlement', timing } } })
+      credit(timestamp, proof.revision)
     } else if (firstResolved || firstTerminal) {
       const terminal = firstResolved ?? firstTerminal!
       result.push({ batchId: id, row: 1, acquisition: 'paper', observation: { ...common, id, timestamp: terminal.retrievedAt.toISOString(),

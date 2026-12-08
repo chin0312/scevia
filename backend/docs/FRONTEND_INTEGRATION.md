@@ -195,3 +195,5 @@ The unified Explorer supports `provider=kalshi&event=<native event ticker>` for 
 Canonical event and market navigation carries a provider-verified binding and timestamp when available. Sample details reuse the binding through stable aliases. Jupiter detail keeps execution venue navigation separate from `upstreamNavigation`, which identifies a separately mapped upstream venue and market. Historical lifecycle cutoffs use the exact canonical market journal when the Sample alias is mapped.
 
 Repeated verified Paper payout corrections use the last effective payout as their starting point. Preview flags other unresolved settlement conflicts and qualifies projected cash based on already reviewed postings. Accounting retains the original and each adjustment at its own historical cutoff. Resolved Outcome Research reports the cumulative reviewed financial adjustment separately from independent calibration evidence.
+
+Paper creation accepts optional `settlementDelaySeconds` from zero through seven days. It defaults to immediate simulated redemption. Pending verified entitlements remain separate from available virtual cash until the configured credit timestamp.

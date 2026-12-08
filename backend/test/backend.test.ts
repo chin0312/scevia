@@ -4957,3 +4957,40 @@ it('keeps reviewed event relationships revisioned and interprets supersession at
   expect(await readEventRelationships(database, [left!.id, right!.id], new Date(confirmed.json().recordedAt), true, 5))
     .toMatchObject([{ revision: 2, relationshipClass: 'equivalent', review: 'confirmed' }])
 })
+
+it('persists a delayed Paper entitlement and credits its redemption once due', async () => {
+  const app = await buildApp({ database, config: testConfig() })
+  openApps.push(app)
+  const headers = { authorization: `Bearer ${TOKEN}` }
+  const post = (url: string, payload: object) => app.inject({ method: 'POST', url, headers, payload })
+  const now = Date.now()
+  const when = (offset: number) => new Date(now + offset).toISOString()
+  const paper = await post('/v1/portfolios/paper', { name: 'Delayed Paper credit', inception: when(-10000),
+    clientId: '00000000-0000-4000-8000-000000003801', settlementDelaySeconds: 2,
+    funding: [{ venue: 'kalshi', asset: 'USD', cash: '100' }] })
+  expect(paper.statusCode, paper.body).toBe(201)
+  const root = '/v1/portfolios/' + paper.json().id
+  const [event] = await database.insert(events).values({ providerCode: 'kalshi', externalId: 'KX-DELAY-E', name: 'Delayed fixture' }).returning()
+  const [market] = await database.insert(markets).values({ providerCode: 'kalshi', eventId: event!.id,
+    externalId: 'KX-DELAY', title: 'Delayed fixture', settlementAssetCode: 'USD', lifecycle: 'open' }).returning()
+  const [yes] = await database.insert(instruments).values({ marketId: market!.id, externalId: 'KX-DELAY:yes',
+    outcomeName: 'YES', outcomeType: 'yes', settlementAssetCode: 'USD' }).returning()
+  expect((await post(root + '/accounting/manual-records', { accountId: paper.json().funding[0].id, instrumentId: yes!.id,
+    clientId: '00000000-0000-4000-8000-000000003802', event: { asset: 'USD', type: 'buy', quantity: '10',
+      price: '0.5', fee: '0', timestamp: when(-5000) } })).statusCode).toBe(200)
+  const proof = new Date().toISOString()
+  await database.insert(marketLifecycleEvidence).values({ marketId: market!.id, revision: 'fixture-delayed-credit',
+    lifecycle: 'resolved', retrievedAt: new Date(proof), resolution: { winningInstrument: yes!.externalId,
+      knownAt: proof, unitPayout: '1', source: 'kalshi_trade_api' } })
+  const persist = () => post(root + '/accounting/paper-settlements', {})
+  const read = async (asOf: string) => (await app.inject({ url: root + '/accounting?view=detail&asOf=' + asOf, headers })).json()
+  expect((await persist()).json()).toEqual({ posted: 1 })
+  expect((await persist()).json()).toEqual({ posted: 0 })
+  expect(await read(proof)).toMatchObject({ cash: [{ balance: '95' }], holdings: [{ pending: '10' }] })
+  const due = new Date(Date.parse(proof) + 2000).toISOString()
+  await new Promise((resolve) => setTimeout(resolve, Math.max(0, Date.parse(due) - Date.now()) + 15))
+  expect((await persist()).json()).toEqual({ posted: 1 })
+  expect((await persist()).json()).toEqual({ posted: 0 })
+  expect(await read(due)).toMatchObject({ cash: [{ balance: '105' }], holdings: [{ pending: '0' }] })
+  expect(await read(proof)).toMatchObject({ cash: [{ balance: '95' }], holdings: [{ pending: '10' }] })
+}, 15000)

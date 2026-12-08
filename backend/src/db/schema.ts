@@ -81,7 +81,7 @@ export const portfolios = scevia.table(
     name: text('name').notNull(),
     simulationOnly: boolean('simulation_only').default(false).notNull(),
     archivedAt: timestamp('archived_at', { withTimezone: true }),
-    paper: jsonb('paper').$type<{ clientId: string; revision: string; inception: string; source?: { scenarioId: string; scenarioRevision: number; kind: 'single' | 'bundle' } }>(),
+    paper: jsonb('paper').$type<{ clientId: string; revision: string; inception: string; settlementDelaySeconds?: number; source?: { scenarioId: string; scenarioRevision: number; kind: 'single' | 'bundle' } }>(),
     demo: jsonb('demo').$type<{ revision: string; catalogRevision?: string; marketRetrievedAt?: Record<string, string>; dataset: import('../demo/dataset.js').DemoDataset; priorMarkets?: import('../demo/dataset.js').DemoDataset['markets'] }>(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },

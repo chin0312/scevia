@@ -16,6 +16,7 @@ export const paperCreation = z.object({
   name: z.string().trim().min(1).max(120),
   inception: z.iso.datetime({ offset: true }),
   clientId: z.uuid(),
+  settlementDelaySeconds: z.number().int().min(0).max(604800).optional(),
   funding: z.array(z.object({
     venue: venues, asset: assets, cash: z.string().regex(/^\d{1,20}(?:\.\d{1,18})?$/),
   }).strict()).min(1).max(6),
@@ -30,7 +31,7 @@ export async function createPaperPortfolio(database: Database, ownerId: string, 
   opening: PaperOpening[] = [], source?: { revision: string; identity?: NonNullable<NonNullable<typeof portfolios.$inferSelect.paper>['source']>; stillCurrent: (tx: PaperTransaction) => Promise<boolean> }) {
   const inception = new Date(input.inception).toISOString()
   const funding = [...input.funding].sort((a, b) => a.venue.localeCompare(b.venue) || a.asset.localeCompare(b.asset))
-  const revision = createHash('sha256').update(JSON.stringify([input.name, inception, funding, opening, source?.revision])).digest('hex')
+  const revision = createHash('sha256').update(JSON.stringify([input.name, inception, funding, opening, source?.revision, ...(input.settlementDelaySeconds ? [input.settlementDelaySeconds] : [])])).digest('hex')
   return database.transaction(async (tx) => {
     await tx.insert(users).values({ id: ownerId, authSubject: 'development:' + ownerId }).onConflictDoNothing()
     await tx.select({ id: users.id }).from(users).where(eq(users.id, ownerId)).for('update')
@@ -49,7 +50,7 @@ export async function createPaperPortfolio(database: Database, ownerId: string, 
       watch.add(identity.marketId)
     }
     const portfolio = existing ?? (await tx.insert(portfolios).values({ ownerId, name: input.name,
-      paper: { clientId: input.clientId, inception, revision, ...(source?.identity ? { source: source.identity } : {}) } }).returning())[0]!
+      paper: { clientId: input.clientId, inception, revision, ...(input.settlementDelaySeconds ? { settlementDelaySeconds: input.settlementDelaySeconds } : {}), ...(source?.identity ? { source: source.identity } : {}) } }).returning())[0]!
     if (!existing) for (const bucket of funding) {
       const [account] = await tx.insert(providerAccounts).values({ portfolioId: portfolio.id, providerCode: bucket.venue,
         externalAccountId: paperBucketIdentity(bucket.asset), label: bucket.venue + ' ' + bucket.asset + ' virtual',
@@ -76,7 +77,7 @@ export async function createPaperPortfolio(database: Database, ownerId: string, 
     }
     const accounts = await tx.select({ id: providerAccounts.id, venue: providerAccounts.providerCode,
       identifier: providerAccounts.externalAccountId }).from(providerAccounts).where(eq(providerAccounts.portfolioId, portfolio.id))
-    return { id: portfolio.id, name: portfolio.name, mode: 'paper' as const, inception, source: portfolio.paper?.source ?? null,
+    return { id: portfolio.id, name: portfolio.name, mode: 'paper' as const, inception, settlementDelaySeconds: portfolio.paper?.settlementDelaySeconds ?? 0, source: portfolio.paper?.source ?? null,
       funding: accounts.map(({ identifier, ...row }) => ({ ...row, asset: identifier.slice('paper:'.length) }))
         .sort((a, b) => a.venue.localeCompare(b.venue) || a.asset.localeCompare(b.asset)) }
   })
