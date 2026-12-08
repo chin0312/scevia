@@ -3,11 +3,11 @@
 This checklist tracks the authorized four-venue Sample after PR #11. Initialize with the [local integration procedure](FRONTEND_INTEGRATION.md#start-the-four-venue-sample-in-local-integration). Keep captures, credential configuration, and private reports outside Git.
 
 - [x] Reproduce a missing result on the merged backend. An ordinary-server check reached Sample Scenario evaluation, where the selected tracked scope had partial valuation and no eligible starting or ending value.
-- [ ] Run a complete runtime refresh sweep and verify worker acquisition across restarts. Send `offset: 0` with the existing portfolio ID and revision to `POST /v1/demo/refresh`, then pass back `refreshCoverage.nextOffset` and the newly returned revision until the offset is null. Each page retains the four-market bound. An attempted market can be closed, unavailable or pending. Display its actual status and consult `trackingCoverage` for the canonical mapping and worker attempt clocks. Existing callers can omit the offset and retain the original rotating refresh.
-- [ ] Verify fresh eligible held outcomes across all four venues, USD reporting FX and complete current valuation. Record each stale or missing leg and its cause.
+- [x] Run a complete runtime refresh sweep and verify worker acquisition across restarts. Send `offset: 0` with the existing portfolio ID and revision to `POST /v1/demo/refresh`, then pass back `refreshCoverage.nextOffset` and the newly returned revision until the offset is null. Each page retains the four-market bound. An attempted market can be closed, unavailable or pending. Display its actual status and consult `trackingCoverage` for the canonical mapping and worker attempt clocks. Existing callers can omit the offset and retain the original rotating refresh.
+- [x] Verify fresh eligible held outcomes across all four venues, USD reporting FX and complete current valuation. Record each stale or missing leg and its cause.
 - [x] Validate populated archival correlation on a genuine cross-venue Sample pair. Use `POST /v1/market-references/history` and supported provider cursors to extend the shared history when changing the Sample pair.
 - [x] Extend the capture with a second verified settlement and historical reference. The expanded journey populated profitable and losing exits, both calibration surfaces, cash-inclusive composition, historical performance and tracked Risk.
-- [ ] Run populated Scenario, conversion, Replay and detail journeys and final PostgreSQL checks. Record any genuinely unavailable upstream capability separately from implementation work.
+- [x] Run populated Scenario, conversion, Replay and detail journeys and final PostgreSQL checks. Record any genuinely unavailable upstream capability separately from implementation work.
 
 ## First live sweep
 
@@ -89,4 +89,10 @@ Use `npm run demo:dataset -- capture-shared PRIVATE_PLAN PRIVATE_OUTPUT` with th
 
 The expanded 16-market workspace cleared the ordinary-server curated acceptance with 37 hypothetical executions, four positive and six negative converted exits, 8 USD in independently checked payouts, two eligible samples in each calibration surface, and 101 eligible return points including its ending point. Cash-inclusive composition was populated. The archived cross-venue correlation retained its 39 paired changes. Frozen Replay readback remained 887.278851451453932959153062528 USD. The generated file is `backend/.local-demo/curated-live-readiness.json` and stays outside Git. In the private plan use `minimumCalibrationSamples: 2` and `requirePopulatedHistory: true`.
 
-On a subsequent restart run of the common-inception workspace, the worker advanced the held Jupiter book from 02:57:35 to 02:58:42 UTC after restart. All seven open holdings retained eligible marks and the ending return stayed eligible. The expanded capture adds a fully settled position and is being checked separately across the same restart sequence.
+On a subsequent restart run of the common-inception workspace, the worker advanced the held Jupiter book from 02:57:35 to 02:58:42 UTC after restart. All seven open holdings retained eligible marks and the ending return stayed eligible. The expanded capture adds a fully settled position and passed the same restart sequence.
+
+## Final acceptance
+
+The expanded Sample retained its portfolio identity, catalog revision and all 37 hypothetical trades through two ordinary worker cycles and a restart. All seven open holdings had eligible marks and all 101 consolidated return points remained eligible. Complete valuations were 4004.909633933686 USD and 4004.904084488686 USD in the two cycles, and 4004.910068291012 USD after restart. The held Jupiter book advanced from 03:02:17 to 03:03:29 UTC across restart.
+
+The ordinary-server baseline passed 34/34 and the curated step 35 passed. Lint, TypeScript, 245 backend tests, production build and PostgreSQL CI passed on the accepted executable revision. The discovery-only Jupiter market remains qualified. The replacement probes produced live books without eligible seven-day history. The two verified calibration outcomes demonstrate the feature with a small population.
