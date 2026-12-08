@@ -19,7 +19,7 @@ const financialValues = ({ canonicalInstrumentId: _association, ...values }: Fin
  *  older than 24 hours is unavailable (current-state valuation). */
 export interface AccountingOptions { carryForward?: boolean }
 const CARRIED_MS = 86_400_000
-const STALE_CARRIED_MS = 7 * 86_400_000
+export const STALE_CARRIED_MS = 7 * 86_400_000
 
 export function replayAccounting(evidence: Evidence[], asOf: string, providerEvidencePresent = false, options: AccountingOptions = {}) {
   return prepareAccounting(evidence, asOf, providerEvidencePresent, options)(asOf, [])!

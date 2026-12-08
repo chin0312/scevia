@@ -5218,6 +5218,8 @@ it('groups eligible sports subjects for Composition without changing financial m
   expect(compositionUnderlying('none', 'polymarket', '123', 'Sports', 'Who will win?', null)).toBeNull()
   expect(compositionUnderlying(null, 'polymarket', '123', 'Sports', 'Formula 1 winner', null)).toBe('subject_formula_1')
   expect(compositionUnderlying(null, 'polymarket', '123', 'Technology', 'Will OpenAI launch a model?', null)).toBe('subject_openai')
+  expect(compositionUnderlying('none', 'jupiter', 'POLY-123', 'Politics', 'Democratic Presidential Nominee 2028', 'party_nominations')).toBe('subject_us_presidential_nominations')
+  expect(compositionUnderlying('none', 'jupiter', 'POLY-123', 'Politics', 'Presidential nominee', 'party_nominations')).toBeNull()
 })
 
 it('records reviewed event classifications and settlement constraints once, and classifies with them', async () => {

@@ -436,8 +436,8 @@ export type TreeLevel = Dimension | 'event' | 'market' | 'position'
 export type CompositionBasis = 'value' | 'gross' | 'cost' | 'count'
 /** A level of the composition hierarchy (treemap). */
 export interface CompositionNode { key: string; label: string; value: number; missing: number; ids: string[]; children?: CompositionNode[] }
-/** Dimensions allocation history can use: closed trades in the Sample portfolio record no event. */
-export const HISTORY_BY = ['category', 'platform', 'outcome', 'account'] as const
+/** Fixture history groups recorded event subjects when a trade has an exact market link. */
+export const HISTORY_BY = ['category', 'platform', 'outcome', 'account', 'underlying'] as const
 export type HistoryBy = (typeof HISTORY_BY)[number]
 export type OverlapBasis = 'value' | 'cost'
 /** Dimensions two holdings sets are compared on. Underlying and category are classifications; event and market are identities. */
@@ -839,10 +839,23 @@ export function createFinance(P: PortfolioData) {
   function allocationHistory(f: PlatformFilter, by: HistoryBy) {
     const dates = series(f).map((p) => p.date)
     const labelOf = (key: string) => by === 'platform' ? venueName(key) : by === 'account' ? accountOf(key)?.label ?? 'Account not recorded' : key
-    const keyOfOpen = (p: OpenPosition) => by === 'category' ? p.category : by === 'platform' ? p.platform : by === 'outcome' ? p.side : p.accountId
-    const keyOfClosed = (t: ClosedTrade) => by === 'category' ? t.category : by === 'platform' ? t.platform : by === 'outcome' ? t.side : t.accountId ?? 'unrecorded'
+    const subjectByMarket = new Map<string, string>()
+    if (by === 'underlying') for (const p of OPEN_POSITIONS) {
+      const event = EVENTS.find((e) => e.id === p.eventId)
+      const group = event?.underlyingSubject ?? (event?.underlying?.length ? underlyingOf(event.underlying).label : null)
+      if (group) subjectByMarket.set(JSON.stringify([p.platform, p.marketId]), group)
+    }
+    const keyOfOpen = (p: OpenPosition) => by === 'category' ? p.category : by === 'platform' ? p.platform : by === 'outcome' ? p.side
+      : by === 'underlying' ? subjectByMarket.get(JSON.stringify([p.platform, p.marketId])) : p.accountId
+    const keyOfClosed = (t: ClosedTrade) => by === 'category' ? t.category : by === 'platform' ? t.platform : by === 'outcome' ? t.side
+      : by === 'underlying' ? t.marketId ? subjectByMarket.get(JSON.stringify([t.platform, t.marketId])) : undefined : t.accountId ?? 'unrecorded'
     const groups = new Map<string, number[]>()
-    const add = (key: string, i: number, v: number) => { const g = groups.get(key) ?? dates.map(() => 0); g[i] += v; groups.set(key, g) }
+    const add = (key: string | undefined, i: number, v: number) => {
+      if (!key) return
+      const g = groups.get(key) ?? dates.map(() => 0)
+      g[i] += v
+      groups.set(key, g)
+    }
     dates.forEach((date, i) => {
       for (const p of OPEN_POSITIONS) {
         if (!inPlatform(f, p.platform)) continue

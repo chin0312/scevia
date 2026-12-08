@@ -2,7 +2,7 @@ import { isLiveReferenceSource, liveReferenceWindowMs } from '../tracking/freshn
 import { isQualifiedLastTrade, lastTradeMethodology } from '../tracking/last-trade.js'
 import { coversAccounts, type AccountIdentity } from './scope.js'
 import { Decimal } from 'decimal.js'
-import { replayAccounting, type AccountingOptions } from '../accounting/ledger.js'
+import { replayAccounting, STALE_CARRIED_MS, type AccountingOptions } from '../accounting/ledger.js'
 import type { Evidence } from '../accounting/model.js'
 
 const D = Decimal.clone({ precision: 70, rounding: Decimal.ROUND_HALF_EVEN })
@@ -251,12 +251,14 @@ export function analyzePerformance(evidence: Evidence[], accounts: string[], ass
     const breakpoints = [...new Set(rows.flatMap((row, index) => {
       const time = times[index]!
       const source = row.marketReference?.source
-      const age = isQualifiedLastTrade(row.marketReference) ? lastTradeMethodology.maxAgeMs
-        : source && isLiveReferenceSource(source) ? liveReferenceWindowMs(source) : dayMs
-      const markClock = row.marketReference?.observedAt
+      const isLastTrade = isQualifiedLastTrade(row.marketReference)
+      const isLive = !!source && isLiveReferenceSource(source)
+      const age = isLastTrade ? lastTradeMethodology.maxAgeMs : isLive ? liveReferenceWindowMs(source) : dayMs
+      const observed = row.marketReference?.observedAt ? Date.parse(row.marketReference.observedAt) : time
+      const expiryClock = isLive || isLastTrade || options.carryForward ? observed : time
       return [time,
-        ...(row.observation.type === 'mark' ? [(markClock && source && (isQualifiedLastTrade(row.marketReference) || isLiveReferenceSource(source))
-          ? Date.parse(markClock) : time) + age + 1] : []),
+        ...(row.observation.type === 'mark' ? [expiryClock + age + 1,
+          ...(options.carryForward && !isLastTrade ? [observed + STALE_CARRIED_MS + 1] : [])] : []),
         ...(row.observation.coveredThrough ? [Date.parse(row.observation.coveredThrough) + 1] : [])]
     }))].sort((a, b) => a - b)
     return { rows, times, breakpoints, projections: new Map<number, Omit<ValuationReplay, 'asOf'>>() }

@@ -223,3 +223,4 @@ Final run on PR HEAD `16ce6da` against backend `9d11e2c` (127.0.0.1:3087, isolat
 - [ ] Complete genuine refresh, financial reconciliation and the full production-budget browser run on the final expanded workspace.
 - [ ] Verify all Fixture and Live journeys at desktop and mobile widths, Scenario and Replay persistence and Paper conversion before declaring the freeze.
 - [!] Hosted browser identity-provider wiring and authorized hosted data import remain separate release gates.
+- [x] Map the four nomination holdings from their reviewed party-nomination category and explicit event labels. The final isolated request mapped 33/33 holdings across 12 subject groups, with a reconciled denominator and no unknown group. Display scope remains distinct from reviewed settlement and financial stress.

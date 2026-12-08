@@ -412,6 +412,7 @@ describe('composition and overlap (Sample)', () => {
     expect(u.rows.find((r) => r.key === 'none')).toBeUndefined()
     expect(u.rows.find((r) => r.key === 'NBA')?.ids).toEqual(expect.arrayContaining(['cel', 'jcel']))
     expect(u.rows.find((r) => r.key === 'NFL')?.label).toBe('NFL')
+    expect(FIXTURE.allocationHistory('all', 'underlying').series.map((s) => s.label)).toContain('NBA')
     expect(u.rows.reduce((a, r) => a + (r.weight ?? 0), 0)).toBeCloseTo(1, 9)
   })
   it('repeated exposure: one denominator per level, opaque groups never repeat, parts add to 1', async () => {

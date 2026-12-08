@@ -2002,7 +2002,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         .from(users).where(eq(users.id, request.principalId!)).limit(1) : []
       const rates = scope.currency && monetary ? await loadFx(tx, selectedCutoffs[0] ?? from, selectedCutoffs.at(-1) ?? asOf,
         { assets: nativeAssets, currency: scope.currency, mode: scope.evidenceMode, cutoffs: fxAnchors(selectedCutoffs) }) : []
-      const project = prepareHistoricalProjection(evidence, { carryForward: from !== asOf })
+      const project = from === asOf ? (cutoff: string) => replayAccounting(evidence, cutoff) : prepareHistoricalProjection(evidence)
       const markedBasis = scope.basis === 'marked_value' || scope.basis === 'cash_inclusive'
       const items = selectedCutoffs.map((at) => {
         const state = project(at)

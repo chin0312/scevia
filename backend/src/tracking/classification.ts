@@ -36,7 +36,7 @@ export const reviewedSubcategories = ['monetary_policy', 'inflation', 'labor_mar
 export const reviewedUnderlyings = ['none', 'us_federal_funds_rate', 'uk_bank_rate', 'us_cpi', 'us_unemployment_rate',
   'us_real_gdp', 'uk_real_gdp', 'japan_real_gdp', 'global_surface_temperature', 'bitcoin', 'ethereum', 'solana', 'hyperliquid',
   'subject_nba', 'subject_wnba', 'subject_nfl', 'subject_mlb', 'subject_nhl', 'subject_premier_league', 'subject_ufc', 'subject_formula_1',
-  'subject_fifa_world_cup', 'subject_wimbledon', 'subject_openai', 'subject_us_presidential_elections', 'subject_us_congress', 'subject_us_federal_budget'] as const
+  'subject_fifa_world_cup', 'subject_wimbledon', 'subject_openai', 'subject_us_presidential_elections', 'subject_us_presidential_nominations', 'subject_us_congress', 'subject_us_federal_budget'] as const
 export type ReviewedEvent = { region: string; subcategory: string | null; underlying?: string | null }
 const globalPriceBenchmarks = new Set(['bitcoin', 'ethereum', 'solana', 'hyperliquid'])
 
@@ -137,6 +137,9 @@ export function compositionUnderlying(underlying: string | null, venue: string, 
   }
   if (/^(?:tech|technology|science and technology)$/i.test(category ?? '') && /\bOpenAI\b/i.test(subject)) return 'subject_openai'
   if (/^politics$/i.test(category ?? '')) {
+    if (subcategory === 'party_nominations' && /\b(?:Democratic|Republican) presidential nomin(?:ee|ation)\b/i.test(subject)) {
+      return 'subject_us_presidential_nominations'
+    }
     if (/\b(?:US|U\.S\.) presidential election\b/i.test(subject)) return 'subject_us_presidential_elections'
     if (/\b(?:US|U\.S\.) Congress\b/i.test(subject)) return 'subject_us_congress'
     if (/\b(?:(?:US|U\.S\.) federal (?:budget|shutdown)|US government shutdown)\b/i.test(subject)) return 'subject_us_federal_budget'

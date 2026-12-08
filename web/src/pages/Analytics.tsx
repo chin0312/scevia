@@ -141,7 +141,7 @@ const HIERARCHIES: { id: string; label: string; levels: TreeLevel[] }[] = [
   { id: 'geo', label: 'Region, event, position', levels: ['region', 'event', 'position'] },
   { id: 'venue', label: 'Platform, account, position', levels: ['platform', 'account', 'position'] },
 ]
-const HIST_DIM: Record<HistoryBy, string> = { category: 'Category', platform: 'Platform', outcome: 'Outcome', account: 'Account' }
+const HIST_DIM: Record<HistoryBy, string> = { category: 'Category', platform: 'Platform', outcome: 'Outcome', account: 'Account', underlying: 'Underlying' }
 const toTree = (n: CompositionNode): TreeNode => ({ key: n.key, label: n.label, value: n.value, leafId: n.children ? undefined : n.ids[0], sub: n.missing ? `${count(n.missing, 'position')} without a value excluded` : undefined, children: n.children?.map(toTree) })
 
 function SampleComposition({ f, by, basis, setBy, setBasis, asOf, scope }: { f: PlatformFilter; by: CompositionBy; basis: CompositionBasis; setBy: (b: CompositionBy) => void; setBasis: (b: CompositionBasis) => void; asOf: string; scope: string }) {
@@ -177,5 +177,5 @@ function SampleComposition({ f, by, basis, setBy, setBasis, asOf, scope }: { f: 
     tree={{ hierarchies: HIERARCHIES, hierarchy: hier, onHierarchy: setHier, root, onLeaf: (n) => n.leafId && details.open({ kind: 'position', id: n.leafId, scope: f }) }}
     history={{ dims: HISTORY_BY.map((d) => ({ id: d, label: HIST_DIM[d], unavailable: d === 'account' && !multiAccount ? 'one account per platform' : null })), dim: histBy, onDim: (d) => setHistBy(d as HistoryBy), fmt,
       data: { dates: hist.dates, labels: hist.dates.map((d) => fmtDate(d, { month: 'short', day: 'numeric' })), series: hist.series },
-      note: 'Market value at each weekly mark, for the positions held on that date (including ones since closed). Classifications other than category, platform and outcome aren’t recorded on the Sample’s closed trades, so they have no history.' }} />
+      note: histBy === 'underlying' ? 'Weekly marked value for holdings with recorded subjects, including closed trades with exact market links. Shares use the covered subtotal.' : 'Market value at each weekly mark for the positions held on that date, including positions since closed.' }} />
 }

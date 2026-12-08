@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { normalizeManualEvent, parseFinancialCsv } from '../src/accounting/csv.js'
 import { replayAccounting } from '../src/accounting/ledger.js'
+import { analyzePerformance } from '../src/analytics/performance.js'
 
 const header = 'venue,account,id,timestamp,sequence,type,instrument,asset,quantity,price,amount,fee,fee_asset'
 const time = (hour: number) => `2026-11-25T${String(hour).padStart(2, '0')}:00:00.000Z`
@@ -128,6 +129,12 @@ describe('weighted-average replay', () => {
     expect(historical('2026-11-25T03:30:00.000Z')).toMatchObject([{ mark: '0.5', marketValue: '5' }])
     expect(historical(time(6))).toMatchObject([{ mark: '0.6', marketValue: '6', valuationQualification: 'carried_forward_reference' }])
     expect(historical('2026-12-03T00:00:00.000Z')).toMatchObject([{ mark: '0.6', marketValue: '6', valuationQualification: 'stale_carried_reference' }])
+    const anchors = analyzePerformance(rows, ['wallet'], 'USDC', time(0), '2026-12-05T00:00:00.000Z',
+      undefined, [time(6), '2026-12-03T00:00:00.000Z'], undefined, { carryForward: true }).anchors
+    expect(anchors).toMatchObject([
+      { carriedReferenceCount: 1, staleCarriedReferenceCount: 0 },
+      { carriedReferenceCount: 0, staleCarriedReferenceCount: 1 },
+    ])
     // With no archival mark left in its window, the value is unavailable.
     expect(replayAccounting(rows, '2026-11-26T03:30:00.000Z').holdings).toMatchObject([{ markStatus: 'stale', marketValue: null }])
   })

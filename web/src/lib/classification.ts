@@ -46,7 +46,7 @@ export const underlyingOf = (u: readonly string[] | null | undefined) => exclusi
 export const UNDERLYING_LABEL: Record<string, string> = {
   subject_nba: 'NBA', subject_wnba: 'WNBA', subject_nfl: 'NFL', subject_mlb: 'MLB', subject_nhl: 'NHL',
   subject_ufc: 'UFC', subject_formula_1: 'Formula 1', subject_openai: 'OpenAI',
-  subject_us_presidential_elections: 'US presidential elections', subject_us_congress: 'US Congress', subject_us_federal_budget: 'US federal budget',
+  subject_us_presidential_elections: 'US presidential elections', subject_us_presidential_nominations: 'US presidential nominations', subject_us_congress: 'US Congress', subject_us_federal_budget: 'US federal budget',
   subject_premier_league: 'Premier League', subject_fifa_world_cup: 'FIFA World Cup', subject_wimbledon: 'Wimbledon',
   subject_basketball: 'Basketball', subject_football: 'American football', subject_soccer: 'Soccer', subject_tennis: 'Tennis',
   subject_elections: 'Elections', subject_awards: 'Awards', subject_artificial_intelligence: 'Artificial intelligence', subject_geopolitics: 'Geopolitics',
