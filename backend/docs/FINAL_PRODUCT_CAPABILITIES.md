@@ -1,6 +1,6 @@
 # Final product capability consolidation
 
-Base main includes PR #11 and PR #12. Frontend reference is PR #1 at a7674e62125844d0c4e1517b88ba24f0027fd73e. The backend branch does not vendor its web files. Use the [live Sample record](SAMPLE_LIVE_READINESS.md) for evidence obtained on the accepted executable revision. Entries below separate demonstrated behavior from new work and missing evidence.
+Base main includes PR #11 and PR #12. Initial frontend reference is PR #1 at a7674e62125844d0c4e1517b88ba24f0027fd73e. Follow-up review covers the changed live views at fd1ac74d9a6c5bc06e98a0542cae86ccdc49e7fa. The backend branch does not vendor its web files. Use the [live Sample record](SAMPLE_LIVE_READINESS.md) for evidence obtained on the accepted executable revision. Entries below separate demonstrated behavior from new work and missing evidence.
 
 | Surface | Decision and backend contract | Evidence or frontend binding |
 | --- | --- | --- |
@@ -46,8 +46,10 @@ The ordinary-server 16-market curated rerun reconciled all seven eligible open p
 ## Frontend bindings for this increment
 
 - In live Composition, extend the snapshot and history dimension mapping for Region, Subcategory, Contract type and Resolution horizon. Send the desired basis to allocation history for horizon cost instead of using the marked-value-only Risk timeline. Keep the timeline for schedule presentation.
+- The latest consolidated Composition can use the dimensionless cross-asset count without either an asset or currency. For amount measures, preserve native asset selection or consolidated FX, and enable the horizon snapshot with the same year-window bounds.
+- Bind the latest Consolidated Performance surface to reporting-performance as it currently does. Keep points where completeValue or eligible TWR are absent differentiated, and preserve the cutoff label when requesting drawdown through the last eligible point.
 - Keep the returned group IDs and backend weights. A named unknown bucket still belongs in the denominator. Use the linked Market Detail classification for position drill-down. Avoid deriving reviewed resolution or geographic facts from titles.
 - Remove the Country detail dimension and its geography drill-down grouping from the shared classification helper and fixture views. Display reviewed Global for the qualifying crypto price conditions. Keep insufficient geography Unclassified.
-- Read product capabilities for supported combinations, then use portfolio and market evidence status for per-selection availability. Keep region and research filters that still require backend parity qualified in live mode.
+- Read product capabilities for supported combinations, then use portfolio and market evidence status for per-selection availability. Expose supported research region, subcategory and contract-type groupings in the live adapter, and add maker/taker only where actual fill-role availability exists.
 
 The final classified Trade Research run reconciled all 12 exits across three groups. North America and Global each had three exits, and six were Unclassified. It retained both verified settlements and cash-inclusive composition. This run had 100 eligible return points and qualified the ending point as outside the declared history interval. Keep that qualification visible and verify current coverage after the tracking worker has run.
