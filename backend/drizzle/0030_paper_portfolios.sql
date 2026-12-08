@@ -1,0 +1,3 @@
+ALTER TABLE "scevia"."portfolios" ADD COLUMN "paper" jsonb;--> statement-breakpoint
+CREATE UNIQUE INDEX "paper_portfolio_request_unique" ON "scevia"."portfolios" USING btree ("owner_id",("paper"->>'clientId')) WHERE "scevia"."portfolios"."paper" is not null;--> statement-breakpoint
+ALTER TABLE "scevia"."portfolios" ADD CONSTRAINT "paper_portfolio_mode_exclusive" CHECK ("scevia"."portfolios"."paper" is null or ("scevia"."portfolios"."demo" is null and not "scevia"."portfolios"."simulation_only"));

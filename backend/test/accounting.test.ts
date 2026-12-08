@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseFinancialCsv } from '../src/accounting/csv.js'
+import { normalizeManualEvent, parseFinancialCsv } from '../src/accounting/csv.js'
 import { replayAccounting } from '../src/accounting/ledger.js'
 
 const header = 'venue,account,id,timestamp,sequence,type,instrument,asset,quantity,price,amount,fee,fee_asset'
@@ -17,6 +17,79 @@ const evidence = (rows: string[], batchId = 'batch') => {
 }
 
 describe('weighted-average replay', () => {
+  it('values selected purchases independently of incomplete cash and opening inventory', () => {
+    const rows = evidence([
+      row('buy', 1, 'buy', { instrument: 'A', quantity: '200', price: '0.40' }),
+      row('mark', 2, 'mark', { instrument: 'A', price: '0.55' }),
+    ])
+    const result = replayAccounting(rows, time(2))
+    expect(result.holdings).toMatchObject([{
+      quantity: '200', marketValue: '110', unrealized: null,
+      trackedPerformance: {
+        acquisitionNotional: '80', averageExecutionPrice: '0.4', acquisitionFees: null,
+        grossUnrealized: '30', grossReturn: '0.375', netUnrealized: null, netReturn: null,
+      },
+    }])
+    expect(result.cash).toMatchObject([{ balance: null, portfolioValue: null }])
+  })
+
+  it('keeps tracked weighted-average exit gains separate from account-wide P&L', () => {
+    const rows = evidence([
+      row('buy-a', 1, 'buy', { instrument: 'A', quantity: '100', price: '0.4', fee: '1' }),
+      row('buy-b', 2, 'buy', { instrument: 'A', quantity: '100', price: '0.6', fee: '1' }),
+      row('sale', 3, 'sell', { instrument: 'A', quantity: '80', price: '0.75', fee: '0.2' }),
+      row('mark', 4, 'mark', { instrument: 'A', price: '0.55' }),
+      row('close', 5, 'sell', { instrument: 'A', quantity: '120', price: '0.55' }),
+    ])
+    const open = replayAccounting(rows, time(4))
+    expect(open.cash).toMatchObject([{ balance: null, portfolioValue: null, realized: null }])
+    expect(open.holdings).toMatchObject([{ quantity: '120', trackedPerformance: {
+      acquisitionNotional: '60', acquisitionFees: '1.2', feeInclusiveBasis: '61.2',
+      averageExecutionPrice: '0.5', averageFeeInclusiveBasis: '0.51',
+      grossRealized: '20', netRealized: '19', grossUnrealized: '6', netUnrealized: '4.8',
+    } }])
+    expect(replayAccounting(rows, time(5)).holdings).toMatchObject([{ quantity: '0', trackedPerformance: {
+      grossRealized: '26', netRealized: null, grossReturn: null, netReturn: null,
+    } }])
+  })
+
+  it('preserves independently declared gross cost and fees for opening holdings', () => {
+    const base = { venue: 'fixture', account: 'wallet', id: 'opening', timestamp: time(1),
+      type: 'opening_position', instrument: 'A', asset: 'USDC', quantity: '200' }
+    const mark = evidence([row('mark', 2, 'mark', { instrument: 'A', price: '0.55' })])
+    const tracked = (input: Record<string, string>) => replayAccounting([
+      { batchId: 'opening', row: 1, observation: normalizeManualEvent({ ...base, ...input }) }, ...mark,
+    ], time(2)).holdings[0]?.trackedPerformance
+    expect(tracked({ openingAcquisitionNotional: '80', openingAcquisitionFees: '2' })).toMatchObject({
+      acquisitionNotional: '80', acquisitionFees: '2', feeInclusiveBasis: '82', grossUnrealized: '30', netUnrealized: '28',
+    })
+    expect(tracked({ amount: '82' })).toMatchObject({
+      acquisitionNotional: null, acquisitionFees: null, feeInclusiveBasis: '82', grossUnrealized: null, netUnrealized: '28',
+    })
+    expect(tracked({ openingAcquisitionFees: '2' })).toMatchObject({
+      acquisitionNotional: null, acquisitionFees: '2', feeInclusiveBasis: null,
+    })
+    expect(() => normalizeManualEvent({ ...base, openingAcquisitionNotional: '80', openingAcquisitionFees: '2', amount: '83' }))
+      .toThrow('inconsistent_opening_basis')
+  })
+
+  it('posts exact verified buy and sell notionals despite rounded execution prices', () => {
+    const rows = evidence([
+      row('opening', 0, 'opening_cash', { amount: '100' }),
+      row('inventory', 0, 'opening_inventory'),
+      row('buy', 1, 'buy', { instrument: 'A', quantity: '6.86', price: '0.68', fee: '0.1' }),
+      row('sell', 2, 'sell', { instrument: 'A', quantity: '6.86', price: '0.71', fee: '0.2' }),
+    ])
+    rows[2]!.observation.verifiedNotional = '4.664798'
+    rows[3]!.observation.verifiedNotional = '4.870123'
+    const afterBuy = replayAccounting(rows, time(1))
+    expect(afterBuy.cash).toMatchObject([{ balance: '95.235202' }])
+    expect(afterBuy.holdings).toMatchObject([{ quantity: '6.86', basis: '4.764798' }])
+    const afterSell = replayAccounting(rows, time(2))
+    expect(afterSell.cash).toMatchObject([{ balance: '99.905325' }])
+    expect(afterSell.ledger.at(-1)).toMatchObject({ realized: '-0.094675' })
+  })
+
   it('matches the independent example and excludes future marks', () => {
     const rows = evidence([
       row('opening', 0, 'opening_cash', { amount: '0' }),

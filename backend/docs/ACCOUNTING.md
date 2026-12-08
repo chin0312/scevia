@@ -105,3 +105,19 @@ Record inspection exposes `original` source values, revision-applicable `adjuste
 Large portfolios can hit the current provider evidence and replay work limits. Phase 4 should evaluate scoped evidence loading and pagination while keeping truncation explicit. Coverage describes the selected evidence, opening declarations, and provider observations separately. Integration should preserve those distinctions and leave full-account metrics unavailable where coverage is unverified. Historical daily valuations currently replay the bounded evidence at each cutoff. Evaluate incremental replay or checkpoints in Phase 4 while preserving cutoff accuracy and correction semantics.
 
 Cash-inclusive analytical allocation also requires authoritative opening inventory across the selected cash buckets. Known cash stays inspectable when the complete selected denominator is unavailable. See [Phase 4 methodology](ANALYTICS.md).
+
+The denominations endpoint groups eligible selected values by native asset and preserves partial bucket results. An explicit USD-per-USDC rate can produce an indicative display valuation. The assumption has no ledger or funding effects.
+
+### Jupiter Prediction evidence
+
+Jupiter wallet history enters as provider fills and settlements in JUPUSD.
+- A fill is `final` only after the chain verification described in [Phase 9 Solana](PHASE9_SOLANA.md#general-jupiter-prediction-wallets-and-finalized-solana-ingestion). The replay accepts fill finality only when it is `confirmed` or `final`, so a `provider_reported` fill is reported as `finality_unverified` and never booked.
+- The fee is the whole on-chain friction, so posted cash equals the transferred JUPUSD amount.
+- A verified payout posts a settlement at rate = payout ÷ contracts, plus a redemption receipt (`<id>:receipt`). A rate that does not terminate is reported as `provider_settlement_rate_not_exact`.
+- Lost positions settle at zero.
+
+Historical fees are never recalculated.
+
+### Qualified last-trade valuation
+
+When an instrument has no fresh book reference, the ledger may value it at a qualified last trade: an instruction-verified Jupiter chain fill (`jupiter_chain_verified_fill`) or a Jupiter trade-feed execution. That value is reported as `qualified_last_trade` and is valid for 24 hours from the execution. After that the holding is `expired_last_trade` and its reference market value is unavailable, never zero. A last trade is never a current mark. Historical fees are never recalculated. Legacy `jupiter_chain_fill` observations stay stored but are excluded from valuation.

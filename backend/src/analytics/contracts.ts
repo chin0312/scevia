@@ -14,7 +14,7 @@ const metric = model({ value: nullableText, availability: { enum: ['calculated',
 const quality = { enum: ['unavailable', 'carry_forward_reference_estimate', 'reconstructed_selected_value'] }
 const qualityMetric = model({ ...metric.properties, quality })
 const valuation = model({ asOf: timestamp, knownValue: nullableText, value: nullableText,
-  accounts: natural, returnEligible: { type: 'boolean' }, valuationQuality: { enum: [
+  accounts: natural, oldestReferenceMarkAt: nullableText, staleReferenceCount: natural, returnEligible: { type: 'boolean' }, valuationQuality: { enum: [
     'unavailable', 'carry_forward_reference_estimate', 'reconstructed_selected_value',
   ] } })
 const historyPoint = model({ ...valuation.properties, returnIndex: nullableText, dailyReturn: nullableText, drawdown: nullableText,
@@ -58,7 +58,7 @@ export const performanceResponse = model({
 
 export const exposureResponse = model({
   context, asset: text, metadataBasis: text, settlementEvidenceRevision: text, catalogRevision: text, snapshotRevision: text,
-  allocation: model({ byInstrument: allocation, byMarket: allocation, byEvent: allocation }),
+  allocation: model({ byInstrument: allocation, byMarket: allocation, byEvent: allocation, byCategory: allocation }),
   allocationBases: model({ cashInclusive: model({ scope: text, denominator: nullableText,
     availability: { enum: ['calculated', 'unavailable'] }, reason: nullableText,
     rows: list(model({ id: text, kind: text, value: nullableText, weight: nullableText })) }),
@@ -68,6 +68,12 @@ export const exposureResponse = model({
     cashInclusive: { anyOf: [model({ scope: text, openingCash: text, pendingEntitlements: text, worst: text, best: text }),
       { type: 'null' }] } }),
   reportedExposure: model({ scope: text, effectivePortfolioReplacement: { const: false },
+    cash: list(model({ account: text, venue: text, sourceRecordId: text, observedAt: text, balance: text,
+      availability: { enum: ['eligible', 'uncertain', 'stale'] } })),
+    knownCashSubtotal: nullableText, knownPositionSubtotal: nullableText, knownCombinedSubtotal: nullableText,
+    portfolioNav: { type: 'null' }, valuationScope: { const: 'known_components_only' },
+    eventAllocation: model({ denominator: nullableText, hhi: nullableText,
+      rows: list(model({ id: text, value: text, weight: text })) }),
     rows: list(model({ sourceRecordId: text, quantity: text, observedMarketValue: nullableText })),
     settlement: model({ result: settlementResult }) }),
 })

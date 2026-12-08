@@ -1,3 +1,4 @@
+import type { PolymarketCollateralReader } from './collateral.js'
 import { Decimal } from 'decimal.js'
 import { z } from 'zod'
 import { decimalString, PolymarketHttpClient, PolymarketRequestError, parseProviderJson } from './http.js'
@@ -119,7 +120,9 @@ export class PolymarketMarketDataService {
     try {
       if (parsed.kind === 'event') {
         const event = await this.client.getGamma(`events/slug/${encodeURIComponent(parsed.slug)}`, new URLSearchParams(), signal)
-        const candidate = mapEventDetail(event, { slug: parsed.slug, title: null })
+        const exact = recordSchema.parse(event)
+        if (safeSlug(exact.slug) !== parsed.slug) throw new PublicMarketError('polymarket_event_not_found', 404)
+        const candidate = mapEventDetail(exact, { slug: parsed.slug, title: null })
         if (!candidate) throw new PublicMarketError('polymarket_event_not_found', 404)
         const markets = await this.addMidpoints([candidate], signal)
         return { providerCode: 'polymarket', resolvedAs: 'event', sourceUrl: parsed.canonicalUrl, retrievedAt: new Date().toISOString(), item: markets[0] }
@@ -141,6 +144,130 @@ export class PolymarketMarketDataService {
     } catch (error) {
       throw toPublicMarketError(error)
     }
+  }
+
+  private async exactCondition(conditionId: string, signal: AbortSignal) {
+    if (!/^0x[0-9a-f]{64}$/i.test(conditionId)) throw new PublicMarketError('invalid_condition_id', 400)
+    const rows = z.array(recordSchema).max(2).parse(await this.client.getGamma('markets',
+      new URLSearchParams({ condition_ids: conditionId, closed: 'any', limit: '2' }), signal))
+    const found = rows.filter((row) => stringValue(row.conditionId)?.toLowerCase() === conditionId.toLowerCase())
+    if (found.length !== 1) throw new PublicMarketError('polymarket_market_identity_unavailable', 502)
+    return found[0]!
+  }
+
+  private reportedTradingWindow(row: Record<string, unknown>, lifecycle: string, retrievedAt: string) {
+    const timestamp = (value: unknown) => {
+      if (!z.iso.datetime({ offset: true }).safeParse(value).success) return null
+      const date = isoDate(value)
+      return date && date <= retrievedAt ? date : null
+    }
+    return { tradingOpensAt: timestamp(row.acceptingOrdersTimestamp),
+      tradingClosesAt: ['closed', 'resolved'].includes(lifecycle) ? timestamp(row.closedTime) : null }
+  }
+
+  /** Resolves an aggregator-reported Gamma market ID to its exact condition, then applies the native identity checks. */
+  async discoverGammaMarket(gammaMarketId: string, signal: AbortSignal) {
+    if (!/^\d{1,12}$/.test(gammaMarketId)) throw new PublicMarketError('invalid_market_id', 400)
+    const rows = z.array(recordSchema).max(2).parse(await this.client.getGamma('markets',
+      new URLSearchParams({ id: gammaMarketId, closed: 'any', limit: '2' }), signal))
+    const found = rows.filter((row) => String(row.id) === gammaMarketId)
+    const condition = found.length === 1 ? stringValue(found[0]!.conditionId)?.toLowerCase() : undefined
+    if (!condition || !/^0x[0-9a-f]{64}$/.test(condition)) throw new PublicMarketError('polymarket_market_identity_unavailable', 502)
+    return this.discoverCondition(condition, signal)
+  }
+
+  async discoverCondition(conditionId: string, signal: AbortSignal) {
+    const row = await this.exactCondition(conditionId, signal)
+    const events = Array.isArray(row.events) ? row.events.flatMap((item) => {
+      const event = recordSchema.safeParse(item)
+      return event.success && stringValue(event.data.id) ? [event.data] : []
+    }) : []
+    const event = events.length === 1 ? events[0] : undefined
+    const generation = stringValue(row.version)?.toLowerCase()
+    const clob = parseStringArray(row.clobTokenIds)
+    const positions = generation === 'v1' ? clob : generation === 'v2' ? parseStringArray(row.positionIds) : []
+    const labels = parseStringArray(row.outcomes)
+    const lifecycle = row.resolved === true || row.resolutionStatus === 'resolved' ? 'resolved'
+      : row.closed === true || row.archived === true ? 'closed' : row.active === true ? 'open' : 'unknown'
+    const retrievedAt = new Date().toISOString()
+    const marketSlug = safeSlug(row.slug)
+    const eventSlug = safeSlug(event?.slug)
+    const candidate = {
+      ...(marketSlug ? { marketUrl: 'https://polymarket.com/market/' + marketSlug } : {}),
+      ...(eventSlug ? { eventUrl: 'https://polymarket.com/event/' + eventSlug } : {}),
+      conditionId: conditionId.toLowerCase(), lifecycle, generation, title: stringValue(row.question) ?? stringValue(row.title),
+      eventId: stringValue(event?.id), eventTitle: stringValue(event?.title), expectedResolutionAt: isoDate(row.endDate),
+      retrievedAt, ...this.reportedTradingWindow(row, lifecycle, retrievedAt),
+    }
+    if (!candidate.eventId || !candidate.title || row.negRisk !== false || positions.length !== 2 || clob.length !== 2
+      || labels.length !== 2 || new Set(labels.map((label) => label.toLowerCase())).size !== 2
+      || !labels.every((label) => ['yes', 'no'].includes(label.toLowerCase()))
+      || new Set(positions).size !== 2 || new Set(clob).size !== 2 || ![...positions, ...clob].every((token) => TOKEN_ID_PATTERN.test(token))) {
+      return { ...candidate, support: 'identity_or_contract_unverified' as const, asset: null, outcomes: [] }
+    }
+    return { ...candidate, support: 'supported' as const, asset: generation === 'v1' ? 'USDC' : 'PUSD',
+      outcomes: positions.map((position, index) => ({ position, clobToken: clob[index]!, name: labels[index]! })) }
+  }
+
+  async nativeBooks(identity: Awaited<ReturnType<PolymarketMarketDataService['discoverCondition']>>, signal: AbortSignal) {
+    if (identity.support !== 'supported' || identity.lifecycle !== 'open') return []
+    const raw = z.array(z.unknown()).max(2).parse(await this.client.postClob('books',
+      identity.outcomes.map((leg) => ({ token_id: leg.clobToken })), signal))
+    const retrievedAt = new Date()
+    const level = z.object({ price: z.string().regex(/^(?:0|1)(?:\.\d{1,18})?$/),
+      size: z.string().regex(/^\d{1,20}(?:\.\d{1,18})?$/) })
+    const schema = z.object({ market: z.string(), asset_id: z.string(), timestamp: z.string().regex(/^\d{13}$/),
+      bids: z.array(level).max(500), asks: z.array(level).max(500) })
+    const books = raw.flatMap((value) => {
+      const parsed = schema.safeParse(value)
+      return parsed.success ? [parsed.data] : []
+    })
+    return identity.outcomes.flatMap((leg) => {
+      const matching = books.filter((book) => book.asset_id === leg.clobToken)
+      const book = matching[0]
+      if (matching.length !== 1 || !book || book.market.toLowerCase() !== identity.conditionId) return []
+      const observedAt = new Date(Number(book.timestamp))
+      if (+observedAt > +retrievedAt || +retrievedAt - +observedAt > 120_000) return []
+      const eligible = (rows: z.infer<typeof level>[]) => rows.filter((row) => new Decimal(row.price).lte(1) && new Decimal(row.size).gt(0))
+      const bid = eligible(book.bids).sort((a, b) => new Decimal(b.price).comparedTo(a.price))[0]
+      const ask = eligible(book.asks).sort((a, b) => new Decimal(a.price).comparedTo(b.price))[0]
+      if (!bid || !ask || new Decimal(bid.price).gt(ask.price)) return []
+      const midpoint = new Decimal(bid.price).plus(ask.price).div(2)
+      const spread = new Decimal(ask.price).minus(bid.price)
+      return [{ id: leg.position, asset: identity.asset, price: midpoint.toFixed(), observedAt, retrievedAt,
+        liquidity: { bestBid: bid.price, bestAsk: ask.price, bidQuantity: bid.size, askQuantity: ask.size,
+          absoluteSpread: spread.toFixed(), relativeSpread: midpoint.isZero() ? null : spread.div(midpoint).toFixed(12) } }]
+    })
+  }
+
+  async trackingSnapshot(conditionId: string, signal: AbortSignal,
+    ctf?: Pick<PolymarketCollateralReader, 'standardCtfResolution'>) {
+    const row = await this.exactCondition(conditionId, signal)
+    const version = stringValue(row.version)?.toLowerCase()
+    const lifecycle = row.resolved === true || row.resolutionStatus === 'resolved' ? 'resolved'
+      : row.closed === true || row.archived === true ? 'closed' : row.active === true ? 'open' : 'unknown'
+    const window = this.reportedTradingWindow(row, lifecycle, new Date().toISOString())
+    const assets = parseStringArray(row.clobTokenIds)
+    const positions = version === 'v1' ? assets : version === 'v2' ? parseStringArray(row.positionIds) : []
+    const nativeIdsValid = positions.length === 2 && assets.length === 2 && new Set(assets).size === 2
+      && new Set(positions).size === 2 && [...assets, ...positions].every((id) => TOKEN_ID_PATTERN.test(id))
+    if (lifecycle !== 'open' || !nativeIdsValid) {
+      if (ctf && nativeIdsValid && version === 'v1' && row.negRisk === false
+        && (lifecycle === 'closed' || lifecycle === 'resolved')) {
+        try {
+          const resolution = await ctf.standardCtfResolution(conditionId, positions, signal)
+          if (resolution) return { lifecycle: 'resolved', quotes: [], resolution, ...window }
+        } catch { signal.throwIfAborted() }
+      }
+      return { lifecycle, quotes: [], ...window }
+    }
+    const result = recordSchema.parse(await this.client.postClob('midpoints', assets.map((token_id) => ({ token_id })), signal))
+    const retrievedAt = new Date()
+    return { lifecycle, ...window, quotes: positions.flatMap((id, index) => {
+      const price = decimalString(result[assets[index]!])
+      return price !== null && new Decimal(price).gte(0) && new Decimal(price).lte(1)
+        ? [{ id, price, retrievedAt, asset: version === 'v1' ? 'USDC' : 'PUSD' }] : []
+    }) }
   }
 
   async priceHistory(input: {

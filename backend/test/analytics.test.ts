@@ -1,11 +1,59 @@
+import { alignedCorrelation } from '../src/analytics/correlation.js'
+import { weightedOverlap } from '../src/analytics/overlap.js'
 import { describe, expect, it } from 'vitest'
-import { analyzePerformance, annualizedMoneyWeightedReturn, concentration, drawdowns, linkedReturn } from '../src/analytics/performance.js'
+import { analyzePerformance, annualizedMoneyWeightedReturn, concentration, drawdowns, drawdownEpisodes, linkedReturn, rollingIndexReturns } from '../src/analytics/performance.js'
 import type { Evidence, FinancialObservation } from '../src/accounting/model.js'
 import { analyzeExposure, analyzeReportedExposure } from '../src/analytics/exposure.js'
 import { replayAccounting } from '../src/accounting/ledger.js'
 import { settlementRisk } from '../src/analytics/settlement.js'
 
 describe('independent analytics examples', () => {
+  it('qualifies the 182-day return only for a complete daily index', () => {
+    const points = Array.from({ length: 183 }, (_, index) => ({
+      asOf: new Date(Date.UTC(2026, 0, index + 1)).toISOString(), index: index === 182 ? '110' : '100',
+    }))
+    expect(rollingIndexReturns(points).at(-1)).toContainEqual(expect.objectContaining({ windowDays: 182, value: '0.1' }))
+    expect(rollingIndexReturns(points.filter((_, index) => index !== 91)).at(-1)).toContainEqual(
+      expect.objectContaining({ windowDays: 182, value: null }))
+  })
+
+  it('correlates adjacent paired changes without bridging missing reference periods', () => {
+    expect(alignedCorrelation(['0', '1', '3', '6'], ['0', '2', '6', '12'], 'price_change')).toMatchObject({ coefficient: '1', eligible: 3 })
+    expect(alignedCorrelation(['0', '1', '3', '6'], ['12', '10', '6', '0'], 'price_change')).toMatchObject({ coefficient: '-1', eligible: 3 })
+    expect(alignedCorrelation(['0', '1', '3', '4', '6'], ['0', '1', '2', '1', '0'], 'price_change')).toMatchObject({ coefficient: '0', eligible: 4 })
+    expect(alignedCorrelation(['0', '1', null, '6'], ['12', '10', '6', '0'], 'price_change')).toMatchObject({ coefficient: null, eligible: 1 })
+    expect(alignedCorrelation(['0', '1', '2', '3'], ['0', '2', '6', '12'], 'price_change')).toMatchObject({ reason: 'constant_change_series' })
+    expect(alignedCorrelation(['0', '1', '2', '3'], ['0', '2', '6', '12'], 'percentage_return')).toMatchObject({ coefficient: null, eligible: 2 })
+  })
+
+  it('uses the marked denominator including unclassified exposure in weighted overlap', () => {
+    const a = { rows: [{ id: 'shared', knownValue: '50' }, { id: 'left', knownValue: '30' }],
+      mappingCoverage: { unmappedKnownValue: '20', unmappedHoldings: 1 } }
+    const b = { rows: [{ id: 'shared', knownValue: '60' }, { id: 'right', knownValue: '40' }],
+      mappingCoverage: { unmappedKnownValue: '0', unmappedHoldings: 0 } }
+    expect(weightedOverlap(a, b, 0, 1)).toMatchObject({ ratio: '0.5', coverage: 'comparable_known_subset',
+      left: { markedDenominator: '100', unmatchedMappedWeight: '0.3' },
+      right: { markedDenominator: '100', unmatchedMappedWeight: '0.5', unmarkedHoldings: 1 } })
+  })
+
+  it('uses exact eligible rolling windows and withholds windows containing a missing index', () => {
+    const series = ['100', '110', '121', null, '133.1'].map((index, i) => ({ index, asOf: new Date(Date.UTC(2026, 0, i + 1)).toISOString() }))
+    const rolling = rollingIndexReturns(series, [2])
+    expect(rolling[2]).toMatchObject([{ value: '0.21', coverage: 'eligible_exact_daily_window' }])
+    expect(rolling[4]).toMatchObject([{ value: null, coverage: 'eligible_exact_daily_window_unavailable' }])
+  })
+
+  it('reports recovered and ongoing episodes on the eligible flow-adjusted index', () => {
+    const indices = ['100', '80', '100', '120', '90']
+    const points = indices.map((index, i) => ({ index, asOf: new Date(Date.UTC(2026, 0, i + 1)).toISOString() }))
+    expect(drawdownEpisodes(points, drawdowns(indices).series, 'reference_estimate')).toMatchObject([
+      { peakIndex: '100', troughIndex: '80', maximumDrawdown: '-0.2', status: 'recovered',
+        durationMs: 172_800_000, recoveryDurationMs: 86_400_000 },
+      { peakIndex: '120', troughIndex: '90', maximumDrawdown: '-0.25', status: 'ongoing',
+        recoveryAt: null, durationMs: 86_400_000, recoveryDurationMs: null },
+    ])
+  })
+
   it('links returns around external flows and measures drawdown from its running peak', () => {
     expect(linkedReturn([{ opening: '1000', closing: '1100' }, { opening: '2100', closing: '2205' }])?.toFixed()).toBe('0.155')
     expect(linkedReturn([{ opening: '0', closing: '20' }])).toBeNull()
@@ -151,7 +199,7 @@ describe('independent analytics examples', () => {
       best: { contributions: [{ market: 'a', instrument: 'yes', account: 'a', venue: 'v', payout: '100' }] } })
   })
 
-  it('matches direct replay at daily boundaries including mark expiry and a later execution fee', () => {
+  it('matches direct replay at daily boundaries including carried marks and a later execution fee', () => {
     const item = (row: number, values: Partial<FinancialObservation>): Evidence => ({
       batchId: 'one', row, observation: {
         venue: 'v', account: 'a', asset: 'USD', id: String(row), timestamp: '2026-01-01T00:00:00.000Z',
@@ -168,9 +216,10 @@ describe('independent analytics examples', () => {
       item(7, { type: 'mark', instrument: 'yes', price: '0.6', timestamp: '2026-01-04T00:00:00.000Z' }),
     ]
     const result = analyzePerformance(evidence, ['a'], 'USD', '2026-01-01T00:00:00.000Z', '2026-01-05T01:00:00.000Z')
-    for (const point of result.history) expect(point.value).toBe(replayAccounting(evidence, point.asOf).cash[0]?.portfolioValue)
+    for (const point of result.history) expect(point.value).toBe(replayAccounting(evidence, point.asOf).cash[0]?.referencePortfolioValue)
     expect(result.history.some((point) => point.value === '100.8')).toBe(true)
-    expect(result.ending.value).toBeNull()
+    expect(result.ending).toMatchObject({ value: '100.8', valuationQuality: 'carry_forward_reference_estimate', staleReferenceCount: 1 })
+    expect(replayAccounting(evidence, result.ending.asOf).cash[0]?.portfolioValue).toBeNull()
   })
 
   it('includes cash and pending entitlement exactly once in selected allocation', () => {

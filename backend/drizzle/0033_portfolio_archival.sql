@@ -1,0 +1,1 @@
+ALTER TABLE "scevia"."portfolios" ADD COLUMN "archived_at" timestamp with time zone;

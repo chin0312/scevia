@@ -1,0 +1,1 @@
+ALTER TABLE "scevia"."shared_market_observations" ADD COLUMN "liquidity" jsonb;
