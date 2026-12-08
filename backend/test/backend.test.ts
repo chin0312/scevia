@@ -4147,6 +4147,7 @@ it('uses holdings-first values across manual entry, Analytics, and reviewed Risk
     ['byResolutionHorizon', 'gross_acquisition_notional', 'USDC', 'within7Days', '80'],
     ['byRegion', 'marked_value', 'USDC', 'Unclassified', '110'],
     ['byRegion', 'position_count', '', 'Unclassified', '1'],
+    ['byContractType', 'gross_acquisition_notional', 'USDC', 'standard_binary', '80'],
   ]) {
     const params = new URLSearchParams({ asOf: query.get('asOf')!, from, dimension, basis })
     if (asset) params.set('asset', asset)

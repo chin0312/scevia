@@ -1,3 +1,4 @@
+import { allocationBases, allocationDimensions, eventRegions } from '../tracking/classification.js'
 import fastifyStatic from '@fastify/static'
 import { readFile, stat } from 'node:fs/promises'
 import { importSPKI, jwtVerify } from 'jose'
@@ -462,6 +463,19 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     request.log.error({ requestId: request.id, errorName: error.name }, 'request failed')
     return reply.code(500).send(errorBody(request.id, 'internal_error', 'The request could not be completed.'))
   })
+
+  app.get('/v1/product-capabilities', async () => ({
+    profile: options.config.deploymentProfile ?? 'local',
+    portfolioModes: ['actual', 'paper', 'sample'],
+    composition: {
+      dimensions: allocationDimensions, bases: allocationBases, eventRegions, countryGrouping: 'excluded',
+      positionCountUnit: 'dimensionless', cashGroupingDimensions: ['byVenue', 'byAccount', 'bySettlementAsset'],
+      portfolioEvidenceRequired: ['marked_value', 'gross_acquisition_notional', 'fee_inclusive_basis', 'cash_inclusive'],
+      classificationEvidenceRequired: ['byUnderlying', 'byRegion', 'byResolutionHorizon', 'bySubcategory', 'byContractType'],
+    },
+    paperSettlement: { verifiedStandardBinary: 'evidence_dependent', unsupportedRefundOrVoid: 'unsupported' },
+    sample: { sourceConfigured: Boolean(options.config.demoDataset), providerSupport: '/v1/providers' },
+  }))
 
   app.get('/healthz', {
     schema: {

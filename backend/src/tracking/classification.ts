@@ -1,3 +1,7 @@
+export const allocationDimensions = ['byPosition', 'byInstrument', 'byMarket', 'byEvent', 'byCategory', 'byVenue',
+  'byAccount', 'byOutcome', 'bySettlementAsset', 'byUnderlying', 'byRegion', 'byResolutionHorizon', 'bySubcategory', 'byContractType'] as const
+export const allocationBases = ['marked_value', 'gross_acquisition_notional', 'fee_inclusive_basis', 'position_count', 'cash_inclusive'] as const
+
 const day = 86_400_000
 
 export const eventRegions = ['Global', 'North America', 'South America', 'Europe', 'Asia',
@@ -21,4 +25,27 @@ export function resolutionHorizon(expectedResolutionAt: Date | string | null | u
   if (remaining <= 30 * day) return 'within30Days'
   if (remaining <= 90 * day) return 'within90Days'
   return 'later'
+}
+
+type ReviewedUnderlying = { underlying: string; condition: string }
+const globalPriceBenchmarks = new Set(['bitcoin', 'ethereum', 'solana', 'hyperliquid'])
+
+export function classifyMarket(venue: string, eventId: string, category: string | null,
+  expectedResolutionAt: Date | null | undefined, cutoff: string, underlying?: ReviewedUnderlying, binary = false) {
+  const eventRegion = classifyEventRegion(venue, eventId)
+  const globalPrice = underlying && globalPriceBenchmarks.has(underlying.underlying)
+  const contractType = underlying?.condition.startsWith('touch_') ? 'price_touch'
+    : underlying?.condition === 'close_up' || underlying?.condition === 'close_down' ? 'price_direction'
+      : underlying ? 'price_threshold' : binary ? 'standard_binary' : null
+  return {
+    category,
+    subcategory: eventRegion.provenance === 'kalshi_us_federal_reserve_decision_series' ? 'monetary_policy'
+      : globalPrice ? 'crypto_price' : null,
+    region: globalPrice && eventRegion.value === 'Unclassified'
+      ? { value: 'Global' as const, provenance: 'reviewed_global_crypto_price_condition' } : eventRegion,
+    underlying: underlying?.underlying ?? null,
+    contractType,
+    contractTypeProvenance: underlying ? 'reviewed_underlying_mapping' : binary ? 'reviewed_binary_payout' : null,
+    resolutionHorizon: resolutionHorizon(expectedResolutionAt, cutoff),
+  }
 }

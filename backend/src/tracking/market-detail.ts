@@ -1,11 +1,11 @@
-import { classifyEventRegion, resolutionHorizon } from './classification.js'
+import { classifyMarket } from './classification.js'
 import { boundNavigation } from './catalog-navigation.js'
 import { readEventRelationships } from './event-relationships.js'
-import { and, asc, eq, inArray, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, lte, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { Database } from '../db/client.js'
-import { events, instruments, instrumentUpstreamReferences, markets, portfolios } from '../db/schema.js'
+import { events, instruments, instrumentUpstreamReferences, markets, portfolios, reviewedBinaryRules, underlyingMarketMappings } from '../db/schema.js'
 import { parseKalshiLink } from '../providers/kalshi/market-data.js'
 import { parseCatalogLink } from './market-link.js'
 import { lifecycleAt, verifiedBinaryResolution } from './lifecycle.js'
@@ -96,6 +96,10 @@ export function registerMarketDetail(app: FastifyInstance, db: Database) {
         market: boundNavigation(upstream?.market, 'market') ?? venueNavigation(exactUpstream.venue),
         event: boundNavigation(upstream?.event, 'event'),
       } : null
+      const [underlying] = canonical ? await tx.select().from(underlyingMarketMappings).where(and(eq(underlyingMarketMappings.marketId, canonical.id),
+        eq(underlyingMarketMappings.review, 'maintainer_reviewed'), lte(underlyingMarketMappings.reviewedAt, new Date(cutoff)))) : []
+      const [binary] = canonical ? await tx.select({ id: reviewedBinaryRules.marketId }).from(reviewedBinaryRules)
+        .where(and(eq(reviewedBinaryRules.marketId, canonical.id), lte(reviewedBinaryRules.reviewedAt, new Date(cutoff)))) : []
       return { ...identity, upstreamNavigation, navigation: boundNavigation(canonical?.link, 'market') ?? verifiedLink(captureLink, market.providerCode, 'market', nativeIdentity.nativeId) ?? venueNavigation(market.providerCode), identity: { kind: nativeIdentity.kind, nativeId: nativeIdentity.nativeId }, canonicalEventId,
         canonicalMarketId: canonical?.id ?? null, outcomes: outcomes.slice(0, 100).map((outcome) => ({
           ...outcome, canonicalInstrumentId: canonical ? canonicalOutcomes.find((row) =>
@@ -104,8 +108,8 @@ export function registerMarketDetail(app: FastifyInstance, db: Database) {
               && ((row.outcomeType === 'up' && outcome.outcomeType === 'yes') ||
                 (row.outcomeType === 'down' && outcome.outcomeType === 'no'))))?.id ?? null : null,
         })), outcomesTruncated: outcomes.length > 100, relationships, asOf: cutoff,
-        classification: { category: market.category, region: classifyEventRegion(market.providerCode, eventAlias?.nativeId ?? event.externalId),
-          resolutionHorizon: resolutionHorizon(latest?.expectedResolutionAt ?? (event.updatedAt.toISOString() <= cutoff ? event.resolvesAt : null), cutoff) },
+        classification: classifyMarket(market.providerCode, eventAlias?.nativeId ?? event.externalId, market.category,
+          latest?.expectedResolutionAt ?? (event.updatedAt.toISOString() <= cutoff ? event.resolvesAt : null), cutoff, underlying, Boolean(binary)),
         metadataContext: 'current_catalog_metadata', lifecycleContext: 'locally_observed_by_cutoff',
         lifecycle: latest?.lifecycle ?? null,
         tradingWindow: {

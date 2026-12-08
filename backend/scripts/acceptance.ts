@@ -38,7 +38,7 @@ type Plan = {
   markets: { provider: 'polymarket' | 'kalshi' | 'hyperliquid' | 'jupiter'; market: string; source?: 'native'; follow?: boolean }[]
   history: { from: string; through: string }
   curatedSample?: { revision: string; marketCount: number; from: string; tradeExitCount: number;
-    cash: Array<{ venue: string; asset: string; balance: string }>; resolvedPayout: string; replay?: Json; requirePopulatedHistory?: boolean; minimumCalibrationSamples?: number; alignedPair?: { instruments: [string, string]; from: string; through: string } }
+    cash: Array<{ venue: string; asset: string; balance: string }>; resolvedPayout: string; replay?: Json; requirePopulatedHistory?: boolean; minimumCalibrationSamples?: number; classificationAudit?: boolean; alignedPair?: { instruments: [string, string]; from: string; through: string } }
   fallback?: { instrumentId: string; source: 'predexon' | 'prediction' }[]
   discovery: { polymarket: string; kalshi: string; jupiter: string }
   stress: Json
@@ -909,6 +909,22 @@ async function curatedSampleJourney() {
       'curated historical venue composition is unavailable in both cash and gross basis')
     const compositionTotal = compositionPoint.rows.reduce((sum: Decimal, row: Json) => sum.add(row.knownValue), new Decimal(0))
     check(new Decimal(compositionPoint.denominator).eq(compositionTotal), 'curated historical venue composition does not reconcile')
+    const classification: Json[] = []
+    if (expected.classificationAudit) {
+      const cutoff = new Date().toISOString()
+      for (const [dimension, basis] of [['byRegion', 'position_count'], ['bySubcategory', 'position_count'],
+        ['byContractType', 'position_count'], ['byResolutionHorizon', 'gross_acquisition_notional']]) {
+        const scope = new URLSearchParams({ dimension, basis, asOf: cutoff, from: cutoff, limit: '1',
+          ...(basis === 'position_count' ? {} : { currency: 'USD' }) })
+        const response = await v1('GET', root + '/analytics/allocation-history?' + scope)
+        const point = response.items[0]
+        const subtotal = point.rows.reduce((total: Decimal, row: Json) => total.plus(row.knownValue), new Decimal(0))
+        check(point.denominator != null && subtotal.gt(0) && subtotal.eq(point.denominator), dimension + ' Sample composition did not reconcile')
+        if (basis === 'position_count') check(subtotal.eq(after.holdings.filter((holding: Json) =>
+          new Decimal(holding.quantity).gt(0) && holding.quantityStatus !== 'partial').length), dimension + ' Sample position count differs from ledger')
+        classification.push({ dimension, basis, denominator: point.denominator, groups: point.rows, missingConversions: point.missingConversions })
+      }
+    }
     const performance = await v1('GET', root + '/analytics/reporting-performance?' + new URLSearchParams({ ...period, currency: 'USD' }))
     check(performance.history.length > 1 && performance.native.length >= 3, 'curated performance coverage unavailable')
     const eligibleReturnPoints = performance.history.filter((point: Json) => point.twr != null).length
@@ -1014,7 +1030,7 @@ async function curatedSampleJourney() {
       marketCalibration: { samples: marketCalibration.sampleCount, exclusions: marketCalibration.excluded.map((row: Json) => row.reason) },
       correlation: { pairedChanges: pair.pairedChanges, coefficient: pair.coefficient, reason: pair.reason },
       compositionPoints: composition.items.length, performancePoints: performance.history.length,
-      eligibleReturnPoints,
+      eligibleReturnPoints, classification,
       endingReturnQualification: performance.ending?.ineligibleReason ?? null, markets: expected.marketCount, exits: research.sampleCount, profitableExits, losingExits, payout: payout.toFixed(), calibration: resolved.calibration.sampleCount,
       overlap: overlap.ratio, refresh: { total: refreshedIdentities.size, results: refreshResults } }
   })

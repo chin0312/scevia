@@ -1,4 +1,4 @@
-import { classifyEventRegion, resolutionHorizon } from '../tracking/classification.js'
+import { allocationBases, allocationDimensions, classifyMarket } from '../tracking/classification.js'
 import { readEventRelationships } from '../tracking/event-relationships.js'
 import { calibrateBinaryReferences } from '../analytics/calibration.js'
 import { corroboratePaperSettlement, latestPaperReview, paperResolutionEvidence } from '../accounting/paper-resolution.js'
@@ -1820,8 +1820,8 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     const { portfolioId } = request.params
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
     const parsed = analyticsQuery.extend({ asset: analyticsQuery.shape.asset.optional(), currency: reportingCurrency.optional(), from: z.iso.datetime({ offset: true }),
-      dimension: z.enum(['byPosition', 'byInstrument', 'byMarket', 'byEvent', 'byCategory', 'byVenue', 'byAccount', 'byOutcome', 'bySettlementAsset', 'byUnderlying', 'byRegion', 'byResolutionHorizon']),
-      basis: z.enum(['marked_value', 'gross_acquisition_notional', 'fee_inclusive_basis', 'position_count', 'cash_inclusive']).default('marked_value'),
+      dimension: z.enum(allocationDimensions),
+      basis: z.enum(allocationBases).default('marked_value'),
       classification: z.enum(['known_by_cutoff', 'retrospective_current_catalog']).default('known_by_cutoff'),
       sampling: z.enum(['daily', 'weekly', 'monthly']).default('weekly'),
       evidenceMode: fxEvidenceMode.default('retrospective'),
@@ -1871,8 +1871,18 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         .where(inArray(instruments.id, instrumentsInScope)) : []
       const catalogById = new Map(catalog.map((row) => [row.id, row]))
       const ids = [...new Set(catalog.map((row) => row.market))]
-      const reviewed = scope.dimension === 'byUnderlying' && ids.length ? await tx.select().from(underlyingMarketMappings)
-        .where(and(inArray(underlyingMarketMappings.marketId, ids), lte(underlyingMarketMappings.reviewedAt, new Date(asOf)))) : []
+      const usesReviews = ['byUnderlying', 'byRegion', 'bySubcategory', 'byContractType'].includes(scope.dimension)
+      const aliases = usesReviews || scope.dimension === 'byResolutionHorizon' ? await simulationNatives(tx, ids) : new Map<string, { native: string }>()
+      const reviewIds = [...new Set(ids.map((id) => aliases.get(id)?.native ?? id))]
+      const reviewed = usesReviews && reviewIds.length ? await tx.select().from(underlyingMarketMappings)
+        .where(and(inArray(underlyingMarketMappings.marketId, reviewIds), eq(underlyingMarketMappings.review, 'maintainer_reviewed'),
+          lte(underlyingMarketMappings.reviewedAt, new Date(asOf)))) : []
+      const binaryRules = scope.dimension === 'byContractType' && reviewIds.length ? await tx.select().from(reviewedBinaryRules)
+        .where(and(inArray(reviewedBinaryRules.marketId, reviewIds), lte(reviewedBinaryRules.reviewedAt, new Date(asOf)))) : []
+      const schedules = scope.dimension === 'byResolutionHorizon' ? await lifecycleAt(tx, reviewIds, asOf, 5001) : undefined
+      if (schedules && [...schedules.values()].reduce((total, entries) => total + entries.length, 0) > 5000) {
+        return reply.code(422).send({ error: { code: 'allocation_history_schedule_limit' } })
+      }
       const selectedCutoffs = cutoffs.slice(scope.offset, scope.offset + scope.limit)
       const nativeAssets = [...new Set(evidence.map(({ observation }) => observation.asset)
         .filter((asset) => !scope.asset || asset === scope.asset))]
@@ -1912,16 +1922,21 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           const metadata = keys.has(instrumentKey(holding, holding.instrument)) ? catalogById.get(holding.instrument) : undefined
           const stable = metadata && (scope.evidenceMode === 'retrospective' || metadata.createdAt.toISOString() <= at) ? metadata : undefined
           const category = stable && (scope.classification === 'retrospective_current_catalog' || stable.categoryAsOf.toISOString() <= at) ? stable.category : null
-          const underlying = stable ? [...new Set(reviewed.filter((row) => row.marketId === stable.market && row.reviewedAt.toISOString() <= at)
-            .map((row) => row.underlying))] : []
+          const reviewedMarket = stable ? aliases.get(stable.market)?.native ?? stable.market : undefined
+          const underlying = reviewed.find((row) => row.marketId === reviewedMarket && row.reviewedAt.toISOString() <= at)
+          const binary = binaryRules.some((row) => row.marketId === reviewedMarket && row.assetCode === holding.asset && row.reviewedAt.toISOString() <= at)
+          const expected = reviewedMarket ? schedules?.get(reviewedMarket)?.findLast((row) =>
+            row.retrievedAt.toISOString() <= at)?.expectedResolutionAt : null
+          const classification = classifyMarket(holding.venue, stable?.nativeEvent ?? '', category,
+            expected ?? (stable && (scope.classification === 'retrospective_current_catalog' || stable.eventAsOf.toISOString() <= at)
+              ? stable.expectedResolutionAt : null), at, underlying, binary)
           const group = {
             byPosition: JSON.stringify([holding.venue, holding.account, holding.instrument]), byInstrument: stable?.id,
             byMarket: stable?.market, byEvent: stable?.event, byCategory: category, byOutcome: stable?.outcome,
             byVenue: holding.venue, byAccount: JSON.stringify([holding.venue, holding.account]),
-            bySettlementAsset: holding.asset, byUnderlying: underlying.length === 1 ? underlying[0] : undefined,
-            byRegion: stable ? classifyEventRegion(holding.venue, stable.nativeEvent).value : 'Unclassified',
-            byResolutionHorizon: resolutionHorizon(stable && (scope.classification === 'retrospective_current_catalog'
-              || stable.eventAsOf.toISOString() <= at) ? stable.expectedResolutionAt : null, at),
+            bySettlementAsset: holding.asset, byUnderlying: classification.underlying,
+            byRegion: classification.region.value, byResolutionHorizon: classification.resolutionHorizon,
+            bySubcategory: classification.subcategory, byContractType: classification.contractType,
           }[scope.dimension]
           if (!group) unmappedPositions++
           const id = group ?? 'unmapped'
