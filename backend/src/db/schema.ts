@@ -1,4 +1,5 @@
 import {
+  bigint,
   boolean,
   check,
   index,
@@ -9,6 +10,7 @@ import {
   text,
   timestamp,
   uniqueIndex,
+  primaryKey,
   uuid,
 } from 'drizzle-orm/pg-core'
 import { sql } from 'drizzle-orm'
@@ -78,11 +80,15 @@ export const portfolios = scevia.table(
     ownerId: uuid('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
     name: text('name').notNull(),
     simulationOnly: boolean('simulation_only').default(false).notNull(),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
+    paper: jsonb('paper').$type<{ clientId: string; revision: string; inception: string; settlementDelaySeconds?: number; source?: { scenarioId: string; scenarioRevision: number; kind: 'single' | 'bundle' } }>(),
     demo: jsonb('demo').$type<{ revision: string; catalogRevision?: string; marketRetrievedAt?: Record<string, string>; dataset: import('../demo/dataset.js').DemoDataset; priorMarkets?: import('../demo/dataset.js').DemoDataset['markets'] }>(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [index('portfolios_owner_id_idx').on(table.ownerId),
-    uniqueIndex('simulation_collection_owner_unique').on(table.ownerId).where(sql`${table.simulationOnly}`)],
+    uniqueIndex('simulation_collection_owner_unique').on(table.ownerId).where(sql`${table.simulationOnly}`),
+    uniqueIndex('paper_portfolio_request_unique').on(table.ownerId, sql`(${table.paper}->>'clientId')`).where(sql`${table.paper} is not null`),
+    check('paper_portfolio_mode_exclusive', sql`${table.paper} is null or (${table.demo} is null and not ${table.simulationOnly})`)],
 )
 
 export const providerAccounts = scevia.table(
@@ -96,6 +102,7 @@ export const providerAccounts = scevia.table(
     kind: accountKindEnum('kind').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     disabledAt: timestamp('disabled_at', { withTimezone: true }),
+    disconnectedAt: timestamp('disconnected_at', { withTimezone: true }),
   },
   (table) => [
     uniqueIndex('provider_accounts_source_unique').on(
@@ -119,6 +126,7 @@ export const events = scevia.table(
     lifecycle: text('lifecycle').notNull().default('unknown'),
     resolvesAt: timestamp('resolves_at', { withTimezone: true }),
     sourceUpdatedAt: timestamp('source_updated_at', { withTimezone: true }),
+    officialLink: jsonb('official_link').$type<{ url: string; source: 'polymarket_gamma' | 'kalshi_public_api'; verifiedAt: string }>(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
@@ -136,10 +144,12 @@ export const markets = scevia.table(
     externalId: text('external_id').notNull(),
     eventIdentityKind: text('event_identity_kind').notNull().default('provider_native'),
     title: text('title').notNull(),
+    category: text('category'),
     lifecycle: text('lifecycle').notNull().default('unknown'),
     settlementRules: text('settlement_rules'),
     settlementAssetCode: text('settlement_asset_code'),
     sourceUpdatedAt: timestamp('source_updated_at', { withTimezone: true }),
+    officialLink: jsonb('official_link').$type<{ url: string; source: 'polymarket_gamma' | 'kalshi_public_api'; verifiedAt: string }>(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
@@ -182,6 +192,22 @@ export const eventRelationships = scevia.table(
     check('event_relationships_distinct_ordered', sql`${table.eventAId} < ${table.eventBId}`),
   ],
 )
+
+export const eventRelationshipRevisions = scevia.table('event_relationship_revisions', {
+  eventAId: uuid('event_a_id').notNull().references(() => events.id, { onDelete: 'cascade' }),
+  eventBId: uuid('event_b_id').notNull().references(() => events.id, { onDelete: 'cascade' }),
+  revision: integer('revision').notNull(),
+  relationshipClass: relationshipClassEnum('relationship_class').notNull(),
+  review: relationshipReviewEnum('review').notNull(),
+  evidence: text('evidence').notNull(),
+  reviewer: uuid('reviewer').notNull().references(() => users.id),
+  recordedAt: timestamp('recorded_at', { withTimezone: true }).notNull(),
+}, (table) => [
+  uniqueIndex('event_relationship_revision_unique').on(table.eventAId, table.eventBId, table.revision),
+  check('event_relationship_revision_ordered', sql`${table.eventAId} < ${table.eventBId}`),
+  check('event_relationship_revision_positive', sql`${table.revision} > 0`),
+  check('event_relationship_revision_evidence', sql`length(trim(${table.evidence})) > 0`),
+])
 
 export const sourceRecords = scevia.table(
   'source_records',
@@ -243,6 +269,7 @@ export const fills = scevia.table(
     direction: tradeDirectionEnum('direction').notNull(),
     occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
     quantity: numeric('quantity', { precision: 38, scale: 18 }).notNull(),
+    verifiedNotional: numeric('verified_notional', { precision: 38, scale: 18 }),
     price: numeric('price', { precision: 38, scale: 18 }).notNull(),
     feeAmount: numeric('fee_amount', { precision: 38, scale: 18 }),
     feeStatus: feeStatusEnum('fee_status').notNull(),
@@ -707,6 +734,7 @@ export const sharedMarketObservations = scevia.table('shared_market_observations
   retrievedAt: timestamp('retrieved_at', { withTimezone: true }).notNull(),
   effectiveAt: timestamp('effective_at', { withTimezone: true }).notNull(),
   source: text('source').notNull(),
+  liquidity: jsonb('liquidity').$type<import('../providers/hyperliquid/outcomes.js').OutcomeBookEvidence>(),
   revision: text('revision').notNull(),
 }, (table) => [
   uniqueIndex('shared_market_observations_revision_unique').on(table.revision),
@@ -777,3 +805,143 @@ export const marketHistoryWindows = scevia.table('market_history_windows', {
   retrievedAt: timestamp('retrieved_at', { withTimezone: true }).notNull(),
   nextCursor: text('next_cursor'),
 }, (table) => [index('market_history_windows_retrieval_idx').on(table.retrievedAt)])
+
+/** Durable per-provider request counters. Survives restarts so fixed monthly or daily budgets are enforced. */
+export const providerRequestBudgets = scevia.table('provider_request_budgets', {
+  provider: text('provider').notNull(),
+  window: text('window').notNull(),
+  windowStart: timestamp('window_start', { withTimezone: true }).notNull(),
+  used: integer('used').notNull().default(0),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [primaryKey({ columns: [table.provider, table.window, table.windowStart] }),
+  check('provider_request_budgets_used', sql`${table.used} >= 0`)])
+
+/**
+ * Relationship between a venue-intermediated instrument (for example a Jupiter position on a Polymarket market)
+ * and the upstream native identity. It never creates or replaces the upstream canonical market.
+ */
+export const instrumentUpstreamReferences = scevia.table('instrument_upstream_references', {
+  instrumentId: uuid('instrument_id').primaryKey().references(() => instruments.id, { onDelete: 'cascade' }),
+  venue: text('venue').notNull(),
+  nativeMarket: text('native_market'),
+  nativeInstrument: text('native_instrument'),
+  identity: text('identity').notNull(),
+  relation: text('relation').notNull(),
+  provenance: text('provenance').notNull(),
+  retrievedAt: timestamp('retrieved_at', { withTimezone: true }).notNull(),
+}, (table) => [index('instrument_upstream_references_native_idx').on(table.venue, table.nativeMarket, table.nativeInstrument)])
+
+/** Decoded finalized Solana program evidence. One row per supported instruction. */
+export const solanaExecutionEvidence = scevia.table('solana_execution_evidence', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  signature: text('signature').notNull(),
+  instructionIndex: integer('instruction_index').notNull(),
+  slot: bigint('slot', { mode: 'number' }).notNull(),
+  blockTime: timestamp('block_time', { withTimezone: true }),
+  retrievedAt: timestamp('retrieved_at', { withTimezone: true }).notNull(),
+  program: text('program').notNull(),
+  kind: text('kind').notNull(),
+  orderId: text('order_id'),
+  owner: text('owner'),
+  positionAccount: text('position_account'),
+  nativeMarket: text('native_market'),
+  attribution: text('attribution').notNull(),
+  instrumentId: uuid('instrument_id').references(() => instruments.id, { onDelete: 'set null' }),
+  side: text('side'),
+  settlementMint: text('settlement_mint'),
+  contracts: numeric('contracts', { precision: 38, scale: 18 }),
+  price: numeric('price', { precision: 38, scale: 18 }),
+  notional: numeric('notional', { precision: 38, scale: 18 }),
+  fee: numeric('fee', { precision: 38, scale: 18 }),
+  integratorFee: numeric('integrator_fee', { precision: 38, scale: 18 }),
+  protocolFee: numeric('protocol_fee', { precision: 38, scale: 18 }),
+  settlementAmount: numeric('settlement_amount', { precision: 38, scale: 18 }),
+  transferVerified: boolean('transfer_verified').notNull(),
+  payload: jsonb('payload').$type<Record<string, unknown>>().notNull(),
+}, (table) => [uniqueIndex('solana_execution_evidence_instruction_unique').on(table.signature, table.instructionIndex),
+  index('solana_execution_evidence_instrument_idx').on(table.instrumentId, table.blockTime),
+  index('solana_execution_evidence_position_idx').on(table.positionAccount),
+  index('solana_execution_evidence_owner_idx').on(table.owner, table.blockTime)])
+
+/** Durable checkpoint for a monitored Solana scope (program, outcome mint or wallet). */
+export const solanaIngestionCheckpoints = scevia.table('solana_ingestion_checkpoints', {
+  scope: text('scope').primaryKey(),
+  address: text('address').notNull(),
+  lastSlot: bigint('last_slot', { mode: 'number' }),
+  lastSignature: text('last_signature'),
+  backfillFromSlot: bigint('backfill_from_slot', { mode: 'number' }),
+  backfillCursor: text('backfill_cursor'),
+  streamStatus: text('stream_status').notNull().default('idle'),
+  streamHeartbeatAt: timestamp('stream_heartbeat_at', { withTimezone: true }),
+  lastSuccessAt: timestamp('last_success_at', { withTimezone: true }),
+  failures: integer('failures').notNull().default(0),
+  nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+})
+
+/** Signatures that failed to decode or persist. Retried with backoff and never silently dropped. */
+export const solanaIngestionFailures = scevia.table('solana_ingestion_failures', {
+  signature: text('signature').notNull(),
+  scope: text('scope').notNull(),
+  attempts: integer('attempts').notNull().default(1),
+  lastError: text('last_error').notNull(),
+  nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull(),
+  resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+}, (table) => [primaryKey({ columns: [table.signature, table.scope] }),
+  index('solana_ingestion_failures_due_idx').on(table.nextAttemptAt)])
+
+/** Jupiter position account to exact market binding, from Jupiter position or history records. */
+export const jupiterPositionMarkets = scevia.table('jupiter_position_markets', {
+  positionAccount: text('position_account').primaryKey(),
+  marketId: text('market_id').notNull(),
+  owner: text('owner').notNull(),
+  side: text('side'),
+  source: text('source').notNull(),
+  retrievedAt: timestamp('retrieved_at', { withTimezone: true }).notNull(),
+}, (table) => [index('jupiter_position_markets_market_idx').on(table.marketId)])
+
+/** Frozen conditional stress runs: the exact inputs (spot, mappings, scenarios, evidence revisions) and result, read back unchanged. */
+export const underlyingStressRuns = scevia.table('underlying_stress_runs', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  portfolioId: uuid('portfolio_id').notNull().references(() => portfolios.id, { onDelete: 'cascade' }),
+  revision: text('revision').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  request: jsonb('request').$type<Record<string, unknown>>().notNull(),
+  result: jsonb('result').$type<Record<string, unknown>>().notNull(),
+}, (table) => [uniqueIndex('underlying_stress_runs_revision_unique').on(table.portfolioId, table.revision)])
+
+/**
+ * Reviewed link between a canonical market and an underlying asset condition. Used only for conditional
+ * stress analysis. Spot prices never become a contract probability or settlement authority.
+ */
+export const underlyingMarketMappings = scevia.table('underlying_market_mappings', {
+  marketId: uuid('market_id').primaryKey().references(() => markets.id, { onDelete: 'cascade' }),
+  underlying: text('underlying').notNull(),
+  referenceId: text('reference_id').notNull(),
+  condition: text('condition').notNull(),
+  threshold: numeric('threshold', { precision: 38, scale: 18 }),
+  observationStartsAt: timestamp('observation_starts_at', { withTimezone: true }),
+  observationEndsAt: timestamp('observation_ends_at', { withTimezone: true }),
+  requiredTouchSeconds: integer('required_touch_seconds'),
+  settlementSource: text('settlement_source').notNull(),
+  yesOutcome: text('yes_outcome').notNull(),
+  review: text('review').notNull(),
+  evidence: text('evidence').notNull(),
+  reviewedAt: timestamp('reviewed_at', { withTimezone: true }).notNull(),
+}, (table) => [index('underlying_market_mappings_underlying_idx').on(table.underlying)])
+
+export const operationalNotifications = scevia.table('operational_notifications', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  ownerId: uuid('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  portfolioId: uuid('portfolio_id').notNull().references(() => portfolios.id, { onDelete: 'cascade' }),
+  eventKey: text('event_key').notNull(),
+  kind: text('kind').notNull(),
+  accountId: uuid('account_id').references(() => providerAccounts.id, { onDelete: 'cascade' }),
+  marketId: uuid('market_id').references(() => markets.id, { onDelete: 'cascade' }),
+  occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
+  readAt: timestamp('read_at', { withTimezone: true }),
+}, (table) => [
+  uniqueIndex('operational_notification_event_unique').on(table.ownerId, table.eventKey),
+  index('operational_notification_inbox_idx').on(table.ownerId, table.occurredAt, table.id),
+  index('operational_notification_unread_idx').on(table.ownerId).where(sql`${table.readAt} is null`),
+])

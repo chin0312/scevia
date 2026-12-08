@@ -1,3 +1,5 @@
+import { isLiveReferenceSource, liveReferenceWindowMs } from '../tracking/freshness.js'
+import { isQualifiedLastTrade, lastTradeMethodology } from '../tracking/last-trade.js'
 import { coversAccounts, type AccountIdentity } from './scope.js'
 import { Decimal } from 'decimal.js'
 import { replayAccounting } from '../accounting/ledger.js'
@@ -35,6 +37,54 @@ export function drawdowns(index: string[]) {
     peakIndex: worstPeakIndex, troughIndex, recoveryIndex: recovery < 0 ? null : recovery,
   } }
 
+}
+
+export function drawdownEpisodes(points: Array<{ asOf: string; index: string }>, series: string[], quality: string) {
+  const episodes: Array<{
+    peakAt: string; peakIndex: string; troughAt: string; troughIndex: string; maximumDrawdown: string
+    recoveryAt: string | null; durationMs: number; recoveryDurationMs: number | null; status: 'recovered' | 'ongoing'; quality: string
+  }> = []
+  let peak = 0
+  let trough: number | null = null
+  const close = (end: number, recovered: boolean) => {
+    if (trough === null) return
+    const start = points[peak]!
+    const low = points[trough]!
+    const last = points[end]!
+    episodes.push({ peakAt: start.asOf, peakIndex: start.index, troughAt: low.asOf, troughIndex: low.index,
+      maximumDrawdown: series[trough]!, recoveryAt: recovered ? last.asOf : null,
+      durationMs: Date.parse(last.asOf) - Date.parse(start.asOf),
+      recoveryDurationMs: recovered ? Date.parse(last.asOf) - Date.parse(low.asOf) : null,
+      status: recovered ? 'recovered' : 'ongoing', quality })
+  }
+  for (let index = 1; index < points.length; index++) {
+    if (decimal(series[index]!).isZero()) {
+      close(index, true)
+      trough = null
+      peak = index
+    } else if (trough === null || decimal(series[index]!).lt(series[trough]!)) trough = index
+  }
+  close(points.length - 1, false)
+  return episodes
+}
+
+export function rollingIndexReturns(points: Array<{ asOf: string; index: string | null }>, windows = [7, 30, 90, 182, 365]) {
+  const days = 86_400_000
+  const lookup = new Map(points.map((point, index) => [Date.parse(point.asOf), index]))
+  const incomplete = [0], irregular = [0]
+  for (const [index, point] of points.entries()) {
+    incomplete.push(incomplete.at(-1)! + Number(point.index === null))
+    irregular.push(irregular.at(-1)! + Number(index > 0 && Date.parse(point.asOf) - Date.parse(points[index - 1]!.asOf) !== days))
+  }
+  return points.map((point, end) => windows.map((windowDays) => {
+    const start = lookup.get(Date.parse(point.asOf) - windowDays * days)
+    if (start === undefined || end - start !== windowDays ||
+      incomplete[end + 1] !== incomplete[start] || irregular[end + 1] !== irregular[start + 1] || !decimal(points[start]!.index!).gt(0)) {
+      return { windowDays, from: null, through: point.asOf, value: null, coverage: 'eligible_exact_daily_window_unavailable' }
+    }
+    return { windowDays, from: points[start]!.asOf, through: point.asOf,
+      value: decimal(point.index!).div(points[start]!.index!).minus(1).toFixed(), coverage: 'eligible_exact_daily_window' }
+  }))
 }
 
 export function concentration(values: string[]) {
@@ -102,7 +152,7 @@ export function dailyVolatility(index: Array<{ asOf: string; index: string | nul
 
 type Replay = ReturnType<typeof replayAccounting>
 
-type ValuationReplay = Pick<Replay, 'asOf' | 'cash'> & { holdings: Pick<Replay['holdings'][number], 'asset' | 'quantity' | 'markAt'>[] }
+type ValuationReplay = Pick<Replay, 'asOf' | 'cash'> & { holdings: Pick<Replay['holdings'][number], 'asset' | 'quantity' | 'markAt' | 'marketValue' | 'trackedPerformance'>[] }
 
 function upperBound(sorted: readonly number[], cutoff: number) {
   let low = 0
@@ -115,6 +165,25 @@ function upperBound(sorted: readonly number[], cutoff: number) {
   return low
 }
 
+const trackedMetrics = ['grossUnrealized', 'netUnrealized', 'grossRealized', 'netRealized'] as const
+
+function trackedTotals(holdings: ValuationReplay['holdings']) {
+  function subtotal(values: Array<string | null>) {
+    const known = values.filter((value): value is string => value !== null)
+    return { knownSubtotal: known.length ? sum(known).toFixed() : null, eligiblePositions: known.length,
+      unavailablePositions: values.length - known.length }
+  }
+  return {
+    scope: 'selected_tracked_inventory' as const,
+    markedValue: subtotal(holdings.filter((row) => decimal(row.quantity).gt(0)).map((row) =>
+      row.trackedPerformance.availability === 'unresolved_evidence' ? null : row.marketValue)),
+    grossUnrealized: subtotal(holdings.map((row) => row.trackedPerformance.grossUnrealized)),
+    netUnrealized: subtotal(holdings.map((row) => row.trackedPerformance.netUnrealized)),
+    grossRealized: subtotal(holdings.map((row) => row.trackedPerformance.grossRealized)),
+    netRealized: subtotal(holdings.map((row) => row.trackedPerformance.netRealized)),
+  }
+}
+
 function valuation(replay: ValuationReplay, accounts: string[], asset: string, openingCutoff: string, scopes: Array<{ venue: string; account: string }>) {
   const balances = replay.cash.filter((bucket) => bucket.asset === asset)
   const complete = coversAccounts(balances, accounts, scopes) && balances.every((bucket) => bucket.referencePortfolioValue !== null)
@@ -122,6 +191,7 @@ function valuation(replay: ValuationReplay, accounts: string[], asset: string, o
     .map((row) => row.markAt!).sort()
   return {
     asOf: replay.asOf, accounts: balances.length,
+    trackedHoldings: trackedTotals(replay.holdings.filter((row) => row.asset === asset)),
     knownValue: balances.some((bucket) => bucket.referencePortfolioValue !== null)
       ? sum(balances.flatMap((bucket) => bucket.referencePortfolioValue ?? [])).toFixed() : null,
     value: complete ? sum(balances.map((bucket) => bucket.referencePortfolioValue!)).toFixed() : null,
@@ -132,6 +202,12 @@ function valuation(replay: ValuationReplay, accounts: string[], asset: string, o
         ? 'carry_forward_reference_estimate' as const : 'reconstructed_selected_value' as const,
     returnEligible: complete && balances.every((bucket) => ['user_declared_complete', 'simulated_ledger_complete'].includes(bucket.historyCoverage)
       && bucket.historyFrom !== null && bucket.historyFrom <= openingCutoff && bucket.netContributions !== null),
+    // The precise missing input when a valuation cannot anchor a return.
+    returnIneligibleReason: !complete ? 'valuation_incomplete'
+      : balances.some((bucket) => bucket.historyCoverage === 'outside_declared_interval') ? 'cutoff_outside_declared_history_interval'
+      : balances.some((bucket) => !['user_declared_complete', 'simulated_ledger_complete'].includes(bucket.historyCoverage)) ? 'complete_history_not_declared'
+      : balances.some((bucket) => bucket.historyFrom === null || bucket.historyFrom > openingCutoff) ? 'history_starts_after_period_start'
+      : balances.some((bucket) => bucket.netContributions === null) ? 'net_contributions_unclassified' : null,
   }
 }
 
@@ -172,7 +248,13 @@ export function analyzePerformance(evidence: Evidence[], accounts: string[], ass
     const times = rows.map((row) => Date.parse(row.observation.timestamp))
     const breakpoints = [...new Set(rows.flatMap((row, index) => {
       const time = times[index]!
+      const source = row.marketReference?.source
+      const age = isQualifiedLastTrade(row.marketReference) ? lastTradeMethodology.maxAgeMs
+        : source && isLiveReferenceSource(source) ? liveReferenceWindowMs(source) : dayMs
+      const markClock = row.marketReference?.observedAt
       return [time,
+        ...(row.observation.type === 'mark' ? [(markClock && source && (isQualifiedLastTrade(row.marketReference) || isLiveReferenceSource(source))
+          ? Date.parse(markClock) : time) + age + 1] : []),
         ...(row.observation.coveredThrough ? [Date.parse(row.observation.coveredThrough) + 1] : [])]
     }))].sort((a, b) => a - b)
     return { rows, times, breakpoints, projections: new Map<number, Omit<ValuationReplay, 'asOf'>>() }
@@ -196,8 +278,8 @@ export function analyzePerformance(evidence: Evidence[], accounts: string[], ass
         const state = replayAt(partition.rows.slice(0, prefix), asOf)
         projection = {
           cash: state.cash.filter((row) => row.asset === asset),
-          holdings: state.holdings.filter((row) => row.asset === asset && decimal(row.quantity).gt(0))
-            .map(({ asset, quantity, markAt }) => ({ asset, quantity, markAt })),
+          holdings: state.holdings.filter((row) => row.asset === asset)
+            .map(({ asset, quantity, markAt, marketValue, trackedPerformance }) => ({ asset, quantity, markAt, marketValue, trackedPerformance })),
         }
         partition.projections.set(interval, projection)
       }
@@ -282,6 +364,7 @@ export function analyzePerformance(evidence: Evidence[], accounts: string[], ass
     })
   }
   const indices = points.map((point) => returnTo(point)?.plus(1).mul(100).toFixed() ?? null)
+  const rollingReturns = rollingIndexReturns(points.map(({ asOf }, index) => ({ asOf, index: indices[index] ?? null })))
   const dailyReturns = points.map((point, index) => {
     const prior = points[index - 1]
     const previous = indices[index - 1]
@@ -334,6 +417,15 @@ export function analyzePerformance(evidence: Evidence[], accounts: string[], ass
     if ((!values.opening && !usable(initialState)) || (!values.ending && !usable(endingState))) continue
     unrealizedChange.set(key, (values.ending ?? decimal(0)).minus(values.opening ?? 0))
   }
+  const trackedAttribution = new Map<string, { opening?: Replay['holdings'][number]['trackedPerformance']; ending?: Replay['holdings'][number]['trackedPerformance'] }>()
+  for (const [state, side] of [[initialState, 'opening'], [endingState, 'ending']] as const) {
+    for (const holding of state.holdings.filter((row) => row.asset === asset)) {
+      const key = instrumentKey(holding.venue, holding.account, holding.instrument)
+      const item = trackedAttribution.get(key) ?? {}
+      item[side] = holding.trackedPerformance
+      trackedAttribution.set(key, item)
+    }
+  }
   const knownUnrealizedChange = sum([...unrealizedChange.values()].map((value) => value.toFixed()))
   const mwr = eligibleBridge && decimal(opening.value!).gt(0) ? annualizedMoneyWeightedReturn([
     { timestamp: from, amount: decimal(opening.value!).neg().toFixed() },
@@ -349,7 +441,7 @@ export function analyzePerformance(evidence: Evidence[], accounts: string[], ass
     .filter((row) => row.kind === kind && row.amount !== null && (negative ? decimal(row.amount).lt(0) : decimal(row.amount).gte(0)))
     .map((row) => decimal(row.amount!).abs().toFixed()))
   const notional = (trades: typeof eligibleTrades) =>
-    trades.reduce((total, event) => total.plus(decimal(event.quantity!).mul(event.price!)), decimal(0))
+    trades.reduce((total, event) => total.plus((event.verifiedNotional ?? event.declaredNotional) === undefined ? decimal(event.quantity!).mul(event.price!) : decimal((event.verifiedNotional ?? event.declaredNotional)!)), decimal(0))
   function feeSummary(rows: typeof postedFeeRows) {
     const charges = feeSum(rows, 'execution', false)
     const rebates = feeSum(rows, 'execution', true)
@@ -402,26 +494,45 @@ export function analyzePerformance(evidence: Evidence[], accounts: string[], ass
       knownNetContributions: netFlows.toFixed(),
       netInvestmentGain: qualityMetric(pnl, 'coverage_or_cash_flow_classification_missing', qualityFor(opening, ending, false)),
     },
-    returns: { twr: qualityMetric(returnTo(ending), 'coverage_value_or_flow_boundary_missing', qualityFor(opening, ending, true)),
+    returns: { twr: qualityMetric(returnTo(ending), ending.returnIneligibleReason ?? opening.returnIneligibleReason ?? 'coverage_value_or_flow_boundary_missing', qualityFor(opening, ending, true)),
       annualizedMwr: qualityMetric(mwr, 'eligible_cash_flow_schedule_or_unique_bounded_root_missing', qualityFor(opening, ending, false)),
       annualizedVolatility: qualityMetric(dailyVolatility(points.map((point, index) => ({ asOf: point.asOf, index: indices[index] ?? null }))),
         'eligible_daily_return_series_missing', sampledQuality),
       maximumDrawdown: qualityMetric(risk ? decimal(risk.maximum) : null, 'eligible_index_series_missing', sampledQuality),
       indexCoverage: indices.every((value) => value !== null) ? 'complete_sample_grid' :
         indices.some((value) => value !== null) ? 'gapped_sample_grid' : 'unavailable',
+      drawdownEpisodes: risk ? drawdownEpisodes(points.map(({ asOf }, i) => ({ asOf, index: indices[i]! })), risk.series, sampledQuality) : null,
       drawdownEpisode: risk?.episode ? { peak: points[risk.episode.peakIndex]!.asOf, trough: points[risk.episode.troughIndex]!.asOf,
         recovery: risk.episode.recoveryIndex === null ? null : points[risk.episode.recoveryIndex]!.asOf } : null,
       twrValuationBasis: 'reconstructed_selected_values_and_eligible_reference_marks' },
+    trailingReturns: rollingReturns.at(-1) ?? [],
     periodicReturns: { daily: periodicSeries('daily'), weekly: periodicSeries('weekly'), monthly: periodicSeries('monthly') },
     history: points.map((point, index) => {
       const knownFlows = periodFlows(opening, point)
-      return { ...point, returnIndex: indices[index], dailyReturn: dailyReturns[index], drawdown: risk?.series[index] ?? null,
+      return { ...point, rollingReturns: rollingReturns[index], returnIndex: indices[index], dailyReturn: dailyReturns[index], drawdown: risk?.series[index] ?? null,
         indexQuality: indices[index] === null ? 'unavailable' : qualityFor(opening, point, true),
         knownCumulativeNetContributions: knownFlows.toFixed(),
         knownIntervalExternalFlows: index === 0 ? null : periodFlows(points[index - 1]!, point).toFixed(),
         investmentGainSinceOpening: opening.returnEligible && point.returnEligible && opening.value !== null && point.value !== null
           && !unclassifiedFlowTimes.some((time) => time <= point.asOf) ? decimal(point.value).minus(opening.value).minus(knownFlows).toFixed() : null }
     }),
+    trackedAttribution: { scope: 'selected_tracked_inventory', realizedBasis: 'cumulative_since_first_selected_event',
+      instruments: [...trackedAttribution].map(([identity, endpoints]) => {
+        const [venue, account, instrument] = JSON.parse(identity) as [string, string, string]
+        const establishedInPeriod = !endpoints.opening && !!endpoints.ending
+          && !initialState.discrepancies.some(({ scope }) => scope.venue === venue && scope.account === account
+            && (scope.asset === asset || scope.asset === 'UNKNOWN') && (scope.instrument === instrument || (scope.instrument === null
+              && (scope.type === 'unresolved_activity' || scope.type === 'opening_inventory'))))
+          && !initialState.events.some((row) => row.venue === venue && row.account === account && row.instrument === instrument
+            && row.asset === asset && row.type !== 'mark')
+        return { venue, account, instrument, openingStatus: endpoints.opening ? 'tracked' : establishedInPeriod
+          ? 'no_selected_inventory_at_opening' : 'unavailable', opening: endpoints.opening ?? null, ending: endpoints.ending ?? null,
+          changes: Object.fromEntries(trackedMetrics.map((metric) => {
+            const before = establishedInPeriod ? '0' : endpoints.opening?.[metric]
+            const after = endpoints.ending?.[metric]
+            return [metric, before == null || after == null ? null : decimal(after).minus(before).toFixed()]
+          })) }
+      }) },
     attribution: { scope: 'known_posted_and_marked_components', knownRealized: realized.toFixed(),
       knownUnrealizedChange: knownUnrealizedChange.toFixed(),
       unrealizedAvailability: [...new Set([...unrealizedByInstrument.keys(), ...marksMissing])]

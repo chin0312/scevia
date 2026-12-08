@@ -15,7 +15,7 @@ const market = z.object({ ticker, event_ticker: ticker, title: z.string().min(1)
 const cutoffSchema = z.object({ trades_created_ts: time, market_settled_ts: time,
   market_positions_last_updated_ts: time.optional() })
 const primary = z.number().int().nullable().optional()
-const fill = z.object({ exchange_index: z.number().int().optional(), fill_id: z.string().min(1).max(256), market_ticker: ticker, action: z.enum(['buy', 'sell']).optional(),
+const fill = z.object({ is_taker: z.boolean().optional(), exchange_index: z.number().int().optional(), fill_id: z.string().min(1).max(256), market_ticker: ticker, action: z.enum(['buy', 'sell']).optional(),
   side: side.optional(), outcome_side: side.optional(), book_side: z.enum(['bid', 'ask']).optional(), subaccount_number: primary, count_fp: decimalTextSchema, yes_price_dollars: decimalTextSchema,
   no_price_dollars: decimalTextSchema, fee_cost: decimalTextSchema.optional(), created_time: time })
 const position = z.object({ ticker, exchange_index: z.number().int().optional(), position_fp: decimalTextSchema, market_exposure_dollars: decimalTextSchema.optional(), last_updated_ts: time.optional(), subaccount_number: primary,

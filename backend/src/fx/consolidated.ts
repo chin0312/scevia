@@ -1,7 +1,7 @@
 import { Decimal } from 'decimal.js'
-import { analyzePerformance, drawdowns, linkedReturn } from '../analytics/performance.js'
+import { analyzePerformance, drawdowns, drawdownEpisodes, linkedReturn, rollingIndexReturns } from '../analytics/performance.js'
 import type { Evidence } from '../accounting/model.js'
-import { reportAmounts, type FxMode, type FxOptions, type loadFx } from './reference.js'
+import { convertAmount, reportAmounts, type FxMode, type FxOptions, type loadFx } from './reference.js'
 
 type Rates = Awaited<ReturnType<typeof loadFx>>
 const D = Decimal.clone({ precision: 60 })
@@ -9,7 +9,7 @@ const scope = ({ venue, account }: { venue: string; account: string }) => JSON.s
 
 export function consolidatePerformance(evidence: Evidence[], rates: Rates, assets: string[], currency: string,
   from: string, through: string, mode: FxMode, unsupportedScope = false, financialKnown = (_time: string) => true, preference: FxOptions = {}, financialPeriodKnown = financialKnown,
-  replay?: { cutoffs: string[]; assumedUsdPerUnit?: Partial<Record<'USDC' | 'PUSD', string>> | undefined;
+  replay?: { cutoffs: string[]; assumedUsdPerUnit?: Partial<Record<'USDC' | 'PUSD' | 'JUPUSD', string>> | undefined;
     projectAt?: NonNullable<Parameters<typeof analyzePerformance>[7]>; mixedFlowTimes?: Set<string> }) {
   const times = [...new Set(evidence.filter(({ observation }) => ['deposit', 'withdrawal'].includes(observation.type)
     && observation.timestamp > from && observation.timestamp <= through).map(({ observation }) => observation.timestamp))].sort()
@@ -26,10 +26,31 @@ export function consolidatePerformance(evidence: Evidence[], rates: Rates, asset
     const points = native.map(({ asset, points }) => ({ asset, point: financialKnown(time) ? points.get(time) : undefined }))
     const completeFinancial = !unsupportedScope && points.length > 0 && points.every(({ point }) => point?.value != null)
     const amounts = reportAmounts(rates, points.map(({ asset, point }) => ({ asset, value: point?.value ?? point?.knownValue ?? null })), currency, time, { ...preference, mode }, replay?.assumedUsdPerUnit)
-    return { asOf: time, ...amounts, completeValue: completeFinancial ? amounts.completeValue : null,
+    const tracked = (metric: 'markedValue' | 'grossUnrealized' | 'netUnrealized' | 'grossRealized' | 'netRealized') => {
+      const values = points.flatMap(({ asset, point }) => {
+        const subtotal = point?.trackedHoldings[metric]
+        return subtotal && (subtotal.eligiblePositions || subtotal.unavailablePositions) ? [{ asset, subtotal }] : []
+      })
+      if (!values.length) return null
+      const references = values.map(({ asset, subtotal }) => {
+        const reference = amounts.components.find((component) => component.asset === asset)!.reference
+        return { asset, value: subtotal.knownSubtotal, reference, reportingValue: convertAmount(subtotal.knownSubtotal, reference.rate) }
+      })
+      const known = references.flatMap((row) => row.reportingValue === null ? [] : [row.reportingValue])
+      return { knownSubtotal: known.length ? known.reduce((total, value) => total.plus(value), new D(0)).toFixed() : null, references,
+        unavailablePositions: values.reduce((total, { subtotal }) => total + subtotal.unavailablePositions, 0) }
+    }
+    return { asOf: time, ...amounts, ...(!replay ? { trackedHoldings: {
+      scope: 'selected_tracked_inventory', markedValue: tracked('markedValue'), grossUnrealized: tracked('grossUnrealized'),
+      netUnrealized: tracked('netUnrealized'), grossRealized: tracked('grossRealized'), netRealized: tracked('netRealized'),
+    } } : {}), completeValue: completeFinancial ? amounts.completeValue : null,
       financialCoverage: completeFinancial ? 'selected_complete' : 'partial_or_unavailable',
       fxCoverage: points.length && amounts.components.every((item) => item.reportingValue !== null) ? 'eligible' : 'partial_or_unavailable',
-      eligible: completeFinancial && amounts.completeValue !== null && points.every(({ point }) => point?.returnEligible) }
+      eligible: completeFinancial && amounts.completeValue !== null && points.every(({ point }) => point?.returnEligible),
+      // Financial incompleteness and FX incompleteness are reported separately, financial first.
+      ineligibleReason: unsupportedScope ? 'unsupported_financial_scope' : !points.length ? 'no_supported_assets'
+        : !completeFinancial ? 'native_valuation_incomplete' : amounts.completeValue === null ? 'fx_reference_missing'
+        : points.find(({ point }) => !point?.returnEligible)?.point?.returnIneligibleReason ?? null }
   }
   const flows = times.map((time) => {
     const contributions = !financialKnown(time) ? [] : native.flatMap(({ asset, data }) => data.cashFlowBoundaries.filter((row) => row.timestamp === time)
@@ -62,9 +83,16 @@ export function consolidatePerformance(evidence: Evidence[], rates: Rates, asset
     return { ...point, twr, index: twr === null ? null : new D(twr).plus(1).toFixed() }
   })
   const sampled = history.length && history.every((point) => point.index !== null) ? drawdowns(history.map((point) => point.index!)) : null
+  const rolling = replay ? null : rollingIndexReturns(history)
   const ending = history.at(-1)
   return { currency, evidenceMode: mode, ...(mode === 'knowledge' ? { financialKnowledge: 'conservative_current_evidence_only' } : {}), methodology: 'consolidated_cash_flow_boundary_twr', opening, ending: ending ?? null,
-    twr: ending?.twr ?? null, maximumDrawdown: sampled?.maximum ?? null, cashFlowBoundaries: flows,
-    history: history.map((item, index) => ({ ...item, drawdown: sampled?.series[index] ?? null })),
+    twr: ending?.twr ?? null,
+    twrUnavailableReason: ending?.twr != null ? null : !ending ? 'no_valuation_point' : opening.ineligibleReason ?? ending.ineligibleReason
+      ?? (flows.some((flow) => !flow.valid) ? 'cash_flow_boundary_not_valued' : 'financial_knowledge_or_unclassified_flow'),
+    maximumDrawdown: sampled?.maximum ?? null, cashFlowBoundaries: flows,
+    ...(replay ? {} : { trailingReturns: rolling?.at(-1) ?? [],
+      drawdownEpisodes: sampled ? drawdownEpisodes(history.map(({ asOf, index }) => ({ asOf, index: index! })),
+        sampled.series, 'eligible_consolidated_reference_index') : null }),
+    history: history.map((item, index) => ({ ...item, ...(rolling ? { rollingReturns: rolling[index] } : {}), drawdown: sampled?.series[index] ?? null })),
     native: mode === 'knowledge' && !financialPeriodKnown(through) ? [] : native.map(({ asset, data }) => ({ asset, opening: data.opening, ending: data.ending, returns: data.returns })) }
 }

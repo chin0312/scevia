@@ -34,7 +34,7 @@ if (externalTestUrl) {
 
 async function runVitest(testDatabaseUrl: string, databaseMode: 'pglite' | 'postgres'): Promise<number> {
   const cliPath = resolve('node_modules/vitest/vitest.mjs')
-  const child = spawn(process.execPath, [cliPath, 'run'], {
+  const child = spawn(process.execPath, [cliPath, 'run', ...process.argv.slice(2)], {
     cwd: process.cwd(),
     env: {
       ...process.env,

@@ -129,7 +129,7 @@ function normalize(cells: string[]): FinancialObservation {
 
 export function normalizeManualEvent(input: Record<string, unknown>): FinancialObservation {
   const names = ['venue', 'account', 'id', 'timestamp', 'sequence', 'type', 'instrument', 'asset', 'quantity', 'price', 'amount', 'fee', 'feeAsset']
-  if (Object.keys(input).some((key) => !names.includes(key))) throw new Error('unexpected_financial_field')
+  if (Object.keys(input).some((key) => !['declaredNotional', 'openingAcquisitionNotional', 'openingAcquisitionFees'].includes(key) && !names.includes(key))) throw new Error('unexpected_financial_field')
   const row = normalize(names.map((key) => {
     const value = input[key]
     if (value === undefined || value === null) return ''
@@ -137,6 +137,30 @@ export function normalizeManualEvent(input: Record<string, unknown>): FinancialO
     if (typeof value !== 'string' || value.length > 200) throw new Error('invalid_financial_field')
     return value
   }))
+  if (input.declaredNotional !== undefined && input.declaredNotional !== null) {
+    const value = input.declaredNotional
+    if (!['buy', 'sell'].includes(row.type) || typeof value !== 'string' || !decimal.test(value)
+      || !new Decimal(value).gt(0) || new Decimal(value).gt(row.quantity!)) throw new Error('invalid_execution_notional')
+    row.declaredNotional = new Decimal(value).toFixed()
+  }
+  const openingAmount = (key: 'openingAcquisitionNotional' | 'openingAcquisitionFees') => {
+    const value = input[key]
+    if (value == null) return null
+    if (row.type !== 'opening_position' || typeof value !== 'string' || !decimal.test(value)
+      || new Decimal(value).isNegative() || (row.quantity === '0' && !new Decimal(value).isZero())) throw new Error('invalid_opening_acquisition')
+    return new Decimal(value)
+  }
+  const gross = openingAmount('openingAcquisitionNotional')
+  const fees = openingAmount('openingAcquisitionFees')
+  if (gross !== null) row.openingAcquisitionNotional = gross.toFixed()
+  if (fees !== null) row.openingAcquisitionFees = fees.toFixed()
+  if (gross !== null && fees !== null) {
+    const total = gross.plus(fees)
+    if (row.amount !== null && !total.eq(row.amount)) throw new Error('inconsistent_opening_basis')
+    row.amount = total.toFixed()
+  } else if (row.amount !== null && [gross, fees].some((part) => part?.gt(row.amount!))) {
+    throw new Error('inconsistent_opening_basis')
+  }
   if (row.type === 'history_complete') throw new Error('declare_history_via_import')
   return row
 }

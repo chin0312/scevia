@@ -1,3 +1,5 @@
+import { IdentityConflict } from '../tracking/instrument-mapping.js'
+import type { registerMarketEvidence } from '../tracking/discovery.js'
 import { conflictingResolution } from '../tracking/lifecycle.js'
 import { trackedDemoCapture } from '../tracking/demand.js'
 import { and, desc, eq, isNotNull } from 'drizzle-orm'
@@ -12,7 +14,7 @@ import { digest } from '../accounting/decisions.js'
 import { replayAccounting } from '../accounting/ledger.js'
 import { accountKey, availableAt, demoMarketFingerprint, executionAt, marketKey, readDemoDataset } from './dataset.js'
 
-export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?: { path: string; cacheMs: number; allowFixture: boolean }) {
+export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?: { path: string; cacheMs: number; allowFixture: boolean }, live?: { refresh: ReturnType<typeof registerMarketEvidence>; hyperliquid: boolean; manifold: boolean; kalshi?: boolean; polymarket?: boolean; jupiter?: boolean }) {
   let cache: { value: Promise<Awaited<ReturnType<typeof readDemoDataset>>>; expires: number } | undefined
   const dataset = async () => {
     if (!settings) return null
@@ -45,16 +47,57 @@ export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?
     return row?.demo ? { id: row.id, demo: row.demo } : null
   }
 
-  app.get('/demo', async (request) => {
+  for (const path of ['/demo', '/sample']) app.get(path, async (request) => {
     const existing = await current(request.principalId!)
     return existing ? payload(existing) : await dataset() ? { status: 'initialization_required' } : unavailable
   })
-  app.post<{ Body: unknown }>('/demo/refresh', async (request, reply) => {
+  app.post<{ Body: unknown }>('/demo/refresh', { config: { rateLimit: { max: 8, timeWindow: '1 minute' } } }, async (request, reply) => {
     const body = z.object({ portfolioId: z.uuid(), revision: z.string().length(64) }).strict().safeParse(request.body)
     if (!body.success) return reply.code(422).send({ error: { code: 'invalid_demo_request' } })
-    const capture = await dataset()
-    if (!capture) return reply.code(503).send(unavailable)
     const { portfolioId, revision } = body.data
+    const [selected] = await db.select({ id: portfolios.id, demo: portfolios.demo }).from(portfolios)
+      .where(and(eq(portfolios.id, portfolioId), eq(portfolios.ownerId, request.principalId!))).limit(1)
+    if (!selected?.demo) return reply.code(404).send({ error: { code: 'not_found' } })
+    if (selected.demo.revision !== revision) return reply.code(409).send({ error: { code: 'demo_workspace_changed' } })
+    const runtimeMarkets = selected.demo.dataset.evidenceKind === 'authorized_capture'
+      ? selected.demo.dataset.markets.filter((market) => market.provider === 'hyperliquid' || market.provider === 'manifold'
+        || market.provider === 'kalshi' && live?.kalshi || market.provider === 'polymarket' && live?.polymarket
+        || market.provider === 'jupiter' && live?.jupiter) : []
+    const refresh: Array<{ provider: string; market: string; status: string }> = []
+    if (runtimeMarkets.length && live) {
+      const offset = Math.floor(Date.now() / 30_000) % runtimeMarkets.length
+      const ordered = [...runtimeMarkets.slice(offset), ...runtimeMarkets.slice(0, offset)]
+      // Acquisition is shared across requests. Keep waiting bounded without cancelling work another reader may need.
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const deadline = new Promise<'refresh_pending'>((resolve) => {
+        timer = setTimeout(() => resolve('refresh_pending'), 6_000)
+      })
+      try {
+        refresh.push(...await Promise.all(ordered.slice(0, 4).map(async (market) => {
+          const provider = market.provider as 'hyperliquid' | 'manifold' | 'kalshi' | 'polymarket' | 'jupiter'
+          const identity = { provider, market: market.nativeMarket }
+          if (!live[provider]) return { ...identity, status: 'provider_disabled' }
+          if (market.lifecycle !== 'open' || market.tradingClosesAt && Date.parse(market.tradingClosesAt) <= Date.now()) {
+            return { ...identity, status: 'closed' }
+          }
+          const acquisition = live.refresh(provider, market.nativeMarket)
+            .then((result) => result.status === 'identified' ? result.quoteAvailability : result.status)
+            .catch((error: unknown) => error instanceof IdentityConflict ? 'identity_conflict' : 'acquisition_unavailable')
+          return { ...identity, status: await Promise.race([deadline, acquisition]) }
+        })))
+      } finally {
+        clearTimeout(timer)
+      }
+      if (runtimeMarkets.length === selected.demo.dataset.markets.length
+        && runtimeMarkets.every((market) => market.provider === 'hyperliquid' || market.provider === 'manifold')) return { ...await payload({ id: selected.id, demo: selected.demo }), refresh,
+        refreshCoverage: { attempted: refresh.length, total: runtimeMarkets.length } }
+    }
+    const capture = await dataset()
+    if (!capture) {
+      if (runtimeMarkets.length) return { ...await payload({ id: selected.id, demo: selected.demo }), refresh,
+        refreshCoverage: { attempted: refresh.length, total: runtimeMarkets.length } }
+      return reply.code(503).send(unavailable)
+    }
     const result = await db.transaction(async (tx) => {
       const [workspace] = await tx.select({ id: portfolios.id, demo: portfolios.demo }).from(portfolios)
         .where(and(eq(portfolios.id, portfolioId), eq(portfolios.ownerId, request.principalId!))).for('update')
@@ -98,11 +141,12 @@ export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?
         if (availableAt(quote) > (previousQuoteTimes.get(key) ?? '')) previousQuoteTimes.set(key, availableAt(quote))
       }
       const latest = capture.manifest.quotes.filter((quote) => {
+        if (live && runtimeMarkets.some((market) => marketKey(market) === marketKey(quote))) return false
         const original = curated.get(marketKey(quote))
         const incoming = marketRevisions.get(marketKey(quote))
         const observedMarket = capturedMarkets.get(marketKey(quote))
         return original && observedMarket && matches(original, observedMarket) && incoming?.lifecycle === 'open' && original.outcomes.some((leg) => leg.instrument === quote.instrument)
-          && quote.method === 'book_midpoint'
+          && (quote.method === 'book_midpoint' || quote.provider === 'manifold' && quote.method === 'indicative_cpmm_reference')
           && quote.retrievedAt > (previousQuoteTimes.get(JSON.stringify([marketKey(quote), quote.instrument])) ?? '')
       })
       if (!latest.length && digest(marketRetrievedAt) === digest(demo.marketRetrievedAt ?? {})) {
@@ -145,9 +189,10 @@ export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?
     if (result.status === 'stale') return reply.code(409).send({ error: { code: 'demo_workspace_changed' } })
     if (result.status === 'resolution_conflict') return reply.code(409).send({ error: { code: 'demo_resolution_conflict' } })
     if (result.status === 'limit') return reply.code(422).send({ error: { code: 'demo_quote_limit' } })
-    return payload(result.row)
+    const updated = await payload(result.row)
+    return refresh.length ? { ...updated, refresh, refreshCoverage: { attempted: refresh.length, total: runtimeMarkets.length } } : updated
   })
-  app.post<{ Body: unknown }>('/demo', async (request, reply) => {
+  for (const path of ['/demo', '/sample']) app.post<{ Body: unknown }>(path, async (request, reply) => {
     const body = z.object({ resetFromPortfolioId: z.uuid().optional() }).strict().safeParse(request.body ?? {})
     if (!body.success) return reply.code(422).send({ error: { code: 'invalid_demo_request' } })
     const owner = request.principalId!

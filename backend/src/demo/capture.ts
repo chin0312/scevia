@@ -1,3 +1,4 @@
+import { hyperliquidOutcomeId, type HyperliquidOutcomes } from '../providers/hyperliquid/outcomes.js'
 import { z } from 'zod'
 import { demoDatasetSchema, marketKey, parseDemoDataset, type DemoDataset } from './dataset.js'
 import type { KalshiMarketDataService } from '../providers/kalshi/market-data.js'
@@ -6,6 +7,7 @@ import type { PolymarketMarketDataService } from '../providers/polymarket/market
 const timestamp = z.iso.datetime({ offset: true }).transform((value) => new Date(value).toISOString())
 export const demoCapturePlanSchema = z.object({
   markets: z.array(z.discriminatedUnion('provider', [
+    z.object({ provider: z.literal('hyperliquid'), outcomeId: hyperliquidOutcomeId, category: z.string().nullable().default(null) }).strict(),
     z.object({ provider: z.literal('kalshi'), ticker: z.string(), category: z.string().nullable().default(null) }).strict(),
     z.object({ provider: z.literal('polymarket'), conditionId: z.string(), link: z.url(),
       asset: z.enum(['USDC', 'PUSD']),
@@ -23,6 +25,7 @@ export const demoCapturePlanSchema = z.object({
 }).strict()
 
 type Sources = {
+  hyperliquid?: Pick<HyperliquidOutcomes, 'lookup' | 'history'> | null
   kalshi?: Pick<KalshiMarketDataService, 'lookup' | 'historicalPrices'> | null
   polymarket?: Pick<PolymarketMarketDataService, 'resolve' | 'priceHistory'> | null
 }
@@ -44,7 +47,18 @@ export async function captureDemo(value: unknown, sources: Sources, clock = () =
     const venue = selection.provider
     const signal = () => AbortSignal.timeout(20_000)
     let market: DemoDataset['markets'][number]
-    if (venue === 'kalshi') {
+    if (venue === 'hyperliquid') {
+      if (!sources.hyperliquid) throw new Error('hyperliquid_demo_capture_not_authorized')
+      const item = await sources.hyperliquid.lookup(selection.outcomeId, signal())
+      if (!item.quotes.length || item.deadline <= item.retrievedAt) throw new Error('hyperliquid_demo_current_quote_unavailable')
+      market = { provider: venue, asset: 'USDC', nativeMarket: item.id, nativeEvent: item.id, title: item.title,
+        eventTitle: item.title, category: selection.category, lifecycle: 'open', tradingOpensAt: null,
+        tradingClosesAt: item.deadline.toISOString(), resolvesAt: null, retrievedAt: item.retrievedAt.toISOString(),
+        source: 'authorized_capture', outcomes: item.outcomes.map((leg) => ({ instrument: leg.id, name: leg.side === 'yes' ? 'YES' : 'NO' })) }
+      for (const row of item.quotes) quotes.push({ provider: venue, nativeMarket: item.id, instrument: row.id,
+        method: 'book_midpoint', source: 'authorized_capture', price: row.price,
+        observedAt: row.observedAt.toISOString(), retrievedAt: row.retrievedAt.toISOString() })
+    } else if (venue === 'kalshi') {
       if (!sources.kalshi) throw new Error('kalshi_demo_capture_not_authorized')
       const item = await sources.kalshi.lookup(selection.ticker, signal())
       if (item.marketTicker !== selection.ticker || !['open', 'closed', 'resolved'].includes(item.lifecycle) || item.establishedPayoutUnit !== '1') {
@@ -108,6 +122,17 @@ export async function captureDemo(value: unknown, sources: Sources, clock = () =
         const retrievedAt = clock()
         for (const row of result.items) if (row.price !== null) quotes.push({ provider: venue, nativeMarket: market.nativeMarket,
           instrument, method: 'historical_close', source: 'kalshi_candlesticks', price: row.price, observedAt: row.timestamp, retrievedAt })
+      } else if (missing.length && venue === 'hyperliquid') {
+        const last = times.at(-1)!
+        const start = Math.min(...missing.map((trade) => Date.parse(trade.observedAt ?? trade.executionAt!)
+          - (trade.priorObservationMaxAgeSeconds ?? 0) * 1000))
+        if (last - start > 48 * 3_600_000 || last >= Date.parse(market.tradingClosesAt!)) {
+          throw new Error('demo_trade_history_window_invalid')
+        }
+        const rows = await sources.hyperliquid!.history(instrument, Math.min(start, last - 1), last, signal())
+        const retrievedAt = clock()
+        for (const row of rows) quotes.push({ provider: venue, nativeMarket: market.nativeMarket,
+          instrument, method: 'historical_close', source: 'authorized_capture', price: row.price, observedAt: row.at, retrievedAt })
       } else if (missing.length) {
         const schema = z.object({ retrievedAt: timestamp, items: z.array(z.object({ observedAt: timestamp, price: z.string() })) })
         const result = schema.parse(await sources.polymarket!.priceHistory({ tokenId: instrument, interval: '1w', bucketSeconds: 3600 }, signal()))

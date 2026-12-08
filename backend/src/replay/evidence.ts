@@ -1,3 +1,11 @@
+import { lastTradeMethodology } from '../tracking/last-trade.js'
+
+/**
+ * Knowledge-mode replay also reads the order-book midpoints the tracker recorded at the time. Each is evidence of
+ * what was observable when it was retrieved, so it can never leak later information. Research mode stays on the
+ * venues' published archives.
+ */
+export const recordedBookSources = ['kalshi_book', 'polymarket_clob', 'polymarket_clob_ws', 'hyperliquid_outcome_book', 'jupiter_orderbook']
 import { and, eq, inArray, notLike, sql } from 'drizzle-orm'
 import type { Database } from '../db/client.js'
 import { events, instruments, marketLifecycleEvidence, marketInstrumentMappings, markets, sharedMarketObservations } from '../db/schema.js'
@@ -56,23 +64,25 @@ export async function replayEvidence(db: Read, config: ReplayConfig, evidenceAt:
     with selected as (
       select i.id, i.settlement_asset_code as asset from ${instruments} i where i.id in (${instrumentList})
     ), refs as (
-      select q.id, q.instrument_id,
+      select q.id, q.instrument_id, q.method,
         case when ${config.mode === 'knowledge'} then greatest(q.effective_at, q.retrieved_at) else q.effective_at end as at,
         q.effective_at, q.retrieved_at, q.revision
       from selected s join ${quotes} q on q.instrument_id = s.id and q.asset = s.asset
       where q.retrieved_at <= ${evidenceAt}::timestamptz and q.effective_at <= ${config.through}::timestamptz
         and q.effective_at >= ${config.from}::timestamptz - interval '30 days'
-        and q.observed_at <= q.effective_at and q.observed_at <= q.retrieved_at
-        and q.method in ('historical_close', 'historical_sample')
+        and (q.observed_at <= q.effective_at and q.observed_at <= q.retrieved_at
+          or q.observed_at is null and q.method = 'book_midpoint' and q.effective_at <= q.retrieved_at)
+        and (q.method in ('historical_close', 'historical_sample') or (q.method = ${lastTradeMethodology.method} and q.source in (${sql.join(lastTradeMethodology.sources.map((source) => sql`${source}`), sql`, `)}))
+          or (${config.mode === 'knowledge'} and q.method = 'book_midpoint' and q.source in (${sql.join(recordedBookSources.map((source) => sql`${source}`), sql`, `)})))
     ), daily as (
-      select id, rank() over (partition by instrument_id, (at at time zone 'UTC')::date order by effective_at desc) as pick
+      select id, rank() over (partition by instrument_id, (method = 'historical_execution'), (at at time zone 'UTC')::date order by effective_at desc) as pick
       from refs where at > ${config.from}::timestamptz and at <= ${config.through}::timestamptz
     )
     select id from daily where pick = 1
     union
     select anchor.id from selected s cross join unnest(array[${clockList}]::timestamptz[]) c(cutoff)
-      cross join lateral (select id from refs where instrument_id = s.id and at <= c.cutoff
-        order by effective_at desc fetch first 1 row with ties) anchor
+      cross join lateral (select id from (select id, rank() over (partition by (method = 'historical_execution') order by effective_at desc) as pick
+        from refs where instrument_id = s.id and at <= c.cutoff) candidates where pick = 1) anchor
     limit 6001
   `)
   if (observations.rows.length > 6000) throw new ReplayError('replay_market_reference_work_limit')

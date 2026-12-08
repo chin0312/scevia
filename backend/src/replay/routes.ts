@@ -63,7 +63,8 @@ export function registerHistoricalReplay(app: FastifyInstance, db: Database, max
       const frozen = await db.transaction(async (tx) => {
         const [preference] = await tx.select({ currency: users.reportingCurrency, fiatSource: users.fiatReferenceSource,
           stablecoinSource: users.stablecoinReferenceSource }).from(users).where(eq(users.id, owned.owner))
-        const configuration = { ...body.data, currency: body.data.currency ?? reportingCurrency.safeParse(preference?.currency).data ?? 'USD' as const }
+        const configuration = { ...body.data, currency: body.data.currency ?? (body.data.buckets.every((row) => row.asset === 'MANA') ? 'MANA' as const
+          : reportingCurrency.safeParse(preference?.currency).data ?? 'USD' as const) }
         const evaluationAt = new Date().toISOString()
         validateReplay(configuration, evaluationAt, maxDays)
         const data = await replayEvidence(tx, configuration, evaluationAt)

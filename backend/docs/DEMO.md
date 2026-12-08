@@ -60,3 +60,28 @@ Phase 9 authorized validation requires a permitted real capture and a manual fin
 To apply a newer approved capture without resetting, send `{ "portfolioId": "<workspace ID>", "revision": "<current revision>" }` to `POST /v1/demo/refresh`. Updates require exact native event, market, asset and outcome associations and monotonic lifecycle. The workspace keeps existing instrument IDs and user trade decisions. Repeated refresh with the returned revision is idempotent. Previously saved scenarios stay frozen, and newly selected markets remain a reset or explicit scenario-selection workflow. A successful refresh advances the single managed simulated history interval through the supported capture cutoff. `simulated_ledger_complete` denotes compatible opening state and an internally managed financial interval. Return metrics still require usable valuations and resolved financial evidence. Price coverage and market freshness retain independent timestamps. User-declared and actual provider history intervals remain source-bound.
 
 Material lifecycle, trading window, expected resolution, fee and payout changes retain past metadata. An identical observation updates `latestRetrievedAt` without creating a historical revision. Conflicting resolution evidence returns `demo_resolution_conflict` and requires operator review. The 2,000-quote and 500-prior-market workspace limits are local validation bounds. See the [Phase 7 handoff](PHASE7_HANDOFF.md) for continuous acquisition and storage requirements.
+
+## Four-venue Demo (Polymarket, Kalshi, Jupiter, Hyperliquid)
+
+Capture plans may include Jupiter general markets. The Demo account is `jupiter:JUPUSD` (or USDC); Hyperliquid and DFlow stay USDC, and Kalshi stays USD.
+- The execution reference for a Jupiter leg is a retrieved `jupiter_orderbook` book midpoint. It becomes eligible only once it has been retrieved, and `last_trade` is never an execution reference.
+- Forecast-only up/down side names apply only to Forecast rounds.
+
+Consolidated reporting converts USDC through Kraken, and JUPUSD and PUSD through CoinGecko's exact-token references. That requires `COINGECKO_PUSD_REFERENCE_AUTHORIZED=YES`.
+
+On 6 December a local four-venue capture used:
+- Polymarket `0x1e5564…`, YES 200 contracts.
+- Kalshi `OAIAGI-27`, NO 150 contracts with an assumed fee of 2.52.
+- Jupiter `POLY-1339768`, NO 300 JUPUSD contracts with fee unknown.
+- Hyperliquid `58379`, YES 400 contracts.
+
+Each venue was funded with 500. After reset:
+- The USD group (Kalshi) valued 497.48, and the USDC group valued 995.656 (Polymarket 499.3, Hyperliquid 496.356).
+- The JUPUSD group is honestly unavailable, because the assumed Jupiter fee is unknown and unknown is not zero.
+- Indicative rates: USDC/USD 0.9997 (Kraken), JUPUSD/USD 0.999125 and PUSD/USD 0.999255 (CoinGecko).
+
+The capture file lives in the ignored `backend/.local-demo/` directory.
+
+### Coverage window
+
+Each Demo account declares complete history through the latest tracker lifecycle confirmation for its held markets, plus the live-reference window (`lifecycle_confirmation`, 360 s), capped at the requested cutoff. Analytics between the capture and "now" stay available while the tracker keeps confirming every held market. If the tracker stops, coverage ends at the last confirmation plus that window, and later valuations become unavailable.

@@ -1,0 +1,1 @@
+ALTER TABLE "scevia"."fills" ADD COLUMN "verified_notional" numeric(38, 18);

@@ -1,3 +1,4 @@
+import type { replayAccounting } from '../accounting/ledger.js'
 import { connectedMarkets } from '../analytics/exposure.js'
 import { Decimal } from 'decimal.js'
 import { concentration } from '../analytics/performance.js'
@@ -23,7 +24,7 @@ export interface ScenarioInstrument {
   latestPrice?: string | null; latestPriceAt?: string | null
   feeSchedule?: { version: 'polymarket-price-variance-v1'; rate: string; retrievedAt: string; source: 'gamma_market'; denomination: 'USDC' } | KalshiScenarioFeeSchedule
 }
-export interface ScenarioHolding { bucket: string; instrument: string; quantity: string; basis: string | null; quantityKnown?: boolean; mark?: string | null; markAt?: string | null; originalInstrument?: string; quantityObservation?: { sourceRecordId: string; asOf: string } }
+export interface ScenarioHolding { bucket: string; instrument: string; quantity: string; basis: string | null; quantityKnown?: boolean; mark?: string | null; markAt?: string | null; originalInstrument?: string; trackedPerformance?: ReturnType<typeof replayAccounting>['holdings'][number]['trackedPerformance']; quantityObservation?: { sourceRecordId: string; asOf: string } }
 export interface ScenarioBaseline {
   methodology: typeof methodology; mode: 'actual' | 'scratch'; asset: string; asOf: string
   buckets: FundingBucket[]; instruments: ScenarioInstrument[]; holdings: ScenarioHolding[]
@@ -45,6 +46,8 @@ export interface Operation {
   amount?: string | undefined; price: string; fee: Fee; abstract?: boolean | undefined
 }
 export interface ScenarioInput {
+  scope?: 'tracked_holdings' | undefined
+  weightBasis?: 'complete_account' | 'tracked_holdings' | 'tracked_with_virtual_cash' | undefined
   hypotheticalBuckets?: Array<{ id: string; venue: string; account: string; asset: string; startingCapital: string }> | undefined
   operations: Operation[]
   funding: Array<{ bucket: string; added: string; withdrawn?: string | undefined; assumedCash?: string | undefined }>
@@ -135,8 +138,8 @@ function evaluateInternal(baseline: ScenarioBaseline, changes: ScenarioInput, op
     bucket.added = bucket.added.plus(funding.added)
     bucket.withdrawn = new D(funding.withdrawn ?? 0)
   }
-  const marked = (rows: Iterable<{ instrument: string; quantity: Decimal; quantityKnown?: boolean; mark?: string | null }>, proposed: boolean) => {
-    let total: Decimal | null = inventoryComplete ? zero() : null
+  const marked = (rows: Iterable<{ instrument: string; quantity: Decimal; quantityKnown?: boolean; mark?: string | null }>, proposed: boolean, tracked = false) => {
+    let total: Decimal | null = inventoryComplete || tracked ? zero() : null
     for (const row of rows) {
       if (row.quantity.isZero() && row.quantityKnown !== false) continue
       const price = (proposed ? overrides.get(row.instrument) : undefined) ?? holdingMark(row)
@@ -178,8 +181,14 @@ function evaluateInternal(baseline: ScenarioBaseline, changes: ScenarioInput, op
   const withdrawn = sum([...buckets.values()].map((bucket) => bucket.withdrawn))
   const netCapital = capital.minus(withdrawn)
   const startingValue = add(add(initialMarked, openingCash), pending)
-  // Targets share one pre-execution cash-inclusive budget, adjusted for explicit capital.
-  const weightBudget = startingValue?.plus(netCapital) ?? null
+  const weightBasis = input.weightBasis ?? 'complete_account'
+  if (weightBasis !== 'complete_account' && input.scope !== 'tracked_holdings') throw new ScenarioError('tracked_weight_basis_requires_tracked_scope')
+  const selectedMarked = input.scope === 'tracked_holdings' ? marked(holdings.values(), false, true) : null
+  const assumedVirtualCash = sum([...buckets.values()].flatMap((bucket) => bucket.assumed === null ? [] : [bucket.assumed]))
+  // Freeze the denominator before processing any operations. Funding checks still operate on native bucket cash.
+  const weightBudget = weightBasis === 'tracked_holdings' ? selectedMarked
+    : weightBasis === 'tracked_with_virtual_cash' ? selectedMarked?.plus(assumedVirtualCash).plus(netCapital) ?? null
+      : startingValue?.plus(netCapital) ?? null
   const weightTotal = sum(input.operations.filter((op) => op.kind === 'target_weight').map((op) => new D(op.amount!)))
   if (weightTotal.gt(1)) throw new ScenarioError('target_weights_exceed_one')
   let executionEffect: Decimal | null = zero()
@@ -192,7 +201,7 @@ function evaluateInternal(baseline: ScenarioBaseline, changes: ScenarioInput, op
     if (!bucket || !instruments.has(op.instrument) || used.has(id)) throw new ScenarioError('invalid_operation_scope', index)
     used.add(id)
     const existing = holdings.get(id)
-    if (!existing && bucket.inventoryComplete === false) throw new ScenarioError('inventory_unavailable', index)
+    if (!existing && bucket.inventoryComplete === false && input.scope !== 'tracked_holdings') throw new ScenarioError('inventory_unavailable', index)
     const prior = existing ?? { bucket: op.bucket, instrument: op.instrument, quantity: zero(), basis: zero(), quantityKnown: true }
     if (prior.quantityKnown === false) throw new ScenarioError('quantity_unavailable', index)
     const price = new D(op.price)
@@ -283,6 +292,7 @@ function evaluateInternal(baseline: ScenarioBaseline, changes: ScenarioInput, op
   const knownAdditionalCapitalRequired = sum(funding.flatMap((row) => row.shortfall === null ? [] : [new D(row.shortfall)]))
   const endingMarked = marked(proposed, true)
   const endingValue = add(add(endingMarked, endingCash), pending)
+  const accountReturnBudget = startingValue?.plus(netCapital) ?? null
   const explained = add(add(add(startingValue, netCapital), executionEffect), add(remarkEffect, fees?.neg() ?? null))
   const allocation = (rows: typeof proposed, after: boolean) => {
     const values = rows.flatMap((row) => {
@@ -409,13 +419,18 @@ function evaluateInternal(baseline: ScenarioBaseline, changes: ScenarioInput, op
       cashInclusive: result.status === 'exact' && inventoryComplete && !unsupported.length && cash !== null && pending !== null && !cash.lt(0)
         && (after ? shortfall?.isZero() : openingCashNonnegative) ? { best: cash.plus(pending).plus(result.best.payout).toFixed(),
           worst: cash.plus(pending).plus(result.worst.payout).toFixed() } : null,
-      basisRelative: result.status === 'exact' && inventoryComplete && !unsupported.length && allBasis !== null
+      basisRelative: result.status === 'exact' && (inventoryComplete || input.scope === 'tracked_holdings') && !unsupported.length && allBasis !== null
         ? { best: new D(result.best.payout).minus(allBasis).toFixed(), worst: new D(result.worst.payout).minus(allBasis).toFixed() } : null }
   }
   const baselinePositions = new Map(baseline.holdings.map((row) => [key(row.bucket, row.instrument), row]))
   const original = baseline.holdings.map((row) => ({ ...row, quantity: new D(row.quantity), basis: amount(row.basis) }))
   const settlement = { before: modeled(original, false, false), verified: modeled(proposed, true, false),
     conditional: modeled(proposed, true, true) }
+  const trackedStarting = selectedMarked
+  const trackedEnding = input.scope === 'tracked_holdings' ? marked(proposed, true, true) : null
+  const trackedGrossChange = add(executionEffect, remarkEffect)
+  const trackedStartWithCash = add(trackedStarting, openingCash)
+  const trackedEndWithCash = add(trackedEnding, endingCash)
   return { methodology, asset: baseline.asset, mode: baseline.mode, baselineAsOf: baseline.asOf, revisions: baseline.revisions,
     status: funding.some((row) => row.shortfall !== null && new D(row.shortfall).gt(0)) ? 'underfunded'
       : shortfall === null || endingValue === null ? 'partial' : 'calculated',
@@ -427,7 +442,7 @@ function evaluateInternal(baseline: ScenarioBaseline, changes: ScenarioInput, op
       realized: realized === null ? 'partial' : 'complete',
       unrealized: endingMarked !== null && proposed.every((row) => row.basis !== null) ? 'complete' : 'partial',
       fees: fees === null ? 'partial' : 'complete', settlement: settlement.verified.coverage },
-    valuationBasis: baseline.instruments.some((row) => row.markSource === 'assumed_current_quote') ? 'mixed_current_quote_assumption' : 'frozen_with_explicit_overrides', operations, weightBudget: fixed(weightBudget),
+    valuationBasis: baseline.instruments.some((row) => row.markSource === 'assumed_current_quote') ? 'mixed_current_quote_assumption' : 'frozen_with_explicit_overrides', operations, weightBasis, weightBudget: fixed(weightBudget),
     fundingOrder: 'net_batch_sales_available_for_purchases',
     positions: proposed.map((row) => {
       const before = baselinePositions.get(key(row.bucket, row.instrument))
@@ -442,10 +457,16 @@ function evaluateInternal(baseline: ScenarioBaseline, changes: ScenarioInput, op
         initialValue: fixed(initialValue), initialMark: fixed(originalReference),
         value: fixed(value), unrealized: fixed(add(value, row.basis?.neg() ?? null)), resolvesAt: instruments.get(row.instrument)?.resolvesAt ?? null }
     }),
+    trackedScope: input.scope === 'tracked_holdings' ? {
+      startingHoldingsValue: fixed(trackedStarting), endingHoldingsValue: fixed(trackedEnding),
+      hypotheticalStartingValue: fixed(trackedStartWithCash), hypotheticalEndingValue: fixed(trackedEndWithCash),
+      grossChange: fixed(trackedStarting === null || trackedEnding === null ? null : trackedGrossChange),
+      netChange: fixed(trackedStarting === null || trackedEnding === null ? null : add(trackedGrossChange, fees?.neg() ?? null)),
+    } : null,
     bridge: { evidenceStartingValue: fixed(add(add(initialMarked, actualOpeningCash), pending)), startingValue: fixed(startingValue), addedCapital: fixed(capital), withdrawnCapital: fixed(withdrawn), executionEffect: fixed(executionEffect),
       fees: fixed(fees?.neg() ?? null), remarkEffect: fixed(remarkEffect), endingValue: fixed(endingValue),
-      normalizedChange: explained === null || endingValue === null || !shortfall?.isZero() || !weightBudget?.gt(0)
-        ? null : endingValue.minus(weightBudget).div(weightBudget).toFixed(),
+      normalizedChange: explained === null || endingValue === null || !shortfall?.isZero() || !accountReturnBudget?.gt(0)
+        ? null : endingValue.minus(accountReturnBudget).div(accountReturnBudget).toFixed(),
       unexplained: endingValue === null || explained === null ? null : endingValue.minus(explained).toFixed() },
     knownPending: fixed(pending), hypotheticalRealized: fixed(realized),
     allocation: { before: allocation(original, false), after: allocation(proposed, true) },

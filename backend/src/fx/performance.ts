@@ -34,7 +34,14 @@ export function reportingPerformance(rows: Awaited<ReturnType<typeof loadFx>>, d
       periods.push({ opening: base!, closing: result.value! })
     }
     const twr = comparable ? linkedReturn(periods)?.toFixed() ?? null : null
-    return { asOf: point.asOf, ...result, twr, index: twr === null ? null : new d(1).plus(twr).toFixed() }
+    const tracked = point.trackedHoldings
+    const trackedMetric = (metric: typeof tracked.markedValue) => ({
+      ...metric, reportingKnownSubtotal: convertAmount(metric.knownSubtotal, result.reference.rate),
+    })
+    const trackedHoldings = { scope: tracked.scope, markedValue: trackedMetric(tracked.markedValue),
+      grossUnrealized: trackedMetric(tracked.grossUnrealized), netUnrealized: trackedMetric(tracked.netUnrealized),
+      grossRealized: trackedMetric(tracked.grossRealized), netRealized: trackedMetric(tracked.netRealized) }
+    return { asOf: point.asOf, ...result, trackedHoldings, twr, index: twr === null ? null : new d(1).plus(twr).toFixed() }
   })
   const last = history.at(-1)
   const completeIndex = history.length > 0 && history.every((point) => point.index !== null)

@@ -125,6 +125,7 @@ const normalizedFillSchema = z.object({
   externalMarketId: z.string().min(1).max(256),
   externalInstrumentId: z.string().min(1).max(256),
   direction: z.enum(['buy', 'sell']),
+  verifiedNotional: decimalTextSchema.refine((value) => new Decimal(value).gt(0)).optional(),
   occurredAt: utcTimestampSchema,
   quantity: decimalTextSchema.refine((value) => new Decimal(value).greaterThan(0)),
   price: decimalTextSchema.refine((value) => new Decimal(value).greaterThanOrEqualTo(0)),

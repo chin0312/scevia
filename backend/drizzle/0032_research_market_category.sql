@@ -1,0 +1,1 @@
+ALTER TABLE "scevia"."markets" ADD COLUMN "category" text;

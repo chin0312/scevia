@@ -97,3 +97,16 @@ Phase 9 owns authorized source selection, live market and FX access, historical 
 For first-day reference execution, set `from: "2025-01-01T00:00:00Z"` and a trade `at: "2025-01-01"`, with `execution: { "mode": "reference", "maxAgeSeconds": 43200 }` to explicitly allow a prior observation no more than 12 hours old. A hypothetical price uses `execution: { "mode": "assumed", "price": "0.42" }` and remains subject to the trading window. Confirm `timing`, `basis` and reference age in Analyze.
 
 For a USD/USDC portfolio, use distinct Kalshi and Polymarket buckets. An exit can sell 10 units out of a 50-unit entry. If the rest settles with a two-day delay, pending entitlement and available cash are separate until the configured redemption. A missing exit reference returns a missing operation and an affected bucket limit, while other eligible buckets can retain known values. Operation-level notionals are separate from pooled weighted-average accounting attribution. Converted market and FX P&L decomposition remains unavailable, so display native attribution and aggregate reporting-currency gain separately. Compare two frozen replay IDs using their matched UTC daily grid, and surface changed shared evidence separately from each replay's full revision identity.
+
+Jupiter Forecast catalog and trading windows are available through the [Phase 9A evidence path](PHASE9_SOLANA.md). Forecast market-price archives and resolution are still unavailable for qualified Replay.
+
+## Four-venue evidence (PR #11)
+
+- **Venues:** `polymarket`, `kalshi`, `hyperliquid` and `jupiter`. A `jupiter` bucket must use JUPUSD, and JUPUSD is used only by `jupiter`.
+- **Research mode** values from completed archives (`historical_close`, `historical_sample`). At each cutoff with no eligible archive, it falls back to qualified last trades: verified chain fills or the trade feed, each valid for 24 hours from execution and unavailable afterwards.
+- **Knowledge mode** also reads tracker-recorded book midpoints (`kalshi_book`, `polymarket_clob`, `polymarket_clob_ws`, `hyperliquid_outcome_book`, `jupiter_orderbook`). Each is dated by its retrieval time. A last trade is usable only from its retrieval time.
+- **Valuation quality** adds `lastTradeReferenceCount` and `qualified_last_trade_estimate`. An expired last trade counts as missing.
+- **Flows:** a cash flow that shares its instant with another observation of the replay (for example an hourly close) has no defined order. The engine reports TWR as unavailable at that point rather than drop the move.
+- **Added evidence:** a fallback archive fetched later (for example Predexon hourly Polymarket closes) changes the evidence revision and the result of a new evaluation. Saved replays keep their frozen result.
+
+Live acceptance (7 December, four venues: Kalshi NO, Polymarket YES, Hyperliquid YES and Jupiter YES, with a 50 USD deposit). Research run from Dec 4 11:00 to Dec 6 16:00 UTC, using hourly Predexon Polymarket closes, 799.59 → 887.28 USD, TWR +5.22%, maximum drawdown −8.21%. Knowledge run from 15:25 to 16:20 UTC Dec 6, 799.75 → 840.88 USD, TWR −1.13%. Frozen readback was identical. A fee variant compared as incompatible on `fees` and `coverage`.

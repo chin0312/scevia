@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { demoMarketAt, parseDemoDataset } from '../src/demo/dataset.js'
 import { captureDemo } from '../src/demo/capture.js'
 import { KalshiClient } from '../src/providers/kalshi/client.js'
@@ -93,4 +93,35 @@ describe('demo capture and derived financial evidence', () => {
     expect(loser.cash[0]).toMatchObject({ balance: null, knownDelta: '-2', realized: null })
     expect(loser.events.find((row) => row.id === 'receipt')).toMatchObject({ quantity: '6', amount: '0' })
   })
+})
+
+it('captures a single exact Hyperliquid completed close into an immutable trade', async () => {
+  const observedAt = '2026-12-05T00:59:59.999Z'
+  const retrievedAt = '2026-12-05T02:00:00.000Z'
+  const plan = {
+    markets: [{ provider: 'hyperliquid', outcomeId: '53902' }],
+    capital: [{ provider: 'hyperliquid', asset: 'USDC', amount: '100', openedAt: '2026-12-05T00:00:00Z' }],
+    trades: [{ id: 'entry', marketIndex: 0, side: 'YES', observedAt, quantity: '10', direction: 'buy', assumedFee: '0' }],
+  }
+  const history = vi.fn(async (_coin: string, from: number, through: number) => {
+    expect(from).toBeLessThan(through)
+    expect(through).toBe(Date.parse(observedAt))
+    return [{ at: observedAt, price: '0.0646' }]
+  })
+  const lookup = vi.fn(async () => ({
+    id: '53902', underlying: 'BTC' as const, title: 'Reviewed BTC touch', threshold: '70000', deadline: new Date('2027-01-01T00:00:00Z'),
+    retrievedAt: new Date(retrievedAt), diagnostics: {},
+    outcomes: [{ id: '#539020', side: 'yes' as const }, { id: '#539021', side: 'no' as const }],
+    quotes: [{ id: '#539020', asset: 'USDC', price: '0.046905', observedAt: new Date(retrievedAt), retrievedAt: new Date(retrievedAt),
+      liquidity: { bestBid: '0.03', bestAsk: '0.06381', bidQuantity: '17', askQuantity: '407',
+        absoluteSpread: '0.03381', relativeSpread: '0.720818676047' } }],
+  }))
+  const result = await captureDemo(plan, { hyperliquid: { history, lookup } }, () => retrievedAt)
+  expect(result.manifest.quotes[result.manifest.trades[0]!.quoteIndex]).toMatchObject({ observedAt,
+    price: '0.0646', instrument: '#539020', method: 'historical_close' })
+  // JUPUSD is a Jupiter settlement asset only; another venue's Demo account can never hold it.
+  const relabel = (asset: string) => ({ ...result.manifest, capital: result.manifest.capital.map((row) => ({ ...row, asset })),
+    markets: result.manifest.markets.map((row) => ({ ...row, asset })) })
+  expect(() => parseDemoDataset(relabel('USDC'))).not.toThrow()
+  expect(() => parseDemoDataset(relabel('JUPUSD'))).toThrow()
 })

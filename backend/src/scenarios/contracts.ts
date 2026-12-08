@@ -25,10 +25,12 @@ const allocation = model({ instrument: dimension, market: dimension, event: dime
   resolutionExposure: list(model({ id: text, positions: { type: 'integer' }, knownValue: text })) })
 export const evaluationResponse = model({
   methodology: text, status: { type: 'string', enum: ['calculated', 'partial', 'underfunded'] }, asset: text, mode,
-  baselineAsOf: text, revisions, fundingOrder: text, weightBudget: numberText, additionalCapitalRequired: numberText, knownPending: numberText,
+  baselineAsOf: text, revisions, fundingOrder: text, weightBasis: text, weightBudget: numberText, additionalCapitalRequired: numberText, knownPending: numberText,
   hypotheticalRealized: numberText, knownAdditionalCapitalRequired: text, valuationBasis: text,
   availability: model({ funding: text, underfunded: { type: 'boolean' }, quantities: text, valuation: text, basis: text,
     realized: text, unrealized: text, fees: text, settlement: text }),
+  trackedScope: { anyOf: [model({ startingHoldingsValue: numberText, endingHoldingsValue: numberText,
+    hypotheticalStartingValue: numberText, hypotheticalEndingValue: numberText, grossChange: numberText, netChange: numberText }), { type: 'null' }] },
   bridge: model({ evidenceStartingValue: numberText, startingValue: numberText, addedCapital: text, withdrawnCapital: text, executionEffect: numberText,
     fees: numberText, remarkEffect: numberText, endingValue: numberText, normalizedChange: numberText, unexplained: numberText }),
   funding: list(model({ bucket: text, venue: text, account: text, asset: text, actualOrScratchStartingCash: numberText, cashObservation: observation,
