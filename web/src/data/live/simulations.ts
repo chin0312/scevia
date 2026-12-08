@@ -10,8 +10,11 @@
      GET  /simulations/:collection/replays/:id                    saved replay
 
    Ratios (TWR, drawdown, total return) are fractions, as everywhere in the backend.
-   Historical replays are bound in the backend Scenario Lab (pages/live/Replay.tsx); the development proxy forwards the
-   collection and replay routes. Independent simulation scenarios aren't bound to the UI yet. */
+     PATCH /simulations/:collection/replays/:id                   { revision, name } → renamed (result unchanged)
+     DELETE /simulations/:collection/replays/:id?revision=N       → 204
+
+   Historical replays and independent (Build from scratch) scenarios are bound in the backend Scenario Lab
+   (pages/live/Replay.tsx, pages/live/ScenarioLab.tsx through data/live/scenarios.ts). */
 import { backendRequest } from '../liveWorkspace'
 import { ContractError, ratio, type Dec, type Ratio } from './contracts'
 import { readDecimal } from '../workspace'
@@ -67,17 +70,61 @@ function replaySummary(v: Obj): ReplaySummary {
     investmentGain: dec(s.investmentGain, 'summary.investmentGain'), twr: r(s.twr), totalReturn: r(s.totalReturn), maximumDrawdown: r(s.maximumDrawdown),
     performanceQuality: typeof s.performanceQuality === 'string' ? s.performanceQuality : null, endingReferenceQuality: typeof s.endingReferenceQuality === 'string' ? s.endingReferenceQuality : null }
 }
-export interface ReplayPreview { previewToken: string; expiresAt: string; summary: ReplaySummary }
-export interface SavedReplay { id: string; name: string; revision: number; summary: ReplaySummary }
+/** The rest of a replay's frozen result: what the backend could construct, value history, funding and warnings. */
+export interface ReplayDetail {
+  status: string
+  missing: { at: string | null; position: string | null; operation: string | null; reason: string }[]
+  metrics: Record<string, boolean>
+  funding: { id: string; venue: string; asset: string; capital: Dec | null; closingCash: Dec | null; minimumKnownCash: Dec | null; knownAdditionalCapital: Dec | null; unknown: boolean }[]
+  positions: { id: string; bucket: string; instrumentId: string | null; provider: string | null; outcome: string | null; marketId: string | null
+    window: string | null; operations: { id: string; type: string; at: string | null; quantity: Dec | null; price: Dec | null; gross: Dec | null; fee: Dec | null; feeMode: string | null }[] }[]
+  history: { asOf: string; value: number | null; known: number | null; drawdown: number | null; quality: string | null }[]
+  warnings: { code: string; position: string | null; at: string | null }[]
+  range: { from: string | null; through: string | null }
+}
+const sstr = (v: unknown) => (typeof v === 'string' ? v : null)
+const sdec = (v: unknown): Dec | null => (typeof v === 'string' && readDecimal(v) != null ? v : null)
+const snum = (v: unknown) => { const d = sdec(v); return d == null ? null : Number(d) }
+const objs = (v: unknown) => (Array.isArray(v) ? v.filter(isObj) : [])
+export function readReplayDetail(r: Obj): ReplayDetail {
+  const c = isObj(r.completeness) ? r.completeness : {}, f = isObj(r.funding) ? r.funding : {}, er = isObj(r.effectiveRange) ? r.effectiveRange : isObj(r.requestedRange) ? r.requestedRange : {}
+  return {
+    status: sstr(r.status) ?? 'unknown',
+    missing: objs(c.missingOperations).map((m) => ({ at: sstr(m.at), position: sstr(m.position), operation: sstr(m.operation), reason: sstr(m.reason) ?? 'unavailable' })),
+    metrics: isObj(c.metrics) ? Object.fromEntries(Object.entries(c.metrics).map(([k, v]) => [k, v === true])) : {},
+    funding: objs(f.buckets).map((b) => ({ id: sstr(b.id) ?? '', venue: sstr(b.venue) ?? '', asset: sstr(b.asset) ?? '', capital: sdec(b.capital), closingCash: sdec(b.closingCash),
+      minimumKnownCash: sdec(b.minimumKnownCash), knownAdditionalCapital: sdec(b.knownAdditionalCapital), unknown: b.unknown === true })),
+    positions: objs(r.positions).map((p) => { const id = isObj(p.identity) ? p.identity : {}, w = isObj(p.tradingWindow) ? p.tradingWindow : {}
+      return { id: sstr(p.id) ?? '', bucket: sstr(p.bucket) ?? '', instrumentId: sstr(id.instrumentId), provider: sstr(id.provider), outcome: sstr(id.outcome), marketId: sstr(id.marketId), window: sstr(w.status),
+        operations: objs(p.operations).map((o) => ({ id: sstr(o.id) ?? '', type: sstr(o.type) ?? '', at: sstr(o.at), quantity: sdec(o.quantity), price: sdec(o.price), gross: sdec(o.gross), fee: sdec(o.fee),
+          feeMode: isObj(o.feeAssumption) ? sstr(o.feeAssumption.mode) : null })) } }),
+    history: objs(r.history).flatMap((h) => (sstr(h.asOf) ? [{ asOf: sstr(h.asOf)!, value: snum(h.completeValue), known: snum(h.knownComponentsSubtotal), drawdown: snum(h.drawdown),
+      quality: isObj(h.referenceQuality) ? sstr(h.referenceQuality.valuationQuality) : null }] : [])),
+    warnings: objs(r.warnings).map((w) => ({ code: sstr(w.code) ?? 'warning', position: sstr(w.position), at: sstr(w.at) })),
+    range: { from: sstr(er.from), through: sstr(er.through) },
+  }
+}
+export interface ReplayPreview { previewToken: string; expiresAt: string; summary: ReplaySummary; detail: ReplayDetail }
+export interface SavedReplay { id: string; name: string; revision: number; summary: ReplaySummary; detail: ReplayDetail; description: string | null; configuration: unknown }
 const replays = (c: string) => `simulations/${encodeURIComponent(c)}/replays`
 export async function evaluateReplay(c: string, configuration: object, t: typeof fetch = fetch): Promise<ReplayPreview> {
   const v = obj(await backendRequest(replays(c) + '/evaluate', configuration, t), 'replay')
-  return { previewToken: str(v.previewToken, 'previewToken'), expiresAt: str(v.expiresAt, 'expiresAt'), summary: replaySummary(obj(v.result, 'result')) }
+  const result = obj(v.result, 'result')
+  return { previewToken: str(v.previewToken, 'previewToken'), expiresAt: str(v.expiresAt, 'expiresAt'), summary: replaySummary(result), detail: readReplayDetail(result) }
 }
 const saved = (raw: unknown): SavedReplay => { const v = obj(raw, 'replay'); if (typeof v.revision !== 'number') throw new ContractError('revision')
-  return { id: str(v.id, 'id'), name: str(v.name, 'name'), revision: v.revision, summary: replaySummary(obj(v.result, 'result')) } }
+  const result = obj(v.result, 'result')
+  return { id: str(v.id, 'id'), name: str(v.name, 'name'), revision: v.revision, summary: replaySummary(result), detail: readReplayDetail(result),
+    description: typeof v.description === 'string' ? v.description : null, configuration: v.configuration ?? null } }
 export const saveReplay = async (c: string, name: string, previewToken: string, t: typeof fetch = fetch) => saved(await backendRequest(replays(c), { name, previewToken }, t))
 export const readReplay = async (c: string, id: string, t: typeof fetch = fetch) => saved(await backendRequest(`${replays(c)}/${encodeURIComponent(id)}`, undefined, t))
+/** Renames a saved replay (revision-checked); its frozen result doesn't change. */
+export const renameReplay = async (c: string, id: string, revision: number, name: string, t: typeof fetch = fetch) =>
+  saved(await backendRequest(`${replays(c)}/${encodeURIComponent(id)}`, { revision, name }, t, 'PATCH'))
+/** Deletes a saved replay at the revision the user confirmed (a newer revision is refused with 409). */
+export async function deleteReplay(c: string, id: string, revision: number, t: typeof fetch = fetch) {
+  await backendRequest(`${replays(c)}/${encodeURIComponent(id)}?revision=${revision}`, undefined, t, 'DELETE')
+}
 
 export interface ReplayListItem { id: string; name: string; revision: number; updatedAt: string | null }
 export async function listReplays(c: string, t: typeof fetch = fetch): Promise<ReplayListItem[]> {

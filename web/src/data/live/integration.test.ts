@@ -10,7 +10,7 @@ import { readResolvedCalibration, readResolvedSummary } from './research'
 import { readPerformance } from './contracts'
 import { paperIssues } from './paper'
 import { postPaperSettlements, setAccountConnection } from './records'
-import { compareReplays, listReplays } from './simulations'
+import { compareReplays, deleteReplay, listReplays, readReplayDetail, renameReplay } from './simulations'
 import { confirmScenarioPaper, deleteScenario, duplicateScenario, evaluateDenominations, previewBaseline, readEvaluation, refreshScenarioReferences, renameScenario, saveBundle, previewScenarioPaper } from './scenarios'
 import { ContractError } from './contracts'
 import { classify } from '../liveWorkspace'
@@ -207,6 +207,33 @@ describe('scenario lab roots and lifecycle', () => {
     expect(d).toMatchObject({ currency: 'USD', endingValue: '19.99', jointSettlement: 'cross_denomination_joint_settlement_unsupported', rates: [{ asset: 'USD', rate: '1' }, { asset: 'USDC', rate: '0.9999' }] })
     expect(await saveBundle(root, 'Both', comps, d.digest!, t)).toMatchObject({ id: U(14) })
     expect(log.at(-1)?.body).toMatchObject({ name: 'Both', previewDigest: 'p' })
+  })
+})
+
+describe('replay detail and lifecycle', () => {
+  it('reads what was and wasn\u2019t constructed, keeping unknown values unavailable', () => {
+    const d = readReplayDetail({ status: 'partial', effectiveRange: { from: '2026-11-20T00:00:00.000Z', through: '2026-12-07T00:00:00.000Z' },
+      completeness: { missingOperations: [{ at: '2026-11-22T00:00:00.000Z', position: 'a', operation: 'entry:a', reason: 'missing_execution_reference' }], metrics: { starting: true, ending: false } },
+      funding: { buckets: [{ id: 'pm', venue: 'polymarket', asset: 'USDC', capital: '500', closingCash: null, minimumKnownCash: '500', unknown: true }] },
+      positions: [{ id: 'b', bucket: 'hl', identity: { instrumentId: U(1), provider: 'hyperliquid', outcome: 'yes' }, operations: [{ id: 'entry:b', type: 'buy', at: '2026-11-25T00:00:00.000Z', quantity: '100', price: '0.4', gross: '40', fee: null, feeAssumption: { mode: 'unknown' } }] }],
+      history: [{ asOf: '2026-11-20T00:00:00.000Z', completeValue: '699.86', knownComponentsSubtotal: '699.86', drawdown: null }, { asOf: '2026-11-21T00:00:00.000Z', completeValue: null, knownComponentsSubtotal: '38.5' }],
+      warnings: [{ code: 'unknown_hypothetical_fee', position: 'b', at: '2026-11-25T00:00:00.000Z' }] })
+    expect(d.missing).toEqual([{ at: '2026-11-22T00:00:00.000Z', position: 'a', operation: 'entry:a', reason: 'missing_execution_reference' }])
+    expect(d.metrics).toEqual({ starting: true, ending: false })
+    expect(d.funding[0]).toMatchObject({ closingCash: null, minimumKnownCash: '500', unknown: true })
+    expect(d.positions[0].operations[0]).toMatchObject({ fee: null, feeMode: 'unknown', gross: '40' })
+    expect(d.history.map((h) => h.value)).toEqual([699.86, null])
+  })
+  it('renames with PATCH and deletes with DELETE at the confirmed revision', async () => {
+    const C = U(20), R = U(21), log: { method: string; path: string; body: unknown }[] = []
+    const t: typeof fetch = async (input, init) => {
+      log.push({ method: init?.method ?? 'GET', path: String(input).replace('/scevia-local/v1/', ''), body: init?.body ? JSON.parse(String(init.body)) : undefined })
+      return init?.method === 'DELETE' ? new Response(null, { status: 204 }) : Response.json({ id: R, name: 'New', revision: 2, result: { summary: { currency: 'USD' } } })
+    }
+    expect(await renameReplay(C, R, 1, 'New', t)).toMatchObject({ name: 'New', revision: 2 })
+    expect(log[0]).toMatchObject({ method: 'PATCH', body: { revision: 1, name: 'New' } })
+    await deleteReplay(C, R, 2, t)
+    expect(log[1]).toEqual({ method: 'DELETE', path: `simulations/${C}/replays/${R}?revision=2`, body: undefined })
   })
 })
 

@@ -15,11 +15,12 @@ Durable working checklist for PR #1. Resume from here after a context break. Sta
 - [x] Ending investment gain read from a field the ending point doesn't carry; now the bridge's `netInvestmentGain`.
 - [x] Overview counted `observed` marks, a state the backend never returns (`estimated` / `stale` / `unavailable`).
 - [x] Overview summary showed only the first account's cash for a multi-account asset; now every account, with the backend's denomination group total.
-- [ ] Sample refresh: handle `refresh_pending` and per-market `refresh[]` / `refreshCoverage`.
-- [ ] Official navigation: canonical event/market bindings, Sample aliases, Jupiter `upstreamNavigation`, Hyperliquid fallback.
-- [ ] Position DeepDive via `/accounting/position-detail`.
-- [ ] Scenario Lab: independent, scratch, multi-denomination, save/reopen/duplicate/compare/rebase, Paper conversion.
-- [ ] Historical Replay: build, evaluate, save, reopen, duplicate, rename, delete, compare.
+- [x] Sample refresh: `refresh_pending` and per-market statuses with `refreshCoverage`; one retry on `demo_workspace_changed`.
+- [x] Official navigation: verified Polymarket market/event links, Jupiter execution venue plus `upstreamNavigation`, venue fallback for Kalshi/Hyperliquid (never labelled as a direct market link).
+- [x] Position DeepDive ledger via `/accounting/position-detail`.
+- [x] Scenario Lab (verified against 3087): portfolio-based and Build from scratch (simulation collection, virtual buckets), catalog markets via MarketSearch extending the frozen baseline, added capital and scenario-only accounts, outcome assumptions (conditional view only), save, reopen, rename, duplicate, delete (confirmed), compare, rebase preview/confirm (copy or replace), reference refresh (scratch), several-asset bundles (evaluate, save, read back, compare, duplicate, delete), Scenario-to-Paper and bundle-to-Paper (backend rules: frozen references must be ≤2 min old on Hyperliquid / ≤6 min elsewhere; Sample markets can't refresh — explained in the UI), underlying stress.
+- [x] Historical Replay (verified against 3087): independent build with virtual funding per venue/asset, holdings or any catalog market (open or closed), per-position entry date, size (amount/contracts/share), reference or assumed price, fee mode, optional exit, date range, research/knowledge mode, reporting currency, unverified-window opt-in; result with value chart and operation markers, missing operations, funding, operations, evidence notes; save with readback, reopen, rename, duplicate, delete (confirmed, DELETE ?revision), compare (index chart only when comparable).
+- Backend note (not changed, frozen scope): `DELETE /replays/:id` with `content-type: application/json` and an empty body answers 500 (Fastify empty-body error) instead of 400. The frontend sends no body or content type, so it isn't a blocker.
 - [ ] Mobile Data Status menu overflow (`web/e2e/overlays-fit.spec.ts`).
 - [ ] Request-efficiency audit with before/after counts.
 - [ ] Real-backend acceptance hardening (`web/acceptance/real-backend.spec.ts`).

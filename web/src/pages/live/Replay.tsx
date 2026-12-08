@@ -1,28 +1,41 @@
-/* Historical Replay for a backend portfolio, on the backend's independent simulations:
+/* Historical Replay on the backend's independent simulations:
 
-     POST /simulations/:collection/replays/evaluate     configuration → preview (token, expiry, frozen result)
-     POST /simulations/:collection/replays              { name, previewToken } → saved, unchanged
-     GET  /simulations/:collection/replays[/:id]        list, and reopen one saved replay (its frozen result)
-     POST /simulations/:collection/replays/:id/duplicate, /compare
+     POST   /simulations/:collection/replays/evaluate     configuration → preview (token, expiry, frozen result)
+     POST   /simulations/:collection/replays              { name, previewToken } → saved, unchanged
+     GET    /simulations/:collection/replays[/:id]        list, and reopen one saved replay (its frozen result)
+     PATCH  /simulations/:collection/replays/:id          rename (revision-checked)
+     DELETE /simulations/:collection/replays/:id?revision  delete (confirmed)
+     POST   /simulations/:collection/replays/:id/duplicate, /compare
 
-   A replay asks "what if I had entered these instruments on a past date with this much capital". The backend prices
-   every entry from its own reference history and freezes the result; this card only builds the configuration and
-   shows the backend's summary. Fees are unknown unless the user chooses the provider's schedule, never assumed zero.
-   Amounts stay decimal strings (no floating-point sums). A replay is hypothetical: it never changes this portfolio,
-   its analytics or its risk. */
+   A replay is built independently: virtual funding by venue and asset, any number of positions (from current holdings
+   or any catalog market, open or closed), each with its own entry date, size, execution price, fee and optional exit,
+   over a date range, in research mode (what happened, with references from the whole window) or knowledge mode (only
+   what was known at each date). The backend prices every operation from its own reference history and freezes the
+   result; this card only builds the configuration and shows the backend's result. Fees are unknown unless chosen,
+   never assumed zero; a missing reference leaves the operation unconstructed, never guessed. Amounts stay decimal
+   strings. A replay is hypothetical: it never changes this portfolio, its analytics or its risk. */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Callout, Card, CardHeader, Chip, Seg, Tile } from '../../components/ui'
-import { add, cmp, isZero, parseDecimal } from '../../lib/decimal'
+import { Modal, useToast } from '../../components/overlays'
+import { MarketSearch } from '../../components/MarketPicker'
+import { TimeChart } from '../../components/TimeChart'
+import { parseDecimal } from '../../lib/decimal'
 import { count } from '../../lib/text'
-import { FAILURE_TEXT, failureKind } from '../../data/liveWorkspace'
-import { compareReplays, duplicateReplay, ensureCollection, evaluateReplay, listReplays, readReplay, saveReplay, type ReplayComparison, type ReplayListItem, type ReplayPreview, type ReplaySummary, type SavedReplay } from '../../data/live/simulations'
+import { BackendError, FAILURE_TEXT, failureKind } from '../../data/liveWorkspace'
+import { providerCode } from '../../data/live/marketCatalog'
+import {
+  compareReplays, deleteReplay, duplicateReplay, ensureCollection, evaluateReplay, listReplays, readReplay, renameReplay, saveReplay,
+  type ReplayComparison, type ReplayDetail, type ReplayListItem, type ReplayPreview, type ReplaySummary, type SavedReplay,
+} from '../../data/live/simulations'
 import type { ValuedHolding } from '../../data/live/contracts'
 import { readLiveMarket } from '../../data/live/marketDetail'
-import { day, instant, native, venueName } from './common'
+import { contract, day, instant, native, num, pricePlaces, venueName } from './common'
 
-const ASSETS = ['USD', 'USDC', 'PUSD', 'JUPUSD', 'MANA']
-const VENUES = ['polymarket', 'kalshi', 'manifold', 'hyperliquid', 'jupiter']
-const FEES = ['Unknown', 'Provider schedule'] as const
+/** Contracts to at most four decimals (the backend keeps the exact decimal). */
+const qty = (d: string | null) => { const n = num(d); return n == null ? '—' : n.toLocaleString('en-US', { maximumFractionDigits: 4 }) }
+
+const VENUE_ASSET: Record<string, string> = { polymarket: 'USDC', kalshi: 'USD', hyperliquid: 'USDC', jupiter: 'JUPUSD' }
+const VENUES = Object.keys(VENUE_ASSET)
 const pct = (r: { value: number } | null) => (r == null ? 'Unavailable' : `${(r.value * 100).toFixed(1)}%`)
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 /** A calendar date the input produced, as UTC midnight, or null (an empty or impossible date never reaches toISOString). */
@@ -31,24 +44,178 @@ const dateStart = (d: string): string | null => {
   const t = Date.parse(d + 'T00:00:00Z')
   return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === d ? new Date(t).toISOString() : null
 }
+const dec = (v: string) => { const p = parseDecimal(v, 8); return p.ok ? (p as { text: string }).text : null }
 const DIMENSION: Record<string, string> = { period: 'Same period', reporting: 'Same reporting currency', methodology: 'Same methodology', fees: 'Same fee assumptions', sharedEvidence: 'No shared evidence changed', grid: 'Common valuation dates', coverage: 'Complete coverage' }
-const errText = (e: unknown) => (e && typeof e === 'object' && 'code' in e && typeof (e as { code: unknown }).code === 'string' && (e as { code: string }).code.startsWith('replay_') ? (e as { code: string }).code.replace(/^replay_/, '').replaceAll('_', ' ') : FAILURE_TEXT[failureKind(e)])
+const REASON: Record<string, string> = {
+  missing_execution_reference: 'no reference price near that date', entry_not_constructed: 'its entry wasn’t constructed', missing_trading_window: 'the market’s trading window isn’t verified',
+  insufficient_cash: 'not enough cash in its account', outside_window: 'outside the replay window', unknown_hypothetical_fee: 'fee unknown', assumed_trading_window: 'trading window assumed',
+}
+const reason = (c: string) => REASON[c] ?? c.replace(/^replay_/, '').replaceAll('_', ' ')
+const errText = (e: unknown) => {
+  const code = e instanceof BackendError ? e.code : ''
+  if (code === 'missing_trading_window' || code === 'replay_missing_trading_window') return 'A market’s trading window isn’t verified for that date. Allow unverified windows to replay it anyway (the result says so).'
+  if (e instanceof BackendError && e.status === 409) return 'This replay changed since it was loaded. Reload the list and try again.'
+  if (code.startsWith('replay_') || (e instanceof BackendError && e.status === 422)) return `The backend refused this replay (${reason(code)}).`
+  return FAILURE_TEXT[failureKind(e)]
+}
 
-function Summary({ s }: { s: ReplaySummary }) {
-  return <>
-    <div className="tiles rp-tiles">
-      <Tile label="Starting capital" value={native(s.starting, s.currency)} />
-      <Tile label="Ending value" value={native(s.ending, s.currency)} foot={s.endingReferenceQuality ?? undefined} />
-      <Tile label="Investment gain" value={native(s.investmentGain, s.currency)} />
-      <Tile label="Time-weighted return" value={pct(s.twr)} />
-      <Tile label="Maximum drawdown" value={pct(s.maximumDrawdown)} />
-    </div>
-    {s.performanceQuality && s.performanceQuality !== 'complete' && <p className="stale">Partial: {s.performanceQuality.replace(/_/g, ' ')}.</p>}
-  </>
+type Mode = 'Research' | 'Knowledge at the time'
+type FeeMode = 'unknown' | 'provider' | 'zero' | 'fixed' | 'rate'
+type SizeMode = 'amount' | 'quantity' | 'weight'
+interface Bucket { id: string; venue: string; asset: string; capital: string }
+interface Pos {
+  key: string; instrumentId: string; title: string; outcome: string | null; venue: string; bucket: string
+  entry: string; size: SizeMode; value: string; exec: 'reference' | 'assumed'; price: string; fee: FeeMode; feeValue: string
+  exit: string; exitQty: string
+}
+
+export function ReplayCard({ holdings, asset, asOf, names, markets }: { holdings: ValuedHolding[]; asset: string; asOf: string; names: (id: string) => string; markets?: Map<string, string> }) {
+  const [tab, setTab] = useState<'Build' | 'Result' | 'Saved'>('Build')
+  // The replay window ends at the cutoff the card opened with, so a background refresh never changes a preview's identity.
+  const [cutoff] = useState(asOf)
+  const [mode, setMode] = useState<Mode>('Research')
+  const [from, setFrom] = useState(() => new Date(Date.parse(cutoff) - 60 * 86_400_000).toISOString().slice(0, 10))
+  const [through, setThrough] = useState(() => cutoff.slice(0, 10))
+  const [currency, setCurrency] = useState('USD')
+  const [buckets, setBuckets] = useState<Bucket[]>(() => [{ id: 'b1', venue: Object.entries(VENUE_ASSET).find(([, a]) => a === asset)?.[0] ?? 'polymarket', asset: VENUE_ASSET[Object.entries(VENUE_ASSET).find(([, a]) => a === asset)?.[0] ?? 'polymarket'], capital: '1000' }])
+  const [positions, setPositions] = useState<Pos[]>([])
+  const [allowWindow, setAllowWindow] = useState(false)
+  const [search, setSearch] = useState(false)
+  const toast = useToast()
+
+  const startIso = dateStart(from)
+  const throughDay = dateStart(through)
+  const throughIso = throughDay == null ? null : through === cutoff.slice(0, 10) ? cutoff : new Date(Date.parse(throughDay) + 86_400_000 - 1).toISOString()
+  const rangeOk = startIso != null && throughIso != null && Date.parse(startIso) < Date.parse(throughIso) && Date.parse(throughIso) <= Date.parse(cutoff)
+
+  // Positions from current holdings: a Sample capture's outcome is replaced by its canonical catalog instrument.
+  const canonical = useCanonical(useMemo(() => [...new Set(holdings.filter((h) => VENUES.includes(h.venue)).map((h) => h.instrument))], [holdings]), markets)
+  const fromHoldings = holdings.filter((h, i, a) => VENUES.includes(h.venue) && canonical?.get(h.instrument) && a.findIndex((x) => x.instrument === h.instrument) === i)
+  const defaultEntry = startIso ? new Date(Date.parse(startIso) + 86_400_000).toISOString().slice(0, 10) : from
+  const addPosition = (p: { instrumentId: string; title: string; outcome: string | null; venue: string; asset: string | null }) => {
+    if (positions.some((x) => x.instrumentId === p.instrumentId)) return
+    let bucket = buckets.find((b) => b.venue === p.venue)
+    if (!bucket) { bucket = { id: `b${Math.max(0, ...buckets.map((b) => Number(b.id.slice(1)) || 0)) + 1}`, venue: p.venue, asset: p.asset ?? VENUE_ASSET[p.venue] ?? 'USDC', capital: '0' }; setBuckets((bs) => [...bs, bucket!]) }
+    setPositions((ps) => [...ps, { key: p.instrumentId, instrumentId: p.instrumentId, title: p.title, outcome: p.outcome, venue: p.venue, bucket: bucket!.id, entry: defaultEntry,
+      size: 'amount', value: '', exec: 'reference', price: '', fee: 'unknown', feeValue: '', exit: '', exitQty: '' }])
+  }
+  const edit = (k: string, patch: Partial<Pos>) => setPositions((ps) => ps.map((p) => (p.key === k ? { ...p, ...patch } : p)))
+
+  const problems: string[] = []
+  if (!rangeOk) problems.push(startIso == null || throughIso == null ? 'Enter valid start and end dates.' : 'The start must be before the end, and the end no later than the current cutoff.')
+  for (const b of buckets) if (dec(b.capital) == null) problems.push(`${venueName(b.venue)} funding: enter the starting capital.`)
+  for (const p of positions) {
+    const at = dateStart(p.entry)
+    if (!at || !startIso || !throughIso || Date.parse(at) <= Date.parse(startIso) || Date.parse(at) >= Date.parse(throughIso)) problems.push(`${p.title}: the entry date must be inside the replay window.`)
+    if (dec(p.value) == null || Number(p.value) <= 0) problems.push(`${p.title}: enter the ${p.size === 'amount' ? 'amount' : p.size === 'quantity' ? 'contracts' : 'weight'}.`)
+    if (p.size === 'weight' && Number(p.value) > 1) problems.push(`${p.title}: a weight is a fraction of the account (0.25 for 25%).`)
+    if (p.exec === 'assumed' && dec(p.price) == null) problems.push(`${p.title}: enter the assumed price.`)
+    if ((p.fee === 'fixed' || p.fee === 'rate') && dec(p.feeValue) == null) problems.push(`${p.title}: enter the fee.`)
+    if (p.exit) { const x = dateStart(p.exit); if (!x || !at || Date.parse(x) <= Date.parse(at) || (throughIso && Date.parse(x) > Date.parse(throughIso))) problems.push(`${p.title}: the exit must be after the entry and inside the window.`)
+      if (dec(p.exitQty) == null || Number(p.exitQty) <= 0) problems.push(`${p.title}: enter the contracts to sell at the exit.`) }
+  }
+  const feeOf = (p: Pos) => (p.fee === 'fixed' ? { mode: 'fixed', amount: dec(p.feeValue) } : p.fee === 'rate' ? { mode: 'rate', rate: dec(p.feeValue) } : { mode: p.fee })
+  const execOf = (p: Pos) => (p.exec === 'assumed' ? { mode: 'assumed', price: dec(p.price) } : { mode: 'reference', maxAgeSeconds: 86_400 })
+  const config = !problems.length && positions.length ? {
+    version: 1, from: startIso, through: throughIso, mode: mode === 'Research' ? 'retrospective' : 'knowledge', currency,
+    buckets: buckets.filter((b) => positions.some((p) => p.bucket === b.id)).map((b) => ({ id: b.id, venue: b.venue, asset: b.asset, capital: dec(b.capital) })),
+    positions: positions.map((p, i) => ({
+      id: `p${i + 1}`, bucket: p.bucket, instrumentId: p.instrumentId,
+      entry: { at: dateStart(p.entry), execution: execOf(p), fee: feeOf(p), size: { mode: p.size, value: dec(p.value) } },
+      ...(p.exit ? { exits: [{ at: dateStart(p.exit), quantity: dec(p.exitQty), execution: { mode: 'reference', maxAgeSeconds: 86_400 }, fee: feeOf(p) }] } : {}),
+      remainder: 'hold', ...(allowWindow ? { allowUnverifiedWindow: true } : {}),
+    })),
+  } : null
+  const key = config ? JSON.stringify(config) : ''
+  const [state, setState] = useState<{ busy?: boolean; preview?: ReplayPreview; config?: string; error?: string } | null>(null)
+  const fresh = state?.config === key ? state : null
+  const last = state?.preview ? state : null
+  const run = async () => {
+    if (!config) return
+    setState({ busy: true, config: key })
+    try { const c = await ensureCollection(); setState({ preview: await evaluateReplay(c, config), config: key }); setTab('Result') }
+    catch (e) { setState({ error: errText(e), config: key }) }
+  }
+  const [tick, setTick] = useState(0)
+  const titleOf = (id: string | null) => (id ? positions.find((p) => p.instrumentId === id)?.title ?? null : null)
+
+  return (
+    <Card id="replay">
+      <CardHeader title="Historical replay" sub="What if you had held these positions over a past period. Hypothetical: it never changes this portfolio."
+        info="Build it from any catalog market with virtual funding. The backend prices each operation from its own reference history and freezes the result. Fees stay unknown unless you set them, and a missing price leaves that operation out, never guessed."
+        right={<Seg label="Replay view" options={['Build', 'Result', 'Saved'] as const} value={tab} onChange={setTab} disabled={(o) => (o === 'Result' && !last ? 'Replay first' : null)} />} />
+      {tab === 'Build' && <div className="card-b">
+        <div className="comp-bar" style={{ flexWrap: 'wrap' }}>
+          <span className="tool">Mode<Seg label="Replay mode" options={['Research', 'Knowledge at the time'] as const} value={mode} onChange={setMode} /></span>
+          <label className="tool">From<input className="text-input" type="date" value={from} max={through} onChange={(e) => setFrom(e.target.value)} aria-invalid={!rangeOk} /></label>
+          <label className="tool">Through<input className="text-input" type="date" value={through} max={cutoff.slice(0, 10)} onChange={(e) => setThrough(e.target.value)} aria-invalid={!rangeOk} /></label>
+          <label className="tool">Report in<select className="select" value={currency} onChange={(e) => setCurrency(e.target.value)}>{['USD', ...new Set(buckets.map((b) => b.asset))].filter((x, i, a) => a.indexOf(x) === i).map((c) => <option key={c} value={c}>{c}</option>)}</select></label>
+        </div>
+        <p className="t3">{mode === 'Research' ? 'Research: values use the references recorded for each date, including later corrections.' : 'Knowledge at the time: each date uses only what was published by then.'}</p>
+
+        <h4 className="comp-h">Virtual funding</h4>
+        <div className="row" style={{ flexWrap: 'wrap', gap: 'var(--space-3)' }}>
+          {buckets.map((b, i) => <span key={b.id} className="row">
+            <select className="select" aria-label={`Funding ${i + 1} venue`} value={b.venue} onChange={(e) => setBuckets((bs) => bs.map((x) => (x.id === b.id ? { ...x, venue: e.target.value, asset: VENUE_ASSET[e.target.value] } : x)))}>{VENUES.map((v) => <option key={v} value={v}>{venueName(v)}</option>)}</select>
+            <input className="num-input" inputMode="decimal" aria-label={`Funding ${i + 1} starting capital (${b.asset})`} value={b.capital} onChange={(e) => setBuckets((bs) => bs.map((x) => (x.id === b.id ? { ...x, capital: e.target.value } : x)))} />
+            <span className="t3">{b.asset}</span>
+            {buckets.length > 1 && !positions.some((p) => p.bucket === b.id) && <Button size="sm" variant="ghost" aria-label={`Remove funding ${i + 1}`} onClick={() => setBuckets((bs) => bs.filter((x) => x.id !== b.id))}>Remove</Button>}
+          </span>)}
+          {buckets.length < 8 && <Button size="sm" variant="ghost" onClick={() => setBuckets((bs) => [...bs, { id: `b${Math.max(0, ...bs.map((x) => Number(x.id.slice(1)) || 0)) + 1}`, venue: 'polymarket', asset: 'USDC', capital: '0' }])}>Add funding</Button>}
+        </div>
+
+        <h4 className="comp-h">Positions</h4>
+        <div className="row" style={{ flexWrap: 'wrap', gap: 'var(--space-2)' }}>
+          <Button size="sm" onClick={() => setSearch(true)}>Add market</Button>
+          {!canonical && holdings.length > 0 && <small className="t3" aria-busy="true">Checking holdings…</small>}
+          {fromHoldings.filter((h) => !positions.some((p) => p.instrumentId === canonical!.get(h.instrument))).map((h) =>
+            <Button key={h.instrument} size="sm" variant="ghost" onClick={() => addPosition({ instrumentId: canonical!.get(h.instrument)!, title: names(h.instrument), outcome: null, venue: h.venue, asset: h.asset })}>+ {names(h.instrument)}</Button>)}
+        </div>
+        {positions.length === 0 ? <div className="empty"><p>Add a market or one of your holdings. Any catalog market can be replayed, including closed ones.</p></div> :
+          <div className="dt-wrap"><table className="dt">
+            <thead><tr><th scope="col">Market</th><th scope="col">Account</th><th scope="col">Entry</th><th scope="col">Size</th><th scope="col">Price</th><th scope="col">Fee</th><th scope="col">Exit (optional)</th><th scope="col"><span className="sr-only">Remove</span></th></tr></thead>
+            <tbody>{positions.map((p) => {
+              const opts = buckets.filter((b) => b.venue === p.venue)
+              return <tr key={p.key}>
+                <td className="mkt"><b>{p.title}</b>{p.outcome && <> <Chip tone={p.outcome.toUpperCase() === 'YES' ? 'yes' : 'no'}>{p.outcome.toUpperCase()}</Chip></>}<small className="t3" style={{ display: 'block' }}>{venueName(p.venue)}</small></td>
+                <td>{opts.length ? <select className="select" aria-label={`Account for ${p.title}`} value={p.bucket} onChange={(e) => edit(p.key, { bucket: e.target.value })}>{opts.map((b) => <option key={b.id} value={b.id}>{venueName(b.venue)} {b.asset}</option>)}</select> : <small className="t3 warn-t">Add {venueName(p.venue)} funding</small>}</td>
+                <td><input className="text-input" type="date" aria-label={`Entry date for ${p.title}`} value={p.entry} min={from} max={through} onChange={(e) => edit(p.key, { entry: e.target.value })} /></td>
+                <td><span className="row"><select className="select" aria-label={`Size for ${p.title}`} value={p.size} onChange={(e) => edit(p.key, { size: e.target.value as SizeMode })}><option value="amount">Amount</option><option value="quantity">Contracts</option><option value="weight">Share of account</option></select>
+                  <input className="num-input" inputMode="decimal" aria-label={`${p.size === 'amount' ? 'Amount' : p.size === 'quantity' ? 'Contracts' : 'Share'} for ${p.title}`} placeholder={p.size === 'weight' ? '0.25' : '0'} value={p.value} onChange={(e) => edit(p.key, { value: e.target.value })} /></span></td>
+                <td><span className="row"><select className="select" aria-label={`Price for ${p.title}`} value={p.exec} onChange={(e) => edit(p.key, { exec: e.target.value as Pos['exec'] })}><option value="reference">Reference on that date</option><option value="assumed">My price</option></select>
+                  {p.exec === 'assumed' && <input className="num-input" inputMode="decimal" aria-label={`Assumed price for ${p.title}`} placeholder="0.50" value={p.price} onChange={(e) => edit(p.key, { price: e.target.value })} />}</span></td>
+                <td><span className="row"><select className="select" aria-label={`Fee for ${p.title}`} value={p.fee} onChange={(e) => edit(p.key, { fee: e.target.value as FeeMode })}><option value="unknown">Unknown</option><option value="provider">Venue schedule</option><option value="zero">No fee</option><option value="fixed">Fixed amount</option><option value="rate">Rate of notional</option></select>
+                  {(p.fee === 'fixed' || p.fee === 'rate') && <input className="num-input" inputMode="decimal" aria-label={`Fee ${p.fee === 'rate' ? 'rate' : 'amount'} for ${p.title}`} placeholder={p.fee === 'rate' ? '0.02' : '0.00'} value={p.feeValue} onChange={(e) => edit(p.key, { feeValue: e.target.value })} />}</span></td>
+                <td><span className="row"><input className="text-input" type="date" aria-label={`Exit date for ${p.title}`} value={p.exit} min={p.entry} max={through} onChange={(e) => edit(p.key, { exit: e.target.value })} />
+                  {p.exit && <input className="num-input" inputMode="decimal" aria-label={`Contracts sold at exit for ${p.title}`} placeholder="Contracts" value={p.exitQty} onChange={(e) => edit(p.key, { exitQty: e.target.value })} />}</span></td>
+                <td><Button size="sm" variant="ghost" aria-label={`Remove ${p.title}`} onClick={() => setPositions((ps) => ps.filter((x) => x.key !== p.key))}>Remove</Button></td>
+              </tr>
+            })}</tbody>
+          </table></div>}
+        <label className="check"><input type="checkbox" checked={allowWindow} onChange={(e) => setAllowWindow(e.target.checked)} />Replay entries even where the market’s trading window isn’t verified (the result marks them)</label>
+        <div className="row rp-act">
+          <Button disabled={!config || !!fresh?.busy} onClick={() => void run()}>{fresh?.busy ? 'Replaying…' : 'Replay'}</Button>
+          <small className="t3" role="status">{positions.length === 0 ? 'Add at least one position.' : problems.length ? problems[0] + (problems.length > 1 ? ` (and ${problems.length - 1} more)` : '') : `${count(positions.length, 'position')}, ${day(startIso!)} to ${day(throughIso!)}`}</small>
+        </div>
+        {fresh?.error && <Callout tone="warn" icon="alert">Not replayed. {fresh.error}</Callout>}
+      </div>}
+      {tab === 'Result' && last?.preview && <div className="card-b">
+        {last.config !== key && <Callout icon="info">The setup changed since this result. Replay again to update it.</Callout>}
+        <ReplayResult s={last.preview.summary} d={last.preview.detail} title={titleOf} />
+        <SaveReplay preview={last.preview} onSaved={() => { setTick((t) => t + 1); toast('Replay saved') }} />
+      </div>}
+      {tab === 'Saved' && <div className="card-b"><SavedReplays tick={tick} onChanged={() => setTick((t) => t + 1)} /></div>}
+      {search && <Modal title="Add a market to the replay" sub="Any catalog market, open or closed. Choose one outcome." width={720} onClose={() => setSearch(false)} footer={<Button variant="ghost" onClick={() => setSearch(false)}>Done</Button>}>
+        <MarketSearch allowClosed isPicked={(p) => !!p.i.canonicalOutcomeId && positions.some((x) => x.instrumentId === p.i.canonicalOutcomeId)}
+          blocked={(p) => (p.i.canonicalOutcomeId && positions.some((x) => x.instrumentId === p.i.canonicalOutcomeId) ? 'In this replay' : null)}
+          toggle={(p) => { if (p.i.canonicalOutcomeId) addPosition({ instrumentId: p.i.canonicalOutcomeId, title: p.i.marketTitle, outcome: p.i.outcome, venue: providerCode(p.i.provider), asset: p.i.denomination ?? null }) }} />
+      </Modal>}
+    </Card>
+  )
 }
 
 /** The replay prices catalog instruments only: a Sample capture's outcome is replaced by its canonical instrument from
- *  market detail, and a holding without one can't be replayed (it's listed as such, never guessed). */
+ *  market detail, and a holding without one can't be replayed (it isn't offered, never guessed). */
 function useCanonical(instruments: string[], markets?: Map<string, string>) {
   const [map, setMap] = useState<Map<string, string | null> | null>(null)
   const key = instruments.join('|')
@@ -66,149 +233,156 @@ function useCanonical(instruments: string[], markets?: Map<string, string>) {
   return map
 }
 
-export function ReplayCard({ holdings, asset, asOf, names, markets }: { holdings: ValuedHolding[]; asset: string; asOf: string; names: (id: string) => string; markets?: Map<string, string> }) {
-  const instruments = useMemo(() => [...new Map(holdings.filter((h) => h.asset === asset && VENUES.includes(h.venue)).map((h) => [h.instrument, h])).values()], [holdings, asset])
-  // The replay window ends at the cutoff the card opened with, so a background refresh never changes a preview's identity.
-  const [through] = useState(asOf)
-  const [from, setFrom] = useState(() => new Date(Date.parse(through) - 90 * 86_400_000).toISOString().slice(0, 10))
-  const [chosen, setChosen] = useState<Record<string, string>>({})
-  const [fee, setFee] = useState<(typeof FEES)[number]>('Unknown')
-  const [state, setState] = useState<{ busy?: boolean; preview?: ReplayPreview; config?: string; error?: string } | null>(null)
+function Summary({ s }: { s: ReplaySummary }) {
+  return <>
+    <div className="tiles rp-tiles">
+      <Tile label="Starting capital" value={native(s.starting, s.currency)} />
+      <Tile label="Ending value" value={native(s.ending, s.currency)} foot={s.ending == null ? 'Needs every price and fee' : undefined} />
+      <Tile label="Investment gain" value={native(s.investmentGain, s.currency)} />
+      <Tile label="Time-weighted return" value={pct(s.twr)} foot={`Maximum drawdown ${pct(s.maximumDrawdown).toLowerCase() === 'unavailable' ? 'unavailable' : pct(s.maximumDrawdown)}`} />
+    </div>
+  </>
+}
+
+const STATUS: Record<string, string> = { evaluated: 'Complete', partial: 'Partly constructed', unfunded: 'Not enough funding' }
+const OP: Record<string, string> = { buy: 'Buy', sell: 'Sell', redeem: 'Redeem', settle: 'Settlement' }
+/** A replay's frozen result: summary, value over time, what couldn't be constructed, funding and every operation. */
+function ReplayResult({ s, d, title }: { s: ReplaySummary; d: ReplayDetail; title: (instrumentId: string | null) => string | null }) {
+  const [hover, setHover] = useState<string | null>(null)
+  const posTitle = (id: string | null) => { const p = d.positions.find((x) => x.id === id); return title(p?.instrumentId ?? null) ?? (p ? `Position ${p.id}` : 'Replay') }
+  const assetOf = (bucket: string) => d.funding.find((b) => b.id === bucket)?.asset ?? s.currency
+  const complete = d.history.filter((h) => h.value != null).length > 1
+  const series = complete ? [{ id: 'v', label: 'Value', color: 'var(--color-gain-fg)', points: d.history.map((h) => ({ t: h.asOf, v: h.value })), area: 0.12 }]
+    : [{ id: 'k', label: 'Known components', color: 'var(--color-text-tertiary)', dash: '4 3', points: d.history.map((h) => ({ t: h.asOf, v: h.known })) }]
+  const markers = d.positions.flatMap((p) => p.operations.flatMap((o) => (o.at ? [{ t: o.at, label: `${OP[o.type] ?? o.type} · ${posTitle(p.id)}` }] : [])))
+  return <>
+    <div className="row" style={{ gap: 'var(--space-2)', flexWrap: 'wrap' }}><Chip>{STATUS[d.status] ?? d.status}</Chip>{d.range.from && d.range.through && <span className="t3">{day(d.range.from)} to {day(d.range.through)}</span>}</div>
+    <Summary s={s} />
+    {d.missing.length > 0 && <Callout tone="warn" icon="alert">{count(d.missing.length, 'operation')} couldn’t be constructed: {d.missing.slice(0, 4).map((m) => `${posTitle(m.position)}${m.at ? ` on ${day(m.at)}` : ''} (${reason(m.reason)})`).join('; ')}{d.missing.length > 4 ? '…' : ''}. Figures that depend on them are unavailable.</Callout>}
+    <h4 className="comp-h">Value over time ({s.currency})</h4>
+    {d.history.filter((h) => (complete ? h.value : h.known) != null).length > 1
+      ? <TimeChart label={`Replay value in ${s.currency}`} h={220} includeZero={false} series={series} markers={markers} hover={hover} onHover={setHover}
+          yFmt={(v) => v.toLocaleString('en-US', { maximumFractionDigits: 0 })}
+          readout={(t) => { const h = d.history.find((x) => x.asOf === t); return h && <><div className="t3">{instant(t)}</div><b>{h.value != null ? native(String(h.value), s.currency) : `Known part ${native(h.known == null ? null : String(h.known), s.currency)}`}</b>{h.quality && <div className="t3">{h.quality.replaceAll('_', ' ')}</div>}</> }} />
+      : <p className="unavailable">Needs at least two valued dates.</p>}
+    {!complete && d.history.length > 1 && <p className="t3">The complete value is unavailable on these dates; the dashed line is only the part with known values.</p>}
+    <h4 className="comp-h">Funding</h4>
+    <div className="dt-wrap"><table className="dt compact"><thead><tr><th scope="col">Account</th><th scope="col" className="r">Starting capital</th><th scope="col" className="r">Lowest known cash</th><th scope="col" className="r">Closing cash</th></tr></thead>
+      <tbody>{d.funding.map((b) => <tr key={b.id}><td>{venueName(b.venue)} {b.asset}</td><td className="r">{native(b.capital, b.asset)}</td><td className="r">{native(b.minimumKnownCash, b.asset)}</td><td className="r">{b.closingCash == null ? 'Unknown' : native(b.closingCash, b.asset)}</td></tr>)}</tbody></table></div>
+    <h4 className="comp-h">Operations</h4>
+    <div className="dt-wrap"><table className="dt compact"><thead><tr><th scope="col">Date</th><th scope="col">Position</th><th scope="col">Type</th><th scope="col" className="r">Contracts</th><th scope="col" className="r">Price</th><th scope="col" className="r">Gross</th><th scope="col" className="r">Fee</th></tr></thead>
+      <tbody>{d.positions.flatMap((p) => p.operations.map((o) => <tr key={p.id + o.id}><td className="t2">{o.at ? instant(o.at) : '—'}</td><td>{posTitle(p.id)}</td><td>{OP[o.type] ?? o.type}</td><td className="r tnum">{qty(o.quantity)}</td><td className="r tnum">{o.price == null ? '—' : contract(o.price, pricePlaces(o.price), assetOf(p.bucket))}</td><td className="r tnum">{o.gross == null ? '—' : native(o.gross, assetOf(p.bucket))}</td><td className="r tnum">{o.fee != null ? native(o.fee, assetOf(p.bucket)) : o.feeMode === 'unknown' ? 'Unknown' : '—'}</td></tr>))}
+        {d.positions.every((p) => !p.operations.length) && <tr><td colSpan={7}><div className="empty"><p>No operation could be constructed.</p></div></td></tr>}</tbody></table></div>
+    {d.warnings.length > 0 && <details className="rp-support"><summary>Evidence notes ({d.warnings.length})</summary><ul className="plain">{d.warnings.map((w, i) => <li key={i} className="t3">{posTitle(w.position)}{w.at ? `, ${day(w.at)}` : ''}: {reason(w.code)}</li>)}</ul></details>}
+  </>
+}
+
+function SaveReplay({ preview, onSaved }: { preview: ReplayPreview; onSaved: () => void }) {
   const [name, setName] = useState('')
-  const [saving, setSaving] = useState<{ token: string; busy: boolean; saved?: SavedReplay; error?: string } | null>(null)
-  const [list, setList] = useState<{ items: ReplayListItem[] } | { error: string } | null>(null)
-  const [tick, setTick] = useState(0)
-  const supported = ASSETS.includes(asset)
-  // Only instruments still listed count: a selection left over from another asset or a sold holding is dropped.
-  const canonical = useCanonical(instruments.map((h) => h.instrument), markets)
-  const byId = new Map(instruments.filter((h) => canonical?.get(h.instrument)).map((h) => [h.instrument, h]))
-  const picks = Object.entries(chosen).filter(([id, amt]) => byId.has(id) && (() => { const p = parseDecimal(amt, 6); return p.ok && !isZero(p.text) && cmp(p.text, '0') > 0 })())
-    .map(([id, amt]) => [id, (parseDecimal(amt, 6) as { text: string }).text] as const).sort(([a], [b]) => (a < b ? -1 : 1))
-  const venues = [...new Set(picks.map(([id]) => byId.get(id)!.venue))].sort()
-  const start = dateStart(from)
-  const fromOk = start != null && Date.parse(start) < Date.parse(through)
-  // The backend requires every entry strictly inside the window, so the window opens one day before the entry date.
-  const config = start == null ? null : {
-    version: 1, from: new Date(Date.parse(start) - 86_400_000).toISOString(), through, mode: 'retrospective',
-    // One bucket per venue, funded with exactly the amounts entered (summed as decimals): no extra capital is assumed.
-    buckets: venues.map((v) => ({ id: v, venue: v, asset, capital: picks.filter(([id]) => byId.get(id)!.venue === v).reduce((s, [, a]) => add(s, a), '0') })),
-    // Position ids follow the instrument, so the same selection always produces the same configuration.
-    positions: picks.map(([id, amount]) => ({ id: `p-${id.slice(0, 8)}`, bucket: byId.get(id)!.venue, instrumentId: canonical!.get(id)!,
-      entry: { at: start, execution: { mode: 'reference', maxAgeSeconds: 86_400 }, fee: { mode: fee === 'Unknown' ? 'unknown' : 'provider' }, size: { mode: 'amount', value: amount } }, remainder: 'hold' })),
-  }
-  const key = config ? JSON.stringify(config) : ''
-  const fresh = state?.config === key ? state : null
-  const expired = !!fresh?.preview && Date.parse(fresh.preview.expiresAt) <= Date.now()
-  const run = async () => {
-    if (!config) return
-    setState({ busy: true, config: key }); setSaving(null)
-    try { const c = await ensureCollection(); setState({ preview: await evaluateReplay(c, config), config: key }) }
-    catch (e) { setState({ error: errText(e), config: key }) }
-  }
+  const [st, setSt] = useState<{ token: string; busy: boolean; saved?: SavedReplay; error?: string } | null>(null)
   const inFlight = useRef(false)
+  const cur = st?.token === preview.previewToken ? st : null
+  const expired = Date.parse(preview.expiresAt) <= Date.now()
   const save = async () => {
-    const p = fresh?.preview
     // One save per preview: a second click, or a preview already saved, does nothing.
-    if (!p || !name.trim() || inFlight.current || saving?.token === p.previewToken && (saving.busy || saving.saved)) return
+    if (!name.trim() || inFlight.current || cur?.busy || cur?.saved) return
     inFlight.current = true
-    setSaving({ token: p.previewToken, busy: true })
+    setSt({ token: preview.previewToken, busy: true })
     try {
       const c = await ensureCollection()
-      const s = await saveReplay(c, name.trim(), p.previewToken)
+      const s = await saveReplay(c, name.trim(), preview.previewToken)
       // Read it back before saying it can be reopened.
       const back = await readReplay(c, s.id)
-      setSaving({ token: p.previewToken, busy: false, saved: back }); setTick((t) => t + 1)
-    } catch (e) { setSaving({ token: p.previewToken, busy: false, error: errText(e) }) } finally { inFlight.current = false }
+      setSt({ token: preview.previewToken, busy: false, saved: back }); onSaved()
+    } catch (e) { setSt({ token: preview.previewToken, busy: false, error: errText(e) }) } finally { inFlight.current = false }
   }
+  return <form className="row rp-act" onSubmit={(e) => { e.preventDefault(); void save() }}>
+    <input className="text-input" maxLength={120} placeholder="Replay name" aria-label="Replay name" value={name} onChange={(e) => setName(e.target.value)} />
+    <Button size="sm" type="submit" disabled={!name.trim() || expired || !!cur?.busy || !!cur?.saved}>{cur?.busy ? 'Saving…' : cur?.saved ? 'Saved' : 'Save replay'}</Button>
+    <small className="t3" role="status">{cur?.saved ? `Saved as ${cur.saved.name} and read back unchanged (revision ${cur.saved.revision}).`
+      : cur?.error ? `Not saved. ${cur.error}` : expired ? 'This preview expired. Replay again to save it.' : `Preview kept until ${instant(preview.expiresAt)}.`}</small>
+  </form>
+}
+
+/** Saved replays: reopen one (its frozen result as saved), rename, duplicate, delete (confirmed), or compare two to four. */
+function SavedReplays({ tick, onChanged }: { tick: number; onChanged: () => void }) {
+  const [list, setList] = useState<{ items: ReplayListItem[] } | { error: string } | null>(null)
   useEffect(() => {
     let live = true
     ensureCollection().then((c) => listReplays(c)).then((items) => live && setList({ items }), (e) => live && setList({ error: errText(e) }))
     return () => { live = false }
   }, [tick])
-  const sv = saving && fresh?.preview && saving.token === fresh.preview.previewToken ? saving : null
-  return (
-    <Card id="replay">
-      <CardHeader title="Historical replay" sub="What if you had entered these instruments on a past date. Hypothetical: it never changes this portfolio." info="The backend prices each entry from its own reference history at that date and freezes the result. Fees stay unknown unless you choose the provider’s schedule." />
-      <div className="card-b">
-        {!supported ? <p className="unavailable">Historical replay supports USD, USDC, pUSD, JupUSD and MANA. This portfolio’s selected asset is {asset}.</p>
-          : instruments.length === 0 ? <p className="unavailable">No held instrument on a venue the replay supports.</p>
-          : !canonical ? <div className="skeleton" style={{ height: 80 }} aria-busy="true" />
-          : byId.size === 0 ? <p className="unavailable">None of these holdings maps to a catalog instrument with recorded history, so none can be replayed.</p> : <>
-          <div className="comp-bar">
-            <label className="tool">Entry date<input className="text-input" type="date" value={from} max={through.slice(0, 10)} onChange={(e) => setFrom(e.target.value)} aria-invalid={!fromOk} /></label>
-            <span className="tool">Fees<Seg label="Replay fees" options={FEES} value={fee} onChange={setFee} /></span>
-            <span className="t3">Through {day(through)}</span>
-          </div>
-          {!fromOk && <p className="t3 warn-t" role="status">{start == null ? 'Enter a valid entry date.' : 'The entry date must be before the end of the replay.'}</p>}
-          {byId.size < instruments.length && <p className="t3">{count(instruments.length - byId.size, 'holding')} without a catalog instrument can’t be replayed and {instruments.length - byId.size === 1 ? 'isn’t' : 'aren’t'} listed.</p>}
-          <div role="list" className="rp-list">{instruments.filter((h) => byId.has(h.instrument)).map((h) => (
-            <div role="listitem" className="list-row" key={h.instrument}>
-              <span><b>{names(h.instrument)}</b><small className="t3" style={{ display: 'block' }}>{venueName(h.venue)}</small></span>
-              <label className="r tool">Amount ({asset})<input className="text-input rp-amt" inputMode="decimal" maxLength={16} placeholder="0" value={chosen[h.instrument] ?? ''}
-                onChange={(e) => setChosen((c) => ({ ...c, [h.instrument]: e.target.value }))} aria-invalid={!!chosen[h.instrument] && !parseDecimal(chosen[h.instrument], 6).ok} /></label>
-            </div>))}</div>
-          <div className="row rp-act">
-            <Button size="sm" disabled={!picks.length || !fromOk || fresh?.busy} onClick={() => void run()}>{fresh?.busy ? 'Replaying…' : 'Replay'}</Button>
-            <small className="t3">{picks.length ? `${count(picks.length, 'entry')} on ${count(venues.length, 'venue')}, funded with exactly these amounts` : 'Enter an amount for at least one instrument.'}</small>
-          </div>
-          {fresh?.error && <Callout tone="warn" icon="alert">Not replayed. {fresh.error}</Callout>}
-          {fresh?.preview && <>
-            <Summary s={fresh.preview.summary} />
-            <form className="row rp-act" onSubmit={(e) => { e.preventDefault(); void save() }}>
-              <input className="text-input" maxLength={120} placeholder="Replay name" aria-label="Replay name" value={name} onChange={(e) => setName(e.target.value)} />
-              <Button size="sm" variant="ghost" type="submit" disabled={!name.trim() || expired || !!sv?.busy || !!sv?.saved}>{sv?.busy ? 'Saving…' : sv?.saved ? 'Saved' : 'Save replay'}</Button>
-              <small className="t3" role="status">{sv?.saved ? `Saved as ${sv.saved.name}; it’s listed below with this frozen result.`
-                : sv?.error ? `Not saved. ${sv.error}` : expired ? 'This preview expired. Replay again to save it.' : `Preview kept until ${instant(fresh.preview.expiresAt)}.`}</small>
-            </form>
-          </>}
-        </>}
-        <SavedReplays list={list} onChanged={() => setTick((t) => t + 1)} />
-      </div>
-    </Card>
-  )
-}
-
-/** Saved replays: reopen one (its frozen result as saved), duplicate it, or compare two to four. */
-function SavedReplays({ list, onChanged }: { list: { items: ReplayListItem[] } | { error: string } | null; onChanged: () => void }) {
   const [open, setOpen] = useState<{ id: string; v?: SavedReplay; error?: string } | null>(null)
   const [picked, setPicked] = useState<string[]>([])
   const [cmpState, setCmp] = useState<{ ids: string; v?: ReplayComparison; error?: string } | null>(null)
-  const [busy, setBusy] = useState<string | null>(null)
+  const [dialog, setDialog] = useState<{ kind: 'rename' | 'duplicate' | 'delete'; r: ReplayListItem } | null>(null)
+  const toast = useToast()
   const reopen = async (id: string) => {
     setOpen({ id })
     try { setOpen({ id, v: await readReplay(await ensureCollection(), id) }) } catch (e) { setOpen({ id, error: errText(e) }) }
-  }
-  const duplicate = async (r: ReplayListItem) => {
-    if (busy) return
-    setBusy(r.id)
-    try { await duplicateReplay(await ensureCollection(), r.id, `${r.name} (copy)`.slice(0, 120)); onChanged() } catch (e) { setOpen({ id: r.id, error: errText(e) }) } finally { setBusy(null) }
   }
   const compare = async () => {
     const ids = picked.join('|')
     setCmp({ ids })
     try { setCmp({ ids, v: await compareReplays(await ensureCollection(), picked) }) } catch (e) { setCmp({ ids, error: errText(e) }) }
   }
+  const finish = (text: string) => { toast(text); setDialog(null); onChanged() }
   if (!list) return <div className="skeleton" style={{ height: 60 }} aria-busy="true" />
-  if ('error' in list) return <p className="t3">Saved replays couldn’t be loaded. {list.error}</p>
+  if ('error' in list) return <div className="empty" role="status"><p>Saved replays couldn’t be loaded. {list.error}</p><button type="button" className="link" onClick={onChanged}>Try again</button></div>
   const items = list.items
   const c = cmpState?.ids === picked.join('|') ? cmpState : null
+  const palette = ['var(--color-data-1)', 'var(--color-data-2)', 'var(--color-data-3)', 'var(--color-data-4)']
   return <>
-    <h4 className="comp-h">Saved replays</h4>
-    {items.length === 0 ? <p className="t3">No saved replays yet.</p> : <div role="list">{items.map((r) => (
+    {items.length === 0 ? <div className="empty"><p>No saved replays yet. Replay a setup and save it to keep its frozen result.</p></div> : <div role="list">{items.map((r) => (
       <div role="listitem" className="list-row" key={r.id}>
         <label className="check"><input type="checkbox" checked={picked.includes(r.id)} disabled={!picked.includes(r.id) && picked.length >= 4} onChange={(e) => setPicked((p) => (e.target.checked ? [...p, r.id] : p.filter((x) => x !== r.id)))} />
-          <span><b>{r.name}</b><small className="t3" style={{ display: 'block' }}>{r.updatedAt ? `Saved ${day(r.updatedAt)}` : 'Saved'}</small></span></label>
-        <span className="row r"><Button size="sm" variant="ghost" onClick={() => void reopen(r.id)}>Reopen</Button><Button size="sm" variant="ghost" disabled={busy === r.id} onClick={() => void duplicate(r)}>{busy === r.id ? 'Duplicating…' : 'Duplicate'}</Button></span>
+          <span><b>{r.name}</b><small className="t3" style={{ display: 'block' }}>{r.updatedAt ? `Saved ${day(r.updatedAt)}` : 'Saved'} · revision {r.revision}</small></span></label>
+        <span className="row r" style={{ flexWrap: 'wrap' }}>
+          <Button size="sm" variant="ghost" onClick={() => void reopen(r.id)}>Reopen</Button>
+          <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'rename', r })}>Rename</Button>
+          <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'duplicate', r })}>Duplicate</Button>
+          <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'delete', r })}>Delete…</Button></span>
       </div>))}</div>}
     {items.length >= 2 && <div className="row rp-act"><Button size="sm" disabled={picked.length < 2} onClick={() => void compare()}>Compare {picked.length >= 2 ? picked.length : ''} replays</Button><small className="t3">Choose two to four.</small></div>}
     {open && <div className="rp-open">
       {open.error ? <p className="t3 warn-t" role="status">{open.error}</p> : !open.v ? <p className="t3" aria-busy="true">Reopening…</p> : <>
-        <h4 className="comp-h">{open.v.name} <Chip>frozen result, revision {open.v.revision}</Chip></h4><Summary s={open.v.summary} /></>}
+        <h4 className="comp-h">{open.v.name} <Chip>frozen result, revision {open.v.revision}</Chip></h4>
+        <ReplayResult s={open.v.summary} d={open.v.detail} title={() => null} /></>}
     </div>}
     {c && (c.error ? <p className="t3 warn-t" role="status">Not compared. {c.error}</p> : !c.v ? <p className="t3" aria-busy="true">Comparing…</p> : <>
       <div className="dt-wrap"><table className="dt compact" aria-label="Replay comparison"><thead><tr><th scope="col">Replay</th><th scope="col" className="r">Start</th><th scope="col" className="r">End</th><th scope="col" className="r">Return</th><th scope="col" className="r">Max drawdown</th></tr></thead>
         <tbody>{c.v.items.map((it) => <tr key={it.id}><td>{it.name}</td><td className="r">{native(it.summary.starting, it.summary.currency)}</td><td className="r">{native(it.summary.ending, it.summary.currency)}</td><td className="r tnum">{pct(it.summary.twr)}</td><td className="r tnum">{pct(it.summary.maximumDrawdown)}</td></tr>)}</tbody></table></div>
-      <p className={c.v.compatible ? 't3 comp-denom' : 'stale'}>{c.v.compatible ? 'Comparable on every dimension the backend checks.' : `Not directly comparable: ${Object.entries(c.v.dimensions).filter(([, ok]) => !ok).map(([k]) => (DIMENSION[k] ?? k).toLowerCase()).join(', ')} differs. Figures are shown side by side, not ranked.`}</p>
+      {c.v.compatible && c.v.items.some((it) => it.normalized.filter((p) => p.index != null).length > 1)
+        ? <TimeChart label="Replays indexed to 100 at their start" h={200} includeZero={false} yFmt={(v) => v.toFixed(0)}
+            series={c.v.items.map((it, i) => ({ id: it.id, label: it.name, color: palette[i % palette.length], points: it.normalized.map((p) => ({ t: p.asOf, v: p.index })) }))} />
+        : null}
+      <p className={c.v.compatible ? 't3 comp-denom' : 'stale'}>{c.v.compatible ? 'Comparable on every dimension the backend checks.' : `Not directly comparable: ${Object.entries(c.v.dimensions).filter(([, ok]) => !ok).map(([k]) => (DIMENSION[k] ?? k).toLowerCase()).join(', ')} differs. Figures are shown side by side, not ranked or charted together.`}</p>
     </>)}
+    {dialog?.kind === 'rename' && <NameModal title="Rename replay" action="Rename" initial={dialog.r.name} onClose={() => setDialog(null)}
+      run={async (n) => { await renameReplay(await ensureCollection(), dialog.r.id, dialog.r.revision, n); if (open?.id === dialog.r.id) void reopen(dialog.r.id); finish(`Renamed to ${n}`) }} />}
+    {dialog?.kind === 'duplicate' && <NameModal title="Duplicate replay" action="Duplicate" initial={`${dialog.r.name} (copy)`.slice(0, 120)} onClose={() => setDialog(null)}
+      run={async (n) => { await duplicateReplay(await ensureCollection(), dialog.r.id, n); finish(`Saved ${n}`) }} />}
+    {dialog?.kind === 'delete' && <DeleteModal name={dialog.r.name} onClose={() => setDialog(null)}
+      run={async () => { await deleteReplay(await ensureCollection(), dialog.r.id, dialog.r.revision); if (open?.id === dialog.r.id) setOpen(null); setPicked((p) => p.filter((x) => x !== dialog.r.id)); finish(`Deleted ${dialog.r.name}`) }} />}
   </>
+}
+
+function NameModal({ title, action, initial, run, onClose }: { title: string; action: string; initial: string; run: (name: string) => Promise<void>; onClose: () => void }) {
+  const [v, setV] = useState(initial)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const go = async () => { if (!v.trim() || busy) return; setBusy(true); setError(null); try { await run(v.trim()) } catch (e) { setError(errText(e)) } finally { setBusy(false) } }
+  return <Modal title={title} onClose={onClose} footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button disabled={!v.trim() || busy} onClick={() => void go()}>{busy ? 'Saving…' : action}</Button></>}>
+    <label className="add-field"><span className="l">Name</span><input className="text-input" maxLength={120} value={v} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void go() }} /></label>
+    {error && <Callout tone="warn" icon="alert">{error}</Callout>}
+  </Modal>
+}
+function DeleteModal({ name, run, onClose }: { name: string; run: () => Promise<void>; onClose: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const go = async () => { setBusy(true); setError(null); try { await run() } catch (e) { setError(errText(e)) } finally { setBusy(false) } }
+  return <Modal title="Delete this replay?" sub={name} onClose={onClose} footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy} onClick={() => void go()}>{busy ? 'Deleting…' : 'Delete replay'}</Button></>}>
+    <p>The saved replay and its frozen result are removed. Other replays, scenarios and portfolios don’t change. This can’t be undone.</p>
+    {error && <Callout tone="warn" icon="alert">{error}</Callout>}
+  </Modal>
 }
