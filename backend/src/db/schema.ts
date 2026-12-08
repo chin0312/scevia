@@ -126,7 +126,7 @@ export const events = scevia.table(
     lifecycle: text('lifecycle').notNull().default('unknown'),
     resolvesAt: timestamp('resolves_at', { withTimezone: true }),
     sourceUpdatedAt: timestamp('source_updated_at', { withTimezone: true }),
-    officialLink: jsonb('official_link').$type<{ url: string; source: 'polymarket_gamma' | 'kalshi_public_api'; verifiedAt: string }>(),
+    officialLink: jsonb('official_link').$type<{ url: string; source: 'polymarket_gamma' | 'kalshi_public_api' | 'jupiter_prediction_api' | 'hyperliquid_outcome_meta'; verifiedAt: string }>(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
@@ -149,7 +149,7 @@ export const markets = scevia.table(
     settlementRules: text('settlement_rules'),
     settlementAssetCode: text('settlement_asset_code'),
     sourceUpdatedAt: timestamp('source_updated_at', { withTimezone: true }),
-    officialLink: jsonb('official_link').$type<{ url: string; source: 'polymarket_gamma' | 'kalshi_public_api'; verifiedAt: string }>(),
+    officialLink: jsonb('official_link').$type<{ url: string; source: 'polymarket_gamma' | 'kalshi_public_api' | 'jupiter_prediction_api' | 'hyperliquid_outcome_meta'; verifiedAt: string }>(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
@@ -620,6 +620,23 @@ export const reviewedBinaryRules = scevia.table('reviewed_binary_rules', {
 }, (table) => [
   check('reviewed_binary_distinct_legs', sql`${table.yesInstrumentId} <> ${table.noInstrumentId}`),
   check('reviewed_binary_evidence_required', sql`length(trim(${table.evidence})) > 0`),
+])
+
+/** Maintainer-reviewed geography and subject of a canonical event, from the venue's own rules or series. One review per
+ *  event, never moved in time; it fills only what exact venue series rules don't already classify. */
+export const reviewedEventClassifications = scevia.table('reviewed_event_classifications', {
+  eventId: uuid('event_id').primaryKey().references(() => events.id, { onDelete: 'cascade' }),
+  region: text('region').notNull(),
+  subcategory: text('subcategory'),
+  /** What the event's outcome measures, when it is a financial or economic quantity (`us_federal_funds_rate`), or
+   *  `none` when it has no financial underlying (a championship). Null: not reviewed. */
+  underlying: text('underlying'),
+  /** When the underlying was reviewed (it may follow the region review); it is known from then on. */
+  underlyingReviewedAt: timestamp('underlying_reviewed_at', { withTimezone: true }),
+  evidence: text('evidence').notNull(),
+  reviewedAt: timestamp('reviewed_at', { withTimezone: true }).notNull(),
+}, (table) => [
+  check('reviewed_event_classification_evidence_required', sql`length(trim(${table.evidence})) > 0`),
 ])
 
 export const reviewedSettlementConstraints = scevia.table('reviewed_settlement_constraints', {

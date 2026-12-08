@@ -57,7 +57,9 @@ export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?
     const existing = await current(request.principalId!)
     return existing ? payload(existing) : await dataset() ? { status: 'initialization_required' } : unavailable
   })
-  app.post<{ Body: unknown }>('/demo/refresh', { config: { rateLimit: { max: 8, timeWindow: '1 minute' } } }, async (request, reply) => {
+  // A full Sample sweep is ceil(markets / 4) pages; it must finish inside one window so every live quote shares the
+  // valuation cutoff (live outcome books stand for two minutes).
+  app.post<{ Body: unknown }>('/demo/refresh', { config: { rateLimit: { max: 16, timeWindow: '1 minute' } } }, async (request, reply) => {
     const body = z.object({ portfolioId: z.uuid(), revision: z.string().length(64), offset: z.number().int().min(0).max(500).optional() }).strict().safeParse(request.body)
     if (!body.success) return reply.code(422).send({ error: { code: 'invalid_demo_request' } })
     const { portfolioId, revision, offset: requestedOffset } = body.data
@@ -260,6 +262,9 @@ export function registerDemoRoutes(app: FastifyInstance, db: Database, settings?
           })
           if (normalized.kind !== 'market') throw new Error('invalid_demo_market')
           await upsertMarket(tx, market.provider, normalized)
+          // The captured catalog category belongs to this revision's own copy; category analytics read the catalog row.
+          if (market.category) await tx.update(markets).set({ category: market.category })
+            .where(and(eq(markets.providerCode, market.provider), eq(markets.externalId, externalMarketId)))
           if (manifest.evidenceKind === 'authorized_capture') {
             const [existing] = await tx.select({ id: markets.id }).from(markets)
               .where(and(eq(markets.providerCode, market.provider), eq(markets.externalId, market.nativeMarket))).limit(1)

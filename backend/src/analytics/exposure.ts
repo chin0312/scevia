@@ -84,19 +84,21 @@ export function analyzeExposure(state: Replay, asset: string, accounts: string[]
   const eventAllocation = [...grouped].map(([event, group]) => ({ event, holdings: group.holdings,
     knownValue: group.knownValue.toFixed(), unavailableMarks: group.unavailableMarks }))
   const supported = new Set<string>()
-  const groups: BinaryGroup[] = rules.filter((rule) => rule.asset === asset && rule.reviewedAt.toISOString() <= state.asOf
+  // A reviewed rule in another settlement asset keeps its outcome logic in the joint enumeration with no payout here
+  // (an NBA champion is one team on every venue), so a cross-venue component is not left without a rule.
+  const groups: BinaryGroup[] = rules.filter((rule) => rule.reviewedAt.toISOString() <= state.asOf
     && instruments.get(rule.yes)?.market === rule.market && instruments.get(rule.no)?.market === rule.market
     && ['open', 'closed'].includes(instruments.get(rule.yes)?.lifecycle ?? '')
     && metadata.filter((identity) => identity.market === rule.market).length === 2)
     .flatMap((rule) => {
-      const legs = holdings.filter((holding) => [rule.yes, rule.no].includes(holding.instrument) && identityFor(holding)?.market === rule.market
+      const legs = rule.asset !== asset ? [] : holdings.filter((holding) => [rule.yes, rule.no].includes(holding.instrument) && identityFor(holding)?.market === rule.market
         && holding.quantityStatus !== 'partial')
         .map((holding) => ({ instrument: holding.instrument, account: holding.account, venue: holding.venue, quantity: holding.quantity,
           mark: holding.markStatus === 'estimated' ? holding.mark : null }))
       if (!legs.length && !graph.has(rule.market)) return []
       if (legs.length) supported.add(rule.market)
       const fixed = outcomeOverrides?.get(rule.market)
-      return [{ id: rule.market, yes: rule.yes, no: rule.no, asset: rule.asset, legs, ...(fixed ? { fixed } : {}) }]
+      return [{ id: rule.market, yes: rule.yes, no: rule.no, asset, legs, ...(fixed ? { fixed } : {}) }]
     })
   const feasibleIds = new Set(groups.map((group) => group.id))
   const eligibleRules = rules.filter((rule) => feasibleIds.has(rule.market))
@@ -171,6 +173,8 @@ export function analyzeExposure(state: Replay, asset: string, accounts: string[]
       feeInclusivePayoff: payoffAfterBasis('feeInclusiveBasis'),
       payoutBasis: 'gross_contractual_excluding_cash_fees_and_pending_entitlements',
       unsupported, evidenceTier: 'independently_reviewed_rule', rules: eligibleRules, constraints: applied, cashInclusive, result },
+    /** The enumeration inputs, for the joint settlement across settlement assets (not part of the exposure response). */
+    jointInputs: { groups, constraints: applied, missing: [...graph].filter((market) => !feasibleIds.has(market)), graphLimit },
     timeline: instrumentRows.filter((row) => row.resolvesAt !== null).sort((a, b) => a.resolvesAt!.localeCompare(b.resolvesAt!)),
     resolutionExposure: { basis: 'event_catalog_schedule_hint', timingIsMarketVerified: false,
       buckets: resolutionBuckets(instrumentRows, state.asOf) },
@@ -248,15 +252,15 @@ export function analyzeReportedExposure(snapshots: ReportedSnapshot[], coverage:
       referenceMark: usableMark ? row.mark : null,
       observedMarketValue: recent && member ? new D(row.quantity).isZero() ? '0' : usableMark ? new D(row.quantity).mul(row.mark!).toFixed() : null : null }
   })
-  const eligibleRules = rules.filter((rule) => rule.asset === asset && rule.reviewedAt.toISOString() <= asOf
+  const eligibleRules = rules.filter((rule) => rule.reviewedAt.toISOString() <= asOf
     && index.get(rule.yes)?.market === rule.market && index.get(rule.no)?.market === rule.market
     && ['open', 'closed'].includes(index.get(rule.yes)?.lifecycle ?? '') && metadata.filter((item) => item.market === rule.market).length === 2)
   const matched = rows.filter((row) => row.eligibleQuantity && new D(row.quantity).gt(0)
-    && eligibleRules.some((rule) => rule.yes === row.instrument || rule.no === row.instrument))
+    && eligibleRules.some((rule) => rule.asset === asset && (rule.yes === row.instrument || rule.no === row.instrument)))
   const connected = connectedMarkets(matched.flatMap((row) => row.market ?? []), edges)
   const groups = eligibleRules.filter((rule) => connected.has(rule.market)).map((rule) => ({
-    id: rule.market, yes: rule.yes, no: rule.no, asset: rule.asset,
-    legs: matched.filter((row) => row.instrument === rule.yes || row.instrument === rule.no)
+    id: rule.market, yes: rule.yes, no: rule.no, asset,
+    legs: rule.asset !== asset ? [] : matched.filter((row) => row.instrument === rule.yes || row.instrument === rule.no)
       .map((row) => ({ instrument: row.instrument, quantity: row.quantity, account: row.account, venue: row.venue, mark: row.referenceMark })),
   }))
   const result = graphLimit ? { status: 'unavailable' as const, reason: 'reviewed_graph_limit' }
@@ -284,3 +288,37 @@ export function analyzeReportedExposure(snapshots: ReportedSnapshot[], coverage:
     rows, settlement: { scope: 'eligible_observed_positions_only', unsupportedCount: rows.filter((row) => !matched.includes(row)).length,
       result } }
 }
+
+/**
+ * Settlement of every settlement asset together, in one reporting currency. Each asset's reviewed groups keep their
+ * legs; a unit payout becomes that asset's FX reference rate (marks are converted the same way), so one joint
+ * enumeration respects reviewed constraints that link markets across venues and assets (an NBA champion is one team
+ * everywhere). A group whose asset has no FX reference makes the result unavailable; nothing is assumed at parity.
+ */
+/** One settlement enumeration across settlement assets. A group's legs are held in the part (asset) that lists them;
+ *  elsewhere the group is a zero-leg logic group. Payouts and marks are converted at each asset's rate. */
+export function jointSettlement(parts: Array<{ asset: string; rate: string | null
+  jointInputs: { groups: BinaryGroup[]; constraints: SettlementConstraint[]; missing: string[]; graphLimit: boolean } }>, currency: string) {
+  if (parts.some((part) => part.jointInputs.graphLimit)) return { status: 'unavailable' as const, reason: 'reviewed_graph_limit' }
+  const rates = new Map(parts.map((part) => [part.asset, part.rate]))
+  const groups = new Map<string, BinaryGroup>()
+  for (const part of parts) {
+    for (const group of part.jointInputs.groups) {
+      const own = group.legs.length > 0
+      if (!own && groups.has(group.id)) continue
+      if (own) {
+        const rate = rates.get(part.asset)
+        if (!rate) return { status: 'unavailable' as const, reason: 'missing_fx_reference' }
+        groups.set(group.id, { ...group, asset: currency, unitPayout: new D(group.unitPayout ?? '1').mul(rate).toFixed(),
+          legs: group.legs.map((leg) => ({ ...leg, mark: leg.mark === null ? null : new D(leg.mark).mul(rate).toFixed() })) })
+      } else if (!groups.get(group.id)?.legs.length) groups.set(group.id, { ...group, asset: currency, unitPayout: '1', legs: [] })
+    }
+  }
+  if ([...groups.values()].every((group) => group.legs.length === 0)) return { status: 'unavailable' as const, reason: 'no_supported_groups' }
+  const constraints = new Map(parts.flatMap((part) => part.jointInputs.constraints).map((edge) => [`${edge.left}|${edge.right}|${edge.kind}`, edge]))
+  const missing = [...new Set(parts.flatMap((part) => part.jointInputs.missing))].filter((id) => !groups.has(id))
+  const ids = new Set([...groups.keys(), ...missing])
+  return settlementRisk([...groups.values()], [...constraints.values()].filter((edge) => ids.has(edge.left) && ids.has(edge.right))
+    .map(({ left, right, kind }) => ({ left, right, kind })), missing)
+}
+

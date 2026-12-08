@@ -1,4 +1,4 @@
-import { prepareAccounting, replayAccounting } from './ledger.js'
+import { prepareAccounting, replayAccounting, type AccountingOptions } from './ledger.js'
 import type { Evidence } from './model.js'
 
 const referenceKey = ({ venue, account, asset, instrument }: Evidence['observation']) =>
@@ -19,7 +19,7 @@ function prefix(rows: Evidence[], asOf: string) {
 
 // Ordinary references change valuation only. Keep unusual evidence in the
 // canonical path so disputed marks and economic duplicates remain auditable.
-export function prepareHistoricalProjection(evidence: Evidence[]) {
+export function prepareHistoricalProjection(evidence: Evidence[], options: AccountingOptions = { carryForward: true }) {
   const financial: Evidence[] = []
   const references = new Map<string, Evidence[]>()
   const markIds = new Set<string>()
@@ -82,7 +82,7 @@ export function prepareHistoricalProjection(evidence: Evidence[]) {
       const count = prefix(financial, asOf)
       let project = prepared.get(count)
       if (!project) {
-        project = prepareAccounting(financial.slice(0, count), asOf)
+        project = prepareAccounting(financial.slice(0, count), asOf, false, options)
         prepared.set(count, project)
       }
       const marks = [...references.values()].flatMap((rows) => {
@@ -95,7 +95,7 @@ export function prepareHistoricalProjection(evidence: Evidence[]) {
         if (marks.some(({ observation }) => !scopes.has(cashKey(observation)))) result = null
       }
     }
-    const canonical = result ?? replayAccounting(evidence, asOf)
+    const canonical = result ?? replayAccounting(evidence, asOf, false, options)
     results.set(asOf, canonical)
     return canonical
   }

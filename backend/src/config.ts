@@ -24,6 +24,8 @@ const serverEnvironmentSchema = z.object({
   DEV_AUTH_TOKEN: z.string().optional(),
   DEV_PRINCIPAL_ID: z.string().uuid().default('00000000-0000-4000-8000-000000000001'),
   CORS_ORIGINS: z.string().default('http://localhost:5173'),
+  // Requests per client per minute. Production keeps 100; local development defaults to 600 (one reader's pages fan out).
+  REQUESTS_PER_MINUTE: z.coerce.number().int().min(10).max(10_000).optional(),
   WEB_DIST_PATH: z.string().refine(isAbsolute, 'WEB_DIST_PATH must be absolute').optional(),
 })
 
@@ -78,6 +80,7 @@ export interface ServerConfig extends DatabaseConfig {
   devAuthToken?: string
   devPrincipalId: string
   corsOrigins: string[]
+  requestsPerMinute?: number
 }
 
 export function loadDatabaseConfig(env: NodeJS.ProcessEnv = process.env): DatabaseConfig {
@@ -229,6 +232,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       publicKeyFile: externalAuth.EXTERNAL_AUTH_PUBLIC_KEY_FILE } } : {}),
     devPrincipalId: parsed.DEV_PRINCIPAL_ID,
     corsOrigins,
+    requestsPerMinute: parsed.REQUESTS_PER_MINUTE ?? (parsed.NODE_ENV === 'production' ? 100 : 600),
     ...(parsed.WEB_DIST_PATH ? { webDistPath: parsed.WEB_DIST_PATH } : {}),
   }
 }

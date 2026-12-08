@@ -260,6 +260,20 @@
       "when": 1796669780237,
       "tag": "0036_canonical_official_navigation",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1796749875467,
+      "tag": "0037_reviewed_event_classifications",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1796753822755,
+      "tag": "0038_reviewed_event_underlying",
+      "breakpoints": true
     }
   ]
 }

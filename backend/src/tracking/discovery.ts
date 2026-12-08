@@ -1,5 +1,5 @@
 import { classifyMarket } from './classification.js'
-import { bindCatalogLink } from './catalog-navigation.js'
+import { bindCatalogLink, bindNativeLink } from './catalog-navigation.js'
 import { ProviderAdapterError } from '../providers/adapter.js'
 import { PredexonError } from '../providers/predexon/client.js'
 import { parseCatalogLink } from './market-link.js'
@@ -11,7 +11,7 @@ import { manifoldMarketId, manifoldPrice, type ManifoldMarketData } from '../pro
 import { underlyingSpotContext, forecastBtcContext } from '../providers/jupiter/underlying.js'
 import { solanaUsdcMint, type HeliusMintVerifier } from '../providers/jupiter/solana.js'
 import { jupiterEventCategory, jupiterEventFilter, jupiterForecastId, jupiterSearchTerm, type JupiterForecastService } from '../providers/jupiter/market-data.js'
-import { jupiterMarketId, type JupiterPredictionService } from '../providers/jupiter/prediction.js'
+import { jupiterEventUrl, jupiterMarketId, type JupiterPredictionService } from '../providers/jupiter/prediction.js'
 import { IdentityConflict, registerInstrumentMappings } from './instrument-mapping.js'
 import { and, desc, eq, gt, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
@@ -58,7 +58,7 @@ function acquisitionFailure(error: unknown) {
 }
 
 export function registerMarketEvidence(app: FastifyInstance, db: Database,
-  kalshi?: Pick<KalshiMarketDataService, 'lookup'> & Partial<Pick<KalshiMarketDataService, 'depth' | 'resolve' | 'list'>>, polymarket?: Pick<PolymarketMarketDataService, 'discoverCondition' | 'trackingSnapshot'> & Partial<Pick<PolymarketMarketDataService, 'nativeBooks'>>, jupiter?: Pick<JupiterForecastService, 'list' | 'lookup'> & Partial<Pick<JupiterForecastService, 'search' | 'orderbook'>>, solana?: Pick<HeliusMintVerifier, 'verify'>, coingeckoKey?: string, manifold?: ManifoldMarketData, hyperliquid?: HyperliquidOutcomes, hyperliquidContextKey?: string, router?: MarketRouter,
+  kalshi?: Pick<KalshiMarketDataService, 'lookup'> & Partial<Pick<KalshiMarketDataService, 'depth' | 'resolve' | 'list' | 'eventPage'>>, polymarket?: Pick<PolymarketMarketDataService, 'discoverCondition' | 'trackingSnapshot'> & Partial<Pick<PolymarketMarketDataService, 'nativeBooks'>>, jupiter?: Pick<JupiterForecastService, 'list' | 'lookup'> & Partial<Pick<JupiterForecastService, 'search' | 'orderbook'>>, solana?: Pick<HeliusMintVerifier, 'verify'>, coingeckoKey?: string, manifold?: ManifoldMarketData, hyperliquid?: HyperliquidOutcomes, hyperliquidContextKey?: string, router?: MarketRouter,
   jupiterMarkets?: Pick<JupiterPredictionService, 'market' | 'book'> & Partial<Pick<JupiterPredictionService, 'discover' | 'search'>>,
   polymarketGamma?: Pick<PolymarketMarketDataService, 'discoverGammaMarket'> & Partial<Pick<PolymarketMarketDataService, 'resolve' | 'search'>>) {
   const pending = new Map<string, { expires: number; value: ReturnType<typeof acquire> }>()
@@ -101,6 +101,9 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
     let tradingOpensAt: Date | null = null
     let tradingClosesAt: Date | null = null
     let resolution: TrackedResolution | null = null
+    /** Official pages built from the venue's own identifiers (Jupiter and Hyperliquid publish no link field). */
+    let nativeLinks: { market: string; event: string } | null = null
+    let kalshiEventLink: string | null = null
     const aggregate = (input.provider === 'kalshi' || input.provider === 'polymarket') && input.source !== 'native'
       && (forceAggregator || input.source === 'predexon' || input.source === 'prediction' || !(input.provider === 'kalshi' ? kalshi : polymarket))
     if (aggregate && router && (input.provider === 'kalshi' || input.provider === 'polymarket')) {
@@ -136,13 +139,15 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
       if (!row) return { status: 'lifecycle_unverified' as const }
       const lifecycle = row.deadline <= row.retrievedAt ? 'closed' : row.quotes.length ? 'open' : 'unknown'
       metadata = { denomination: 'USDC', lifecycle, lifecycleBasis: 'deadline_or_eligible_book', bookDiagnostics: row.diagnostics, closeTime: row.deadline.getTime(),
-        retrievedAt: row.retrievedAt, threshold: row.threshold, underlying: row.underlying, rule: row.underlying + '-USDC perpetual mark touch for three seconds' }
+        retrievedAt: row.retrievedAt, family: row.family, resolvesAt: row.resolvesAt.toISOString(),
+        ...(row.underlying ? { threshold: row.threshold, underlying: row.underlying, rule: row.underlying + '-USDC perpetual mark touch for three seconds' } : {}) }
+      nativeLinks = { market: row.link, event: row.eventLink }
       tradingClosesAt = row.deadline
-      market = normalizedRecordSchema.parse({ kind: 'market', externalEventId: row.id, externalMarketId: row.id,
-        eventName: row.title, marketTitle: row.title, marketLifecycle: lifecycle, eventLifecycle: 'unknown',
+      market = normalizedRecordSchema.parse({ kind: 'market', externalEventId: row.eventId, externalMarketId: row.id,
+        eventName: row.eventName, marketTitle: row.title, marketLifecycle: lifecycle, eventLifecycle: 'unknown',
         settlementAssetCode: 'USDC', rawPayload: {}, sourceUpdatedAt: row.retrievedAt.toISOString(),
-        eventSourceUpdatedAt: row.retrievedAt.toISOString(), eventResolvesAt: null, eventDescription: null,
-        resolutionRules: row.title, settlementRules: null,
+        eventSourceUpdatedAt: row.retrievedAt.toISOString(), eventResolvesAt: row.resolvesAt.toISOString(), eventDescription: null,
+        resolutionRules: row.rules, settlementRules: null,
         outcomes: row.outcomes.map((leg) => ({ externalId: leg.id, name: leg.side.toUpperCase(), outcomeType: leg.side,
           payoutAmount: null, settlementAssetCode: 'USDC' })) })
       quotes = row.quotes
@@ -173,10 +178,13 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
       tradingOpensAt = row.openTime
       tradingClosesAt = row.closeTime
       providerSource = 'jupiter_orderbook'
+      nativeLinks = { market: jupiterEventUrl(row.eventId), event: jupiterEventUrl(row.eventId) }
       market = normalizedRecordSchema.parse({ kind: 'market', externalEventId: row.eventId, externalMarketId: row.marketId,
         eventName: row.eventTitle ?? row.eventId, marketTitle: row.title, marketLifecycle: row.lifecycle, eventLifecycle: 'unknown',
         eventDescription: null, resolutionRules: row.rules, settlementRules: null, eventSourceUpdatedAt: row.retrievedAt.toISOString(),
-        settlementAssetCode: row.settlementAsset, sourceUpdatedAt: row.retrievedAt.toISOString(), eventResolvesAt: null,
+        settlementAssetCode: row.settlementAsset, sourceUpdatedAt: row.retrievedAt.toISOString(),
+        // Jupiter's scheduled resolution, else its close (a mirrored market settles when its upstream market does).
+        eventResolvesAt: (row.resolveAt ?? row.closeTime)?.toISOString() ?? null,
         outcomes: row.outcomes.map((leg) => ({ externalId: leg.id, name: leg.name, outcomeType: leg.side, payoutAmount: null,
           settlementAssetCode: row.settlementAsset })), rawPayload: {} })
       if (row.lifecycle === 'open' && !identityOnly) {
@@ -220,8 +228,10 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
       tradingClosesAt = row.tradingClosesAt ? new Date(row.tradingClosesAt) : null
       resolution = row.resolution && row.outcomes.some((leg) => leg.id === row.resolution?.winningInstrument)
         ? { ...row.resolution, source: 'kalshi_trade_api', settlementTime: row.resolution.knownAt } : null
+      const page = kalshi.eventPage ? await kalshi.eventPage(row.eventTicker, signal).catch(() => null) : null
+      if (page?.url) kalshiEventLink = page.url
       market = normalizedRecordSchema.parse({ kind: 'market', externalEventId: row.eventTicker, externalMarketId: row.marketTicker,
-        eventName: row.eventTicker, marketTitle: row.title, marketLifecycle: row.lifecycle, eventLifecycle: 'unknown',
+        eventName: page?.title ?? row.eventTicker, marketTitle: row.title, marketLifecycle: row.lifecycle, eventLifecycle: 'unknown',
         eventDescription: null, resolutionRules: null, settlementRules: null, eventSourceUpdatedAt: row.retrievedAt,
         settlementAssetCode: 'USD', sourceUpdatedAt: row.retrievedAt, eventResolvesAt: row.expectedResolutionAt,
         outcomes: row.outcomes.map((leg) => ({ externalId: leg.id, name: leg.name, outcomeType: leg.side, payoutAmount: null, settlementAssetCode: 'USD' })),
@@ -309,6 +319,13 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
       if (category.success && catalog.sourceUpdatedAt) {
         await tx.update(markets).set({ category: category.data.category }).where(and(eq(markets.id, entry!.id),
           sql`${markets.sourceUpdatedAt} <= ${new Date(catalog.sourceUpdatedAt).toISOString()}::timestamptz`))
+      }
+      if (kalshiEventLink && input.provider === 'kalshi') {
+        await bindCatalogLink(tx, { provider: 'kalshi', kind: 'event', nativeId: catalog.externalEventId, url: kalshiEventLink })
+      }
+      if (nativeLinks && (input.provider === 'jupiter' || input.provider === 'hyperliquid')) {
+        await bindNativeLink(tx, { provider: input.provider, kind: 'market', nativeId: catalog.externalMarketId, url: nativeLinks.market })
+        await bindNativeLink(tx, { provider: input.provider, kind: 'event', nativeId: catalog.externalEventId, url: nativeLinks.event })
       }
       if (input.provider === 'polymarket' && !aggregate) {
         const links = z.object({ marketUrl: z.string().optional(), eventUrl: z.string().optional() }).safeParse(metadata)

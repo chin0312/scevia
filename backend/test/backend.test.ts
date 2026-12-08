@@ -44,6 +44,7 @@ import {
   dataCoverage,
   markets as marketTable,
   cashBalanceSnapshots,
+  reviewedSettlementConstraints,
 } from '../src/db/schema.js'
 import { loadConfig } from '../src/config.js'
 import { matchesDevelopmentBearer } from '../src/http/auth.js'
@@ -455,7 +456,7 @@ describe('migrations and canonical persistence', () => {
     })) }
     const evaluation = await app.inject({ method: 'POST', url: root + '/evaluate-denominations', headers, payload: bundle })
     expect(evaluation.json()).toMatchObject({ reporting: { currency: 'SGD', endingValue: '237.6' },
-      fundingTransfers: false, jointSettlement: { status: 'unavailable' } })
+      fundingTransfers: false, jointSettlement: { status: 'no_open_exposure', currency: 'SGD' } })
     const stored = await app.inject({ method: 'POST', url: root + '/denomination-scenarios', headers,
       payload: { ...bundle, name: 'Frozen mixed', previewDigest: evaluation.json().previewDigest } })
     expect(stored.statusCode, stored.body).toBe(201)
@@ -837,6 +838,11 @@ describe('migrations and canonical persistence', () => {
       expect(created.statusCode, created.body).toBe(200)
       const { portfolioId, revision } = created.json()
       expect(created.json()).toMatchObject({ mode: 'fixture', capturedAt: new Date(capturedAt).toISOString(), transactions: 'hypothetical' })
+      // The captured catalog category is kept on the revision's own copy, where category analytics read it.
+      const copies = await database.select({ external: markets.externalId, category: markets.category }).from(markets)
+        .where(sql`${markets.externalId} like ${'simulation:' + revision + ':%'}`)
+      expect(Object.fromEntries(copies.map((row) => [row.external.split(':').slice(2).join(':'), row.category])))
+        .toEqual({ 'SAMPLE-OPEN': null, 'PM-CONDITION': 'Test', 'SAMPLE-CLOSED': null })
       expect((await demo(app, 'POST')).json().portfolioId).toBe(portfolioId)
       const otherId = (await demo(other, 'POST')).json().portfolioId
       expect(otherId).not.toBe(portfolioId)
@@ -5200,4 +5206,64 @@ it('classifies exact event subjects without treating venue or company location a
   expect(classify('hyperliquid', '123', 'Crypto', 'Will Bitcoin be discussed in Japan?')).toMatchObject({
     region: { value: 'Unclassified' }, underlying: null,
   })
+})
+
+it('groups eligible sports subjects for Composition without changing financial mappings', async () => {
+  const { compositionUnderlying } = await import('../src/tracking/classification.js')
+  expect(compositionUnderlying('none', 'kalshi', 'KXNBA-27', 'Sports', 'Pro Basketball Finals', null)).toBe('subject_nba')
+  expect(compositionUnderlying(null, 'jupiter', 'POLY-123', 'Sports', 'NBA: 2027 Champion', null)).toBe('subject_nba')
+  expect(compositionUnderlying(null, 'polymarket', '123', 'Sports', 'Super Bowl winner', null)).toBe('subject_nfl')
+  expect(compositionUnderlying(null, 'polymarket', '123', 'Politics', 'NFL mention', null)).toBeNull()
+  expect(compositionUnderlying('bitcoin', 'kalshi', 'KXNBA-27', 'Sports', 'NBA: 2027 Champion', null)).toBe('bitcoin')
+  expect(compositionUnderlying('none', 'polymarket', '123', 'Sports', 'Who will win?', null)).toBeNull()
+  expect(compositionUnderlying(null, 'polymarket', '123', 'Sports', 'Formula 1 winner', null)).toBe('subject_formula_1')
+  expect(compositionUnderlying(null, 'polymarket', '123', 'Technology', 'Will OpenAI launch a model?', null)).toBe('subject_openai')
+  expect(compositionUnderlying('none', 'jupiter', 'POLY-123', 'Politics', 'Democratic Presidential Nominee 2028', 'party_nominations')).toBe('subject_us_presidential_nominations')
+  expect(compositionUnderlying('none', 'jupiter', 'POLY-123', 'Politics', 'Presidential nominee', 'party_nominations')).toBeNull()
+})
+
+it('records reviewed event classifications and settlement constraints once, and classifies with them', async () => {
+  const app = await buildApp({ database, config: { ...testConfig(), coingeckoUnderlyingKey: 'fixture-pro-key' } })
+  openApps.push(app)
+  const headers = { authorization: `Bearer ${TOKEN}` }
+  const binary = async (provider: string, external: string) => {
+    const [event] = await database.insert(events).values({ providerCode: provider, externalId: external + '-EV', name: external + ' event' }).returning()
+    const [market] = await database.insert(markets).values({ providerCode: provider, externalId: external, eventId: event!.id,
+      title: external, settlementAssetCode: 'USD', lifecycle: 'open' }).returning()
+    await database.insert(instruments).values(['yes', 'no'].map((side) => ({ marketId: market!.id, externalId: external + ':' + side,
+      outcomeName: side, outcomeType: side, settlementAssetCode: 'USD' })))
+    return { event: event!.id, market: market!.id }
+  }
+  const a = await binary('kalshi', 'KXCLASS-A'), b = await binary('kalshi', 'KXCLASS-B')
+  const put = (url: string, payload: object) => app.inject({ method: 'PUT', url, headers, payload })
+  // Region must be a known region other than Unclassified, the subject a reviewed subcategory, the evidence real text.
+  expect((await put('/v1/reviewed-event-classifications', { eventId: a.event, region: 'Unclassified', subcategory: null, evidence: 'Venue series rules' })).statusCode).toBe(422)
+  expect((await put('/v1/reviewed-event-classifications', { eventId: a.event, region: 'North America', subcategory: 'astrology', evidence: 'Venue series rules' })).statusCode).toBe(422)
+  const ok = await put('/v1/reviewed-event-classifications', { eventId: a.event, region: 'North America', subcategory: 'basketball', evidence: 'The NBA championship, per the venue rules.' })
+  expect(ok.statusCode, ok.body).toBe(200)
+  expect((await put('/v1/reviewed-event-classifications', { eventId: a.event, region: 'Europe', subcategory: 'basketball', evidence: 'A conflicting re-review' })).json())
+    .toEqual({ error: { code: 'event_classification_conflict' } })
+  expect((await app.inject({ method: 'GET', url: '/v1/reviewed-event-classifications?event=' + a.event, headers })).json().items).toHaveLength(1)
+  const { reviewedEventsByMarket } = await import('../src/tracking/reviewed-classification.js')
+  const { classifyMarket } = await import('../src/tracking/classification.js')
+  const reviewed = (await reviewedEventsByMarket(database, [a.market, b.market], new Date())).get(a.market)!
+  expect(reviewed).toEqual({ region: 'North America', subcategory: 'basketball', underlying: null })
+  // A reviewed underlying fills in once; a different one later is a conflict, not an overwrite.
+  expect((await put('/v1/reviewed-event-classifications', { eventId: a.event, region: 'North America', subcategory: 'basketball', underlying: 'none', evidence: 'Settles on a sporting outcome, per the venue rules.' })).statusCode).toBe(200)
+  expect((await put('/v1/reviewed-event-classifications', { eventId: a.event, region: 'North America', subcategory: 'basketball', underlying: 'bitcoin', evidence: 'A conflicting underlying review' })).statusCode).toBe(409)
+  expect((await reviewedEventsByMarket(database, [a.market], new Date())).get(a.market)).toEqual({ region: 'North America', subcategory: 'basketball', underlying: 'none' })
+  expect(classifyMarket('kalshi', 'KXCLASS-A-EV', 'Sports', null, new Date().toISOString(), undefined, true, 'x', reviewed))
+    .toMatchObject({ region: { value: 'North America', provenance: 'reviewed_event_classification' }, subcategory: 'basketball' })
+  // An exact venue series rule still wins over a review.
+  expect(classifyMarket('kalshi', 'KXFEDDECISION-27JAN', 'Economics', null, new Date().toISOString(), undefined, true, 'x', { region: 'Europe', subcategory: null }).region.value)
+    .toBe('North America')
+  // Settlement constraints need reviewed binary rules on both markets; symmetric kinds are stored once.
+  const constraint = { leftMarketId: b.market, rightMarketId: a.market, kind: 'exclusive', evidence: 'At most one team wins the championship.' }
+  expect((await put('/v1/reviewed-settlement-constraints', constraint)).json()).toEqual({ error: { code: 'reviewed_binary_rules_required' } })
+  for (const m of [a, b]) expect((await put('/v1/reviewed-binary-rules', { marketId: m.market, evidence: 'Standard binary, YES pays one dollar.' })).statusCode).toBe(200)
+  const stored = await put('/v1/reviewed-settlement-constraints', constraint)
+  expect(stored.statusCode, stored.body).toBe(200)
+  expect(stored.json()).toMatchObject({ leftMarketId: [a.market, b.market].sort()[0], kind: 'exclusive' })
+  expect((await put('/v1/reviewed-settlement-constraints', { ...constraint, leftMarketId: a.market, rightMarketId: b.market })).statusCode).toBe(200)
+  expect((await database.select().from(reviewedSettlementConstraints)).filter((row) => [a.market, b.market].includes(row.leftMarketId))).toHaveLength(1)
 })

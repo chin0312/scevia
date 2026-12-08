@@ -66,6 +66,9 @@ function upstreamIdentity(row: z.infer<typeof rawMarket>) {
   return { venue: 'bisonfi' as const, nativeMarket: row.marketId, nativeOutcomes: null, identity: 'jupiter_native' as const }
 }
 
+/** The official Jupiter Prediction event page (`jup.ag/prediction/<eventId>`). */
+export const jupiterEventUrl = (eventId: string) => 'https://jup.ag/prediction/' + encodeURIComponent(eventId)
+
 export function normalizeJupiterMarket(input: unknown, retrievedAt: Date, event?: { eventId: string; title: string; category: string | null; tags: string[] }) {
   const row = rawMarket.parse(input)
   const eventId = event?.eventId ?? row.eventId
@@ -74,6 +77,9 @@ export function normalizeJupiterMarket(input: unknown, retrievedAt: Date, event?
   jupiterMarketId.parse(row.marketId)
   const openTime = row.openTime ? new Date(row.openTime * 1000) : null
   const closeTime = row.closeTime ? new Date(row.closeTime * 1000) : null
+  // `resolveAt` is seconds or an ISO instant; anything else is no schedule.
+  const resolveAt = typeof row.resolveAt === 'number' ? new Date(row.resolveAt * 1000)
+    : typeof row.resolveAt === 'string' && Number.isFinite(Date.parse(row.resolveAt)) ? new Date(row.resolveAt) : null
   const settled = row.result != null && row.result !== '' || Boolean(row.marketResultPubkey)
   const closed = settled || row.status !== 'open' || Boolean(closeTime && closeTime <= retrievedAt)
   const lifecycle = settled ? 'resolved' as const : closed ? 'closed' as const
@@ -90,7 +96,7 @@ export function normalizeJupiterMarket(input: unknown, retrievedAt: Date, event?
   const winner = settled && row.result && ['yes', 'no'].includes(row.result.toLowerCase()) ? row.result.toLowerCase() as 'yes' | 'no' : null
   return {
     marketId: row.marketId, eventId, eventTitle: event?.title ?? null, category: event?.category ?? null, tags: event?.tags ?? [],
-    title: row.title, upstreamProvider: row.provider, status: row.status, lifecycle, openTime, closeTime, retrievedAt,
+    title: row.title, upstreamProvider: row.provider, status: row.status, lifecycle, openTime, closeTime, resolveAt, retrievedAt,
     rules: row.rulesPrimary ?? null, result: winner, resultAccount: row.marketResultPubkey ?? null,
     upstream: upstreamIdentity(row), quotes, volume: row.pricing?.volume ?? null,
     outcomes: (['yes', 'no'] as const).map((side) => ({ id: row.marketId + ':' + side, side, name: side === 'yes' ? 'YES' : 'NO' })),

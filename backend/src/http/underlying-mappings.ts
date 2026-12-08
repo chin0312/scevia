@@ -1,8 +1,9 @@
-import { and, eq } from 'drizzle-orm'
+import { and, eq, isNull, or } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { Database } from '../db/client.js'
-import { instruments, markets, reviewedBinaryRules, underlyingMarketMappings } from '../db/schema.js'
+import { events, instruments, markets, reviewedBinaryRules, reviewedEventClassifications, reviewedSettlementConstraints, underlyingMarketMappings } from '../db/schema.js'
+import { eventRegions, reviewedSubcategories, reviewedUnderlyings } from '../tracking/classification.js'
 import { underlyingAssets, underlyingConditions } from '../analytics/underlying-stress.js'
 
 const decimal = z.string().regex(/^\d{1,20}(?:\.\d{1,18})?$/)
@@ -90,5 +91,70 @@ export function registerUnderlyingMappings(app: FastifyInstance, db: Database) {
       .where(query.data.market ? eq(reviewedBinaryRules.marketId, query.data.market) : undefined).limit(500)
     return { items: rows.map(({ rule, ...market }) => ({ marketId: rule.marketId, yes: rule.yesInstrumentId, no: rule.noInstrumentId,
       asset: rule.assetCode, evidence: rule.evidence, reviewedAt: rule.reviewedAt.toISOString(), ...market })) }
+  })
+}
+
+/**
+ * Maintainer review of a native event's geography and subject, from the venue's own rules or series (e.g. "the
+ * Federal Open Market Committee's decision" → North America, monetary policy). It fills only what exact venue series
+ * rules leave unclassified, is recorded once and never moved in time; a conflicting re-review is rejected.
+ */
+export function registerReviewedEventClassifications(app: FastifyInstance, db: Database) {
+  app.put('/reviewed-event-classifications', { bodyLimit: 4096 }, async (request, reply) => {
+    const body = z.object({ eventId: z.uuid(), region: z.enum(eventRegions.filter((r) => r !== 'Unclassified') as [string, ...string[]]),
+      subcategory: z.enum(reviewedSubcategories).nullable(), underlying: z.enum(reviewedUnderlyings).nullable().optional(),
+      evidence: z.string().trim().min(10).max(2000) }).strict().safeParse(request.body)
+    if (!body.success) return reply.code(422).send({ error: { code: 'invalid_event_classification' } })
+    const [event] = await db.select({ id: events.id, externalId: events.externalId }).from(events).where(eq(events.id, body.data.eventId)).limit(1)
+    if (!event) return reply.code(404).send({ error: { code: 'not_found' } })
+    if (event.externalId.startsWith('simulation:')) return reply.code(422).send({ error: { code: 'native_event_required' } })
+    const underlying = body.data.underlying ?? null
+    const now = new Date()
+    await db.insert(reviewedEventClassifications).values({ ...body.data, underlying, underlyingReviewedAt: underlying === null ? null : now, reviewedAt: now }).onConflictDoNothing()
+    let [stored] = await db.select().from(reviewedEventClassifications).where(eq(reviewedEventClassifications.eventId, event.id)).limit(1)
+    if (!stored || stored.region !== body.data.region || stored.subcategory !== body.data.subcategory) {
+      return reply.code(409).send({ error: { code: 'event_classification_conflict' } })
+    }
+    // A later review may add the underlying an earlier one left open (with the same region and subject); it is known
+    // from that review's own time, so earlier cutoffs keep it unclassified. A recorded underlying is never replaced.
+    if (stored.underlying === null && underlying !== null) {
+      [stored] = await db.update(reviewedEventClassifications).set({ underlying, underlyingReviewedAt: now, evidence: `${stored.evidence}\n${body.data.evidence}` })
+        .where(and(eq(reviewedEventClassifications.eventId, event.id), isNull(reviewedEventClassifications.underlying))).returning()
+      if (!stored) return reply.code(409).send({ error: { code: 'event_classification_conflict' } })
+    }
+    if (underlying !== null && stored.underlying !== underlying) return reply.code(409).send({ error: { code: 'event_classification_conflict' } })
+    return { eventId: stored.eventId, region: stored.region, subcategory: stored.subcategory, underlying: stored.underlying, underlyingReviewedAt: stored.underlyingReviewedAt?.toISOString() ?? null, evidence: stored.evidence, reviewedAt: stored.reviewedAt.toISOString() }
+  })
+
+  /**
+   * Maintainer review of how two reviewed binary markets settle together: `exclusive` (at most one YES, e.g. two teams
+   * winning one championship), `equivalent` (the same YES condition on two venues) or `implies` (left YES ⇒ right YES).
+   * Both markets need a reviewed binary rule. Recorded once and never moved in time.
+   */
+  app.put('/reviewed-settlement-constraints', { bodyLimit: 4096 }, async (request, reply) => {
+    const body = z.object({ leftMarketId: z.uuid(), rightMarketId: z.uuid(), kind: z.enum(['equivalent', 'exclusive', 'implies']),
+      evidence: z.string().trim().min(10).max(2000) }).strict().safeParse(request.body)
+    if (!body.success || body.data.leftMarketId === body.data.rightMarketId) return reply.code(422).send({ error: { code: 'invalid_settlement_constraint' } })
+    // Symmetric kinds are stored in one order so a pair is recorded once.
+    const [left, right] = body.data.kind === 'implies' ? [body.data.leftMarketId, body.data.rightMarketId]
+      : [body.data.leftMarketId, body.data.rightMarketId].sort() as [string, string]
+    const rules = await db.select({ id: reviewedBinaryRules.marketId }).from(reviewedBinaryRules)
+      .where(or(eq(reviewedBinaryRules.marketId, left), eq(reviewedBinaryRules.marketId, right)))
+    if (rules.length !== 2) return reply.code(422).send({ error: { code: 'reviewed_binary_rules_required' } })
+    await db.insert(reviewedSettlementConstraints).values({ leftMarketId: left, rightMarketId: right, kind: body.data.kind,
+      evidence: body.data.evidence, reviewedAt: new Date() }).onConflictDoNothing()
+    const [stored] = await db.select().from(reviewedSettlementConstraints).where(and(eq(reviewedSettlementConstraints.leftMarketId, left),
+      eq(reviewedSettlementConstraints.rightMarketId, right), eq(reviewedSettlementConstraints.kind, body.data.kind))).limit(1)
+    if (!stored) return reply.code(409).send({ error: { code: 'settlement_constraint_conflict' } })
+    return { ...stored, reviewedAt: stored.reviewedAt.toISOString() }
+  })
+
+  app.get('/reviewed-event-classifications', async (request, reply) => {
+    const query = z.object({ event: z.uuid().optional() }).strict().safeParse(request.query)
+    if (!query.success) return reply.code(422).send({ error: { code: 'invalid_event_classification_scope' } })
+    const rows = await db.select({ row: reviewedEventClassifications, provider: events.providerCode, nativeEvent: events.externalId, name: events.name })
+      .from(reviewedEventClassifications).innerJoin(events, eq(events.id, reviewedEventClassifications.eventId))
+      .where(query.data.event ? eq(reviewedEventClassifications.eventId, query.data.event) : undefined).limit(500)
+    return { items: rows.map(({ row, ...event }) => ({ ...row, reviewedAt: row.reviewedAt.toISOString(), ...event })) }
   })
 }

@@ -76,7 +76,9 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
   app.post('/market-references/aligned', { bodyLimit: 8192, config: { rateLimit: { max: 6, timeWindow: '1 minute' } } }, async (request, reply) => {
     const query = z.object({ instruments: z.array(z.uuid()).min(2).max(8), from: iso, through: iso,
       frequency: z.enum(['hourly', 'daily']), evidenceMode: z.enum(['retrospective', 'knowledge']).default('retrospective'),
-      method: z.enum(['historical_close', 'historical_sample']), source: z.string().regex(/^[a-z0-9_]{1,80}$/).optional(),
+      // historical_archive: either archived kind (a venue's closes or its sampled history), whichever the venue publishes;
+      // each observation keeps its own method.
+      method: z.enum(['historical_close', 'historical_sample', 'historical_archive']), source: z.string().regex(/^[a-z0-9_]{1,80}$/).optional(),
       comparisonBasis: z.enum(['native', 'normalized_binary', 'reporting_currency']).default('native'), currency: reportingCurrency.optional(),
       transformation: z.enum(['price_change', 'percentage_return']).default('price_change'),
       offset: z.number().int().min(0).max(366).default(0), limit: z.number().int().min(1).max(60).default(30),
@@ -103,7 +105,8 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
         observedAt: quotes.observedAt, retrievedAt: quotes.retrievedAt, effectiveAt: quotes.effectiveAt, revision: quotes.revision,
       }).from(quotes).innerJoin(instruments, eq(instruments.id, quotes.instrumentId))
         .where(and(inArray(quotes.instrumentId, ids), eq(quotes.asset, instruments.settlementAssetCode),
-          eq(quotes.method, scope.method), scope.source ? eq(quotes.source, scope.source) : undefined,
+          scope.method === 'historical_archive' ? inArray(quotes.method, ['historical_close', 'historical_sample']) : eq(quotes.method, scope.method),
+          scope.source ? eq(quotes.source, scope.source) : undefined,
           sql`${quotes.effectiveAt} > ${scope.from}::timestamptz`, lte(quotes.effectiveAt, new Date(through)),
           scope.evidenceMode === 'knowledge' ? sql`extract(epoch from ${quotes.retrievedAt}) * 1000 <= (${end})::numeric` : undefined))
         .orderBy(quotes.instrumentId, end, desc(quotes.effectiveAt), desc(quotes.retrievedAt), quotes.id)

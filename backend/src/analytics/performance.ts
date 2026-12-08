@@ -2,7 +2,7 @@ import { isLiveReferenceSource, liveReferenceWindowMs } from '../tracking/freshn
 import { isQualifiedLastTrade, lastTradeMethodology } from '../tracking/last-trade.js'
 import { coversAccounts, type AccountIdentity } from './scope.js'
 import { Decimal } from 'decimal.js'
-import { replayAccounting } from '../accounting/ledger.js'
+import { replayAccounting, STALE_CARRIED_MS, type AccountingOptions } from '../accounting/ledger.js'
 import type { Evidence } from '../accounting/model.js'
 
 const D = Decimal.clone({ precision: 70, rounding: Decimal.ROUND_HALF_EVEN })
@@ -152,7 +152,7 @@ export function dailyVolatility(index: Array<{ asOf: string; index: string | nul
 
 type Replay = ReturnType<typeof replayAccounting>
 
-type ValuationReplay = Pick<Replay, 'asOf' | 'cash'> & { holdings: Pick<Replay['holdings'][number], 'asset' | 'quantity' | 'markAt' | 'marketValue' | 'trackedPerformance'>[] }
+type ValuationReplay = Pick<Replay, 'asOf' | 'cash'> & { holdings: Pick<Replay['holdings'][number], 'asset' | 'quantity' | 'markAt' | 'valuationQualification' | 'marketValue' | 'trackedPerformance'>[] }
 
 function upperBound(sorted: readonly number[], cutoff: number) {
   let low = 0
@@ -187,18 +187,20 @@ function trackedTotals(holdings: ValuationReplay['holdings']) {
 function valuation(replay: ValuationReplay, accounts: string[], asset: string, openingCutoff: string, scopes: Array<{ venue: string; account: string }>) {
   const balances = replay.cash.filter((bucket) => bucket.asset === asset)
   const complete = coversAccounts(balances, accounts, scopes) && balances.every((bucket) => bucket.referencePortfolioValue !== null)
-  const markTimes = replay.holdings.filter((row) => row.asset === asset && decimal(row.quantity).gt(0) && row.markAt !== null)
-    .map((row) => row.markAt!).sort()
+  const openMarked = replay.holdings.filter((row) => row.asset === asset && decimal(row.quantity).gt(0) && row.markAt !== null)
+  const markTimes = openMarked.map((row) => row.markAt!).sort()
+  const carriedReferenceCount = openMarked.filter((row) => row.valuationQualification === 'carried_forward_reference').length
+  const staleCarriedReferenceCount = openMarked.filter((row) => row.valuationQualification === 'stale_carried_reference').length
   return {
     asOf: replay.asOf, accounts: balances.length,
     trackedHoldings: trackedTotals(replay.holdings.filter((row) => row.asset === asset)),
     knownValue: balances.some((bucket) => bucket.referencePortfolioValue !== null)
       ? sum(balances.flatMap((bucket) => bucket.referencePortfolioValue ?? [])).toFixed() : null,
     value: complete ? sum(balances.map((bucket) => bucket.referencePortfolioValue!)).toFixed() : null,
-    oldestReferenceMarkAt: markTimes[0] ?? null,
+    oldestReferenceMarkAt: markTimes[0] ?? null, carriedReferenceCount, staleCarriedReferenceCount,
     staleReferenceCount: markTimes.filter((time) => Date.parse(replay.asOf) - Date.parse(time) > dayMs).length,
     valuationQuality: !complete ? 'unavailable' as const
-      : markTimes.some((time) => time !== replay.asOf)
+      : carriedReferenceCount > 0 || staleCarriedReferenceCount > 0 || markTimes.some((time) => time !== replay.asOf)
         ? 'carry_forward_reference_estimate' as const : 'reconstructed_selected_value' as const,
     returnEligible: complete && balances.every((bucket) => ['user_declared_complete', 'simulated_ledger_complete'].includes(bucket.historyCoverage)
       && bucket.historyFrom !== null && bucket.historyFrom <= openingCutoff && bucket.netContributions !== null),
@@ -212,7 +214,7 @@ function valuation(replay: ValuationReplay, accounts: string[], asset: string, o
 }
 
 export function analyzePerformance(evidence: Evidence[], accounts: string[], asset: string, from: string, through: string, selectedScopes?: AccountIdentity[], requestedCutoffs: string[] = [],
-  projectAt?: (cutoff: string) => Replay) {
+  projectAt?: (cutoff: string) => Replay, options: AccountingOptions = {}) {
   const start = Date.parse(from)
   const end = Date.parse(through)
   const days = Math.floor((end - start) / dayMs) + 1
@@ -224,7 +226,7 @@ export function analyzePerformance(evidence: Evidence[], accounts: string[], ass
     replayCount += 1
     replayWork += rows.length
     if (replayWork > 1_600_000 || replayCount > 18_000) throw new Error('analytics_replay_limit')
-    return replayAccounting(rows, asOf)
+    return replayAccounting(rows, asOf, false, options)
   }
   const initialState = projectAt ? projectAt(from) : replayAt(evidence, from)
   const endingState = through === from ? initialState : projectAt ? projectAt(through) : replayAt(evidence, through)
@@ -249,12 +251,14 @@ export function analyzePerformance(evidence: Evidence[], accounts: string[], ass
     const breakpoints = [...new Set(rows.flatMap((row, index) => {
       const time = times[index]!
       const source = row.marketReference?.source
-      const age = isQualifiedLastTrade(row.marketReference) ? lastTradeMethodology.maxAgeMs
-        : source && isLiveReferenceSource(source) ? liveReferenceWindowMs(source) : dayMs
-      const markClock = row.marketReference?.observedAt
+      const isLastTrade = isQualifiedLastTrade(row.marketReference)
+      const isLive = !!source && isLiveReferenceSource(source)
+      const age = isLastTrade ? lastTradeMethodology.maxAgeMs : isLive ? liveReferenceWindowMs(source) : dayMs
+      const observed = row.marketReference?.observedAt ? Date.parse(row.marketReference.observedAt) : time
+      const expiryClock = isLive || isLastTrade || options.carryForward ? observed : time
       return [time,
-        ...(row.observation.type === 'mark' ? [(markClock && source && (isQualifiedLastTrade(row.marketReference) || isLiveReferenceSource(source))
-          ? Date.parse(markClock) : time) + age + 1] : []),
+        ...(row.observation.type === 'mark' ? [expiryClock + age + 1,
+          ...(options.carryForward && !isLastTrade ? [observed + STALE_CARRIED_MS + 1] : [])] : []),
         ...(row.observation.coveredThrough ? [Date.parse(row.observation.coveredThrough) + 1] : [])]
     }))].sort((a, b) => a - b)
     return { rows, times, breakpoints, projections: new Map<number, Omit<ValuationReplay, 'asOf'>>() }
@@ -279,7 +283,9 @@ export function analyzePerformance(evidence: Evidence[], accounts: string[], ass
         projection = {
           cash: state.cash.filter((row) => row.asset === asset),
           holdings: state.holdings.filter((row) => row.asset === asset)
-            .map(({ asset, quantity, markAt, marketValue, trackedPerformance }) => ({ asset, quantity, markAt, marketValue, trackedPerformance })),
+            .map(({ asset, quantity, markAt, marketValue, trackedPerformance, valuationQualification }) => ({
+              asset, quantity, markAt, marketValue, trackedPerformance, valuationQualification,
+            })),
         }
         partition.projections.set(interval, projection)
       }

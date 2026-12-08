@@ -1,5 +1,5 @@
 export const allocationDimensions = ['byPosition', 'byInstrument', 'byMarket', 'byEvent', 'byCategory', 'byVenue',
-  'byAccount', 'byOutcome', 'bySettlementAsset', 'byUnderlying', 'byRegion', 'byResolutionHorizon', 'bySubcategory', 'byContractType'] as const
+  'byAccount', 'byOutcome', 'bySettlementAsset', 'byUnderlying', 'byUnderlyingSubject', 'byRegion', 'byResolutionHorizon', 'bySubcategory', 'byContractType'] as const
 export const allocationBases = ['marked_value', 'gross_acquisition_notional', 'fee_inclusive_basis', 'position_count', 'cash_inclusive'] as const
 
 const day = 86_400_000
@@ -28,6 +28,16 @@ export function resolutionHorizon(expectedResolutionAt: Date | string | null | u
 }
 
 type ReviewedUnderlying = { underlying: string; condition: string }
+/** Subjects a maintainer may record for an event (snake_case; the frontend words them). */
+export const reviewedSubcategories = ['monetary_policy', 'inflation', 'labor_market', 'economic_growth', 'elections',
+  'party_nominations', 'geopolitics', 'climate', 'basketball', 'football', 'soccer', 'tennis', 'awards',
+  'artificial_intelligence', 'crypto_price', 'on_chain_activity'] as const
+/** Underlyings a maintainer may record for an event; `none` is an event with no financial underlying. */
+export const reviewedUnderlyings = ['none', 'us_federal_funds_rate', 'uk_bank_rate', 'us_cpi', 'us_unemployment_rate',
+  'us_real_gdp', 'uk_real_gdp', 'japan_real_gdp', 'global_surface_temperature', 'bitcoin', 'ethereum', 'solana', 'hyperliquid',
+  'subject_nba', 'subject_wnba', 'subject_nfl', 'subject_mlb', 'subject_nhl', 'subject_premier_league', 'subject_ufc', 'subject_formula_1',
+  'subject_fifa_world_cup', 'subject_wimbledon', 'subject_openai', 'subject_us_presidential_elections', 'subject_us_presidential_nominations', 'subject_us_congress', 'subject_us_federal_budget'] as const
+export type ReviewedEvent = { region: string; subcategory: string | null; underlying?: string | null }
 const globalPriceBenchmarks = new Set(['bitcoin', 'ethereum', 'solana', 'hyperliquid'])
 
 function classifySubject(venue: string, eventId: string, category: string | null, subject: string) {
@@ -38,7 +48,8 @@ function classifySubject(venue: string, eventId: string, category: string | null
     contractType: 'relative_performance', underlying: null,
   }
   const touch = venue === 'hyperliquid' && /^[1-9][0-9]{0,8}$/.test(nativeEvent)
-    ? /^(BTC|HYPE)-USDC perpetual mark touches [0-9]+(?:\.[0-9]+)? for 3 seconds by \d{4}-\d{2}-\d{2}T/.exec(title) : null
+    ? /^(BTC|HYPE)-USDC perpetual mark touches [0-9]+(?:\.[0-9]+)? for 3 seconds by \d{4}-\d{2}-\d{2}T/.exec(title)
+      ?? /^(BTC|HYPE) touches [0-9][0-9,]*(?:\.[0-9]+)? by [A-Z][a-z]{2} \d{1,2}, \d{4}$/.exec(title) : null
   if (touch) return { region: 'Global' as const, provenance: 'hyperliquid_verified_outcome_family', subcategory: 'crypto_price',
     contractType: 'price_touch', underlying: touch[1] === 'BTC' ? 'bitcoin' : 'hyperliquid' }
   if (/^(?:crypto|cryptocurrency|digital assets)$/i.test(category ?? '')) {
@@ -72,25 +83,67 @@ function classifySubject(venue: string, eventId: string, category: string | null
 }
 
 export function classifyMarket(venue: string, eventId: string, category: string | null,
-  expectedResolutionAt: Date | null | undefined, cutoff: string, underlying?: ReviewedUnderlying, binary = false, subject = '') {
-  const eventRegion = classifyEventRegion(venue, eventId)
+  expectedResolutionAt: Date | null | undefined, cutoff: string, underlying?: ReviewedUnderlying, binary = false, subject = '',
+  reviewed?: ReviewedEvent | null, eventSubject = subject) {
+  const series = classifyEventRegion(venue, eventId)
+  // An exact venue series rule wins; a maintainer's event review fills what it leaves unclassified.
+  const eventRegion = series.value === 'Unclassified' && reviewed
+    ? { value: reviewed.region as (typeof eventRegions)[number], provenance: 'reviewed_event_classification' } : series
   const subjectFacts = classifySubject(venue, eventId, category, subject)
   const globalPrice = underlying && globalPriceBenchmarks.has(underlying.underlying)
   const contractType = underlying?.condition.startsWith('touch_') ? 'price_touch'
     : underlying?.condition === 'close_up' || underlying?.condition === 'close_down' ? 'price_direction'
       : underlying ? 'price_threshold' : subjectFacts?.contractType ?? (binary ? 'standard_binary' : null)
+  const subcategory = eventRegion.provenance === 'kalshi_us_federal_reserve_decision_series' ? 'monetary_policy'
+    : globalPrice ? 'crypto_price' : reviewed?.subcategory ?? subjectFacts?.subcategory ?? null
+  const recorded = underlying?.underlying ?? reviewed?.underlying ?? subjectFacts?.underlying ?? null
   return {
     category,
-    subcategory: eventRegion.provenance === 'kalshi_us_federal_reserve_decision_series' ? 'monetary_policy'
-      : globalPrice ? 'crypto_price' : subjectFacts?.subcategory ?? null,
+    subcategory,
+    underlyingSubject: compositionUnderlying(recorded, venue, eventId, category, eventSubject, subcategory),
     region: globalPrice && eventRegion.value === 'Unclassified'
       ? { value: 'Global' as const, provenance: 'reviewed_global_crypto_price_condition' }
       : eventRegion.value === 'Unclassified' && subjectFacts && subjectFacts.region !== 'Unclassified'
         ? { value: subjectFacts.region, provenance: subjectFacts.provenance } : eventRegion,
-    underlying: underlying?.underlying ?? subjectFacts?.underlying ?? null,
-    underlyingProvenance: underlying ? 'reviewed_underlying_mapping' : subjectFacts?.underlying ? subjectFacts.provenance : null,
+    // A reviewed price mapping wins; an event review records the underlying of non-price events (or that it has none).
+    underlying: recorded?.startsWith('subject_') ? null : recorded,
+    underlyingProvenance: underlying ? 'reviewed_underlying_mapping' : reviewed?.underlying ? 'reviewed_event_classification'
+      : subjectFacts?.underlying ? subjectFacts.provenance : null,
     contractType,
     contractTypeProvenance: underlying ? 'reviewed_underlying_mapping' : subjectFacts?.contractType ? subjectFacts.provenance : binary ? 'reviewed_binary_payout' : null,
     resolutionHorizon: resolutionHorizon(expectedResolutionAt, cutoff),
   }
+}
+
+/** Descriptive Composition groups. These subjects do not establish financial or settlement equivalence. */
+export function compositionUnderlying(underlying: string | null, venue: string, eventId: string, category: string | null,
+  subject: string, subcategory: string | null) {
+  if (underlying && underlying !== 'none') return underlying
+  if (/^sports$/i.test(category ?? '')) {
+    const nativeEvent = eventId.replace(/^simulation:[a-f0-9]{64}:/, '')
+    const league = ([
+      ['wnba', /\bWNBA\b/i, /^KXWNBA(?:GAME)?-/],
+      ['nba', /\bNBA\b/i, /^KXNBA(?:GAME)?-/],
+      ['nfl', /\b(?:NFL|Super Bowl)\b/i, /^KXNFL(?:GAME)?-/],
+      ['mlb', /\b(?:MLB|World Series)\b/i, /^KXMLB(?:GAME)?-/],
+      ['nhl', /\b(?:NHL|Stanley Cup)\b/i, /^KXNHL(?:GAME)?-/],
+      ['ufc', /\bUltimate Fighting Championship\b|\bUFC\b/i, /^KXUFC(?:FIGHT)?-/],
+      ['formula_1', /\b(?:Formula 1|Formula One|F1)\b/i, /^KXF1(?:RACE)?-/],
+      ['premier_league', /\b(?:English )?Premier League\b/i, /^KXPREMIERLEAGUE-/],
+      ['fifa_world_cup', /\b(?:FIFA|men['’]s|women['’]s) World Cup\b/i, /^KX(?:MEN|WOMEN)WORLDCUP-/],
+      ['wimbledon', /\bWimbledon\b/i, /^KX(?:ATP|WTA)-\d{2}WIM/],
+    ] as const).find(([, name, series]) => name.test(subject) || venue === 'kalshi' && series.test(nativeEvent))
+    if (league) return 'subject_' + league[0]
+  }
+  if (/^(?:tech|technology|science and technology)$/i.test(category ?? '') && /\bOpenAI\b/i.test(subject)) return 'subject_openai'
+  if (/^politics$/i.test(category ?? '')) {
+    if (subcategory === 'party_nominations' && /\b(?:Democratic|Republican) presidential nomin(?:ee|ation)\b/i.test(subject)) {
+      return 'subject_us_presidential_nominations'
+    }
+    if (/\b(?:US|U\.S\.) presidential election\b/i.test(subject)) return 'subject_us_presidential_elections'
+    if (/\b(?:US|U\.S\.) Congress\b/i.test(subject)) return 'subject_us_congress'
+    if (/\b(?:(?:US|U\.S\.) federal (?:budget|shutdown)|US government shutdown)\b/i.test(subject)) return 'subject_us_federal_budget'
+  }
+  return ['basketball', 'football', 'soccer', 'tennis', 'elections', 'awards', 'artificial_intelligence', 'geopolitics']
+    .find((value) => value === subcategory) ? 'subject_' + subcategory : null
 }

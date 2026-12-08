@@ -3,7 +3,7 @@ import { weightedOverlap } from '../src/analytics/overlap.js'
 import { describe, expect, it } from 'vitest'
 import { analyzePerformance, annualizedMoneyWeightedReturn, concentration, drawdowns, drawdownEpisodes, linkedReturn, rollingIndexReturns } from '../src/analytics/performance.js'
 import type { Evidence, FinancialObservation } from '../src/accounting/model.js'
-import { analyzeExposure, analyzeReportedExposure } from '../src/analytics/exposure.js'
+import { analyzeExposure, analyzeReportedExposure, jointSettlement } from '../src/analytics/exposure.js'
 import { replayAccounting } from '../src/accounting/ledger.js'
 import { settlementRisk } from '../src/analytics/settlement.js'
 
@@ -24,6 +24,23 @@ describe('independent analytics examples', () => {
     expect(alignedCorrelation(['0', '1', null, '6'], ['12', '10', '6', '0'], 'price_change')).toMatchObject({ coefficient: null, eligible: 1 })
     expect(alignedCorrelation(['0', '1', '2', '3'], ['0', '2', '6', '12'], 'price_change')).toMatchObject({ reason: 'constant_change_series' })
     expect(alignedCorrelation(['0', '1', '2', '3'], ['0', '2', '6', '12'], 'percentage_return')).toMatchObject({ coefficient: null, eligible: 2 })
+  })
+
+  it('settles every asset jointly in the reporting currency, with reviewed logic across assets', () => {
+    const rule = (market: string, asset: string) => ({ market, event: market, yes: market + '-yes', no: market + '-no', asset, evidence: 'reviewed', reviewedAt: new Date(0) })
+    const rules = [rule('a', 'USD'), rule('b', 'USDC')]
+    const groupA = { id: 'a', yes: 'a-yes', no: 'a-no', legs: [{ instrument: 'a-yes', quantity: '100', mark: '0.6' }] }
+    const groupB = { id: 'b', yes: 'b-yes', no: 'b-no', legs: [{ instrument: 'b-yes', quantity: '20', mark: '0.5' }] }
+    const edge = { left: 'a', right: 'b', kind: 'equivalent' as const }
+    // Each asset's scope carries the other asset's rule as a zero-leg logic group.
+    const parts = (usdc: string | null) => [
+      { asset: 'USD', rate: '1', rules, jointInputs: { groups: [groupA, { ...groupB, legs: [] }], constraints: [edge], missing: [], graphLimit: false } },
+      { asset: 'USDC', rate: usdc, rules, jointInputs: { groups: [{ ...groupA, legs: [] }, groupB], constraints: [edge], missing: [], graphLimit: false } },
+    ]
+    // USDC at 2 per USD: both YES pays 100 + 20 × 2; both NO pays nothing; mixed paths are infeasible.
+    expect(jointSettlement(parts('2'), 'USD')).toMatchObject({ status: 'exact', feasible: 2, reference: '80',
+      worst: { payout: '0' }, best: { payout: '140' } })
+    expect(jointSettlement(parts(null), 'USD')).toMatchObject({ status: 'unavailable', reason: 'missing_fx_reference' })
   })
 
   it('uses the marked denominator including unclassified exposure in weighted overlap', () => {

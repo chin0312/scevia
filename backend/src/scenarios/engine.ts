@@ -9,6 +9,11 @@ const zero = () => new D(0)
 const sum = (values: Decimal[]) => values.reduce((total, value) => total.plus(value), zero())
 const add = (left: Decimal | null, right: Decimal | null) => left === null || right === null ? null : left.plus(right)
 export const methodology = 'weighted-average-scenario-v1'
+/** Settlement inputs of one asset's scenario for a joint settlement across assets (not serialized). `cash` is the cash
+ *  and pending amount the range adds, or null when the asset's cash-inclusive range is ineligible. */
+export interface JointSettlementInput { groups: BinaryGroup[]; constraints: SettlementConstraint[]; missing: string[]; graphLimit: boolean; cash: string | null; unavailable: string | null }
+export const JOINT = Symbol('jointSettlementInput')
+const withJoint = <T extends object>(value: T, joint: JointSettlementInput): T => Object.defineProperty(value, JOINT, { value: joint, enumerable: false })
 export interface FundingBucket { id: string; venue: string; account: string; cash: string | null; pending: string | null; inventoryComplete?: boolean; inventoryAt?: string | null; tradingVenue?: string; cashObservation?: { sourceRecordId: string; asOf: string } }
 export type KalshiScenarioFeeSchedule = { version: 'kalshi-centicent-quadratic-v1'; rate: string; makerRate: string; retrievedAt: string;
   source: 'kalshi_series' | 'kalshi_event_override'; denomination: 'USD' }
@@ -368,8 +373,9 @@ function evaluateInternal(baseline: ScenarioBaseline, changes: ScenarioInput, op
     }
     const outcomes = new Map(input.outcomes.map(({ group, winner }) => [group, winner]))
     if (hypothetical && baseline.rules.some((rule) => rule.fixed !== undefined && outcomes.has(rule.id) && outcomes.get(rule.id) !== rule.fixed)) {
-      return { authority: 'scenario_assumptions', declaredPayouts: conditionalRules, unsupported: [], result: { status: 'unavailable' as const, reason: 'no_feasible_outcomes' },
-        cashInclusive: null, basisRelative: null, coverage: 'unavailable_or_supported_subset' }
+      return withJoint({ authority: 'scenario_assumptions', declaredPayouts: conditionalRules, unsupported: [], result: { status: 'unavailable' as const, reason: 'no_feasible_outcomes' },
+        cashInclusive: null, basisRelative: null, coverage: 'unavailable_or_supported_subset' },
+        { groups: [], constraints: [], missing: [], graphLimit: false, cash: null, unavailable: 'no_feasible_outcomes' })
     }
     if (hypothetical && (outcomes.size !== input.outcomes.length || [...outcomes.keys()].some((id) => !rules.some((rule) => rule.id === id)))) {
       throw new ScenarioError('invalid_outcome_scope')
@@ -384,9 +390,10 @@ function evaluateInternal(baseline: ScenarioBaseline, changes: ScenarioInput, op
       && rows.every((row) => row.quantity.isZero() && row.quantityKnown !== false)
     if (confirmedEmpty && (!hypothetical || (!outcomes.size && !input.constraints.length))) {
       const value = cashRangeEligible ? financialCash.plus(pending).toFixed() : null
-      return { authority, declaredPayouts, unsupported: [], coverage: 'confirmed_no_open_exposure',
+      return withJoint({ authority, declaredPayouts, unsupported: [], coverage: 'confirmed_no_open_exposure',
         result: { status: 'no_open_exposure' as const, grossPayout: '0' },
-        cashInclusive: value === null ? null : { best: value, worst: value }, basisRelative: { best: '0', worst: '0' } }
+        cashInclusive: value === null ? null : { best: value, worst: value }, basisRelative: { best: '0', worst: '0' } },
+        { groups: [], constraints: [], missing: [], graphLimit: false, cash: value, unavailable: value === null ? 'cash_unavailable' : null })
     }
     const allGroups = rules.map((rule) => ({
       ...rule, ...(hypothetical && outcomes.has(rule.id) ? { fixed: outcomes.get(rule.id)! } : {}),
@@ -414,13 +421,17 @@ function evaluateInternal(baseline: ScenarioBaseline, changes: ScenarioInput, op
       || !rules.some((rule) => [rule.yes, rule.no].includes(row.instrument)))).map((row) => key(row.bucket, row.instrument))
     const cash = after ? endingCash : openingCash
     const allBasis = rows.reduce((known, row) => add(known, row.basis), zero() as Decimal | null)
-    return { authority, declaredPayouts, unsupported, result,
+    const rangeCash = inventoryComplete && !unsupported.length && cash !== null && pending !== null && !cash.lt(0)
+      && (after ? shortfall?.isZero() : openingCashNonnegative) ? cash.plus(pending).toFixed() : null
+    return withJoint({ authority, declaredPayouts, unsupported, result,
       coverage: result.status !== 'exact' ? 'unavailable_or_supported_subset' : inventoryComplete && !unsupported.length ? 'complete_selected_model' : 'supported_subset',
       cashInclusive: result.status === 'exact' && inventoryComplete && !unsupported.length && cash !== null && pending !== null && !cash.lt(0)
         && (after ? shortfall?.isZero() : openingCashNonnegative) ? { best: cash.plus(pending).plus(result.best.payout).toFixed(),
           worst: cash.plus(pending).plus(result.worst.payout).toFixed() } : null,
       basisRelative: result.status === 'exact' && (inventoryComplete || input.scope === 'tracked_holdings') && !unsupported.length && allBasis !== null
-        ? { best: new D(result.best.payout).minus(allBasis).toFixed(), worst: new D(result.worst.payout).minus(allBasis).toFixed() } : null }
+        ? { best: new D(result.best.payout).minus(allBasis).toFixed(), worst: new D(result.worst.payout).minus(allBasis).toFixed() } : null },
+      { groups: allGroups, constraints, missing: baseline.missingRules ?? [], graphLimit: !!baseline.settlementGraphLimited, cash: rangeCash,
+        unavailable: unsupported.length ? 'unsupported_positions' : rangeCash === null ? 'cash_unavailable' : null })
   }
   const baselinePositions = new Map(baseline.holdings.map((row) => [key(row.bucket, row.instrument), row]))
   const original = baseline.holdings.map((row) => ({ ...row, quantity: new D(row.quantity), basis: amount(row.basis) }))
