@@ -32,13 +32,27 @@ export function LiveDetail({ open, exp, asset, onClose }: { open: LiveOpen; exp:
   const top = stack[stack.length - 1]
   const back = stack.length > 1 ? () => setStack((s) => s.slice(0, -1)) : undefined
   if (top.kind === 'position') return <LivePositionDetail id={top.id} exp={exp} asset={asset} onClose={onClose} onBack={back} />
+  return <LiveGroup top={top} exp={exp} asset={asset} onClose={onClose} back={back} onPosition={(id) => setStack((s) => [...s, { kind: 'position', id }])} />
+}
+
+/** A group of backend holdings. When every holding is on one event, the header carries the event's official page. */
+function LiveGroup({ top, exp, asset, onClose, back, onPosition }: { top: Extract<LiveOpen, { kind: 'group' }>; exp: Exposure; asset: string; onClose: () => void; back?: () => void; onPosition: (id: string) => void }) {
   const rows = top.ids.map((id) => exp.instruments.find((x) => positionKey(x) === id)).filter((x): x is InstrumentRow => !!x)
+  const events = [...new Set(rows.map((r) => r.event))]
+  const eventId = events.length === 1 ? events[0] : null
+  const [event, setEvent] = useState<EventDetail | 'error' | null>(null)
+  useEffect(() => {
+    let live = true
+    setEvent(null)
+    if (eventId) readLiveEvent(eventId).then((e) => live && setEvent(e), () => live && setEvent('error'))
+    return () => { live = false }
+  }, [eventId])
   return (
-    <Drawer title={top.title} sub={top.sub} onClose={onClose} size="research">
+    <Drawer title={top.title} sub={top.sub} onClose={onClose} size="research" actions={eventId ? <OfficialLinkAction state={linkState(event, 'event')} /> : undefined}>
       {back && <BackLink onBack={back} />}
       {rows.length === 0 ? <div className="empty"><p>These positions are no longer in the portfolio.</p></div>
         : <ul className="plain-list group-list">{rows.map((i) => (
-          <li key={positionKey(i)}><button type="button" className="list-row list-btn" onClick={() => setStack((s) => [...s, { kind: 'position', id: positionKey(i) }])}>
+          <li key={positionKey(i)}><button type="button" className="list-row list-btn" onClick={() => onPosition(positionKey(i))}>
             <span><b>{positionTitle(i)}</b><small className="t3" style={{ display: 'block' }}>{venueName(i.venue)}, {i.quantity} contracts</small></span>
             <span className="r tnum">{native(i.knownMarketValue, asset)}</span>
           </button></li>))}</ul>}
@@ -160,7 +174,13 @@ export function LivePositionDetail({ id, exp, asset, onClose, onBack }: { id: st
   }
   return (
     <Drawer title={positionTitle(i)} sub={`${venueName(i.venue)}${i.category ? `, ${i.category}` : ''}`} onClose={onClose} size="research"
-      actions={<OfficialLinkAction state={linkState(market, 'market')} />}>
+      actions={(() => {
+        // The most specific verified page wins: the market's, then the event's; the venue's home page only when neither
+        // exists. The event page sits beside a market page because they are different pages.
+        const ms = linkState(market, 'market'), eventLink = ed && ed.official.status === 'available' && ed.official.link.kind === 'event' ? ed.official : null
+        const marketDirect = ms?.status === 'available' && ms.link.kind === 'market'
+        return <>{(marketDirect || !eventLink) && <OfficialLinkAction state={ms} />}{eventLink && <OfficialLinkAction state={eventLink} />}</>
+      })()}>
       {onBack && <BackLink onBack={onBack} />}
       <PositionDeepDive m={m} />
     </Drawer>

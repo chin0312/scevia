@@ -4,7 +4,7 @@
    backend's venue-level fallback is kept, but labelled as the venue's home page, never as the event or market. */
 
 export type OfficialKind = 'market' | 'event' | 'venue'
-export interface OfficialLink { kind: OfficialKind; url: string; venue: string; label: string }
+export interface OfficialLink { kind: OfficialKind; url: string; venue: string; label: string; /** Why a venue-level link stands in for the item. */ note?: string }
 export type OfficialLinkState =
   | { status: 'available'; link: OfficialLink }
   | { status: 'missing'; reason: string }
@@ -38,4 +38,12 @@ export function officialLink(navigation: unknown, venue: string): OfficialLinkSt
   if (!ok) return { status: 'invalid', reason: `The link isn’t on ${name}’s own site, so it isn’t shown.` }
   const label = kind === 'market' ? 'View official market' : kind === 'event' ? 'View official event' : `Open ${name}`
   return { status: 'available', link: { kind, url: ok.href, venue, label } }
+}
+
+/** The venue's own home page, for data with no backend link at all (the bundled sample's events). It comes from the
+ *  venue's fixed host, never from a title or id, and is labelled as the home page, like the backend's fallback. */
+export function venueHomeLink(venue: string, why = 'No verified direct link to this item yet.'): OfficialLinkState {
+  const host = OFFICIAL_HOSTS[venue]?.[0]
+  if (!host) return { status: 'missing', reason: `No official page is known for ${VENUE_NAME[venue] ?? venue}.` }
+  return { status: 'available', link: { kind: 'venue', url: `https://${host}/`, venue, label: `Open ${VENUE_NAME[venue] ?? venue}`, note: why } }
 }

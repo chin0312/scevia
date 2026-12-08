@@ -4,7 +4,7 @@
    The selection is remembered in this tab (`scevia-workspace`); each workspace's own state (scenarios, records)
    stays in storage untouched while another workspace is open. */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { FIXTURE_ID, bundledService, fixtureSnapshot, type WorkspaceService, type WorkspaceSnapshot, type WorkspaceSummary } from '../data/workspace'
+import { DEMO_ID, FIXTURE_ID, bundledService, fixtureSnapshot, type WorkspaceService, type WorkspaceSnapshot, type WorkspaceSummary } from '../data/workspace'
 import { liveEnabled, liveWorkspaceService } from '../data/liveWorkspace'
 import { readStored, writeStored } from './storage'
 
@@ -37,7 +37,8 @@ const WorkspaceCtx = createContext<Ctx | null>(null)
 export function WorkspaceProvider({ children, service: given, autoRefreshMin = 0 }: { children: ReactNode; service?: WorkspaceService; autoRefreshMin?: number }) {
   const service = useMemo(() => given ?? (liveEnabled ? liveWorkspaceService() : bundledService()), [given])
   const [list, setList] = useState<WorkspaceSummary[]>(() => [fixtureSnapshot().summary])
-  const [selected] = useState(() => readStored<string>(WORKSPACE_KEY, FIXTURE_ID, (v) => (typeof v === 'string' && v.length < 100 ? v : null)))
+  // With the backend connected the live Sample is the first thing shown; the bundled fixture is the default only without it.
+  const [selected] = useState(() => readStored<string>(WORKSPACE_KEY, !given && liveEnabled ? DEMO_ID : FIXTURE_ID, (v) => (typeof v === 'string' && v.length < 100 ? v : null)))
   // The bundled fixture is available synchronously, so the first paint never flashes a loading state for it.
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot>(() => (selected === FIXTURE_ID ? fixtureSnapshot() : placeholder({ id: selected, name: 'Portfolio', mode: 'actual', blurb: '', accountCount: null })))
   const [lastRefresh, setLastRefresh] = useState<Ctx['lastRefresh']>(null)

@@ -7,7 +7,7 @@
    Overlap levels are separate facts about the same holdings, so their amounts are never added together. The shell and
    presentational parts are shared with the backend portfolio, which supplies its own figures; `SampleOverlap` reads
    every figure from finance.ts. */
-import { useMemo, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Card, CardHeader, Chip, Seg, Tabs, Tile, cx } from '../../components/ui'
 import { InfoTip } from '../../components/overlays'
 import { DonutLegend, Heatmap, PairedBars, Venn, stableColors, type LegendSlice, type VennRegion } from '../../components/research/charts'
@@ -227,8 +227,8 @@ export function RelationshipsView({ rels, events, onEvent, unclassifiedPairs }: 
       {rels.length > 0 && <Seg label="Relationship view" options={['Matrix', 'List'] as const} value={view} onChange={setView} />}
     </div>
     <p className="t3 comp-denom">Settlement logic between held events. Only verified relationships constrain outcomes in Risk. An empty cell or an unclassified pair isn’t independence, and a shared category isn’t a relationship.</p>
-    {rels.length === 0 ? <p className="t3">No relationship is recorded between held events.</p>
-      : view === 'List' ? <div role="list" className="rel-rows">{rels.map((r) => (
+    {rels.length === 0 ? <p className="t3">No relationship is recorded between held events.</p> : <div className="rel-layout"><div className="rel-main">{
+      view === 'List' ? <div role="list" className="rel-rows">{rels.map((r) => (
         <div role="listitem" key={keyOf(r)}><button type="button" className={cx('list-btn list-row', pick === keyOf(r) && 'on')} aria-pressed={pick === keyOf(r)} onClick={() => setPick((x) => (x === keyOf(r) ? null : keyOf(r)))}>
           <span className="rel-pair">{pairLabel(r)}{r.note && <small className="t3" style={{ display: 'block' }}>{r.note}</small>}</span>
           <span className="r row"><Chip tone={REL_TEXT[r.cls].tone}>{REL_TEXT[r.cls].label}</Chip><small className="t3">{PROVENANCE_TEXT[r.provenance]}</small></span>
@@ -246,14 +246,21 @@ export function RelationshipsView({ rels, events, onEvent, unclassifiedPairs }: 
                 : i === j || (c && !show) ? '' : <span className="t3" title="No recorded relationship. This isn’t independence.">·</span>}
             </td>
           })}</tr>)}</tbody>
-      </table></div></div>}
+      </table></div></div>}</div>
+    {/* Evidence beside the matrix: the selected pair, or what each recorded class means until one is chosen. */}
     {selected ? <div className="rel-evidence" role="region" aria-label="Relationship evidence">
+      <h4 className="comp-h">Evidence</h4>
       <div className="rel-pair">{pairLabel(selected)}</div>
       <div className="row"><Chip tone={REL_TEXT[selected.cls].tone}>{REL_TEXT[selected.cls].label}</Chip><small className="t3">{PROVENANCE_TEXT[selected.provenance]}</small></div>
       <p className="t2">{REL_TEXT[selected.cls].help ?? ''}{selected.cls === 'implies' ? ` Direction: ${selected.aLabel} resolving YES means ${selected.bLabel} resolves YES; not the reverse.` : ''}</p>
       {selected.note && <p className="t3">{selected.note}</p>}
       {selected.onOpen && <button type="button" className="link" onClick={selected.onOpen}>Show affected positions</button>}
-    </div> : rels.length > 0 && <p className="t3 comp-denom">Select a relationship to see its evidence and the positions it affects.</p>}
+    </div> : <div className="rel-evidence rel-guide" role="region" aria-label="Relationship classes">
+      <h4 className="comp-h">Recorded classes</h4>
+      <ul className="plain-list">{RELATION_ORDER.filter(by).map((c) => <li key={c}><span className="row"><Chip tone={REL_TEXT[c].tone}>{REL_TEXT[c].label}</Chip><b className="tnum">{count(by(c), 'pair')}</b></span>{REL_TEXT[c].help && <p className="t3">{REL_TEXT[c].help}</p>}</li>)}</ul>
+      <p className="t3">Select a relationship to see its evidence and the positions it affects.</p>
+    </div>}
+    </div>}
   </>
 }
 
@@ -474,21 +481,48 @@ function Correlation({ venues }: { venues: string[] }) {
   </>
 }
 
+/** Size of a box that stretches to its grid row (the chart inside is absolutely placed, so it never feeds back). */
+function useBoxSize(minW: number, minH: number) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [size, setSize] = useState({ w: minW, h: minH })
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const measure = () => {
+      const r = el.getBoundingClientRect()
+      setSize({ w: Math.max(minW, Math.round(r.width)), h: Math.max(minH, Math.round(r.height)) })
+    }
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [minW, minH])
+  return [ref, size] as const
+}
+
+/** The scatter takes the height of the stats beside it, so both columns share top and bottom edges. */
 function PairScatter({ xs, ys, a, b, value, n, onClose }: { xs: number[]; ys: number[]; a: string; b: string; value: number | null; n: number; onClose: () => void }) {
-  const W = 320, H = 220, P = 28
+  const [box, { w: W, h: H }] = useBoxSize(240, 200)
+  const P = 28
   const mx = Math.max(1e-6, ...xs.map(Math.abs)), my = Math.max(1e-6, ...ys.map(Math.abs))
   const x = (v: number) => P + ((v / mx + 1) / 2) * (W - 2 * P), y = (v: number) => H - P - ((v / my + 1) / 2) * (H - 2 * P)
   return (
     <section className="report-sec" aria-labelledby="ov-pair">
       <div className="report-h"><h3 id="ov-pair">{a} and {b}</h3><button type="button" className="link" onClick={onClose}>Close</button></div>
       <div className="pair-sc">
-        <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ maxWidth: W }} role="img" aria-label={`Weekly mark changes of ${a} against ${b}, ${n} common weeks`}>
+        <div className="pair-plot" ref={box}>
+        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label={`Weekly mark changes of ${a} against ${b}, ${n} common weeks`}>
           <line x1={P} x2={W - P} y1={y(0)} y2={y(0)} className="pair-ax" /><line x1={x(0)} x2={x(0)} y1={P} y2={H - P} className="pair-ax" />
           {xs.map((v, i) => <circle key={i} cx={x(v)} cy={y(ys[i])} r={3.5} className="pair-pt" />)}
           <text x={W - P} y={y(0) - 6} textAnchor="end" className="venn-s">{a.length > 28 ? `${a.slice(0, 27)}…` : a}</text>
           <text x={x(0) + 6} y={P - 8} className="venn-s">{b.length > 28 ? `${b.slice(0, 27)}…` : b}</text>
         </svg>
-        <dl className="conc-stats"><div><dt>Correlation</dt><dd>{value == null ? `Unavailable, fewer than ${CORRELATION_MIN} common weeks` : value.toFixed(2)}</dd></div><div><dt>Common weeks</dt><dd>{n}</dd></div></dl>
+        </div>
+        <div className="pair-side">
+          <dl className="pair-stats"><div><dt>Correlation</dt><dd>{value == null ? `Unavailable, fewer than ${CORRELATION_MIN} common weeks` : value.toFixed(2)}</dd></div><div><dt>Common weeks</dt><dd>{n}</dd></div></dl>
+          <dl className="pair-axes"><div><dt>Across</dt><dd>{a}</dd></div><div><dt>Up</dt><dd>{b}</dd></div></dl>
+          <p className="t3">Each point is one week both were held: its weekly mark change across, and the other’s up. Points along a rising diagonal moved together. Co-movement isn’t a settlement relationship.</p>
+        </div>
       </div>
     </section>
   )

@@ -2,7 +2,7 @@
    detail, aligned history, weighted overlap (nulls and cache), calibration bands, return windows, Paper, account
    connection and replays. Payload shapes follow PR #11's responses; these are contract tests, not integration runs. */
 import { beforeEach, describe, expect, it } from 'vitest'
-import { officialLink, validateOfficialUrl } from '../../lib/officialLink'
+import { officialLink, validateOfficialUrl, venueHomeLink } from '../../lib/officialLink'
 import { readEventDetail, readMarketDetail } from './marketDetail'
 import { gridFloor, readAligned } from './aligned'
 import { clearOverlapCache, readLiveOverlap, readOverlap } from './overlap'
@@ -45,6 +45,11 @@ describe('official links', () => {
     expect(m.status === 'available' && m.link.label).toBe('View official market')
     expect(officialLink(null, 'kalshi').status).toBe('missing')
     expect(officialLink({ kind: 'market', url: 'https://example.com/x' }, 'kalshi').status).toBe('invalid')
+  })
+  it('a venue home link comes only from the venue’s fixed host and is labelled as the home page', () => {
+    const h = venueHomeLink('polymarket')
+    expect(h.status === 'available' && [h.link.kind, h.link.url]).toEqual(['venue', 'https://polymarket.com/'])
+    expect(venueHomeLink('unknown-venue').status).toBe('missing')
   })
 })
 

@@ -186,7 +186,7 @@ function Results({ q, asset }: { q: Q; asset: string }) {
         <Tile label="Missing fee" value={String(r.missingFee)} foot="Net results unavailable for these" />
       </div>
       {r.availability === 'work_limit' && <Callout tone="warn" icon="alert">The backend reached its work limit, so these results cover part of the period.</Callout>}
-      {r.distribution ? <dl className="conc-stats"><div><dt>Gains</dt><dd>{r.distribution.gains}</dd></div><div><dt>Losses</dt><dd>{r.distribution.losses}</dd></div><div><dt>Break-even</dt><dd>{r.distribution.breakeven}</dd></div><div><dt>Result unavailable</dt><dd>{r.distribution.unavailable}</dd></div></dl>
+      {r.distribution ? <dl className="conc-stats res-counts"><div><dt>Gains</dt><dd>{r.distribution.gains}</dd></div><div><dt>Losses</dt><dd>{r.distribution.losses}</dd></div><div><dt>Break-even</dt><dd>{r.distribution.breakeven}</dd></div><div><dt>Result unavailable</dt><dd>{r.distribution.unavailable}</dd></div></dl>
         : <p className="t3">The backend didn’t return the distribution of results.</p>}
       <div className="side-grid">
         <div><h4 className="comp-h">Largest gains</h4>{r.largestGains.length ? list(r.largestGains) : <p className="t3">No gains in this period.</p>}</div>

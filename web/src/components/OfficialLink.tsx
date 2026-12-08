@@ -3,7 +3,7 @@
 import { Icon } from './Icon'
 import type { OfficialLinkState } from '../lib/officialLink'
 
-export function OfficialLinkAction({ state }: { state: OfficialLinkState | null }) {
+export function OfficialLinkAction({ state, quiet }: { state: OfficialLinkState | null; /** Hide the venue-level note (shown once elsewhere). */ quiet?: boolean }) {
   if (!state) return <span className="official-link t3" aria-busy="true">Checking the official page…</span>
   if (state.status !== 'available') return <span className="official-link t3">{state.reason}</span>
   const { link } = state
@@ -13,7 +13,7 @@ export function OfficialLinkAction({ state }: { state: OfficialLinkState | null 
         aria-label={`${link.label} (opens in a new tab)`}>
         <Icon name="link" size={13} />{link.label}
       </a>
-      {link.kind === 'venue' && <small className="t3">The venue’s home page. No verified direct link to this item yet.</small>}
+      {link.kind === 'venue' && !quiet && <small className="t3">The venue’s home page. {link.note ?? 'No verified direct link to this item yet.'}</small>}
     </span>
   )
 }

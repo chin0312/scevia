@@ -55,10 +55,13 @@ export function useLive(): LivePortfolio {
   const { snapshot } = useActiveWorkspace()
   return snapshot.live!
 }
-/** The asset a page shows. Assets are never summed together; with more than one, the page offers a choice. */
+/** The asset a page shows. Assets are never summed together; with more than one, the page offers a choice. It opens on
+ *  the asset with the most open holdings (the first listed on a tie), so the first view has the most to analyse. */
 export function useAsset(live: LivePortfolio) {
   const assets = live.scopes.map((s) => s.asset)
-  const [asset, setAsset] = useState(assets[0] ?? '')
+  const held = (s: LiveScope) => (s.exposure.ok ? s.exposure.value.instruments.length : 0)
+  const busiest = live.scopes.reduce<LiveScope | undefined>((best, s) => (!best || held(s) > held(best) ? s : best), undefined)
+  const [asset, setAsset] = useState(busiest?.asset ?? assets[0] ?? '')
   const scope: LiveScope | undefined = live.scopes.find((s) => s.asset === asset) ?? live.scopes[0]
   const control = assets.length > 1 ? <Seg label="Asset" options={assets} value={scope?.asset ?? ''} onChange={setAsset} /> : null
   return { scope, control }

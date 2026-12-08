@@ -2,16 +2,18 @@ import { expect, test } from '@playwright/test'
 import { FIXTURE } from '../src/lib/fixtureFinance'
 import { fmt } from '../src/lib/format'
 
-test('Analytics composition: primary dimensions, More menu, two bases, chart views and drill-down', async ({ page }) => {
+test('Analytics composition: every dimension in one strip, two bases, chart views and drill-down', async ({ page }) => {
   await page.goto('/analytics#composition')
   const card = page.locator('#composition')
   const value = FIXTURE.compositionOf('all', 'category', 'value')
   await expect(card).toContainText(fmt(value.denominator!))
-  // Primary dimensions are a tab strip; Event, Market and Position aren't breakdown tabs; the rest sit under More.
+  // Every dimension sits in one strip, primary ones first; Event, Market and Position aren't breakdown tabs.
   const strip = card.getByRole('tablist', { name: 'Group by' })
   // Country isn't a primary dimension: it's reached from a Region (drill-down), the treemap, details and comparison.
-  await expect(strip.getByRole('tab')).toHaveText(['Category', 'Underlying', 'Region', 'Platform', 'Outcome'])
-  await expect(card.getByRole('combobox', { name: 'More group by dimensions' })).toBeVisible()
+  await expect(strip.getByRole('tab').first()).toHaveText('Category')
+  await expect(strip.getByRole('tab').nth(4)).toHaveText('Outcome')
+  await expect(strip.getByRole('tab', { name: 'Contract type' })).toBeVisible()
+  await expect(card.getByRole('combobox', { name: 'More group by dimensions' })).toHaveCount(0)
   // Two bases only: no cash-inclusive or count basis, and no Table chart mode.
   await expect(card.getByRole('radiogroup', { name: 'Basis' }).getByRole('radio')).toHaveText(['Market value', 'Cost basis'])
   await expect(card.getByRole('radiogroup', { name: 'Chart' }).getByRole('radio')).toHaveText(['Donut', 'Treemap', 'Bars'])

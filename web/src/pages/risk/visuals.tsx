@@ -8,6 +8,7 @@
      those has no mark.
    - ScheduledCurve: cumulative capital committed to events scheduled to resolve by each date. A schedule isn't a
      settlement, redemption or cash date; undated events are counted, never placed. */
+import { useLayoutEffect, useRef, useState } from 'react'
 import { useWidth } from '../../components/charts'
 import { cx } from '../../components/ui'
 import { TimeChart } from '../../components/TimeChart'
@@ -18,6 +19,23 @@ import { niceTicks } from '../../lib/timescale'
 
 interface Group { key: string; name: string; amt: number | null; ids: string[]; missing?: number }
 
+/** Height of a box that stretches to the space its layout gives it (the chart is absolutely placed inside, so it never
+ *  feeds back into that height). */
+function useBoxHeight(min: number) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [h, setH] = useState(min)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const measure = () => setH(Math.max(min, Math.round(el.getBoundingClientRect().height)))
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [min])
+  return [ref, h] as const
+}
+
 /** Concentration profile. Groups are classified, never coerced:
  *  - known positive: placed on the curve, largest first;
  *  - known zero: a confirmed zero, placed at the flat end of the curve (it adds no share);
@@ -26,6 +44,7 @@ interface Group { key: string; name: string; amt: number | null; ids: string[]; 
  *  The denominator is the known total of the placed groups, so the curve always ends at 100% of what is known. */
 export function ConcentrationCurve({ groups, noun, onPick }: { groups: Group[]; noun: string; onPick: (g: Group) => void }) {
   const [wrap, w] = useWidth<HTMLDivElement>(420)
+  const [box, h] = useBoxHeight(190)
   const positive = groups.filter((g): g is Group & { amt: number } => g.amt != null && Number.isFinite(g.amt) && g.amt > 0).sort((a, b) => b.amt - a.amt)
   const zero = groups.filter((g): g is Group & { amt: number } => g.amt === 0)
   const missing = groups.filter((g) => g.amt == null || !Number.isFinite(g.amt)).length
@@ -33,7 +52,7 @@ export function ConcentrationCurve({ groups, noun, onPick }: { groups: Group[]; 
   const denom = positive.reduce((a, g) => a + g.amt, 0)
   if (!positive.length || denom <= 0) return <p className="unavailable">{groups.length && missing === groups.length ? `No ${noun} has a known value to profile.` : 'No known exposure to profile.'}</p>
   const placed = [...positive, ...zero], n = placed.length
-  const h = 190, P = { l: 40, r: 10, t: 10, b: 30 }
+  const P = { l: 40, r: 10, t: 10, b: 30 }
   const cum = placed.reduce<{ g: Group & { amt: number }; share: number }[]>((acc, g) => [...acc, { g, share: ((acc.at(-1)?.share ?? 0) * denom + g.amt) / denom }], [])
   const sx = (i: number) => P.l + (i / n) * (w - P.l - P.r)
   const sy = (v: number) => P.t + (1 - v) * (h - P.t - P.b)
@@ -42,9 +61,10 @@ export function ConcentrationCurve({ groups, noun, onPick }: { groups: Group[]; 
   const status = (g: Group & { amt: number }) => (g.amt === 0 ? 'confirmed zero' : (g.missing ?? 0) > 0 ? `partial, ${count(g.missing ?? 0, 'holding')} without a value` : null)
   return (
     <div className="chart conc-curve" ref={wrap}>
-      <svg role="img" aria-label={`Concentration profile: the largest ${count(half, noun)} hold half of the known exposure; ${count(positive.length, noun)} with a known value${zero.length ? `, ${zero.length} at zero` : ''}${partial ? `, ${partial} partial` : ''}${missing ? `, ${missing} without a value not included` : ''}`} viewBox={`0 0 ${w} ${h}`} width="100%">
+      <div className="cc-box" ref={box}>
+      <svg role="img" aria-label={`Concentration profile: the largest ${count(half, noun)} hold half of the known exposure; ${count(positive.length, noun)} with a known value${zero.length ? `, ${zero.length} at zero` : ''}${partial ? `, ${partial} partial` : ''}${missing ? `, ${missing} without a value not included` : ''}`} viewBox={`0 0 ${w} ${h}`} width="100%" height={h}>
         <g className="axis">
-          {[0, 0.5, 1].map((t) => <g key={t}><line className={t === 0 ? 'zero' : 'grid-l'} x1={P.l} x2={w - P.r} y1={sy(t)} y2={sy(t)} strokeDasharray={t ? '2 4' : undefined} /><text x={P.l - 6} y={sy(t) + 4} textAnchor="end">{pct(t * 100, 0)}</text></g>)}
+          {[0, 0.25, 0.5, 0.75, 1].map((t) => <g key={t}><line className={t === 0 ? 'zero' : 'grid-l'} x1={P.l} x2={w - P.r} y1={sy(t)} y2={sy(t)} strokeDasharray={t ? '2 4' : undefined} /><text x={P.l - 6} y={sy(t) + 4} textAnchor="end">{pct(t * 100, 0)}</text></g>)}
           <text x={P.l} y={h - 8} textAnchor="start">Largest</text><text x={w - P.r} y={h - 8} textAnchor="end">{count(n, noun)}</text>
         </g>
         <line className="cc-ref" x1={sx(0)} y1={sy(0)} x2={sx(positive.length)} y2={sy(1)} />
@@ -56,6 +76,7 @@ export function ConcentrationCurve({ groups, noun, onPick }: { groups: Group[]; 
             <title>{`${c.g.name}: ${fmt(c.g.amt)}${st ? ` (${st})` : ''}, cumulative ${pct(c.share * 100)}`}</title>
           </circle>) })}
       </svg>
+      </div>
       <div className="perf-legend t3">
         <span><i style={{ background: 'var(--color-accent-fg)' }} />Cumulative share of the known total</span><span><i className="dash" />Equal weights</span>
         {partial > 0 && <span><i className="ring" />{count(partial, noun)} partly valued</span>}

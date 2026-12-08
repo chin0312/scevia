@@ -48,7 +48,7 @@ export default defineConfig(({ command, mode }) => {
           const route = path.slice(prefix.length)
           const origin = request.headers.origin
           const loopback = request.socket.remoteAddress === '127.0.0.1'
-            && /^127\.0\.0\.1(?::[0-9]+)?$/.test(request.headers.host ?? '')
+            && /^(?:127\.0\.0\.1|localhost)(?::[0-9]+)?$/.test(request.headers.host ?? '') // loopback names only (no DNS rebinding)
           const eligible = connect && loopback && request.headers['sec-fetch-site'] !== 'cross-site'
             && (!origin || origin === 'http://' + request.headers.host)
             && (request.method === 'GET' && readRoutes.test(route)

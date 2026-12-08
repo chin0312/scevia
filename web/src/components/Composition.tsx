@@ -6,7 +6,7 @@
    - Allocation history: stacked share (or amount) over time, a selected date, and drift from that date to now.
    The page supplies every amount and weight (finance.ts for Sample, the backend for a backend portfolio); this component
    only lays them out. A missing amount is unavailable, never 0%. */
-import { useState, type ReactNode } from 'react'
+import { useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Card, CardHeader, Seg, Tabs, cx } from './ui'
 import { DonutLegend, PairedBars, StackedArea, type AreaSeries } from './research/charts'
 import { Treemap, colorAt, type TreeNode } from './research/Treemap'
@@ -57,19 +57,28 @@ export function CompositionExplorer(p: CompositionProps) {
   )
 }
 
-/** Primary dimensions as a compact strip; the rest (and any unavailable primary one) in a More menu. */
+/** Every dimension in one strip across the card, primary ones first; no menu. An unavailable dimension stays in place,
+ *  disabled, with its reason as the tooltip. Arrow keys move between the available tabs. */
 export function DimensionStrip({ dims, primary, value, onChange, label = 'Group by' }: { dims: CompositionChoice[]; primary: string[]; value: string; onChange: (id: string) => void; label?: string }) {
-  const shown = dims.filter((d) => primary.includes(d.id) && !d.unavailable)
-  const more = dims.filter((d) => !shown.includes(d))
-  const cur = dims.find((d) => d.id === value)
-  const inStrip = shown.some((d) => d.id === value)
+  const ordered = [...dims.filter((d) => primary.includes(d.id)), ...dims.filter((d) => !primary.includes(d.id))]
+  const live = ordered.filter((d) => !d.unavailable)
+  const onKey = (e: KeyboardEvent<HTMLButtonElement>, id: string) => {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return
+    e.preventDefault()
+    const i = live.findIndex((d) => d.id === id), n = live[(i + (e.key === 'ArrowRight' ? 1 : -1) + live.length) % live.length]
+    onChange(n.id)
+    ;(e.currentTarget.parentElement?.querySelector(`[data-dim="${n.id}"]`) as HTMLElement | null)?.focus()
+  }
   return (
     <div className="dim-strip">
-      <Tabs label={label} options={shown.map((d) => d.label)} value={inStrip ? cur!.label : ''} onChange={(l) => onChange(shown.find((d) => d.label === l)!.id)} />
-      {more.length > 0 && <select className={cx('select dim-more', !inStrip && 'on')} aria-label={`More ${label.toLowerCase()} dimensions`} value={inStrip ? '' : value} onChange={(e) => e.target.value && onChange(e.target.value)}>
-        <option value="">More</option>
-        {more.map((d) => <option key={d.id} value={d.id} disabled={!!d.unavailable}>{d.label}{d.unavailable ? ` (${d.unavailable})` : ''}</option>)}
-      </select>}
+      <span className="ctl-label t3">{label}</span>
+      <div className="tabs dim-tabs" role="tablist" aria-label={label}>
+        {ordered.map((d) => (
+          <button type="button" key={d.id} data-dim={d.id} role="tab" aria-selected={d.id === value} tabIndex={d.id === value ? 0 : -1}
+            className={cx(d.id === value && 'on')} disabled={!!d.unavailable} title={d.unavailable ?? undefined}
+            onClick={() => onChange(d.id)} onKeyDown={(e) => onKey(e, d.id)}>{d.label}</button>
+        ))}
+      </div>
     </div>
   )
 }
@@ -86,9 +95,9 @@ function Breakdown(p: CompositionProps) {
         ? <Seg label="Hierarchy" options={p.tree!.hierarchies.map((h) => h.label)} value={p.tree!.hierarchies.find((h) => h.id === p.tree!.hierarchy)?.label ?? p.tree!.hierarchies[0].label} onChange={(l) => p.tree!.onHierarchy(byLabel(p.tree!.hierarchies, l))} />
         : <DimensionStrip dims={p.dims} primary={p.primary} value={p.dim} onChange={p.onDim} />}
     </div>
-    <div className="comp-bar">
-      <Seg label="Basis" options={p.bases.map((b) => b.label)} value={basis?.label ?? p.bases[0].label} onChange={(l) => p.onBasis(byLabel(p.bases, l))} />
-      <Seg label="Chart" options={CHARTS.filter((c) => c !== 'Treemap' || p.tree)} value={chart} onChange={setChart} />
+    <div className="comp-bar comp-bar-split">
+      <div className="ctl"><span className="ctl-label t3">Measure</span><Seg label="Basis" options={p.bases.map((b) => b.label)} value={basis?.label ?? p.bases[0].label} onChange={(l) => p.onBasis(byLabel(p.bases, l))} /></div>
+      <div className="ctl"><span className="ctl-label t3">Chart</span><Seg label="Chart" options={CHARTS.filter((c) => c !== 'Treemap' || p.tree)} value={chart} onChange={setChart} /></div>
     </div>
     {isTree ? (p.tree!.unavailable || !p.tree!.root ? <p className="unavailable">{p.tree!.unavailable ?? 'No hierarchy to show.'}</p>
       : <Treemap root={p.tree!.root} fmt={p.fmtAmount} onLeaf={p.tree!.onLeaf} label="Composition treemap" />)

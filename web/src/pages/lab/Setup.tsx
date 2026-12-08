@@ -58,7 +58,7 @@ export function StartSetup({ s, E, canPortfolio = true, onChange, onBaseline }: 
 
 export function AssumptionsDrawer({ s, E, onChange, onClose }: { s: Scenario; E: Evaluation; onChange: (p: Patch) => void; onClose: () => void }) {
   return (
-    <Drawer title="Scenario assumptions" sub="These apply to this scenario only." onClose={onClose}>
+    <Drawer title="Scenario assumptions" sub="These apply to this scenario only." onClose={onClose} size="standard">
       <FeeSetup value={s.assumptions.fees ?? DEFAULT_FEES} onChange={(fees) => onChange({ assumptions: { ...s.assumptions, fees } })} />
       <Constraints s={s} E={E} onChange={(constraints) => onChange({ assumptions: { ...s.assumptions, constraints: constraints.length ? constraints : undefined } })} />
       <Methodology baseline={s.baseline} />

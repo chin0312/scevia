@@ -73,8 +73,8 @@ button.itip:hover { color: var(--color-text-primary); border-color: var(--color-
 .modal-f { flex: none; display: flex; justify-content: flex-end; gap: var(--space-2); padding: var(--space-4) var(--space-6); border-top: 1px solid var(--color-border-subtle); }
 .drawer-b { padding: var(--space-5) var(--space-6); overflow: auto; flex: 1; display: flex; flex-direction: column; gap: var(--space-3); }
 /* Research panel: wide enough for multi-column summaries and charts without horizontal scrolling. One scroll area. */
-.drawer-research { width: clamp(650px, 52vw, 860px); max-width: calc(100vw - var(--space-12)); }
-@media (min-width: 1680px) { .drawer-research { width: min(960px, 50vw); } }
+.drawer-research { width: clamp(680px, 62vw, 1040px); max-width: calc(100vw - var(--space-12)); }
+@media (min-width: 1680px) { .drawer-research { width: min(1120px, 58vw); } }
 @media (max-width: 900px) { .drawer-research { width: 100vw; max-width: 100vw; border-radius: 0; } }
 .drawer-research .drawer-b { padding: var(--space-4) var(--space-6) var(--space-6); }
 .drawer-id { min-width: 0; }
@@ -365,3 +365,14 @@ button.choice > svg:last-child { margin-left: auto; color: var(--color-text-tert
 .adv > summary > span:last-child { font-size: var(--font-size-xs); margin-left: auto; }
 .adv-b { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-3); }
 .adv-add .select { max-width: 260px; }
+/* Event panel: figures and positions beside relationships and data, so the panel reads without scrolling. */
+.ev-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--space-8); align-items: start; }
+.ev-col { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.ev-col > h5.caps:first-child { margin-top: 0; }
+.ev-side .list-row { flex-wrap: wrap; row-gap: var(--space-1); }
+.ev-side .list-row .r { margin-left: 0; }
+.ev-col .cov-grid + h5.caps { margin-top: var(--space-3); }
+@media (max-width: 900px) { .ev-grid { grid-template-columns: minmax(0, 1fr); gap: var(--space-5); } }
+.drawer-actions-h { align-items: center; }
+.drawer-actions-h .official-link { display: inline-flex; }
+.official-note { flex-basis: 100%; }

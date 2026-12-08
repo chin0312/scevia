@@ -81,7 +81,10 @@ export function TransactionHistory({ className }: { className?: string }) {
   const titles = useMemo(() => new Map((live?.scopes ?? []).flatMap((s) => (s.exposure.ok ? s.exposure.value.instruments : [])).map((i) => [i.instrument, { title: i.title, outcome: i.outcome }])), [live])
   const rows: Row[] | null = live
     ? backend.state === 'ready' ? backend.items.map((r) => {
-      const v = r.values, t = v.instrument ? backend.titles.get(v.instrument) ?? titles.get(v.instrument) : null
+      const v = r.values
+      // A catalog lookup can come back without a title; the holding's own title from exposure is then used.
+      const known = v.instrument ? backend.titles.get(v.instrument) : undefined
+      const t = v.instrument ? (known?.title ? known : titles.get(v.instrument) ?? known ?? null) : null
       const trade = v.type === 'buy' || v.type === 'sell' || v.type === 'settlement' || v.type === 'opening_position'
       return { key: r.key, type: KIND_LABEL[v.type] ?? v.type, title: t?.title ?? (v.instrument ? 'Unmapped instrument' : venueName(VENUE_OF[v.venue] ?? v.venue)), side: v.type === 'buy' || v.type === 'sell' ? t?.outcome ?? null : null,
         venue: VENUE_OF[v.venue] ?? v.venue, amount: trade ? (v.quantity == null ? null : `${num(v.quantity)} sh`) : v.amount == null ? null : `${v.type === 'withdrawal' || v.type === 'fee' ? '−' : '+'}${num(v.amount)}`,

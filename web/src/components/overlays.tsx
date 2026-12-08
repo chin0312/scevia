@@ -257,10 +257,11 @@ export function Modal({ title, sub, onClose, children, footer, width = 520 }: { 
   )
 }
 
-/** Side panel on the shared layer stack. `size="research"` is the wide panel for event, market and position research
- *  (about 650 to 860px on desktop, wider on large screens, full width on phones); the default stays narrow for record
- *  inspection and simple management. `actions` sits in the identity header beside the title (e.g. the official link). */
-export function Drawer({ title, sub, onClose, children, size = 'standard', actions }: { title: string; sub?: string; onClose: () => void; children: ReactNode; size?: 'standard' | 'research'; actions?: ReactNode }) {
+/** Side panel on the shared layer stack. Every detail panel (positions, events, groups, trades, records, sources) uses
+ *  the wide `research` size (about 680 to 1040px on desktop, wider on large screens, full width on phones) so its
+ *  content is laid out across the width rather than scrolled; `standard` is kept for short forms such as scenario
+ *  assumptions. `actions` sits in the identity header beside the title (e.g. the official link). */
+export function Drawer({ title, sub, onClose, children, size = 'research', actions }: { title: string; sub?: string; onClose: () => void; children: ReactNode; size?: 'standard' | 'research'; actions?: ReactNode }) {
   return (
     <Layer onClose={onClose} kind="drawer" label={title}>
       <aside className={size === 'research' ? 'drawer drawer-research' : 'drawer'}>

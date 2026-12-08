@@ -15,7 +15,9 @@ import { useConnect } from './ConnectSources'
 import { Button, Callout, Chip, PlatformBadge, Seg, SideChip, cx } from './ui'
 import { useFinance } from '../lib/financeContext'
 import { count } from '../lib/text'
-import { venueName } from '../data/venues'
+import { venueInfo, venueName } from '../data/venues'
+import { venueHomeLink } from '../lib/officialLink'
+import { OfficialLinkAction } from './OfficialLink'
 import { useInstrumentEvidence } from '../lib/evidenceContext'
 import { MarketReference, UnderlyingContext } from './MarketReference'
 import { PositionDeepDive, type DeepDiveModel } from './PositionDeepDive'
@@ -53,8 +55,15 @@ function DetailDrawer({ d, depth, onBack, onClose, open }: { d: Detail; depth: n
   const title = d.kind === 'position' ? POS_BY_ID[d.id]?.market ?? 'Position'
     : d.kind === 'event' ? exposures('all').find((e) => e.event.id === d.id)?.event.name ?? 'Event' : d.title
   const sub = d.kind === 'position' ? positionSub(POS_BY_ID[d.id]) : d.kind === 'event' ? 'Event exposure if it settles YES or NO' : d.sub
+  // The sample's events and markets carry no official link, so the header offers the holding venues' home pages, labelled as such.
+  const eventVenues = d.kind === 'event' ? [...new Set(exposures('all').find((e) => e.event.id === d.id)?.positions.map((p) => p.platform) ?? [])]
+    : d.kind === 'position' && POS_BY_ID[d.id] ? [POS_BY_ID[d.id].platform] : []
+  const actions = eventVenues.length ? <>
+    {eventVenues.map((v) => <OfficialLinkAction key={v} quiet state={venueHomeLink(venueInfo(v).providerCode ?? v)} />)}
+    <small className="t3 official-note">{eventVenues.length > 1 ? 'The venues’ home pages.' : 'The venue’s home page.'} This sample {d.kind === 'event' ? 'event' : 'market'} has no verified direct page.</small>
+  </> : undefined
   return (
-    <Drawer title={title} sub={sub} onClose={onClose}>
+    <Drawer title={title} sub={sub} onClose={onClose} actions={actions}>
       {depth > 1 && <button type="button" className="link back-link" onClick={onBack}><Icon name="arrowRight" size={12} className="flip" /> Back</button>}
       {d.kind === 'position' && <PositionBody p={POS_BY_ID[d.id]} scope={d.scope ?? 'all'} open={open} close={onClose} />}
       {d.kind === 'event' && <EventBody key={d.id} id={d.id} scope={d.scope ?? 'all'} open={open} close={onClose} />}
@@ -167,7 +176,11 @@ function EventBody({ id, scope, open, close }: { id: string; scope: PlatformFilt
     {view !== 'all' && outside.length > 0 && (
       <Callout icon="info">Showing your {SCOPE_LABEL[view].replace(' only', '')} holdings, as in the view you came from. You also hold this event on {[...new Set(outside.map((p) => PLATFORM_NAME[p.platform]))].join(' and ')} ({fmt(outside.reduce((a, p) => a + p.cost, 0))} committed); switch to All platforms to include it.</Callout>
     )}
+    <div className="ev-grid">
+    <div className="ev-col">
     {!e ? <div className="empty"><p>No {SCOPE_LABEL[view].replace(' only', '')} holdings on this event.</p></div> : <EventFigures e={e} committed={committed} scopeLabel={view === 'all' ? 'all platforms' : SCOPE_LABEL[view].replace(' only', '')} open={open} />}
+    </div>
+    <div className="ev-col ev-side">
     <h5 className="caps">Relationships</h5>
     {related.length === 0 && <p className="t3" style={{ fontSize: 'var(--font-size-xs)' }}>No relationship recorded with other events: every combination with them is treated as possible (that’s not an assumption that they’re independent).</p>}
     {related.map((r) => (
@@ -175,6 +188,8 @@ function EventBody({ id, scope, open, close }: { id: string; scope: PlatformFilt
     ))}
     <h5 className="caps">Data <button type="button" className="link" style={{ textTransform: 'none', letterSpacing: 0, marginLeft: 'var(--space-2)' }} onClick={() => { close(); connect('coverage') }}>Data coverage →</button></h5>
     {(e?.platforms ?? []).map((pl) => { const src = sourceOf(pl), c = coverage(pl); return <div className="cov" key={pl}><PlatformBadge p={pl} /><span>{count(c.fills, 'fill')}, {count(c.settlements, 'settlement')}</span><span className={src.stale ? 'stale' : 't3'}>as of {fmtDate(src.asOf)}{src.stale ? ' (out of date)' : ''}</span></div> })}
+    </div>
+    </div>
     <div className="drawer-actions">
       {!pathname.startsWith('/risk') && <Button icon="shield" onClick={() => { close(); nav(`/risk?event=${id}#payoffs`) }}>Analyze in Risk</Button>}
       {e && <Button variant="primary" icon="flask" title={`Choose a scenario for these ${e.positions.length} position${e.positions.length > 1 ? 's' : ''}`}

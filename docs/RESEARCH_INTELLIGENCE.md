@@ -178,3 +178,13 @@ Performed against an isolated stack: PR #11 at `a48f296` in its own worktree, it
 **Rate limit:** the backend allows about 100 requests a minute per client. A single page visit with research tabs can use a large share of it, so the spec paces workflows (`ACCEPTANCE_PACE_MS`, default 25 s). Product-wise, the frontend should batch or cache more reads before launch.
 
 **Visual review:** `web/acceptance/widths.spec.ts` captured Overview, Analytics, Risk and Scenario Lab for the Sample and a Paper portfolio at 375, 768, 1024, 1280, 1440 and 1920 px (48 captures). None had horizontal page overflow or a control outside its card. One 375 px overflow (overlap matrix controls) was found earlier by the e2e suite and fixed. Captures taken while rate-limited show the `rate_limited` message, not data.
+
+## 7. Live Sample on the acceptance backend
+
+The Sample served by `/v1/sample` was rebuilt on the isolated acceptance backend (PR #11 at `a48f296`, no code changes) using the backend's own capture CLI (`npm run demo:dataset -- capture`, see the backend's `docs/DEMO.md`), with the same provider authorizations as the local development backend:
+
+- 10 markets on four venues: Polymarket (4, chosen from the most active open events), Kalshi (3), Hyperliquid (2 outcome markets) and the existing Jupiter market (merged from the earlier capture, since the capture CLI has no Jupiter source). 696 real, timestamped provider prices; 11 hypothetical trades at historical reference prices (one partial sell), assumed fees labelled as assumptions.
+- Polymarket markets carry the verified `publicLink`, so positions show *View official event* to the real Polymarket event page. Kalshi, Hyperliquid and Jupiter captures carry no link, so those show the venue's home page; no URL is built from a title or id.
+- Kalshi `eventTitle` was replaced with the event title from Kalshi's public API (the capture stores the event ticker there), then the manifest was re-validated.
+- Continuous tracking and FX references (Kraken USDC, CoinGecko JUPUSD/PUSD) are enabled, so marks and USD values update live; values are still unavailable where a reference or fee is unknown.
+- The capture and plan live in the ignored `backend/.local-demo/` of the acceptance worktree. Reset keeps earlier Sample workspaces readable.

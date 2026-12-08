@@ -12,15 +12,16 @@ const pct = (v: number) => `${(v * 100).toFixed(1)}%`
 export interface LegendSlice { key: string; label: string; value: number; display: string; share: number | null; color?: string }
 /** Where a donut sits decides how much of its card it takes. One chart implementation and one set of semantics; each
  *  context only sets the chart size, ring and legend layout.
- *  - featured: Portfolio Composition. The donut grows with the card and the legend takes the rest of the row.
+ *  - featured: Portfolio Composition. The same size as the Overview allocation donut; the legend takes the rest of
+ *    the row, with a share bar per group.
  *  - compact: a supporting split (repeated and single exposure). Small and secondary to the figures beside it.
  *  - comparison: one of a pair (portfolio or scenario comparison); sized to its half of the row.
  *  - summary: Overview allocation. */
 export type DonutVariant = 'featured' | 'compact' | 'comparison' | 'summary'
 export const DONUT_LAYOUT: Record<DonutVariant, { min: number; max: number; share: number; ring: number; stackBelow: number }> = {
-  featured: { min: 200, max: 340, share: 0.36, ring: 7, stackBelow: 600 },
-  compact: { min: 112, max: 156, share: 0.3, ring: 9, stackBelow: 360 },
-  comparison: { min: 144, max: 208, share: 0.4, ring: 8, stackBelow: 460 },
+  featured: { min: 168, max: 208, share: 0.28, ring: 10, stackBelow: 560 },
+  compact: { min: 112, max: 140, share: 0.3, ring: 9, stackBelow: 360 },
+  comparison: { min: 136, max: 168, share: 0.34, ring: 9, stackBelow: 460 },
   summary: { min: 160, max: 208, share: 0.4, ring: 10, stackBelow: 420 },
 }
 export const donutSize = (variant: DonutVariant, width: number) => {
@@ -55,6 +56,7 @@ export function DonutLegend({ slices, center, onSelect, selected, label, variant
               onPointerEnter={() => setHot(s.key)} onPointerLeave={() => setHot(null)} onFocus={() => setHot(s.key)} onBlur={() => setHot(null)} onClick={() => onSelect?.(s.key)}>
               <i className="dl-sw" style={{ background: colorOf.get(s.key) ?? 'var(--color-border-strong)' }} />
               <span className="dl-l" title={s.label}>{s.label}</span>
+              <span className="dl-bar" aria-hidden="true"><b style={{ width: `${Math.max(0, Math.min(1, s.share ?? 0)) * 100}%`, background: colorOf.get(s.key) ?? 'var(--color-border-strong)' }} /></span>
               <span className="tnum dl-v">{s.display}</span>
               <span className="tnum t3 dl-p">{s.share == null ? '—' : pct(s.share)}</span>
             </button>
