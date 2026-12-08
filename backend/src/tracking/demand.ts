@@ -64,7 +64,9 @@ type Market = DemoDataset['markets'][number]
 export const lifecycleRank = (value: string | null | undefined) => ({ open: 1, closed: 2, resolved: 3 }[value ?? ''] ?? 0)
 export type TrackedDemo = Demo & {
   trackingCoverage: Array<{ provider: string; nativeMarket: string; asset: string; lifecycleThrough: string;
-    quoteThrough: string | null; resolutionStatus: 'verified' | 'unverified' | 'conflict' | 'pending'; resolutionObservedAt: string | null; providerSettlementAt: string | null; simulatedPayoutAt: string | null }>
+    quoteThrough: string | null; canonicalMarketId: string | null; acquisition: {
+      lastAttemptAt: string | null; lastSuccessAt: string | null; consecutiveFailures: number | null; quoteStatus: string | null
+    }; resolutionStatus: 'verified' | 'unverified' | 'conflict' | 'pending'; resolutionObservedAt: string | null; providerSettlementAt: string | null; simulatedPayoutAt: string | null }>
 }
 
 export async function trackedDemoCapture(db: Pick<Database, 'select'>, capture: Demo, cutoff: string): Promise<TrackedDemo> {
@@ -92,7 +94,14 @@ export async function trackedDemoCapture(db: Pick<Database, 'select'>, capture: 
       && market.outcomes.some((leg) => leg.instrument === proof.winningInstrument)
       ? { winningInstrument: proof.winningInstrument, unitPayout: proof.unitPayout, knownAt: observedAt } : undefined)
     const storedThrough = capture.dataset.capturedAt <= cutoff ? capture.dataset.capturedAt : market.retrievedAt
+    const attemptedAt = status?.lastAttemptAt?.toISOString() ?? null
+    const succeededAt = status?.lastSuccessAt?.toISOString() ?? null
+    const attemptKnown = attemptedAt !== null && attemptedAt <= cutoff
     trackingCoverage.push({ provider: market.provider, nativeMarket: market.nativeMarket, asset: market.asset,
+      canonicalMarketId: identity?.id ?? null,
+      acquisition: { lastAttemptAt: attemptKnown ? attemptedAt : null,
+        lastSuccessAt: succeededAt && succeededAt <= cutoff ? succeededAt : null,
+        consecutiveFailures: attemptKnown ? status!.failures : null, quoteStatus: attemptKnown ? status!.quoteStatus : null },
       lifecycleThrough: checkedAt && checkedAt > storedThrough ? checkedAt : storedThrough,
       quoteThrough: status?.quoteAt && status.quoteAt.toISOString() <= cutoff ? status.quoteAt.toISOString() : null,
       resolutionStatus: conflict ? 'conflict' : resolution ? 'verified' : lifecycle === 'resolved' || market.lifecycle === 'resolved' ? 'unverified' : 'pending',

@@ -819,7 +819,25 @@ async function curatedSampleJourney() {
     check(denominator.gt(0) && overlap.ratio !== null, 'curated Sample overlap unavailable')
     const mappedWeight = denominator.minus(overlap.left.unmappedKnownValue).div(denominator)
     check(new Decimal(overlap.ratio).minus(mappedWeight).abs().lt('0.000000000001'), 'curated Sample self overlap did not reconcile')
-    const refreshed = await v1('POST', '/demo/refresh', { portfolioId: sample.portfolioId, revision: sample.revision })
+    let refreshed = sample
+    let refreshOffset: number | null = 0
+    const refreshResults: Json[] = []
+    const refreshedIdentities = new Set<string>()
+    while (refreshOffset !== null) {
+      refreshed = await v1('POST', '/demo/refresh', { portfolioId: sample.portfolioId, revision: refreshed.revision, offset: refreshOffset })
+      const coverage = refreshed.refreshCoverage
+      check(coverage?.offset === refreshOffset && coverage.attempted <= 4 && refreshed.portfolioId === sample.portfolioId,
+        'curated refresh continuation returned inconsistent coverage')
+      for (const row of refreshed.refresh) {
+        const identity = JSON.stringify([row.provider, row.market])
+        check(!refreshedIdentities.has(identity), 'curated refresh attempted the same market twice in one sweep')
+        refreshedIdentities.add(identity)
+        refreshResults.push(row)
+      }
+      check(coverage.nextOffset === null || coverage.nextOffset > refreshOffset, 'curated refresh did not advance')
+      refreshOffset = coverage.nextOffset
+    }
+    check(refreshedIdentities.size === refreshed.refreshCoverage.total, 'curated refresh sweep missed a configured market')
     const after = await v1('GET', root + '/accounting?view=detail')
     const quantities = (value: Json) => value.holdings.map((row: Json) => [row.account, row.instrument, row.quantity])
       .sort((left: string[], right: string[]) => JSON.stringify(left).localeCompare(JSON.stringify(right)))
@@ -970,7 +988,7 @@ async function curatedSampleJourney() {
       marketCalibration: { samples: marketCalibration.sampleCount, exclusions: marketCalibration.excluded.map((row: Json) => row.reason) },
       correlation: { pairedChanges: pair.pairedChanges, coefficient: pair.coefficient, reason: pair.reason },
       compositionPoints: composition.items.length, performancePoints: performance.history.length, markets: expected.marketCount, exits: research.sampleCount, payout: payout.toFixed(), calibration: resolved.calibration.sampleCount,
-      overlap: overlap.ratio, refresh: refreshed.refreshCoverage }
+      overlap: overlap.ratio, refresh: { total: refreshedIdentities.size, results: refreshResults } }
   })
 }
 
