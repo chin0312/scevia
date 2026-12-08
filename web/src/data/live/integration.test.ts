@@ -11,7 +11,7 @@ import { readPerformance } from './contracts'
 import { paperIssues } from './paper'
 import { postPaperSettlements, setAccountConnection } from './records'
 import { compareReplays, listReplays } from './simulations'
-import { confirmScenarioPaper, previewScenarioPaper } from './scenarios'
+import { confirmScenarioPaper, deleteScenario, duplicateScenario, evaluateDenominations, previewBaseline, readEvaluation, refreshScenarioReferences, renameScenario, saveBundle, previewScenarioPaper } from './scenarios'
 import { ContractError } from './contracts'
 import { classify } from '../liveWorkspace'
 import * as fx from './fixtures'
@@ -160,10 +160,53 @@ describe('Paper portfolios', () => {
       [`portfolios/${P}/scenarios/${S}/paper/confirm`]: { id: U(3), name: 'From scenario', mode: 'paper' } }, log)
     expect(await postPaperSettlements(P, t)).toBe(2)
     const req = { name: 'From scenario', inception: '2026-12-06T00:00:00Z', clientId: U(4), revision: 3 }
-    const pv = await previewScenarioPaper(P, S, req, t)
+    const R = { kind: 'portfolio' as const, id: P }
+    const pv = await previewScenarioPaper(R, S, req, false, t)
     expect(pv).toMatchObject({ holdings: 1, totals: [{ asset: 'USDC', value: '15' }] })
-    expect(await confirmScenarioPaper(P, S, { ...req, previewDigest: pv.digest }, t)).toEqual({ id: U(3), name: 'From scenario' })
+    expect(await confirmScenarioPaper(R, S, { ...req, previewDigest: pv.digest }, false, t)).toEqual({ id: U(3), name: 'From scenario' })
     expect(log.at(-1)?.body).toMatchObject({ previewDigest: 'd'.repeat(64), revision: 3 })
+  })
+})
+
+describe('scenario lab roots and lifecycle', () => {
+  const C = U(7), S = U(8)
+  const R = { kind: 'collection' as const, id: C }
+  it('builds from scratch in the simulation collection and manages saved scenarios there', async () => {
+    const log: { method: string; path: string; body: unknown }[] = []
+    const saved = { id: S, name: 'Renamed', revision: 2, updatedAt: '2026-12-08T00:00:00Z', source: { mode: 'scratch' } }
+    const t = fake({
+      [`simulations/${C}/scenarios/baseline`]: { baselineToken: 'tok', asOf: '2026-12-08T00:00:00Z', asset: 'USDC', baselineSource: { mode: 'scratch' }, buckets: [{ id: 'v1', venue: 'polymarket', account: 'virtual-v1', cash: '1000', pending: '0' }], holdings: [], instruments: [{ id: U(9), mark: '0.4', venue: 'polymarket', outcome: 'Yes' }], rules: [{ id: U(10), yes: U(9), no: U(11) }] },
+      [`simulations/${C}/scenarios/${S}`]: saved, [`simulations/${C}/scenarios/${S}/duplicate`]: { ...saved, id: U(12), name: 'Copy', revision: 1 },
+      [`simulations/${C}/scenarios/${S}/delete`]: new Response(null, { status: 204 }), [`simulations/${C}/scenarios/${S}/refresh-references`]: { ...saved, revision: 3 },
+    }, log)
+    const b = await previewBaseline(R, { mode: 'scratch', asset: 'USDC', asOf: '2026-12-08T00:00:00Z', buckets: [{ id: 'v1', venue: 'polymarket', account: 'virtual-v1', cash: '1000' }], catalog: [U(9)] }, t)
+    expect(b).toMatchObject({ token: 'tok', rules: [{ id: U(10), yes: U(9), no: U(11) }], instruments: [{ id: U(9), venue: 'polymarket' }] })
+    expect(await renameScenario(R, S, 1, 'Renamed', t)).toMatchObject({ name: 'Renamed', revision: 2, mode: 'scratch' })
+    expect(log.at(-1)).toMatchObject({ method: 'PATCH', body: { revision: 1, name: 'Renamed' } })
+    expect(await duplicateScenario(R, S, 'Copy', t)).toMatchObject({ id: U(12), name: 'Copy' })
+    expect(await refreshScenarioReferences(R, S, 2, '2026-12-08T01:00:00Z', t)).toMatchObject({ revision: 3 })
+    await deleteScenario(R, S, 3, t)
+    expect(log.at(-1)).toMatchObject({ method: 'POST', path: `simulations/${C}/scenarios/${S}/delete`, body: { revision: 3 } })
+  })
+  it('reads verified and conditional settlement payouts separately; an unbounded range stays unavailable', () => {
+    const e = readEvaluation({ status: 'partial', asset: 'USDC', baselineAsOf: 'x', bridge: { startingValue: '1500', endingValue: null, fees: null },
+      settlement: { verified: { authority: 'reviewed_rules', coverage: 'complete_selected_model', cashInclusive: null, result: { status: 'exact', worst: '0', best: '234.4' } },
+        conditional: { authority: 'scenario_assumptions', result: { status: 'exact', worst: '100', best: '234.4' } } } })
+    expect(e.bridge.endingValue).toBeNull()
+    expect(e.settlement.verified).toMatchObject({ payoutWorst: '0', payoutBest: '234.4', worst: null, best: null })
+    expect(e.settlement.conditional).toMatchObject({ authority: 'scenario_assumptions', payoutWorst: '100' })
+  })
+  it('combines assets through the backend and saves the exact preview', async () => {
+    const P = U(13), log: { method: string; path: string; body: unknown }[] = []
+    const ev = (asset: string) => ({ status: 'calculated', asset, bridge: { endingValue: '10' }, settlement: {} })
+    const t = fake({ [`portfolios/${P}/scenarios/evaluate-denominations`]: { reporting: { currency: 'USD', startingValue: '20', endingValue: '19.99', investmentGain: '0', fees: '0', references: { USD: { rate: '1', availability: 'identity' }, USDC: { rate: '0.9999', availability: 'available' } } },
+      components: [ev('USD'), ev('USDC')], jointSettlement: { status: 'unavailable', reason: 'cross_denomination_joint_settlement_unsupported' }, previewDigest: 'p' },
+      [`portfolios/${P}/scenarios/denomination-scenarios`]: { id: U(14), name: 'Both', revision: 1 } }, log)
+    const root = { kind: 'portfolio' as const, id: P }, comps = [{ baselineToken: 'a', input: { operations: [], funding: [], marks: [], rules: [], constraints: [], outcomes: [] } }]
+    const d = await evaluateDenominations(root, comps, t)
+    expect(d).toMatchObject({ currency: 'USD', endingValue: '19.99', jointSettlement: 'cross_denomination_joint_settlement_unsupported', rates: [{ asset: 'USD', rate: '1' }, { asset: 'USDC', rate: '0.9999' }] })
+    expect(await saveBundle(root, 'Both', comps, d.digest!, t)).toMatchObject({ id: U(14) })
+    expect(log.at(-1)?.body).toMatchObject({ name: 'Both', previewDigest: 'p' })
   })
 })
 

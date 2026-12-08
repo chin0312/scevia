@@ -52,10 +52,10 @@ async function settle<T>(p: Promise<T>): Promise<Outcome<T>> { try { return { ok
    write clears the window so a read after a mutation always goes to the backend. Keyed per transport. */
 const READ_WINDOW_MS = 1500
 const reads = new WeakMap<typeof fetch, Map<string, { at: number; p: Promise<unknown> }>>()
-export function backendRequest(path: string, body?: object, transport: typeof fetch = fetch, method?: 'PATCH'): Promise<unknown> {
+export function backendRequest(path: string, body?: object, transport: typeof fetch = fetch, method?: 'PATCH' | 'DELETE'): Promise<unknown> {
   let mine = reads.get(transport)
   if (!mine) { mine = new Map(); reads.set(transport, mine) }
-  if (body !== undefined) { mine.clear(); return send(path, body, transport, method) }
+  if (body !== undefined || method === 'DELETE') { mine.clear(); return send(path, body, transport, method) }
   const now = Date.now(), hit = mine.get(path)
   if (hit && now - hit.at < READ_WINDOW_MS) return hit.p
   const p = send(path, undefined, transport)
@@ -66,15 +66,17 @@ export function backendRequest(path: string, body?: object, transport: typeof fe
   if (mine.size > 300) mine.delete(mine.keys().next().value!)
   return p
 }
-async function send(path: string, body: object | undefined, transport: typeof fetch, method?: 'PATCH'): Promise<unknown> {
+async function send(path: string, body: object | undefined, transport: typeof fetch, method?: 'PATCH' | 'DELETE'): Promise<unknown> {
   let response: Response
   try {
     response = await transport('/scevia-local/v1/' + path, {
-      method: body === undefined ? 'GET' : method ?? 'POST',
+      method: method === 'DELETE' ? 'DELETE' : body === undefined ? 'GET' : method ?? 'POST',
       ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(20_000), cache: 'no-store',
     })
   } catch (e) { throw new BackendError('network', e instanceof Error ? e.name : 'network') }
+  // A successful delete answers 204 with no body.
+  if (response.status === 204) return null
   let payload: unknown
   try { payload = await response.json() } catch {
     throw response.ok ? new BackendError('invalid_response', 'invalid_json', response.status) : new BackendError(classify(response.status, ''), 'http_' + response.status, response.status)

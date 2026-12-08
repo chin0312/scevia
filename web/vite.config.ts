@@ -16,22 +16,26 @@ const bundle = 'denomination-scenarios'
 const readRoutes = new RegExp(`^/(?:portfolios|sample|demo|providers|notifications|simulations|fx/reference|preferences/reporting`
   + `|simulations/${id}/replays|simulations/${id}/replays/${id}|markets/${id}|market-events/${id}|market-references|market-catalog`
   + `|market-evidence/hyperliquid|${scenarioBase}|${scenarioBase}/${id}|${scenarioBase}/${bundle}|${scenarioBase}/${bundle}/${id}`
-  + `|portfolios/${id}/(?:tracking|tracking/valuation|sources|imports|accounting/records|accounting/position-detail|analytics/(?:exposure|performance|scope|denominations|trade-research|reporting-performance|allocation-history|resolved-positions)))$`)
+  + `|portfolios/${id}/(?:tracking|tracking/valuation|sources|imports|accounting/records|accounting/position-detail|analytics/(?:exposure|performance|scope|denominations|trade-research|reporting-performance|allocation-history|resolved-positions)|analytics/underlying-stress/${id}))$`)
 // Writes: Sample initialization and refresh, research reads posted as JSON (reference history, aligned history,
 // market calibration), market identification, and the owner's own declarations: creating an Actual or Paper
 // portfolio, archiving or restoring it, manual accounts and records, CSV imports, record adjustments, Paper
 // settlements, Scenario Lab and Replay drafts (scenario-only results that never change an actual ledger), and marking
-// one notification read. The owner-wide read-all, deletes and source connections are deliberately not forwarded.
+// one notification read. The owner-wide read-all, source connections and every other delete are not forwarded; the
+// only deletes are the owner's own saved scenarios and replays, each revision-checked and confirmed in the UI.
 const writeRoutes = new RegExp(`^/(?:sample|demo|demo/refresh|simulations|notifications/${id}/read|market-evidence|market-catalog/resolve`
   + `|market-references/(?:history|aligned|calibration)|portfolios|portfolios/paper`
   + `|simulations/${id}/replays|simulations/${id}/replays/(?:evaluate|compare)|simulations/${id}/replays/${id}/duplicate`
   + `|${scenarioBase}|${scenarioBase}/(?:baseline|baseline/instruments|evaluate|evaluate-denominations|compare)`
-  + `|${scenarioBase}/${id}/(?:duplicate|instruments|rebase|refresh-references|paper/preview|paper/confirm)`
-  + `|${scenarioBase}/${bundle}|${scenarioBase}/${bundle}/compare|${scenarioBase}/${bundle}/${id}/(?:duplicate|instruments|rebase|paper/preview|paper/confirm)`
+  + `|${scenarioBase}/${id}/(?:duplicate|delete|instruments|rebase|refresh-references|paper/preview|paper/confirm)`
+  + `|${scenarioBase}/${bundle}|${scenarioBase}/${bundle}/compare|${scenarioBase}/${bundle}/${id}/(?:duplicate|delete|instruments|rebase|paper/preview|paper/confirm)`
+  + `|portfolios/${id}/analytics/underlying-stress`
   + `|portfolios/${id}/(?:archive|restore|accounting/(?:accounts|manual-records|manual-records/preview|manual-records/confirm|adjustments/preview|adjustments/confirm|paper-settlements)`
   + `|imports/preview|imports/${id}/confirm|analytics/(?:overlap|conditional-settlement)))$`)
 // Updates: a portfolio's name, an account's label, a scenario or replay draft, and pausing, resuming, disconnecting or
 // reconnecting tracking of a connected account.
+// Deletes: a saved replay of the owner's simulation collection (DELETE with its revision), nothing else.
+const deleteRoutes = new RegExp(`^/simulations/${id}/replays/${id}$`)
 const updateRoutes = new RegExp(`^/(?:portfolios/${id}(?:/accounts/${id}|/tracking/accounts/${id})?|${scenarioBase}/${id}|${scenarioBase}/${bundle}/${id}|simulations/${id}/replays/${id})$`)
 
 export default defineConfig(({ command, mode }) => {
@@ -55,7 +59,8 @@ export default defineConfig(({ command, mode }) => {
             && (!origin || origin === 'http://' + request.headers.host)
             && (request.method === 'GET' && readRoutes.test(route)
               || request.headers['content-type'] === 'application/json' && (request.method === 'POST' && writeRoutes.test(route)
-                || request.method === 'PATCH' && updateRoutes.test(route)))
+                || request.method === 'PATCH' && updateRoutes.test(route))
+              || request.method === 'DELETE' && deleteRoutes.test(route))
           if (eligible) return next()
           response.writeHead(403, { 'content-type': 'application/json' }).end('{"error":{"code":"local_proxy_scope"}}')
         })
