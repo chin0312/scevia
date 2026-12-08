@@ -5,6 +5,7 @@
    - Transaction history is a short view of the same records as Portfolio › Transactions (never a second copy, never
      derived from P&L or chart points, and a market price refresh is never a transaction). Clicking a row opens the
      record's detail in place; View all opens Transactions. */
+import { marketTitle } from '../pages/live/common'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Icon } from './Icon'
@@ -86,7 +87,7 @@ export function TransactionHistory({ className }: { className?: string }) {
       const known = v.instrument ? backend.titles.get(v.instrument) : undefined
       const t = v.instrument ? (known?.title ? known : titles.get(v.instrument) ?? known ?? null) : null
       const trade = v.type === 'buy' || v.type === 'sell' || v.type === 'settlement' || v.type === 'opening_position'
-      return { key: r.key, type: KIND_LABEL[v.type] ?? v.type, title: t?.title ?? (v.instrument ? 'Unmapped instrument' : venueName(VENUE_OF[v.venue] ?? v.venue)), side: v.type === 'buy' || v.type === 'sell' ? t?.outcome ?? null : null,
+      return { key: r.key, type: KIND_LABEL[v.type] ?? v.type, title: marketTitle(t?.title) ?? (v.instrument ? 'Unmapped instrument' : venueName(VENUE_OF[v.venue] ?? v.venue)), side: v.type === 'buy' || v.type === 'sell' ? t?.outcome ?? null : null,
         venue: VENUE_OF[v.venue] ?? v.venue, amount: trade ? (v.quantity == null ? null : `${num(v.quantity)} sh`) : v.amount == null ? null : `${v.type === 'withdrawal' || v.type === 'fee' ? '−' : '+'}${num(v.amount)}`,
         asset: trade ? null : v.asset, time: v.timestamp, status: r.inclusion === 'excluded' ? 'Excluded' : r.inclusion === 'unresolved' ? 'Awaiting review' : null, tone: r.inclusion === 'unresolved' ? 'warn' : null }
     }) : null
@@ -105,9 +106,9 @@ export function TransactionHistory({ className }: { className?: string }) {
     <div className={cx('rail-card side-card tx-card', className)} aria-label="Transaction history">
       <div className="side-h"><b>Transaction history</b>
         {entry.ok ? <button type="button" className="icon-btn side-add" aria-label="Add transaction" onClick={() => setAdding(true)}><Icon name="plus" size={14} /></button>
-          : <button type="button" className="icon-btn side-add" aria-label="Add transaction" disabled title={entry.reason}><Icon name="plus" size={14} /></button>}
+          : null}
       </div>
-      {hypothetical && <small className="t3">{snapshot.summary.mode === 'paper' ? 'Hypothetical transactions' : 'Hypothetical demo records'}</small>}
+      {hypothetical && <small className="t3">{snapshot.summary.mode === 'paper' ? 'Hypothetical transactions' : 'Hypothetical records'}</small>}
       {rows == null ? (backend.state === 'error'
         ? <div className="tx-empty" role="status"><span>Transactions couldn’t be loaded. {backend.error}</span><button type="button" className="link" onClick={backend.reload}>Try again</button></div>
         : <div aria-busy="true" aria-label="Loading transactions">{[0, 1, 2].map((i) => <div key={i} className="skeleton tx-skel" />)}</div>)
@@ -174,7 +175,7 @@ export function BackendRecordDetail({ r, title, onClose }: { r: BackendRecord; t
   const v = r.values, o = r.original
   const show = (x: number | null) => (x == null ? 'Not reported' : num(x))
   const differs = (k: keyof typeof v) => v[k] !== o[k]
-  const SOURCE: Record<string, string> = { provider: 'Provider sync', import: 'CSV import', manual: 'Manual entry', demo: 'Demo seed (hypothetical)' }
+  const SOURCE: Record<string, string> = { provider: 'Provider sync', import: 'CSV import', manual: 'Manual entry', demo: 'Sample (hypothetical)' }
   return (
     <Drawer title={`${KIND_LABEL[v.type] ?? v.type}: ${title ?? (v.instrument ? 'Unmapped instrument' : venueName(VENUE_OF[v.venue] ?? v.venue))}`} sub={SOURCE[r.acquisition] ?? r.acquisition} onClose={onClose}>
       <dl className="kv">

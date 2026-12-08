@@ -28,11 +28,11 @@ export type OverlapView = (typeof OVERLAP_VIEWS)[number]
 export interface OverlapLevel { id: string; title: string; help: string; empty: string; rows: { key: string; label: ReactNode; detail: ReactNode; amount?: ReactNode; onOpen?: () => void }[]; unavailable?: string | null }
 
 /** Card shell with the views as tabs. Each view's content is supplied by the page. */
-export function OverlapExplorer({ sub, render }: { sub?: string; render: (v: OverlapView) => ReactNode }) {
+export function OverlapExplorer({ sub, render, right }: { sub?: string; render: (v: OverlapView) => ReactNode; right?: ReactNode }) {
   const [view, setView] = useState<OverlapView>('Within portfolio')
   return (
     <Card id="overlap">
-      <CardHeader title="Overlap and relationships" sub={sub} info="Each view answers a different question. A position can appear in several overlap levels, so their amounts are never added together." />
+      <CardHeader title="Overlap and relationships" sub={sub} right={right} info="Each view answers a different question. A position can appear in several overlap levels, so their amounts are never added together." />
       <div className="card-b overlap">
         <Tabs label="Overlap views" options={OVERLAP_VIEWS} value={view} onChange={setView} />
         <div className="ov-body">{render(view)}</div>

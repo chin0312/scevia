@@ -311,6 +311,12 @@ export interface Exposure {
   /** Null when the response has no liquidity block: unavailable, not an empty book. */
   liquidity: { measured: number | null; open: number | null; rows: LiquidityRow[] } | null
   settlement: SettlementView
+  /** Per held instrument, the lowest and highest contractual payout across the verified settlement outcomes of its
+   *  event (gross, before basis). Absent for an instrument without a verified rule. */
+  payouts: Record<string, { worst: Dec; best: Dec }>
+  /** The verified settlement result's worst and best joint outcomes: per held instrument, its payout and the change
+   *  from its reference value (gross, before basis). Null when the backend has no exact result for any subset. */
+  paths: { worst: PathPart[]; best: PathPart[] } | null
   /** Payout range minus the tracked basis; null when the range, any position or any basis is unavailable. */
   settlementAfterBasis: { gross: PayoffAfterBasis | null; feeInclusive: PayoffAfterBasis | null }
   /** Schedule hints from the event catalog, not verified market timing. */
@@ -335,6 +341,38 @@ function settlementView(v: unknown): SettlementView {
   const payouts = (x: Obj) => ({ worstPayout: dec(obj(x.worst, 'worst').payout, 'worst.payout'), bestPayout: dec(obj(x.best, 'best').payout, 'best.payout') })
   if (r.status === 'exact') return { status: 'exact', ...payouts(r), downside: optDec(r.downside, 'downside'), feasibleCount: str(r.feasibleCountExact, 'feasibleCountExact'), scope, unsupported }
   return { status: 'unavailable', reason: str(r.reason, 'settlement.reason'), scope, unsupported, subset: isObj(r.supportedSubset) && r.supportedSubset.status === 'exact' ? payouts(r.supportedSubset) : null }
+}
+export interface PathPart { event: string; instrument: string; payout: Dec; change: Dec | null }
+function readPaths(v: unknown): Exposure['paths'] {
+  if (!isObj(v) || !isObj(v.result)) return null
+  const r = v.result, src = isObj(r.worst) && isObj(r.best) ? r : isObj(r.supportedSubset) && isObj(r.supportedSubset.worst) ? r.supportedSubset : null
+  if (!src) return null
+  const parts = (x: unknown): PathPart[] => (isObj(x) && Array.isArray(x.contributions) ? x.contributions : []).flatMap((c) => (isObj(c) && typeof c.instrument === 'string' && typeof c.market === 'string' && typeof c.payout === 'string' && readDecimal(c.payout) != null
+    ? [{ event: c.market, instrument: c.instrument, payout: c.payout, change: typeof c.changeFromReference === 'string' ? c.changeFromReference : null }] : []))
+  return { worst: parts(src.worst), best: parts(src.best) }
+}
+/** Each instrument's payout range from the verified events of the settlement result (or its supported subset). */
+function readPayouts(v: unknown): Record<string, { worst: Dec; best: Dec }> {
+  const out: Record<string, { worst: Dec; best: Dec }> = {}
+  if (!isObj(v) || !isObj(v.result)) return out
+  const r = v.result, src = Array.isArray(r.events) ? r : isObj(r.supportedSubset) ? r.supportedSubset : null
+  for (const e of src && Array.isArray(src.events) ? src.events : []) {
+    if (!isObj(e) || !Array.isArray(e.outcomes)) continue
+    const seen = new Map<string, number[]>()
+    for (const o of e.outcomes) {
+      if (!isObj(o) || o.jointlyFeasible === false || !Array.isArray(o.contributions)) continue
+      for (const c of o.contributions) {
+        if (!isObj(c) || typeof c.instrument !== 'string' || typeof c.payout !== 'string' || readDecimal(c.payout) == null) continue
+        seen.set(c.instrument, [...(seen.get(c.instrument) ?? []), Number(c.payout)])
+      }
+    }
+    for (const [id, xs] of seen) {
+      const strs = e.outcomes.flatMap((o) => (isObj(o) && Array.isArray(o.contributions) ? o.contributions : [])).filter((c) => isObj(c) && c.instrument === id).map((c) => (c as Obj).payout as string)
+      const lo = Math.min(...xs), hi = Math.max(...xs)
+      out[id] = { worst: strs.find((x) => Number(x) === lo)!, best: strs.find((x) => Number(x) === hi)! }
+    }
+  }
+  return out
 }
 function payoff(v: unknown): PayoffAfterBasis | null {
   return isObj(v) ? { basis: dec(v.basis, 'payoff.basis'), worst: dec(v.worst, 'payoff.worst'), best: dec(v.best, 'payoff.best') } : null
@@ -377,6 +415,8 @@ export function readExposure(raw: unknown): Exposure {
           quantity: dec(o.quantity, f + '.quantity'), visibleBidQuantity: dec(o.visibleBidQuantity, f + '.visibleBidQuantity'), visibleBidValue: dec(o.visibleBidValue, f + '.visibleBidValue'),
           unpricedBeyondTopBid: dec(o.unpricedBeyondTopBid, f + '.unpricedBeyondTopBid'), relativeSpread: ratio(o.relativeSpread), absoluteSpread: optDec(o.absoluteSpread, f + '.absoluteSpread') } }) },
     settlement: settlementView(v.settlement),
+    payouts: readPayouts(v.settlement),
+    paths: readPaths(v.settlement),
     timeline: res && { undated: optNat(v.undatedPositions, 'undatedPositions'),
       buckets: (Array.isArray(res.buckets) ? res.buckets : []).map((b, i) => { const o = obj(b, `resolutionExposure.buckets[${i}]`)
         return { bucket: oneOf(o.bucket, BUCKETS, `buckets[${i}].bucket`), knownValue: dec(o.knownMarkedExposure, `buckets[${i}].knownMarkedExposure`),

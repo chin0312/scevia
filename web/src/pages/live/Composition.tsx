@@ -147,10 +147,11 @@ export function LiveComposition({ exp, asset, portfolioId, asOf, from }: { exp: 
   const drill = exp && open ? membersOf(dim, open) ?? [] : []
   return <>
     <CompositionExplorer sub={exp ? `Open positions, ${asset}` : undefined} loading={!exp}
-      dims={DIMENSIONS.map((d) => ({ id: d, label: DIMENSION_LABEL[d], unavailable: EXPOSURE_DIM[d] || SNAPSHOT_DIM[d] || d === 'horizon' ? null : NEEDS_METADATA }))} primary={[...PRIMARY_DIMENSIONS]}
+      dims={DIMENSIONS.filter((d) => EXPOSURE_DIM[d] || SNAPSHOT_DIM[d] || d === 'horizon').map((d) => ({ id: d, label: DIMENSION_LABEL[d], unavailable: null }))} primary={[...PRIMARY_DIMENSIONS]}
       dim={dim} onDim={(d) => { setDim(d as Dimension); setOpen(null) }}
       bases={(['value', 'cost'] as Basis[]).map((b) => ({ id: b, label: BASIS_LABEL[b] }))} basis={basis} onBasis={(b) => { setBasis(b as Basis); setOpen(null) }}
       rows={view.rows} denominator={view.denominator} note={view.note}
+      center={view.rows?.length ? <><b>{native(String(view.rows.reduce((a, r) => a + (r.value ?? 0), 0)), asset)}</b><small className="t3">{BASIS_LABEL[basis].toLowerCase()}</small></> : undefined}
       unavailable={view.unavailable ? <p className="unavailable">{view.unavailable}</p> : undefined}
       onOpen={(k) => setOpen((o) => (o === k ? null : k))}
       fmtAmount={(v) => native(String(v), asset)}
@@ -300,10 +301,11 @@ export function AllAssetsComposition({ scopes, portfolioId, asOf, from, currency
   const deepExp = deep ? scopes.find((s) => s.asset === deep.asset)?.exp ?? null : null
   return <>
     <CompositionExplorer sub={`Open positions, all assets in ${currency}`}
-      dims={DIMENSIONS.map((d) => ({ id: d, label: DIMENSION_LABEL[d], unavailable: SNAPSHOT_DIM[d] ? null : d === 'horizon' ? 'per settlement asset' : NEEDS_METADATA }))} primary={[...PRIMARY_DIMENSIONS]}
+      dims={DIMENSIONS.filter((d) => SNAPSHOT_DIM[d]).map((d) => ({ id: d, label: DIMENSION_LABEL[d], unavailable: null }))} primary={[...PRIMARY_DIMENSIONS]}
       dim={dim} onDim={(d) => { setDim(d as Dimension); setOpen(null) }}
       bases={(['value', 'cost'] as Basis[]).map((b) => ({ id: b, label: BASIS_LABEL[b] }))} basis={basis} onBasis={(b) => { setBasis(b as Basis); setOpen(null) }}
       rows={view.rows} denominator={view.denominator} note={view.note}
+      center={view.rows?.length ? <><b>{money(view.rows.reduce((a, r) => a + (r.value ?? 0), 0))}</b><small className="t3">{BASIS_LABEL[basis].toLowerCase()}</small></> : undefined}
       unavailable={view.unavailable ? <p className="unavailable">{view.unavailable}</p> : undefined}
       onOpen={(k) => setOpen((o) => (o === k ? null : k))}
       fmtAmount={(v) => money(v)}

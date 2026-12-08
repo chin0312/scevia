@@ -12,7 +12,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { SectionRail, useHashScroll, type RailSection } from '../../components/shell'
-import { Button, Callout, Card, CardHeader, Chip, PageHead, Seg } from '../../components/ui'
+import { Button, Callout, Card, CardHeader, Chip, PageHead, Seg, Tabs } from '../../components/ui'
 import { Modal, useToast } from '../../components/overlays'
 import { MarketSearch, type Pick } from '../../components/MarketPicker'
 import { readHandoff } from '../../lib/handoff'
@@ -26,12 +26,14 @@ import {
   emptyInput, evaluateDenominations, evaluateDraft, extendBaseline, previewBaseline, saveBundle, saveScenario,
   type Baseline, type DenominationResult, type Evaluation, type Fee, type HypotheticalBucket, type OpKind, type Operation, type ScenarioInput, type ScenarioRoot, type Source,
 } from '../../data/live/scenarios'
-import { ReplayCard } from './Replay'
+import { LabHome } from './LabHome'
 import { DenominationView, ResultView, SavedScenarios, StressCard, errorText } from './scenarioParts'
-import { LiveNotices, contract, instant, native, num, pricePlaces, useLive, useScope, useSectionAsset, venueName } from './common'
+import { LiveNotices, contract, marketTitle, instant, native, num, pricePlaces, reporting, useLive, useReportingValuation, useScope, useSectionAsset, venueName } from './common'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 type Start = 'This portfolio' | 'Build from scratch'
+const VIEWS = ['Build', 'Analyze', 'Compare'] as const
+type Stage = 'home' | (typeof VIEWS)[number]
 type Action = 'keep' | OpKind
 const ACTION_LABEL: Record<Action, string> = { keep: 'Keep', exit: 'Exit', target_quantity: 'Target quantity', buy: 'Buy contracts', sell: 'Sell contracts', buy_notional: 'Buy amount' }
 type FeeChoice = 'unavailable' | 'excluded' | 'fixed' | 'rate'
@@ -115,7 +117,7 @@ export default function LiveScenarioLab() {
   const ids = useMemo(() => offered.filter((id) => !baseline?.instruments.some((i) => i.id === id)), [baseline, offered.join(',')]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (!ids.length) return; let on = true; describeInstruments(ids).then((m) => on && setTitles(m), () => undefined); return () => { on = false } }, [ids.join(',')]) // eslint-disable-line react-hooks/exhaustive-deps
   const marketOf = (id: string) => baseline?.instruments.find((i) => i.id === id)?.market ?? null
-  const name = (id: string) => marketTitles.get(marketOf(id) ?? '') ?? titles.get(id)?.title ?? picked.get(id)?.title ?? 'Unnamed instrument'
+  const name = (id: string) => marketTitle(marketTitles.get(marketOf(id) ?? '') ?? titles.get(id)?.title ?? picked.get(id)?.title) ?? 'Unnamed instrument'
   const side = (id: string) => titles.get(id)?.outcome ?? baseline?.instruments.find((i) => i.id === id)?.outcome?.toUpperCase() ?? null
   const venueOf = (id: string) => baseline?.instruments.find((i) => i.id === id)?.venue ?? titles.get(id)?.venue ?? null
 
@@ -180,7 +182,7 @@ export default function LiveScenarioLab() {
   const calculate = async () => {
     if (!baseline || !root || problems.length || busy) return
     setBusy(true)
-    try { setRes({ key: draftKey, v: await evaluateDraft(root, baseline.token, input), error: null }) }
+    try { setRes({ key: draftKey, v: await evaluateDraft(root, baseline.token, input), error: null }); setStage('Analyze') }
     catch (e) { setRes({ key: draftKey, v: null, error: errorText(e), expired: e instanceof BackendError && /baseline_preview_(expired|unavailable)/.test(e.code) }) }
     finally { setBusy(false) }
   }
@@ -221,23 +223,45 @@ export default function LiveScenarioLab() {
   const [search, setSearch] = useState(false)
   const switchStart = (s: Start) => { setStart(s); setAdded([]); setEdits({}); setFunding({}); setOutcomes({}); setHyp([]); setRes(null) }
 
-  const RAIL: RailSection[] = [
-    { id: 'setup', label: 'Setup', icon: 'sliders' }, { id: 'draft', label: 'Draft', icon: 'edit' }, { id: 'result', label: 'Result', icon: 'bars' },
-    ...(!scratch && live.scopes.length > 1 ? [{ id: 'multi', label: 'Several assets', icon: 'layers' } as RailSection] : []),
-    { id: 'saved', label: 'Saved scenarios', icon: 'list' },
-    ...(!scratch ? [{ id: 'stress', label: 'Underlying stress', icon: 'spark' } as RailSection] : []),
-    { id: 'replay', label: 'Historical replay', icon: 'trend' },
-  ]
+  // The Fixture's workflow: choose a starting path on the Lab's home, then Build, Analyze and Compare one scenario.
+  const [stage, setStage] = useState<Stage>(() => (offered.length ? 'Build' : 'home'))
+  useEffect(() => { if (offered.length && stage === 'home') setStage('Build') }, [offered.length]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { window.scrollTo({ top: 0 }) }, [stage])
+  const [autoStart, setAutoStart] = useState(false)
+  useEffect(() => { if (autoStart && scratch && root && !base) { setAutoStart(false); capture() } }, [autoStart, scratch, root, base]) // eslint-disable-line react-hooks/exhaustive-deps
+  const multiAssets = !scratch && live.scopes.length > 1
+  const RAIL: RailSection[] = stage === 'home' ? [{ id: 'summary', label: 'Start', icon: 'flask' }, { id: 'saved', label: 'Your scenarios', icon: 'layers' }]
+    : stage === 'Build' ? [{ id: 'setup', label: 'Setup', icon: 'sliders' }, { id: 'draft', label: 'Positions', icon: 'list' }]
+    : stage === 'Analyze' ? [{ id: 'result', label: 'Portfolio impact', icon: 'spark' }, ...(multiAssets ? [{ id: 'multi', label: 'Several assets', icon: 'layers' } as RailSection] : []), ...(!scratch ? [{ id: 'stress', label: 'Underlying stress', icon: 'grid' } as RailSection] : [])]
+    : [{ id: 'saved', label: 'Scenarios', icon: 'layers' }]
+  const rep = useReportingValuation(live)
+  const value = num(rep.valuation?.reporting.completeValue), tracked = num(rep.valuation?.reporting.trackedHoldings?.completeValue)
+  const openRows = live.scopes.flatMap((sc) => (sc.exposure.ok ? sc.exposure.value.instruments.filter((i) => i.lifecycle === 'open') : []))
+  if (stage === 'home') return (
+    <div className="shell">
+      <SectionRail title="Scenario Lab" sections={RAIL} />
+      <main>
+        <LabHome value={value == null ? null : reporting(value, rep.currency)} cash={value == null || tracked == null ? null : reporting(value - tracked, rep.currency)}
+          positions={openRows.length} events={new Set(openRows.map((i) => i.event ?? i.instrument)).size} loading={rep.loading}
+          assets={SCRATCH_ASSETS} sAsset={sAsset} setSAsset={(a) => { setSAsset(a); setVb([{ id: 'v1', venue: SCRATCH_ASSETS[a][0], cash: '1000' }]) }} vb={vb} setVb={setVb} vbOk={vbOk}
+          onCurrent={() => { switchStart('This portfolio'); setStage('Build') }}
+          onScratch={() => { switchStart('Build from scratch'); setStage('Build'); setAutoStart(true) }} />
+        <SavedScenarios root={{ kind: 'portfolio', id: live.portfolioId }} scratch={false} tick={savedTick} name={name} onChanged={() => undefined} />
+      </main>
+    </div>
+  )
   return (
     <div className="shell">
       <SectionRail title="Scenario Lab" sections={RAIL} />
       <main>
-        <PageHead title="Scenario Lab" caption={`${asset || '—'} · ${baseline ? `baseline frozen ${instant(baseline.asOf)}` : scratch ? 'virtual capital' : 'capturing baseline…'}`} actions={!scratch ? control : null} />
+        <PageHead title="Scenario Lab" caption={`${scratch ? 'Built from scratch' : 'From this portfolio'}, ${asset || '—'}${baseline ? `, frozen ${instant(baseline.asOf)}` : ''}`}
+          actions={<>{!scratch && stage === 'Build' ? control : null}<Button variant="ghost" icon="layers" onClick={() => setStage('home')}>All scenarios</Button></>} />
+        <Tabs label="Scenario views" options={VIEWS} value={stage} onChange={setStage} />
         <LiveNotices live={live} scope={scope} />
         {pending.length > 0 && <Callout icon="info">Add {pending.length === 1 ? name(pending[0]) + (side(pending[0]) ? ` (${side(pending[0])})` : '') : count(pending.length, 'instrument')} to this draft?{' '}
           <Button size="sm" onClick={() => { void addMarkets(pending).then((ok) => ok && dismiss()) }}>Add to draft</Button> <Button size="sm" variant="ghost" onClick={dismiss}>Dismiss</Button></Callout>}
 
-        <Card id="setup">
+        {stage === 'Build' && <><Card id="setup">
           <CardHeader title="Setup" sub={scratch ? 'Virtual capital by venue in one asset. Nothing here touches a portfolio.' : `Starts from this portfolio’s ${asset} holdings, cash and marks.`}
             right={<Seg label="Start from" options={['This portfolio', 'Build from scratch'] as const} value={start} onChange={switchStart} />} />
           <div className="card-b">
@@ -323,7 +347,9 @@ export default function LiveScenarioLab() {
           </>}
         </Card>
 
-        <Card id="result">
+        </>}
+
+        {stage === 'Analyze' && <><Card id="result">
           <CardHeader title="Result" sub={result?.v ? `Calculated by the backend from the frozen baseline (${result.v.baselineAsOf ? instant(result.v.baselineAsOf) : 'unknown time'})` : 'Calculate the draft to see its effect.'} />
           <div className="card-b" aria-live="polite">
             {!result && <p className="t3">{res && !result ? 'The draft changed since the last calculation.' : 'No result yet.'}</p>}
@@ -359,10 +385,11 @@ export default function LiveScenarioLab() {
           </div>
         </Card>}
 
-        {root && <SavedScenarios root={root} scratch={scratch} tick={savedTick} name={name} onChanged={() => undefined} />}
         {!scratch && <StressCard portfolioId={live.portfolioId} />}
+        </>}
 
-        <ReplayCard holdings={live.valuation.holdings} asset={asset} asOf={live.valuation.asOf} names={name} markets={scope?.exposure.ok ? new Map(scope.exposure.value.instruments.flatMap((i) => (i.market ? [[i.instrument, i.market] as const] : []))) : undefined} />
+        {stage === 'Compare' && (root ? <SavedScenarios root={root} scratch={scratch} tick={savedTick} name={name} onChanged={() => undefined} /> : <div className="skeleton" style={{ height: 160 }} aria-busy="true" aria-label="Loading scenarios" />)}
+
       </main>
       {search && <AddMarket onClose={() => setSearch(false)} isAdded={(id) => added.includes(id) || !!baseline?.holdings.some((h) => h.instrument === id)}
         add={async (p) => { const id = p.i.canonicalOutcomeId!; setPicked((m) => new Map(m).set(id, { title: p.i.marketTitle, outcome: p.i.outcome })); return addMarkets([id]) }} busy={!!adding?.busy} error={adding?.error ?? null} />}

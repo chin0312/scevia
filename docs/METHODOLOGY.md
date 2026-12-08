@@ -398,3 +398,15 @@ Selectable reporting currencies are USD, EUR and GBP. Conversion sources are sel
 - **Scenario to Paper**: the backend previews the opening (cash and positions at cost per asset, from the scenario's eligible frozen references, or fresh eligible venue quotes at a new inception when *refreshReferences* is chosen) and confirm creates exactly the previewed digest; a changed scenario revision is a conflict, never a silent re-preview.
 - **Historical Replay (backend)**: buckets are funded with exactly the entered amounts, summed as decimals; the entry date must be a real calendar date before the end of the replay, which is fixed at the cutoff the card opened with. Position ids follow the instrument, so the same selection has the same configuration. A preview can be saved once, before its expiry; a saved replay is read back before it's listed, and reopening shows its frozen result. Comparison is the backend's: each dimension (period, reporting, methodology, fees, shared evidence, grid, coverage) is reported, and a normalized index exists only when all are comparable.
 - **Source connection**: disconnecting a connected account or wallet stops collection and marks it disconnected; records already received stay in every figure. Resuming a disconnected account isn't possible; it has to be reconnected.
+
+## Backend pages: presentation derivations (Phase 10 fidelity)
+
+These are arithmetic on backend results for display; they never replace a backend figure.
+- **Cash (Overview tile, Lab home)**: reporting complete value minus tracked holdings' complete value, both from the backend valuation in the reporting currency. Unavailable when either is missing.
+- **Capital committed**: the backend allocation's denominator on the fee-inclusive basis (`byInstrument`, reporting currency) at the cutoff; per event it is the sum of its instruments' rows.
+- **Worst-case settlement P&L (Risk tile)**: minus capital committed (every open position pays nothing). Verified relationships can only make it better. The settlement card shows the backend's own worst/best paths per settlement asset.
+- **Downside ladder**: cumulative committed capital of events, largest first.
+- **Outcome payoffs**: the backend's verified payout per instrument (worst/best) minus its fee-inclusive basis; positions without a verified rule have none.
+- **Monthly returns (Performance report)**: ratio of the backend TWR index at consecutive month ends minus one; realized per month is the change in tracked net realized.
+- **Attribution bridge**: changes between the period's first and last eligible points of tracked net realized, fees on closed, and net P&L; change in unrealized = net P&L change − realized change. The table's "Other realized" row is the bridge's realized minus the sum of exits (settlements and conversion timing).
+- **Summary movers**: per-holding change in tracked net unrealized plus net realized since the last visit, from `/analytics/performance`; the "led by" holding moved in the same direction as the whole-portfolio change.

@@ -13,7 +13,7 @@ import { useWidth } from '../../components/charts'
 import { cx } from '../../components/ui'
 import { TimeChart } from '../../components/TimeChart'
 import { addDays, fmtDate, type EventExposure } from '../../lib/finance'
-import { fmt, kfmt, pct } from '../../lib/format'
+import { fmt as usd, kfmt, pct } from '../../lib/format'
 import { count } from '../../lib/text'
 import { niceTicks } from '../../lib/timescale'
 
@@ -42,7 +42,7 @@ function useBoxHeight(min: number) {
  *  - partial: a known subtotal with some holdings unvalued; placed by its known subtotal and drawn hollow;
  *  - missing: no known value at all; counted, not placed.
  *  The denominator is the known total of the placed groups, so the curve always ends at 100% of what is known. */
-export function ConcentrationCurve({ groups, noun, onPick }: { groups: Group[]; noun: string; onPick: (g: Group) => void }) {
+export function ConcentrationCurve({ groups, noun, onPick, fmt = usd }: { groups: Group[]; noun: string; onPick: (g: Group) => void; fmt?: (v: number) => string }) {
   const [wrap, w] = useWidth<HTMLDivElement>(420)
   const [box, h] = useBoxHeight(190)
   const positive = groups.filter((g): g is Group & { amt: number } => g.amt != null && Number.isFinite(g.amt) && g.amt > 0).sort((a, b) => b.amt - a.amt)
@@ -91,7 +91,7 @@ export function ConcentrationCurve({ groups, noun, onPick }: { groups: Group[]; 
  *  row above a proportional axis, so labels never collide (identical, very large or negative values included).
  *  `current` is null when today's value of those same holdings isn't known; it is then shown as unavailable rather
  *  than compared with a different scope. */
-export function SettlementRange({ worst, best, current, path, partial }: { worst: number; best: number; current: number | null; path: string; partial: boolean }) {
+export function SettlementRange({ worst, best, current, path, partial, fmt = usd, axis = kfmt }: { worst: number; best: number; current: number | null; path: string; partial: boolean; fmt?: (v: number) => string; axis?: (v: number) => string }) {
   const [wrap, w] = useWidth<HTMLDivElement>(600)
   const h = 46, P = { l: 12, r: 12 }
   const vals = [worst, best, ...(current == null ? [] : [current])]
@@ -107,7 +107,7 @@ export function SettlementRange({ worst, best, current, path, partial }: { worst
       </dl>
       <div className="chart" ref={wrap}>
         <svg role="img" aria-label={`Feasible settlement value of ${scope}: worst ${fmt(worst)}, best ${fmt(best)}, ${current == null ? 'today’s value of the same holdings unavailable' : `today’s marked value of the same holdings ${fmt(current)}`}. Showing the ${path.toLowerCase()} path`} viewBox={`0 0 ${w} ${h}`} width="100%">
-          <g className="axis">{nt.ticks.map((t) => <g key={t}><line className={t === 0 ? 'zero' : 'grid-l'} x1={sx(t)} x2={sx(t)} y1={4} y2={26} /><text x={sx(t)} y={h - 4} textAnchor={sx(t) < 30 ? 'start' : sx(t) > w - 30 ? 'end' : 'middle'}>{kfmt(t)}</text></g>)}</g>
+          <g className="axis">{nt.ticks.map((t) => <g key={t}><line className={t === 0 ? 'zero' : 'grid-l'} x1={sx(t)} x2={sx(t)} y1={4} y2={26} /><text x={sx(t)} y={h - 4} textAnchor={sx(t) < 30 ? 'start' : sx(t) > w - 30 ? 'end' : 'middle'}>{axis(t)}</text></g>)}</g>
           <rect className="sr-band" x={sx(worst)} y={10} width={Math.max(2, sx(best) - sx(worst))} height={10} rx={5} />
           <line className={path === 'Worst case' ? 'sr-sel' : 'sr-end'} x1={sx(worst)} x2={sx(worst)} y1={4} y2={26} />
           <line className={path === 'Best case' ? 'sr-sel' : 'sr-end'} x1={sx(best)} x2={sx(best)} y1={4} y2={26} />
@@ -118,7 +118,7 @@ export function SettlementRange({ worst, best, current, path, partial }: { worst
   )
 }
 
-export function ScheduledCurve({ exps, today }: { exps: EventExposure[]; today: string }) {
+export function ScheduledCurve({ exps, today, fmt = usd, axis = kfmt }: { exps: Pick<EventExposure, 'resolves' | 'cost'>[]; today: string; fmt?: (v: number) => string; axis?: (v: number) => string }) {
   const dated = exps.filter((e) => e.resolves).sort((a, b) => a.resolves.localeCompare(b.resolves))
   const undated = exps.length - dated.length
   const total = exps.reduce((a, e) => a + e.cost, 0)
@@ -132,7 +132,7 @@ export function ScheduledCurve({ exps, today }: { exps: EventExposure[]; today: 
     <div className="sched-curve">
       <TimeChart label={`Capital committed to events scheduled to resolve by each date: ${pct((run / total) * 100, 0)} by ${fmtDate(end)}`} h={150}
         series={[{ id: 'cum', label: 'Scheduled by date', color: 'var(--color-accent-fg)', points: pts, step: true, area: 0.1 }]}
-        domain={[today, end > today ? end : addDays(today, 30)]} yFmt={kfmt}
+        domain={[today, end > today ? end : addDays(today, 30)]} yFmt={axis}
         readout={(t) => { const p = pts.find((x) => x.t === t)!; return <><div className="t3">By {fmtDate(t, { month: 'short', day: 'numeric', year: 'numeric' })}</div><b>{fmt(p.v)}</b> <span className="t3">{pct((p.v / total) * 100, 0)} of committed</span></> }} />
       {(overdue > 0 || undated > 0) && <p className="t3 conc-note">{[overdue > 0 && `${fmt(overdue)} overdue, counted from today`, undated > 0 && `${count(undated, 'event')} without a date not shown`].filter(Boolean).join('. ')}</p>}
     </div>

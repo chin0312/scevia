@@ -2,7 +2,7 @@
    consolidated reporting-currency performance. Both are read on request for the period the page shows. Decimal
    strings stay strings; a null is unavailable. */
 import { backendRequest } from '../liveWorkspace'
-import { ContractError } from './contracts'
+import { ContractError, readPerformance, type Performance } from './contracts'
 import { readDecimal } from '../workspace'
 
 type Obj = Record<string, unknown>
@@ -68,7 +68,11 @@ export async function readTradeResearch(portfolioId: string, q: { asset: string 
 
 /** One consolidated point in the reporting currency: the backend's complete value (null when some asset has no
  *  conversion or valuation) and its known subtotal, with the point's own eligibility. */
-export interface ReportingPoint { asOf: string; completeValue: string | null; knownSubtotal: string | null; eligible: boolean; reason: string | null; twr: string | null; drawdown: string | null }
+export interface ReportingPoint { asOf: string; completeValue: string | null; knownSubtotal: string | null; eligible: boolean; reason: string | null; twr: string | null; drawdown: string | null
+  /** Tracked holdings at the point, in the reporting currency (known subtotals; positions not included are counted). */
+  realized: TrackedTotal; unrealized: TrackedTotal; marked: TrackedTotal; grossRealized: TrackedTotal
+  /** The backend's trailing windows ending at this point (7 … 365 days); a window without an exact boundary keeps its coverage. */
+  rolling: { windowDays: number; from: string | null; value: string | null; coverage: string | null }[] }
 /** Tracked holdings in the reporting currency: known subtotals, with the count of positions that couldn't be included. */
 export interface TrackedTotal { knownSubtotal: string | null; unavailablePositions: number | null }
 export interface ReportingPerformance {
@@ -76,12 +80,18 @@ export interface ReportingPerformance {
   endingKnownSubtotal: string | null; endingEligible: boolean; endingReason: string | null; maximumDrawdown: string | null
   native: { asset: string; value: string | null; quality: string | null; netRealized: TrackedTotal; netUnrealized: TrackedTotal }[]
   history: ReportingPoint[]
+  /** External flows the period crossed (deposits, withdrawals); 0 means the capital didn't change. */
+  flowCount: number
+  /** The backend's drawdown episodes (peak, trough, recovery, depth), when it returns them. */
+  episodes: { peak: string | null; trough: string | null; recovered: string | null; depth: string | null }[]
   trailing: { windowDays: number; value: string | null; coverage: string | null }[]
   tracked: { markedValue: TrackedTotal; netRealized: TrackedTotal; netUnrealized: TrackedTotal; grossRealized: TrackedTotal; grossUnrealized: TrackedTotal } | null
 }
-const point = (o: Obj): ReportingPoint | null => { const asOf = s(o.asOf); return asOf ? { asOf, completeValue: s(o.completeValue), knownSubtotal: s(o.knownSubtotal), eligible: o.eligible === true, reason: s(o.ineligibleReason),
-  twr: s(o.twr), drawdown: isObj(o.drawdown) ? s(o.drawdown.value) : s(o.drawdown) } : null }
 const total = (v: unknown): TrackedTotal => (isObj(v) ? { knownSubtotal: s(v.knownSubtotal), unavailablePositions: optCnt(v.unavailablePositions) } : { knownSubtotal: null, unavailablePositions: null })
+const point = (o: Obj): ReportingPoint | null => { const asOf = s(o.asOf); return asOf ? { asOf, completeValue: s(o.completeValue), knownSubtotal: s(o.knownSubtotal), eligible: o.eligible === true, reason: s(o.ineligibleReason),
+  twr: s(o.twr), drawdown: isObj(o.drawdown) ? s(o.drawdown.value) : s(o.drawdown),
+  ...(() => { const th = isObj(o.trackedHoldings) ? o.trackedHoldings : {}; return { realized: total(th.netRealized), unrealized: total(th.netUnrealized), marked: total(th.markedValue), grossRealized: total(th.grossRealized) } })(),
+  rolling: arr(o.rollingReturns).flatMap((t) => (typeof t.windowDays === 'number' ? [{ windowDays: t.windowDays, from: s(t.from), value: s(t.value), coverage: s(t.coverage) }] : [])) } : null }
 export function readReportingResponse(r: unknown): ReportingPerformance {
   if (!isObj(r) || !s(r.currency)) throw new ContractError('reporting_performance')
   const o = isObj(r.opening) ? r.opening : {}, e = isObj(r.ending) ? r.ending : {}
@@ -92,6 +102,8 @@ export function readReportingResponse(r: unknown): ReportingPerformance {
     native: arr(r.native).flatMap((x) => { const a = s(x.asset), end = isObj(x.ending) ? x.ending : {}, th = isObj(end.trackedHoldings) ? end.trackedHoldings : {}
       return a ? [{ asset: a, value: s(end.value), quality: s(end.valuationQuality), netRealized: total(th.netRealized), netUnrealized: total(th.netUnrealized) }] : [] }),
     history: arr(r.history).flatMap((p) => point(p) ?? []),
+    flowCount: Array.isArray(r.cashFlowBoundaries) ? r.cashFlowBoundaries.length : 0,
+    episodes: arr(r.drawdownEpisodes).map((e) => ({ peak: s(e.peakAt) ?? s(e.peak), trough: s(e.troughAt) ?? s(e.trough), recovered: s(e.recoveredAt) ?? s(e.recovery), depth: isObj(e.depth) ? s(e.depth.value) : s(e.depth) ?? s(e.maximumDrawdown) })),
     trailing: arr(r.trailingReturns).flatMap((t) => (typeof t.windowDays === 'number' ? [{ windowDays: t.windowDays, value: s(t.value), coverage: s(t.coverage) }] : [])),
     tracked: t ? { markedValue: total(t.markedValue), netRealized: total(t.netRealized), netUnrealized: total(t.netUnrealized), grossRealized: total(t.grossRealized), grossUnrealized: total(t.grossUnrealized) } : null }
 }
@@ -178,6 +190,20 @@ export function readResolved(portfolioId: string, q: { asset: string | null; asO
     p = backendRequest('portfolios/' + encodeURIComponent(portfolioId) + '/analytics/resolved-positions?' + params, undefined, t).then(readResolvedSummary)
     p.catch(() => resolvedCache.delete(key))
     resolvedCache.set(key, p)
+  }
+  return p
+}
+
+const assetPerfCache = new Map<string, Promise<Performance>>()
+/** One settlement asset's canonical performance for a period (per-holding tracked changes included), cached per query. */
+export function readAssetPerformance(portfolioId: string, q: { asset: string; asOf: string; from: string; accounts: string[] }, transport: typeof fetch = fetch): Promise<Performance> {
+  const params = new URLSearchParams({ asset: q.asset, asOf: q.asOf, from: q.from, ...(q.accounts.length ? { accounts: q.accounts.join(',') } : {}) })
+  const key = portfolioId + '?' + params
+  let p = assetPerfCache.get(key)
+  if (!p) {
+    p = backendRequest(`portfolios/${encodeURIComponent(portfolioId)}/analytics/performance?${params}`, undefined, transport).then(readPerformance)
+    p.catch(() => assetPerfCache.delete(key))
+    assetPerfCache.set(key, p)
   }
   return p
 }

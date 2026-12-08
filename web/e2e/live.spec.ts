@@ -23,19 +23,28 @@ async function backend(page: Page, override: Handler = () => undefined) {
     if (path.endsWith('/analytics/scope')) return reply(fx.scope)
     if (path.endsWith('/analytics/denominations')) return reply(fx.denominations)
     if (path.endsWith('/analytics/performance')) return reply(fx.performance)
+    if (path.endsWith('/analytics/reporting-performance')) return reply(reportingPerformance(q.get('currency') ?? 'USD'))
     if (path.endsWith('/analytics/exposure')) return reply(fx.exposure)
     if (path.endsWith('/analytics/allocation-history')) {
       const basis = q.get('basis'), dim = q.get('dimension')
-      const rows = basis === 'fee_inclusive_basis' ? [{ id: 'hyperliquid', knownValue: '7.5', weight: '1' }]
+      const fee = basis === 'fee_inclusive_basis'
+      const rows = dim === 'byInstrument' ? (fee ? [{ id: fx.HYPE.instrument, knownValue: '5', weight: '0.666667' }, { id: fx.BTC.instrument, knownValue: '2.5', weight: '0.333333' }] : [{ id: fx.HYPE.instrument, knownValue: '4.667775', weight: '0.593343' }, { id: fx.BTC.instrument, knownValue: '3.1991', weight: '0.406657' }])
+        : dim === 'byEvent' ? (fee ? [{ id: fx.HYPE.event, knownValue: '5', weight: '0.666667' }, { id: fx.BTC.event, knownValue: '2.5', weight: '0.333333' }] : [{ id: fx.HYPE.event, knownValue: '4.667775', weight: '0.593343' }, { id: fx.BTC.event, knownValue: '3.1991', weight: '0.406657' }])
+        : basis === 'fee_inclusive_basis' ? [{ id: 'hyperliquid', knownValue: '7.5', weight: '1' }]
         : dim === 'byVenue' ? [{ id: 'hyperliquid', knownValue: '7.87', weight: '1' }]
           : [{ id: 'Crypto', knownValue: '4.64', weight: '0.59' }, { id: 'Economics', knownValue: '3.23', weight: '0.41' }]
       return reply({ from: q.get('from'), asOf: q.get('asOf'), asset: q.get('asset'), currency: q.get('currency'), dimension: dim, basis, sampling: 'daily', total: 1, offset: 0, limit: 31,
-        items: [{ asOf: q.get('asOf'), availability: 'known_marked_scope', reason: null, denominator: basis === 'fee_inclusive_basis' ? '7.5' : '7.87', rows, unmarkedPositions: 0, unavailablePositions: 0, unmappedPositions: 0, missingConversions: 0, concentration: null }] })
+        items: [{ asOf: q.get('asOf'), availability: 'known_marked_scope', reason: null, denominator: basis === 'fee_inclusive_basis' ? '7.5' : '7.87', rows, unmarkedPositions: 0, unavailablePositions: 0, unmappedPositions: 0, missingConversions: 0, concentration: dim === 'byEvent' ? (fee ? { hhi: '0.555556', effectiveExposures: '1.8', topShares: [{ count: 1, weight: '0.666667' }, { count: 3, weight: '1' }, { count: 5, weight: '1' }] } : { hhi: '0.517426', effectiveExposures: '1.932641', topShares: [{ count: 1, weight: '0.593343' }, { count: 3, weight: '1' }, { count: 5, weight: '1' }] }) : null }] })
     }
     return reply({ error: { code: 'not_found' } }, 404)
   })
   return calls
 }
+/** A consolidated reporting answer: three eligible daily points, no chained TWR (insufficient history), a drawdown. */
+const th = (realized: string, unrealized: string, marked: string) => ({ netRealized: { knownSubtotal: realized, unavailablePositions: 0 }, netUnrealized: { knownSubtotal: unrealized, unavailablePositions: 0 }, markedValue: { knownSubtotal: marked, unavailablePositions: 0 }, grossRealized: { knownSubtotal: realized, unavailablePositions: 0 } })
+const reportingPerformance = (currency: string) => ({ currency, methodology: 'consolidated_cash_flow_boundary_twr', twr: null, twrUnavailableReason: 'insufficient_history', maximumDrawdown: { value: '-0.0128' },
+  opening: { completeValue: '100' }, ending: { completeValue: '99.22', eligible: true, trackedHoldings: th('0', '-0.78', '7.87') }, native: [{ asset: 'USDC', ending: { value: '99.22' } }], cashFlowBoundaries: [],
+  history: [['2026-12-04', '100', '0', '0', '8.65'], ['2026-12-05', '100.5', '0', '0.5', '9.15'], ['2026-12-06', '99.22', '-0.0128', '-0.78', '7.87']].map(([d, v, dd, u, m]) => ({ asOf: `${d}T23:59:59.999Z`, completeValue: v, knownSubtotal: v, eligible: true, twr: null, drawdown: { value: dd }, trackedHoldings: th('0', u, m) })) })
 async function openDemo(page: Page, path = '/overview') {
   await page.addInitScript(() => { if (!sessionStorage.getItem('scevia-workspace')) sessionStorage.setItem('scevia-workspace', JSON.stringify('demo')) })
   await page.goto(path)
@@ -48,9 +57,10 @@ test('Overview: backend value in the reporting currency, native amounts, allocat
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Portfolio overview')
   const hero = page.locator('.hero-card')
   await expect(hero.locator('.hero-fig')).toHaveText('$99.21USD') // the backend's converted value, not a fixture rate
-  await expect(hero).toContainText('99.22 USDC in USDC')
-  await expect(hero).toContainText('1 USDC = 0.99987 USD')
-  await expect(page.locator('.tiles')).toContainText('91.35 USDC')
+  await expect(page.locator('.tiles')).toContainText('Hyperliquid 91 USDC')
+  await page.locator('.tile', { hasText: 'Cash' }).getByRole('button', { name: 'By account' }).click()
+  await expect(page.getByRole('dialog')).toContainText('91.35 USDC') // exact native balance per account
+  await page.keyboard.press('Escape')
   // Capital committed is the backend's fee-inclusive basis of open positions (allocation history at the cutoff).
   await expect(page.locator('.tile', { hasText: 'Capital committed' }).locator('.v')).toContainText('7.50')
   // Allocation: the backend's category weights at the cutoff, ranked.
@@ -58,9 +68,9 @@ test('Overview: backend value in the reporting currency, native amounts, allocat
   await expect(alloc.locator('.al-btn, .al-row').first()).toContainText('Crypto')
   await expect(alloc.locator('.al-btn, .al-row').first()).toContainText('59%')
   const btc = page.locator('#holdings tr', { hasText: fx.BTC.title })
-  await expect(btc).toContainText('0.31991 USDC') // contract precision, not rounded to 0.32
+  await expect(btc).toContainText('0.31991') // contract precision, not rounded to 0.32
   await expect(btc).toContainText('40.7%')
-  await expect(page.locator('#upcoming .tl-row').first()).toContainText('Yes on Hyperliquid, within 30 days')
+  await expect(page.locator('#upcoming .tl-row').first()).toContainText('Yes on Hyperliquid, in 25 days')
   await expect(page.locator('main')).not.toContainText('Sample')
   // Assets come from scope discovery and every analysis uses the valuation's cutoff.
   expect(calls.some((c) => c.includes('/analytics/scope'))).toBe(true)
@@ -87,51 +97,24 @@ test('reporting currency: backend FX per currency, unavailable without a referen
   expect(loads()).toBe(before) // the workspace wasn't reloaded or re-initialized
 })
 
-test('Analytics: qualified ratios, unavailable TWR with its reason, and the backend’s return windows', async ({ page }) => {
+test('Analytics: the performance report reads the backend; unavailable TWR stays unavailable; unsupported sections are gone', async ({ page }) => {
   await backend(page)
   await openDemo(page, '/analytics')
-  const perf = page.locator('#value')
-  await expect(perf.locator('.hl-tile', { hasText: 'Time-weighted return' })).toContainText('Unavailable')
-  await expect(perf.locator('.hl-tile', { hasText: 'Time-weighted return' })).toContainText('aren’t complete enough to chain returns')
-  await expect(perf.locator('.hl-tile', { hasText: 'Maximum drawdown' }).locator('.v')).toHaveText('−0.8%')
-  await expect(perf.locator('.hl-tile', { hasText: 'Maximum drawdown' })).toContainText('Estimate')
-  await expect(page.locator('#costs')).toContainText('8.65 USDC')
-  await expect(page.locator('#costs')).toContainText('2 fills had no reported fee')
-  // The obsolete "needs the backend" gate is gone: return windows and the period comparison come from the backend.
-  await expect(page.locator('#more')).toHaveCount(0)
-  const windows = page.locator('#windows')
-  await expect(windows).toContainText('Return windows')
-  await expect(windows.getByRole('button', { name: /Compare with the preceding/ })).toBeEnabled()
+  const hl = page.locator('#highlights')
+  await expect(hl.locator('.hl-tile', { hasText: 'Time-weighted return' }).locator('.v')).toHaveText('Unavailable')
+  await expect(hl.locator('.hl-tile', { hasText: 'Maximum drawdown' }).locator('.v')).toHaveText('−1.28%')
+  await expect(page.locator('#returns svg').first()).toBeVisible()
+  // Sections the backend can't support aren't shown as placeholders.
+  for (const id of ['#costs', '#windows', '#periodic', '#more']) await expect(page.locator(id)).toHaveCount(0)
 })
 
-test('Analytics: backend periodic returns with partial and unavailable months, drawdown episode, grouped attribution', async ({ page }) => {
-  // Test-only response shape: the demo fixture covers minutes, so richer periods are supplied here, not in the demo.
-  const per = (from: string, through: string, twr: object, partial = false) => ({ from, through, openingValue: '100', endingValue: '103', partial, knownNetExternalFlows: '0', twr, trading: { fills: 4, buys: 3, sells: 1, grossNotional: '20' }, fees: { netExecutionFees: '0.1', unknownEffects: 0, observedZeroEffects: 0 } })
-  const ok = (v: string) => ({ availability: 'calculated', value: v, quality: 'reconstructed_selected_value' })
-  const sub = (v: string | null, n: number, u = 0) => ({ knownSubtotal: v, eligiblePositions: n, unavailablePositions: u })
-  await backend(page, (path) => path.endsWith('/analytics/performance') ? { body: { ...fx.performance,
-    returns: { ...fx.performance.returns, drawdownEpisode: { peak: '2026-10-03T00:00:00Z', trough: '2026-10-20T00:00:00Z', recovery: null } },
-    periodicReturns: { daily: [per('2026-12-01T00:00:00Z', '2026-12-01T23:59:59Z', ok('0.01')), per('2026-12-02T00:00:00Z', '2026-12-02T23:59:59Z', ok('-0.02'))], weekly: [],
-      monthly: [per('2026-10-01T00:00:00Z', '2026-10-31T23:59:59Z', ok('0.034')), per('2026-11-01T00:00:00Z', '2026-11-30T23:59:59Z', ok('-0.012')), per('2026-12-01T00:00:00Z', '2026-12-07T00:00:00Z', { availability: 'unavailable', reason: 'insufficient_history' }, true)] },
-    trackedAttribution: { scope: 'selected_tracked_inventory', instruments: [], byVenue: [{ id: 'hyperliquid', changes: { netUnrealized: sub('-1.25', 2, 1) } }] } } } : undefined)
+test('Analytics: the attribution bridge comes from the backend’s tracked results', async ({ page }) => {
+  await backend(page)
   await openDemo(page, '/analytics')
-  const card = page.locator('#periodic')
-  const grid = card.getByRole('table', { name: 'Monthly returns' })
-  await expect(grid).toContainText('+3.40%')
-  await expect(grid).toContainText('−1.20%')
-  const table = card.getByRole('table', { name: 'Periodic returns' })
-  await expect(table.getByRole('row').nth(1)).toContainText('partial')
-  await expect(table.getByRole('row').nth(1)).toContainText('Unavailable') // never 0%
-  await card.getByRole('radio', { name: 'Daily' }).click()
-  await expect(card.getByRole('list', { name: 'Returns per period' }).getByRole('listitem')).toHaveCount(2)
-  await expect(card).toContainText('Maximum drawdown episode')
-  await expect(card).toContainText('Not yet')
   const attr = page.locator('#attribution')
-  await attr.getByRole('tab', { name: 'Platform' }).click()
-  await attr.getByRole('radio', { name: 'Unrealized, after fees' }).click()
-  await expect(attr.getByRole('table', { name: 'Attribution by platform' })).toContainText('2 positions, 1 unavailable')
-  await attr.getByRole('tab', { name: 'Event' }).click()
-  await expect(attr).toContainText('No event rows for this period.')
+  await expect(attr).toContainText('Change in unrealized')
+  // Net P&L over the period: tracked net unrealized moved from 0 to −0.78 USD, nothing realized.
+  await expect(attr.getByRole('group', { name: 'Net P&L bridge' }).or(attr.locator('.attr-bridge'))).toContainText('−$0.78')
 })
 
 test('Analytics: trade results grouped by the backend, exit fills paged on the server; consolidated reporting', async ({ page }) => {
@@ -146,7 +129,6 @@ test('Analytics: trade results grouped by the backend, exit fills paged on the s
         pagination: { offset: off, limit: lim, total: 30 }, items: all.slice(off, off + lim) } }
     }
     if (path.endsWith('/analytics/resolved-positions')) return { body: { sampleCount: 6, eligibleCount: 5, excludedCount: 1, wins: q.get('side') === 'no' ? 1 : 3, resolutionWinRate: q.get('side') === 'no' ? '0.2' : '0.6', items: [] } }
-    if (path.endsWith('/analytics/reporting-performance')) return { body: { currency: q.get('currency'), methodology: 'consolidated_cash_flow_boundary_twr', opening: { completeValue: '100' }, ending: { completeValue: '99.22' }, twr: null, twrUnavailableReason: 'insufficient_history', native: [{ asset: 'USDC' }] } }
     return undefined
   })
   await openDemo(page, '/analytics')
@@ -175,33 +157,37 @@ test('Analytics: trade results grouped by the backend, exit fills paged on the s
   await expect(research).toContainText('3 of 5 verified settlements')
   await expect(research).toContainText('excluded, not counted as losses')
   expect(calls.some((c) => c.includes('resolved-positions?') && c.includes('side=no'))).toBe(true)
-  // A preset the backend can't support yet says what it needs, never an estimate.
+  // A preset the backend can't support isn't offered (no placeholder).
   await research.getByRole('tab', { name: 'Cohorts' }).click()
-  await preset.getByRole('radio', { name: 'Maker/Taker' }).click()
-  await expect(research).toContainText('liquidity role')
+  await expect(preset.getByRole('radio', { name: 'Maker/Taker' })).toHaveCount(0)
   // Trade results: the fills themselves, paged on the server.
   await research.getByRole('tab', { name: 'Trade results' }).click()
   await expect(research.getByRole('table', { name: 'Exit fills' }).locator('tbody tr')).toHaveCount(25)
   await research.getByRole('button', { name: 'Next' }).click()
   await expect(research.getByRole('table', { name: 'Exit fills' }).locator('tbody tr')).toHaveCount(5)
   expect(calls.some((c) => c.includes('trade-research?') && c.includes('offset=25'))).toBe(true)
-  await expect(page.locator('#reporting')).toContainText('Unavailable')
+  // Attribution: realized results grouped by the backend's trade research, in the reporting currency.
+  const attr = page.locator('#attribution')
+  await expect(attr.getByRole('table')).toContainText('+$5.40')
+  await expect(attr).toContainText('Change in unrealized')
 })
 
-test('Risk: distinct bid and ask, indicative depth per instrument, verified settlement only', async ({ page }) => {
+test('Risk: backend event concentration on committed capital and market value; verified settlement only', async ({ page }) => {
   await backend(page)
   await openDemo(page, '/risk')
-  const btc = page.locator('#liquidity tr', { hasText: fx.BTC.title })
-  await expect(btc).toContainText('0.31848 USDC')
-  await expect(btc).toContainText('0.32134 USDC')
-  await expect(btc).toContainText('0.89%')
-  const hype = page.locator('#liquidity tr', { hasText: fx.HYPE.title })
-  await expect(hype).toContainText('3 beyond top bid')
-  await expect(page.locator('#liquidity')).toContainText('Indicative, not liquidation proceeds')
-  await expect(page.locator('#settlement')).toContainText('Verified settlement range unavailable. No verified payout rule covers these markets.')
-  await expect(page.locator('#settlement')).not.toContainText('Worst payout')
-  await expect(page.locator('#exposure')).toContainText('59.3%')
-  await expect(page.locator('.tile', { hasText: 'Effective events' }).locator('.v')).toHaveText('1.9')
+  // Tiles use the backend's event concentration on the fee-inclusive basis.
+  await expect(page.locator('.tile', { hasText: 'Capital committed' }).locator('.v')).toContainText('7.50')
+  await expect(page.locator('.tile', { hasText: 'Largest single event' }).locator('.v')).toHaveText('66.7%')
+  const conc = page.locator('#conc')
+  await conc.getByRole('radiogroup', { name: 'Basis' }).getByRole('radio', { name: 'Market value' }).click()
+  await expect(conc.locator('.conc-stats')).toContainText('Effective events1.9')
+  await expect(conc).toContainText('59.3%')
+  // No verified payout rule covers these markets: no payout is modelled or guessed.
+  await expect(page.locator('#settlement')).toContainText('has a verified settlement rule yet')
+  await expect(page.locator('#settlement')).not.toContainText('Gross payout')
+  await expect(page.locator('#payoffs')).toContainText('Unverified rule')
+  // Per-asset liquidity isn't part of Risk any more.
+  await expect(page.locator('#liquidity')).toHaveCount(0)
 })
 
 test('Overlap: compare portfolios reads the backend weighted overlap; relationships come from reviewed event detail', async ({ page }) => {
@@ -234,13 +220,12 @@ test('Overlap: compare portfolios reads the backend weighted overlap; relationsh
   await expect(card).toContainText('Choose at least two instruments')
 })
 
-test('Risk: a response without liquidity or schedule blocks shows them as unavailable, not empty', async ({ page }) => {
-  const { liquidity: _l, resolutionExposure: _r, pendingEntitlements: _p, undatedPositions: _u, ...rest } = fx.exposure as Record<string, unknown>
-  await backend(page, (path) => (path.endsWith('/analytics/exposure') ? { body: rest } : undefined))
+test('Risk: the resolution calendar uses each holding’s scheduled date, labelled as a schedule', async ({ page }) => {
+  await backend(page)
   await openDemo(page, '/risk')
-  await expect(page.locator('#liquidity')).toContainText('The backend didn’t return liquidity for USDC.')
-  await expect(page.locator('#calendar')).toContainText('The backend didn’t return the resolution schedule for USDC.')
-  await expect(page.locator('#calendar')).not.toContainText('No open positions with a scheduled date.')
+  const cal = page.locator('#calendar')
+  await expect(cal.getByRole('list', { name: 'Next resolutions' })).toContainText('Dec 31')
+  await expect(cal.getByRole('list', { name: 'Capital committed by resolution window' })).toContainText('Within 30 days')
 })
 
 test('notifications: the backend inbox for this portfolio only, marked read one item at a time', async ({ page }) => {
@@ -270,7 +255,6 @@ test('failures: each result fails on its own, named, and never falls back to Sam
   await openDemo(page)
   await expect(page.locator('.hero-fig')).toHaveText('$99.21USD') // the valuation still shows
   await expect(page.locator('#allocation')).toContainText('Allocation unavailable. The backend couldn’t calculate this.')
-  await expect(page.locator('.hero-card')).toContainText('Value history unavailable. The evidence for this view isn’t available.')
   await expect(page.locator('main')).not.toContainText('Sample')
 })
 
@@ -324,11 +308,11 @@ test('records: Overview history and Portfolio › Transactions read backend reco
   await expect(history.getByRole('button', { name: /^Buy:/ })).toBeVisible()
   await expect(history.getByRole('button', { name: /^Deposit:/ })).toBeVisible()
   await expect(history).not.toContainText('Mark') // a market mark isn't a transaction
-  await expect(history.getByRole('button', { name: 'Add transaction' })).toBeDisabled() // Demo records are curated
+  await expect(history.getByRole('button', { name: 'Add transaction' })).toHaveCount(0) // the Sample's records are curated: not offered
   await history.getByRole('button', { name: /View all transactions/ }).click()
   await expect(page).toHaveURL(/\/portfolio\/transactions/)
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Transactions')
-  await expect(page.locator('main')).toContainText('hypothetical demo records')
+  await expect(page.locator('main')).toContainText('These records are hypothetical and kept apart from your actual portfolios')
   await page.getByLabel('Type').selectOption('buy')
   await expect(page.locator('.rec-table tbody tr')).toHaveCount(1)
   expect(calls.some((c) => c.includes('/accounting/records?') && c.includes('type=buy'))).toBe(true)
@@ -372,17 +356,16 @@ test('management: rename the portfolio and an account, pause tracking of a walle
   await dlg.getByLabel('Portfolio name').fill('Long-term book')
   await dlg.getByRole('button', { name: 'Save name' }).click()
   await expect(page.locator('.page-head')).toContainText('Long-term book')
-  const row = page.locator('tr', { hasText: 'Main wallet' })
-  await row.getByRole('button', { name: 'Rename' }).click()
+  await page.getByRole('button', { name: 'Rename Main wallet' }).click()
   await page.getByRole('dialog', { name: 'Rename account' }).getByLabel('Account name').fill('Cold wallet')
   await page.getByRole('dialog', { name: 'Rename account' }).getByRole('button', { name: 'Save name' }).click()
-  const cold = page.locator('tr', { hasText: 'Cold wallet' })
+  const cold = page.locator('.acct-card', { hasText: 'Cold wallet' })
   await expect(cold).toContainText('Tracking')
   await cold.getByRole('button', { name: 'Pause' }).click()
   await expect(cold).toContainText('Paused')
   await expect(cold.getByRole('button', { name: 'Resume' })).toBeVisible()
-  await expect(page.locator('tr', { hasText: 'Manual Kalshi' })).toContainText('Not tracked')
-  await expect(page.locator('tr', { hasText: 'Manual Kalshi' }).getByRole('button', { name: /Pause|Resume/ })).toHaveCount(0)
+  await expect(page.locator('.acct-card', { hasText: 'Manual Kalshi' })).toContainText('Not tracked')
+  await expect(page.locator('.acct-card', { hasText: 'Manual Kalshi' }).getByRole('button', { name: /Pause|Resume/ })).toHaveCount(0)
   expect(sent.map((x) => x.body)).toEqual([{ name: 'Long-term book' }, { label: 'Cold wallet' }, { paused: true }])
 })
 
@@ -487,6 +470,11 @@ test('Scenario Lab: a frozen backend baseline, an explicit change with an unknow
   page.on('request', (r) => { if (r.url().endsWith('/scenarios/evaluate')) evaluations.push(r.postDataJSON()) })
   await openDemo(page, '/scenario-lab')
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Scenario Lab')
+  // The Lab opens on its starting paths; nothing is frozen until one is chosen.
+  await expect(page.locator('.start-card')).toHaveCount(3)
+  expect(evaluations).toHaveLength(0)
+  await page.getByRole('button', { name: 'Modify current portfolio' }).click()
+  await expect(page.getByRole('tablist', { name: 'Scenario views' }).getByRole('tab')).toHaveText(['Build', 'Analyze', 'Compare'])
   const change = page.getByLabel(/^Change for /)
   await change.selectOption('exit')
   await expect(page.getByLabel(/^Price for /)).toHaveValue('0.31991') // the frozen mark, editable
@@ -497,10 +485,21 @@ test('Scenario Lab: a frozen backend baseline, an explicit change with an unknow
   expect(evaluations[0]).toMatchObject({ baselineToken: TOKEN, input: { operations: [{ kind: 'exit', price: '0.31991', fee: { mode: 'unavailable' } }] } })
   await page.getByLabel('Scenario name').fill('Exit BTC')
   await page.getByRole('button', { name: 'Save scenario' }).click()
+  await page.getByRole('tablist', { name: 'Scenario views' }).getByRole('tab', { name: 'Compare' }).click()
   await expect(page.locator('#saved')).toContainText('Exit BTC')
   await page.getByLabel('Compare Trim HYPE').check()
   await page.getByLabel('Compare Exit BTC').check()
   await page.getByRole('button', { name: /^Compare/ }).click()
   await expect(page.locator('#saved')).toContainText('same financial baseline')
   await expect(page.locator('#saved tr', { hasText: 'Not enough cash' })).toContainText('Unavailable') // underfunded: no % change
+})
+
+test('Historical Replay has its own page, entered from the Lab’s home; nothing is evaluated until built', async ({ page }) => {
+  const calls = await backend(page)
+  await openDemo(page, '/scenario-lab')
+  await page.getByRole('button', { name: 'Start Historical Replay' }).click()
+  await expect(page).toHaveURL(/\/scenario-lab\/replay/)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Historical Replay')
+  await expect(page.locator('#replay')).toContainText('Virtual funding')
+  expect(calls.some((c) => c.includes('/replays/evaluate'))).toBe(false)
 })

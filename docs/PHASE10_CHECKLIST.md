@@ -2,6 +2,42 @@
 
 Durable working checklist for PR #1. Resume from here after a context break. Status: `[x]` done and verified, `[~]` in progress, `[ ]` open, `[!]` blocked (exact reason given).
 
+## Phase 10 — final UI fidelity (Fixture `5f59e36` is the UI spec)
+
+Reviewed HEAD `1d35b27`. The Fixture stays unchanged and hidden (`?devWorkspaces=1`). Sample, Actual and Paper use the Fixture's layouts with backend results; the backend stays the financial authority. Method: capture the Fixture and the Sample per page (`/tmp/fid`, 1440 first, then 1920/1280/1024/768/375), compare side by side, fix, recapture.
+
+### Pages
+- [x] Overview: Fixture rail (Summary, Allocation & schedule, Holdings); hero with Value / Net P&L tabs, period, starting-capital line; Summary ("Since your last visit", movers from per-holding tracked P&L, events resolving within 30 days); tiles Realized, Unrealized, Capital committed, Cash (with *By account* drawer), Win rate; allocation donut; upcoming resolutions by event; holdings table in the Fixture's columns with payoff bars. Whole portfolio by default (7 holdings from the backend). The summary's "led by" names a holding that moved in the same direction as the change.
+- [x] Analytics: period control bounded by the backend history; summary sentence; statistics with prior period; Performance report (tiles, Net P&L / Value / Return chart, drawdown, monthly heat from the backend TWR index, drawdown periods, trailing returns); Composition (supported dimensions only); Attribution (net P&L bridge, realized by category / platform / market / side / account, exits drawer); Trading research without Maker/Taker.
+- [x] Risk: summary sentence; five tiles (capital committed, worst-case settlement P&L, largest event, top-3, resolving within 30 days); concentration by event / category / platform / account on cost basis or market value with the backend's concentration statistics, limit marker and *Edit limit*; concentration profile; overlap and relationships (asset selector inside the card); settlement outcomes (worst/best path, asset selector inside the card); downside ladder; outcome payoffs (verified rules only, otherwise "Unverified rule"); resolution calendar. Per-asset blocks and Visible liquidity removed.
+- [x] Scenario Lab: home with three paths (Modify current portfolio, Build from scratch, Historical Replay) and saved scenarios; then Build / Analyze / Compare tabs over one draft. Calculating moves to Analyze; Compare holds the saved-scenario comparison.
+- [x] Historical Replay: its own page at `/scenario-lab/replay` (start card, then the builder); no longer embedded in the Lab. A backend portfolio never mounts the Fixture page while it loads.
+- [x] Portfolio: Accounts first, as Fixture account cards (venue, sources, tracking, cash, opening state, in figures; Transactions, pause/disconnect and rename where allowed). Unavailable *Record transaction…* is removed rather than disabled. Transaction titles are formatted; "Demo seed" wording replaced by "Sample".
+
+### Intentional deviations (original → reason → backend limitation → minimal change)
+- Overview starting-capital line → shown only without external cash flows → the backend reports flow boundaries, not a net-deposits series → line omitted when flows exist.
+- Overview movers → Fixture shows price moves → a quantity change is not a price move → per-holding tracked P&L change from `/analytics/performance`.
+- Payoff bars → Fixture models every market → only verified settlement rules have payouts → "Unverified rule" instead of a guessed payoff.
+- Attribution fees per group → not reported in the reporting currency → table shows exits and realized; an "Other realized" row reconciles exits to the bridge (settlements, conversion timing).
+- Cash tile → Fixture Balances card → native balances per venue live in the tile's *By account* drawer.
+- Maker/Taker cohort, unsupported Composition dimensions, trading-cost and return-window sections, Visible liquidity → no backend capability → removed from navigation.
+- Lab examples → Fixture examples are fixture-specific → not offered for backend portfolios.
+- Account cards → no per-account record count or last-observed time from the backend → cards show tracking, cash and opening state instead.
+- Saved scenarios on the Lab home → a card with the backend's list and comparison rather than Fixture tiles (each keeps its frozen baseline).
+
+### Fidelity round: defects found and fixed
+- An empty Actual portfolio crashed Risk (no scope): Overview, Analytics and Risk now treat a portfolio without assets as the whole portfolio.
+- The hero showed an unavailable value with no reason: it names the missing reporting reference and shows the native amounts.
+- Risk at 375 px: the concentration and settlement header controls ran outside their cards; they now wrap (the Fixture's `exp-tools`).
+- Historical Replay: a duplicate `#replay` id, and its start flag lost while the portfolio loaded (Fixture page mounted meanwhile); fixed with location state and a loading guard.
+
+### Fidelity round: checks
+- `npm run check`: lint, design lint (0 errors), contrast, tokens, 374 unit tests, build.
+- e2e (`VITE_SCEVIA_NATIVE= npx playwright test`): 156 passed.
+- Real-backend acceptance (backend `1d35b27` tree on `127.0.0.1:3088`): final full run 36 tests passed: journeys 1–28 and 31–36, the six-width review and the Fixture / Sample / Actual / Paper comparison; 29 and 30 (fault injection) then passed in their own run. **35 pass, 1 unavailable (13: recent-window correlation, too few paired changes), 0 blocked, 0 fail.**
+- Harness changes only (never the product): Lab journeys enter Build from the Lab home; pacing also respects allocation history's 8-a-minute limit; the modes review waits for the one-minute budget before creating portfolios; journey 13 waits for the relationships text; a market search the page shows as unavailable is retried once by the journey and reported.
+- Found, not fixed (backend, out of scope): the backend's market-catalog search occasionally never answers (the request is logged without completion); the dev proxy then returns 502 and the picker says "Market search isn’t available right now" with Try again.
+
 ## Phase 10 — product unification, Sample readiness and user experience
 
 Backend: PR #12 merged as `00315d3` (approved HEAD `c29cc3d`), plus one integration-blocking fix in this PR (below). Demonstration backend `127.0.0.1:3087` on the isolated database `scevia_demo`; acceptance backend `127.0.0.1:3088` on `scevia_acceptance_p10` with its own owner (`DEV_PRINCIPAL_ID`) and its own dev server on `127.0.0.1:5174`. The original `scevia_phase10` database is untouched.

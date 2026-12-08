@@ -9,7 +9,8 @@ import type { Exposure, Quality, Valuation } from '../../data/live/contracts'
 import { fmtContractPrice, fmtNative, fmtReporting, pricePlaces } from '../../lib/format'
 import { useActiveWorkspace } from '../../lib/workspaceContext'
 import { useReporting } from '../../lib/reporting'
-import { Callout, Chip, Seg } from '../../components/ui'
+import { Callout, Chip, Pills, Seg } from '../../components/ui'
+import { readLiveEvent } from '../../data/live/marketDetail'
 
 export const num = (d: string | null | undefined) => (d == null ? null : readDecimal(d))
 /** A backend amount in its own asset ("99.22 USDC"); missing is unavailable, never zero. */
@@ -90,7 +91,10 @@ export function useScope(live: LivePortfolio) {
   const value = assets.includes(chosen) ? chosen : ALL_ASSETS
   const all = value === ALL_ASSETS && assets.length > 1
   const scope: LiveScope | undefined = all ? undefined : live.scopes.find((s) => s.asset === value) ?? live.scopes[0]
-  const control = assets.length > 1 ? <Seg label="Scope" options={[ALL_ASSETS, ...assets]} value={value} onChange={(v) => setScopeChoice(live.portfolioId, v)} /> : null
+  // The Fixture's portfolio filter (pills with open-position counts); here the parts of a portfolio are its settlement assets.
+  const open = (s: LiveScope) => (s.exposure.ok ? s.exposure.value.instruments.filter((i) => i.lifecycle === 'open').length : undefined)
+  const counts: Record<string, number | undefined> = { All: live.scopes.reduce<number | undefined>((n, s) => (n == null || open(s) == null ? undefined : n + open(s)!), 0), ...Object.fromEntries(live.scopes.map((s) => [s.asset, open(s)])) }
+  const control = assets.length > 1 ? <Pills label="Settlement asset" options={['All', ...assets]} value={value === ALL_ASSETS ? 'All' : value} counts={counts} onChange={(v) => setScopeChoice(live.portfolioId, v === 'All' ? ALL_ASSETS : v)} /> : null
   return { all, scope, scopes: live.scopes, control, label: all ? 'All assets' : scope?.asset ?? '' }
 }
 /** A page section that works per settlement asset: in the whole-portfolio view it takes the first asset with open
@@ -145,6 +149,30 @@ export function LiveNotices({ live, scope }: { live: LivePortfolio; scope?: Live
   if (scope?.conflicts.length) out.push(<Callout key="rev" tone="warn">Results for {scope.asset} were calculated from different evidence ({scope.conflicts.map((c) => c.replaceAll('_', ' ')).join(', ')}). Refresh to read them again together.</Callout>)
   return out.length ? <div className="live-notes">{out}</div> : null
 }
+
+/** A market title as people read it: catalog timestamps become dates, and a bare outcome label (“↓ 40,000”) is
+ *  prefixed with its event's name when that is known. Nothing else in the title changes. */
+export function marketTitle(title: string | null | undefined, eventName?: string | null): string | null {
+  if (!title) return null
+  const t = title.replace(/(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}(\.\d+)?Z/g, (_, d: string) => day(d + 'T00:00:00Z'))
+  return eventName && bareLabel(t) ? `${eventName} ${t}` : t
+}
+const bareLabel = (t: string) => !/[A-Za-z]{3,}/.test(t)
+/** Event names for instruments whose market title is a bare outcome label (read once per event, cached). */
+export function useBareEventNames(rows: { title: string | null; event: string | null }[]) {
+  const ids = [...new Set(rows.filter((r) => r.title && r.event && bareLabel(r.title)).map((r) => r.event!))].sort()
+  const key = ids.join(',')
+  const [st, setSt] = useState<{ key: string; m: Map<string, string> }>({ key: '', m: new Map() })
+  useEffect(() => {
+    if (!ids.length) return
+    let on = true
+    Promise.all(ids.map((id) => readLiveEvent(id).then((e) => [id, e.name] as const, () => [id, null] as const)))
+      .then((xs) => on && setSt({ key, m: new Map(xs.flatMap(([id, n]) => (n ? [[id, n] as const] : []))) }))
+    return () => { on = false }
+  }, [key]) // eslint-disable-line react-hooks/exhaustive-deps
+  return st.key === key ? st.m : EMPTY_NAMES
+}
+const EMPTY_NAMES = new Map<string, string>()
 
 /** Event titles from the exposure's instruments (the backend's catalog metadata). */
 export function useEventNames(e: Exposure | null) {

@@ -72,7 +72,7 @@ Classes:
 | Resolved-outcome population | B / D | Sample keeps it separate. Backend needs a resolved-position research route. |
 | Entry-price bands (seven) | B | Backend `entryBasisBand` keeps four bands; they are not merged. Seven backend bands are D. |
 | Calibration, matched YES/NO bins | B / D | Backend needs resolved outcomes per entry band. |
-| Maker/Taker | D | Needs each fill's liquidity role. |
+| Maker/Taker | D | Needs each fill's liquidity role. Not shown for backend portfolios (removed from the preset list, no placeholder). |
 | Category and time research | B | Cohorts by category, holding period, month. |
 | Overlap: exact instrument, event, thematic | A / B | Backend groups by identity, with nothing summed. |
 | Overlap: verified relationships | A / B | Backend: only as covered by reviewed settlement rules. |
@@ -131,7 +131,7 @@ Status per route, as the integrated frontend uses it. "Bound" means a typed clie
 | `PATCH/DELETE …/replays/:id` | Incomplete frontend interaction | Rename and delete of saved replays aren't offered |
 | Underlying stress | Missing backend capability | No route at a48f296 (OpenAPI lists none) |
 | Region, country, subcategory, contract type for backend markets | Missing backend capability | Backend classification has none; shown as *Not classified by the backend* |
-| Liquidity role (maker / taker) on fills | Missing backend capability | Maker/Taker preset unavailable |
+| Liquidity role (maker / taker) on fills | Missing backend capability | Maker/Taker preset removed for backend portfolios |
 | Rolling return statistics | Missing backend capability | Not in the performance contract |
 | Direct official market or event URLs | Insufficient evidence | `navigation` is venue-level unless a Sample capture carries `publicLink`; this capture has none |
 | Live marks for the Sample and live `/market-references` | Authorization or release limits | Provider refresh needs authorization flags that are off in acceptance |

@@ -79,7 +79,7 @@ test('visual review at six widths', async ({ page }) => {
     await page.getByRole('button', { name: /^Data status/ }).click()
     await look(page, 'overview-data-status', w)
     await page.keyboard.press('Escape')
-    await page.locator('main #holdings .mk-title').first().click()
+    await page.locator('main #holdings tbody tr.clickable').first().click()
     await expect(page.getByRole('dialog').locator('.official-link a').first()).toBeVisible({ timeout: 20_000 })
     await look(page, 'overview-position-drawer', w)
     await page.keyboard.press('Escape')
@@ -132,13 +132,19 @@ test('visual review at six widths', async ({ page }) => {
   // Scenario Lab and Replay.
   await sized(page, 1920)
   await nav(page, 'Scenario Lab')
+  for (const w of WIDTHS) { await sized(page, w); await look(page, 'lab-home', w) }
+  await sized(page, 1920)
+  await page.locator('main').getByRole('button', { name: 'Modify current portfolio' }).click()
   await expect(page.locator('main #draft')).toBeVisible({ timeout: 30_000 })
   for (const w of WIDTHS) {
     await sized(page, w)
     await look(page, 'lab', w)
     await look(page, 'lab-draft', w, 'main #draft')
-    await look(page, 'lab-replay', w, 'main #replay')
   }
+  await sized(page, 1920)
+  await page.goto('/scenario-lab/replay?start=1')
+  await expect(page.locator('main #replay')).toBeVisible({ timeout: 30_000 })
+  for (const w of WIDTHS) { await sized(page, w); await look(page, 'lab-replay', w, 'main #replay') }
   await sized(page, 1440)
   const bad = findings.filter((f) => f.issues.length)
   expect(bad, JSON.stringify(bad, null, 1)).toEqual([])
@@ -155,6 +161,7 @@ test('portfolio modes at six widths', async ({ page }) => {
   const api = async (path: string, data?: object) => { const r = await page.request.fetch('/scevia-local/v1/' + path, { method: data ? 'POST' : 'GET', ...(data ? { data, headers: { 'content-type': 'application/json' } } : {}) }); expect(r.status(), path).toBeLessThan(300); return r.json() }
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/overview')
+  await page.waitForTimeout(61_000) // the previous review's reads leave this client's one-minute budget (100) spent
   const actual = await api('portfolios', { name: `Widths actual ${run}` })
   const paper = await api('portfolios/paper', { name: `Widths paper ${run}`, clientId: crypto.randomUUID(), inception: new Date(Date.now() - 7 * 86_400_000).toISOString(), funding: [{ venue: 'polymarket', asset: 'USDC', cash: '1000' }] })
   try {

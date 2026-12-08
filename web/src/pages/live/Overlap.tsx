@@ -6,7 +6,7 @@
    - Compare portfolios: POST /analytics/overlap, the backend's Σ min(wL, wR) on one basis and cutoff.
    - Relationships: the backend's reviewed relationships between held events (event detail).
    - Correlation: the backend's aligned reference history and pairwise coefficients. */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Chip, Seg } from '../../components/ui'
 import { DonutLegend, PairedBars, stableColors, type LegendSlice } from '../../components/research/charts'
 import { AttributeTable, CompareItems, ExposureMatrix, MultiPicker, OverlapDonuts, OverlapExplorer, OverlapLevels, RelationshipsView, RepeatedView, type MatrixMeasure, type OverlapLevel, type RelRow, type RepeatedModel } from '../risk/overlap'
@@ -22,7 +22,7 @@ import { count } from '../../lib/text'
 import type { Exposure, InstrumentRow } from '../../data/live/contracts'
 import { readLiveOverlap, type LiveOverlapBasis, type LiveOverlapDimension, type OverlapResult, type OverlapSelection } from '../../data/live/overlap'
 import { LiveDetail, positionKey, positionTitle, type LiveOpen } from './PositionDetail'
-import { native, num, venueName } from './common'
+import { marketTitle, native, num, venueName } from './common'
 
 const LEVELS = ['instrument', 'event', 'category'] as const
 type Level = (typeof LEVELS)[number]
@@ -31,12 +31,12 @@ const p1 = (w: number | null) => (w == null ? 'Unavailable' : pct(w * 100))
 
 /** A position of this asset that the portfolio held earlier (quantity now zero), with its catalog market. */
 export interface ClosedRef { instrument: string; market: string; venue: string }
-export function LiveOverlap({ exp, asset, portfolioId, asOf, portfolios, closed = [] }: { exp: Exposure | null; asset: string; portfolioId: string; asOf: string; portfolios?: ComparablePortfolio[]; closed?: ClosedRef[] }) {
+export function LiveOverlap({ exp, asset, portfolioId, asOf, portfolios, closed = [], assetControl }: { exp: Exposure | null; asset: string; portfolioId: string; asOf: string; portfolios?: ComparablePortfolio[]; closed?: ClosedRef[]; assetControl?: ReactNode }) {
   const [deep, setDeep] = useState<LiveOpen | null>(null)
-  if (!exp) return <OverlapExplorer sub={`Open positions, ${asset}`} render={() => <p className="unavailable">Needs the backend’s exposure result.</p>} />
+  if (!exp) return <OverlapExplorer right={assetControl} sub={`Open positions, ${asset}`} render={() => <p className="unavailable">Needs the backend’s exposure result.</p>} />
   const onPosition = (id: string) => setDeep({ kind: 'position', id })
   return <>
-    <OverlapExplorer sub={`Open positions, ${asset}, by the backend’s known marked value`} render={(v) =>
+    <OverlapExplorer right={assetControl} sub={`Open positions, ${asset}, by the backend’s known marked value`} render={(v) =>
       v === 'Within portfolio' ? <Within exp={exp} asset={asset} onOpen={setDeep} />
       : v === 'Compare events and markets' ? <CompareLive exp={exp} />
       : v === 'Compare portfolios' ? <ComparePortfolios exp={exp} asset={asset} portfolioId={portfolioId} asOf={asOf} portfolios={portfolios ?? []} />
@@ -49,7 +49,7 @@ export function LiveOverlap({ exp, asset, portfolioId, asOf, portfolios, closed 
 const titleOf = (exp: Exposure, level: Level | 'market', id: string) => {
   if (level === 'category') return id
   const i = exp.instruments.find((x) => (level === 'event' ? x.event : level === 'market' ? x.market : x.instrument) === id)
-  return i ? (level === 'instrument' ? positionTitle(i) : i.title ?? 'Unnamed') : 'Unmapped'
+  return i ? (level === 'instrument' ? positionTitle(i) : marketTitle(i.title) ?? 'Unnamed') : 'Unmapped'
 }
 
 function Within({ exp, asset, onOpen }: { exp: Exposure; asset: string; onOpen: (o: LiveOpen) => void }) {
@@ -125,7 +125,7 @@ function liveLevels(exp: Exposure, asset: string, onPosition: (id: string) => vo
     { id: 'exact', title: 'Same instrument in several accounts', help: 'The same canonical instrument held in two or more accounts. Identity is account + instrument.', empty: 'No instrument is held in more than one account.',
       rows: exact.map((g) => ({ key: g[0].instrument, label: positionTitle(g[0]), detail: `${count(g.length, 'account')}: ${vals(g)}` })) },
     { id: 'event', title: 'Several positions on one event', help: 'Two or more instruments that settle on the same event.', empty: 'Every event has a single position.',
-      rows: events.map(([id, g]) => ({ key: id, label: g[0].title ?? 'Event', detail: <>{count(new Set(g.map((i) => i.instrument)).size, 'instrument')}{new Set(g.map((i) => i.outcome)).size > 1 && <>, <Chip tone="warn">opposing outcomes</Chip></>}: {vals(g)}</> })) },
+      rows: events.map(([id, g]) => ({ key: id, label: marketTitle(g[0].title) ?? 'Event', detail: <>{count(new Set(g.map((i) => i.instrument)).size, 'instrument')}{new Set(g.map((i) => i.outcome)).size > 1 && <>, <Chip tone="warn">opposing outcomes</Chip></>}: {vals(g)}</> })) },
     { id: 'verified', title: 'Verified relationships', help: 'Settlement rules reviewed independently by the backend.', empty: '', rows: [],
       unavailable: exp.settlement.status === 'exact' ? 'Reviewed relationships between held events are listed in the Relationships view.' : `No verified settlement rule covers these holdings (${count(exp.settlement.unsupported, 'market')} unsupported).` },
     { id: 'positions', title: 'Positions', help: 'Every open position, to open its detail.', empty: 'No open positions.',
@@ -135,8 +135,8 @@ function liveLevels(exp: Exposure, asset: string, onPosition: (id: string) => vo
 
 function CompareLive({ exp }: { exp: Exposure }) {
   const [mode, setMode] = useState<'Events' | 'Markets'>('Events')
-  const events = [...new Map(exp.instruments.filter((i) => i.event).map((i) => [i.event!, { key: i.event!, label: i.title ?? 'Event' }])).values()]
-  const markets = [...new Map(exp.instruments.filter((i) => i.market).map((i) => [i.market!, { key: i.market!, label: i.title ?? 'Market', sub: venueName(i.venue) }])).values()]
+  const events = [...new Map(exp.instruments.filter((i) => i.event).map((i) => [i.event!, { key: i.event!, label: marketTitle(i.title) ?? 'Event' }])).values()]
+  const markets = [...new Map(exp.instruments.filter((i) => i.market).map((i) => [i.market!, { key: i.market!, label: marketTitle(i.title) ?? 'Market', sub: venueName(i.venue) }])).values()]
   const [evs, setEvs] = useState<string[]>(() => events.slice(0, 2).map((e) => e.key))
   const [mks, setMks] = useState<string[]>(() => markets.slice(0, 2).map((m) => m.key))
   const ids = mode === 'Events' ? evs : mks, key = mode === 'Events' ? 'event' : 'market'
@@ -144,7 +144,7 @@ function CompareLive({ exp }: { exp: Exposure }) {
   // Shared only when every item has the same known value; unknown values never match.
   const same = (xs: (string | null)[]) => xs.length > 1 && xs.every((x) => x != null && x === xs[0])
   const a = ids.map((id) => { const g = exp.instruments.filter((i) => i[key] === id)
-    return { id, label: g[0]?.title ?? 'Unnamed', category: g[0]?.category ?? null, resolves: g[0]?.resolvesAt?.slice(0, 10) ?? null, horizon: g[0]?.resolvesAt ? horizonOf(g[0].resolvesAt, exp.asOf).label : null,
+    return { id, label: marketTitle(g[0]?.title) ?? 'Unnamed', category: g[0]?.category ?? null, resolves: g[0]?.resolvesAt?.slice(0, 10) ?? null, horizon: g[0]?.resolvesAt ? horizonOf(g[0].resolvesAt, exp.asOf).label : null,
       venues: g.length ? [...new Set(g.map((i) => venueName(i.venue)))].sort().join(', ') : null, outcomes: g.every((i) => i.outcome) && g.length ? [...new Set(g.map((i) => i.outcome!.toUpperCase()))].sort().join(' and ') : null,
       n: g.length, event: g[0]?.event ?? null, row: exp.allocations[dim]?.rows.find((r) => r.id === id) ?? null } })
   return <CompareItems mode={mode} onMode={setMode} items={mode === 'Events' ? events : markets} chosen={ids} onChoose={mode === 'Events' ? setEvs : setMks}>
@@ -243,7 +243,7 @@ function ComparePortfolios({ exp, asset, portfolioId, asOf, portfolios }: { exp:
    confirmed only). Nothing is inferred from titles, and an event pair without a review is unknown, not independent. */
 const BACKEND_REL: Record<string, RelClass> = { equivalent: 'equivalent', mutually_exclusive: 'mutex', related: 'related', unknown: 'unknown' }
 function LiveRelationships({ exp, onPosition }: { exp: Exposure; onPosition: (id: string) => void }) {
-  const events = useMemo(() => [...new Map(exp.instruments.filter((i) => i.event).map((i) => [i.event!, { id: i.event!, label: i.title ?? 'Event' }])).values()], [exp])
+  const events = useMemo(() => [...new Map(exp.instruments.filter((i) => i.event).map((i) => [i.event!, { id: i.event!, label: marketTitle(i.title) ?? 'Event' }])).values()], [exp])
   const [state, setState] = useState<{ rels: { a: string; b: string; cls: string }[]; failed: number } | null>(null)
   useEffect(() => {
     let live = true

@@ -10,8 +10,21 @@ export type PeriodValue = Period | Range
 export const isCustom = (v: PeriodValue): v is Range => typeof v !== 'string'
 export const periodName = (v: PeriodValue) => (isCustom(v) ? 'Custom' : v)
 
-export function PeriodControl({ value, onChange }: { value: PeriodValue; onChange: (v: PeriodValue) => void }) {
-  const { HISTORY_START, TODAY, customRangeIssue, periodAvailable } = useFinance()
+/** `bounds` replaces the workspace history for a backend portfolio (its history start, latest date and covered presets). */
+export interface PeriodBounds { start: string; end: string; available: (p: Period) => boolean }
+export function PeriodControl({ value, onChange, bounds }: { value: PeriodValue; onChange: (v: PeriodValue) => void; bounds?: PeriodBounds }) {
+  const F = useFinance()
+  const HISTORY_START = bounds?.start ?? F.HISTORY_START, TODAY = bounds?.end ?? F.TODAY, periodAvailable = bounds?.available ?? F.periodAvailable
+  const customRangeIssue = (r: Range) => {
+    if (!bounds) return F.customRangeIssue(r)
+    const ok = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d) && Number.isFinite(Date.parse(d))
+    if (!ok(r.start) || !ok(r.end)) return 'Enter both dates.'
+    if (r.start >= r.end) return 'The end date must be after the start date.'
+    if (r.start < HISTORY_START) return `History starts on ${fmtDate(HISTORY_START, { month: 'long', day: 'numeric', year: 'numeric' })}.`
+    if (r.end > TODAY) return `Data runs to ${fmtDate(TODAY, { month: 'long', day: 'numeric', year: 'numeric' })}.`
+    if (Date.parse(r.end) - Date.parse(r.start) > 365 * 86_400_000) return 'Choose a range of up to one year.'
+    return null
+  }
   const [editing, setEditing] = useState(isCustom(value))
   const [start, setStart] = useState(isCustom(value) ? value.start : HISTORY_START)
   const [end, setEnd] = useState(isCustom(value) ? value.end : TODAY)

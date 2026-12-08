@@ -8,7 +8,7 @@
    Record decisions (exclude, restore, include, reset a correction) are previewed adjustments: the backend returns a
    frozen revision with the before/after effect, and only that revision is confirmed. */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { NavLink, useParams, useSearchParams } from 'react-router-dom'
+import { NavLink, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Icon } from '../../components/Icon'
 import { AddTransaction, RECORDS_CHANGED, useHoldingEntry, useTransactionEntry, type TxPreset } from '../../components/AddTransaction'
 import { BackendRecordDetail } from '../../components/PortfolioSidebar'
@@ -21,12 +21,13 @@ import { venueName } from '../../data/venues'
 import { KIND_LABEL, confirmAdjustment, confirmImport, listAccounts, listImports, listRecords, pausable, previewAdjustment, previewImport, postPaperSettlements, renameAccount, setAccountConnection, setAccountPaused, type AdjustAction, type AdjustPreview, type BackendRecord, type FinancialAccount, type ImportPreview, type RecordQuery } from '../../data/live/records'
 import { VENUE_OF } from '../../data/live/marketCatalog'
 import { describeInstruments, marketsFromScopes } from '../../data/live/instruments'
-import { BackendError, FAILURE_TEXT, failureKind, type LiveScope } from '../../data/liveWorkspace'
+import { BackendError, FAILURE_TEXT, failureKind, type LivePortfolio, type LiveScope } from '../../data/liveWorkspace'
+import { marketTitle, native } from './common'
 import { Modal, useToast } from '../../components/overlays'
 
 const PAGE = 25
-const SECTIONS = [{ id: 'transactions', label: 'Transactions', icon: 'list' }, { id: 'accounts', label: 'Accounts', icon: 'db' }, { id: 'imports', label: 'Imports', icon: 'download' }] as const
-const SOURCE: Record<string, string> = { provider: 'Provider sync', import: 'CSV import', manual: 'Manual entry', demo: 'Demo seed' }
+const SECTIONS = [{ id: 'accounts', label: 'Accounts', icon: 'db' }, { id: 'transactions', label: 'Transactions', icon: 'list' }, { id: 'imports', label: 'Imports', icon: 'download' }] as const
+const SOURCE: Record<string, string> = { provider: 'Provider sync', import: 'CSV import', manual: 'Manual entry', demo: 'Sample' }
 const ACCOUNT_KIND: Record<string, string> = { file_import: 'Imported or manual', public_wallet: 'Public wallet', authenticated_account: 'Connected account', fixture: 'Fixture' }
 const venueOf = (v: string) => VENUE_OF[v] ?? v
 
@@ -52,11 +53,11 @@ export default function LiveRecords() {
           <div className="actions">
             {actual && rename && <Button variant="ghost" onClick={() => setRenaming(true)}>Rename portfolio…</Button>}
             {holding.ok && <Button variant="ghost" icon="plus" onClick={() => setAdding({ intent: 'holding' })}>Add holding…</Button>}
-            <Button icon="plus" disabled={!entry.ok} title={entry.ok ? undefined : entry.reason} onClick={() => setAdding({ intent: 'transaction' })}>Record transaction…</Button>
+            {entry.ok && <Button icon="plus" onClick={() => setAdding({ intent: 'transaction' })}>Record transaction…</Button>}
           </div>
         </section>
         {s === 'transactions' && <Transactions portfolioId={snapshot.live!.portfolioId} hypothetical={snapshot.summary.mode !== 'actual'} scopes={snapshot.live!.scopes} />}
-        {s === 'accounts' && <Accounts portfolioId={snapshot.live!.portfolioId} editable={actual} />}
+        {s === 'accounts' && <Accounts portfolioId={snapshot.live!.portfolioId} editable={actual} live={snapshot.live ?? null} />}
         {s === 'imports' && (actual ? <Imports portfolioId={snapshot.live!.portfolioId} />
           : snapshot.summary.mode === 'paper' ? <Callout icon="info">A paper portfolio holds hypothetical trades only, so files and source connections can’t be added to it. Record paper trades with Record transaction.</Callout>
           : <Callout icon="info">The Sample’s records are curated, so files can’t be imported into it. Create a portfolio to import your own records.</Callout>)}
@@ -119,11 +120,11 @@ function Transactions({ portfolioId, hypothetical, scopes }: { portfolioId: stri
     const known = marketsFromScopes(scopes)
     return describeInstruments(ids ? ids.split(',') : [], fetch, { portfolioId, accountOf: (id) => items.find((r) => r.values.instrument === id)?.values.account ?? null, marketOf: (id) => known.get(id) ?? null })
   })
-  const info = (id: string | null) => (id && titles.state === 'ready' ? titles.value.get(id) ?? null : null)
+  const info = (id: string | null) => { const v = id && titles.state === 'ready' ? titles.value.get(id) ?? null : null; return v ? { ...v, title: marketTitle(v.title) ?? v.title } : null }
   const cols = hypothetical ? 10 : 11
   const total = res.state === 'ready' ? res.value.total : null, pages = total == null ? 1 : Math.max(1, Math.ceil(total / PAGE))
   return (<>
-    {hypothetical && <Callout icon="info">These are hypothetical demo records, kept apart from actual portfolios.</Callout>}
+    {hypothetical && <Callout icon="info">These records are hypothetical and kept apart from your actual portfolios.</Callout>}
     <Card id="transactions" flush>
       <CardHeader title="Records" />
       <div className="rec-filters" role="search" aria-label="Filter records">
@@ -195,7 +196,8 @@ function PaperSettlements({ portfolioId }: { portfolioId: string }) {
   )
 }
 
-function Accounts({ portfolioId, editable }: { portfolioId: string; editable: boolean }) {
+function Accounts({ portfolioId, editable, live }: { portfolioId: string; editable: boolean; live: LivePortfolio | null }) {
+  const nav = useNavigate()
   const [res, reload] = useLoad(portfolioId, () => listAccounts(portfolioId))
   const [renaming, setRenaming] = useState<FinancialAccount | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
@@ -221,31 +223,38 @@ function Accounts({ portfolioId, editable }: { portfolioId: string; editable: bo
     } catch (e) { setFailed({ id: a.id, text: FAILURE_TEXT[failureKind(e)] }) } finally { setBusy(null) }
   }
   return (
-    <Card id="accounts" flush>
-      <CardHeader title="Financial accounts" sub="Pausing stops new records from being collected; records already received stay in the portfolio." />
-      <div className="dt-wrap" aria-busy={res.state === 'loading'}>
-        <table className="dt">
-          <thead><tr><th scope="col">Account</th><th scope="col">Venue</th><th scope="col">How records arrive</th><th scope="col">Tracking</th>{editable && <th scope="col"><span className="sr-only">Actions</span></th>}</tr></thead>
-          <tbody>
-            {res.state === 'loading' && [0, 1].map((i) => <tr key={i}><td colSpan={5}><div className="skeleton tx-skel" /></td></tr>)}
-            {res.state === 'error' && <tr><td colSpan={5}><div className="empty" role="status"><p>Accounts couldn’t be loaded. {res.error}</p><button type="button" className="link" onClick={reload}>Try again</button></div></td></tr>}
-            {res.state === 'ready' && res.value.length === 0 && <tr><td colSpan={5}><div className="empty"><p>No accounts yet. Record a transaction to create a manual account.</p></div></td></tr>}
-            {res.state === 'ready' && res.value.map((a: FinancialAccount) => (
-              <tr key={a.id}>
-                <td>{a.label}</td>
-                <td><span className="row"><PlatformBadge p={venueOf(a.venue)} size={16} />{venueName(venueOf(a.venue))}</span></td>
-                <td className="t2">{ACCOUNT_KIND[a.kind] ?? a.kind}</td>
-                <td>{!pausable(a) ? <span className="t3">Not tracked</span> : a.disconnectedAt ? <Chip tone="warn">Disconnected {day(a.disconnectedAt)}</Chip> : a.pausedAt ? <Chip tone="warn">Paused {day(a.pausedAt)}</Chip> : <span className="t2">Tracking</span>}
-                  {failed?.id === a.id && <small className="t3 warn-t" role="status" style={{ display: 'block' }}>Not changed. {failed.text}</small>}</td>
-                {editable && <td className="r"><span className="row" style={{ justifyContent: 'flex-end' }}>
-                  <Button size="sm" variant="ghost" onClick={() => setRenaming(a)}>Rename</Button>
-                  {pausable(a) && !a.disconnectedAt && <Button size="sm" variant="ghost" disabled={busy === a.id} onClick={() => void pause(a)}>{busy === a.id ? 'Saving…' : a.pausedAt ? 'Resume' : 'Pause'}</Button>}
-                  {pausable(a) && <Button size="sm" variant="ghost" disabled={busy === a.id} onClick={() => setConnecting({ a, action: a.disconnectedAt ? 'reconnect' : 'disconnect' })}>{a.disconnectedAt ? 'Reconnect…' : 'Disconnect…'}</Button>}
-                </span></td>}
-              </tr>
-            ))}
-          </tbody>
-        </table>
+    <Card id="accounts">
+      <CardHeader title="Financial accounts" info="A venue is where positions are held. An account is one wallet or login there. How records arrive is its source. Pausing stops new records from being collected; records already received stay in the portfolio." />
+      <div className="card-b acct-grid" aria-busy={res.state === 'loading'}>
+        {res.state === 'loading' && [0, 1, 2].map((i) => <div key={i} className="skeleton" style={{ height: 'var(--space-12)' }} />)}
+        {res.state === 'error' && <div className="empty" role="status"><p>Accounts couldn’t be loaded. {res.error}</p><button type="button" className="link" onClick={reload}>Try again</button></div>}
+        {res.state === 'ready' && res.value.length === 0 && <div className="empty"><p>No accounts yet. Record a transaction to create a manual account.</p></div>}
+        {res.state === 'ready' && res.value.map((a: FinancialAccount) => {
+          const cash = live?.valuation.cash.filter((c) => c.account === a.id) ?? []
+          const opening = cash.map((c) => c.openingInventoryAt).filter(Boolean).sort()[0] ?? null
+          const inFigures = !!live?.scopes.some((sc) => sc.accounts.includes(a.id))
+          return (
+            <div className="acct-card" key={a.id}>
+              <div className="row"><PlatformBadge p={venueOf(a.venue)} size={20} /><b className="acct-name" title={a.label}>{a.label}</b>
+                {!pausable(a) ? <Chip>Imported</Chip> : a.disconnectedAt ? <Chip tone="warn">Disconnected</Chip> : a.pausedAt ? <Chip tone="warn">Paused</Chip> : <Chip tone="info">Connected</Chip>}</div>
+              <dl className="kv kv-sm">
+                <dt>Venue</dt><dd>{venueName(venueOf(a.venue))}</dd>
+                <dt>Sources</dt><dd>{ACCOUNT_KIND[a.kind] ?? a.kind}</dd>
+                <dt>Tracking</dt><dd>{!pausable(a) ? 'Not tracked' : a.disconnectedAt ? `Disconnected ${day(a.disconnectedAt)}` : a.pausedAt ? `Paused ${day(a.pausedAt)}` : 'Tracking'}</dd>
+                {cash.length > 0 && <><dt>Cash</dt><dd>{cash.map((c) => (c.balance == null ? `Unavailable ${c.asset}` : native(c.balance, c.asset))).join(', ')}</dd></>}
+                <dt>Opening state</dt><dd className={cx(!opening && 'warn-fg')}>{opening ? `Declared ${day(opening)}` : 'Unknown before first record'}</dd>
+                <dt>In figures</dt><dd>{inFigures ? 'Portfolio figures' : 'Records only'}</dd>
+              </dl>
+              {failed?.id === a.id && <small className="t3 warn-t" role="status">Not changed. {failed.text}</small>}
+              <div className="row acct-actions">
+                <Button size="sm" onClick={() => nav(`/portfolio/transactions?account=${encodeURIComponent(a.id)}`)}>Transactions</Button>
+                {editable && pausable(a) && !a.disconnectedAt && <Button size="sm" variant="ghost" disabled={busy === a.id} onClick={() => void pause(a)}>{busy === a.id ? 'Saving…' : a.pausedAt ? 'Resume' : 'Pause'}</Button>}
+                {editable && pausable(a) && <Button size="sm" variant="ghost" disabled={busy === a.id} onClick={() => setConnecting({ a, action: a.disconnectedAt ? 'reconnect' : 'disconnect' })}>{a.disconnectedAt ? 'Reconnect…' : 'Disconnect…'}</Button>}
+                {editable && <Button size="sm" variant="ghost" icon="edit" aria-label={`Rename ${a.label}`} onClick={() => setRenaming(a)} />}
+              </div>
+            </div>
+          )
+        })}
       </div>
       {connecting && <Modal title={connecting.action === 'disconnect' ? `Disconnect ${connecting.a.label}?` : `Reconnect ${connecting.a.label}?`} onClose={() => setConnecting(null)}
         footer={<><Button variant="ghost" onClick={() => setConnecting(null)}>Cancel</Button><Button variant="primary" disabled={busy === connecting.a.id} onClick={() => void connection(connecting.a, connecting.action)}>{busy === connecting.a.id ? 'Saving…' : connecting.action === 'disconnect' ? 'Disconnect' : 'Reconnect'}</Button></>}>

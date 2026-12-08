@@ -11,6 +11,8 @@ import { FAILURE_TEXT, failureKind } from '../../data/liveWorkspace'
 import { RESEARCH_GROUPS, readResolved, readTradeResearch, type CalibrationBand, type CalibrationSet, type ResolvedSummary, type ExitFill, type ResearchGroup, type TradeResearch } from '../../data/live/research'
 import { day, native, num, venueName } from './common'
 import { COHORT_PRESETS, type CohortPreset } from '../analytics/researchViews'
+// Maker/Taker needs each fill's liquidity role, which the backend doesn't report: not offered.
+const PRESETS = COHORT_PRESETS.filter((p) => p !== 'Maker/Taker')
 
 export const RESEARCH_VIEWS = ['Cohorts', 'Scatter', 'Matrix', 'Calibration', 'Trade results'] as const
 export type ResearchView = (typeof RESEARCH_VIEWS)[number]
@@ -63,11 +65,10 @@ export function TradeResearchCard({ portfolioId, asset, currency, asOf, from }: 
       <CardHeader title="Trading research" sub={`Exit fills (sales) ${asset ? `in ${asset}` : `in every settlement asset, results in ${currency}`} since ${day(from)}, from the backend’s posted ledger`} info="Exit fills only. Results of positions held to settlement are a separate population and aren’t mixed in. Win rate counts fills with a known net result; the rest are shown as excluded." />
       <div className="card-b res-tabs"><Tabs label="Trading research view" options={RESEARCH_VIEWS} value={view} onChange={setView} /></div>
       {view === 'Cohorts' && <>
-        <div className="card-b res-tools res-presets"><span className="tool">Cohorts<Seg label="Cohort preset" options={COHORT_PRESETS} value={preset} onChange={setPreset} /></span></div>
+        <div className="card-b res-tools res-presets"><span className="tool">Cohorts<Seg label="Cohort preset" options={PRESETS} value={preset} onChange={setPreset} /></span></div>
         {preset === 'Custom' && <Cohorts key="custom" q={q} />}
         {preset === 'Entry price' && <Cohorts key="entry" q={q} fixed={['entryExecutionPriceBand', 'entryBasisBand']} note="The backend’s four bands of the average price paid per contract, lower bound included. Entry price excludes fees; entry basis includes them." />}
         {preset === 'YES/NO' && <><Cohorts key="side" q={q} fixed={['outcome']} note="YES and NO exit fills compared directly; each outcome is its own population." /><h4 className="card-b comp-h">Matched entry-price bands</h4><Matrix q={q} asset={unit} fixed={['outcome', 'entryExecutionPriceBand']} /></>}
-        {preset === 'Maker/Taker' && <div className="card-b"><p className="unavailable">Maker and taker results need each fill’s liquidity role as the venue reports it. The backend doesn’t return a liquidity role yet; fills are never assigned one.</p></div>}
       </>}
       {view === 'Scatter' && <Scatter q={q} asset={unit} />}
       {view === 'Matrix' && <Matrix q={q} asset={unit} />}

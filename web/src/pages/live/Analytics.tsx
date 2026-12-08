@@ -1,123 +1,151 @@
-/* Analytics for a backend portfolio: the established performance highlights and charts bound to the backend's
-   performance result, trade results from the backend's posted exit fills, and all assets consolidated in the
-   reporting currency, trailing return windows and a period comparison from the backend. Nothing is estimated from
-   aggregates; a window the backend can't establish keeps its reason. */
-import { TimeChart } from '../../components/TimeChart'
+/* Analytics for a backend portfolio, reproducing the Fixture's Analytics: page head with the period control and
+   comparison, the period summary sentence, the Performance report (summary tiles, Net P&L / Value / Return chart with
+   drawdown, monthly returns, drawdown periods, trailing returns, statistics), Portfolio composition, Attribution and
+   Trading research. The whole portfolio is the backend's consolidated reporting performance in the reporting
+   currency; one settlement asset chosen from several uses that asset's own performance. */
+import { useMemo, useRef, useState } from 'react'
 import { SectionRail, useHashScroll, type RailSection } from '../../components/shell'
-import { Card, CardHeader, PageHead, cx } from '../../components/ui'
-import { InfoTip } from '../../components/overlays'
-import { fmtRatio } from '../../lib/format'
-import { count } from '../../lib/text'
-import type { RatioMetric } from '../../data/live/contracts'
-import { ReportingPerformanceCard } from './Research'
-import { TradeResearchCard } from './TradeResearch'
-import { PeriodicReturnsCard, ReturnWindowsCard } from './Periodic'
-import { AllAssetsComposition, LiveComposition, TrackedAttributionCard } from './Composition'
-import { ConsolidatedPerformance } from './Consolidated'
+import { Button, Delta, PageHead } from '../../components/ui'
+import { PeriodControl, isCustom, type PeriodValue } from '../../components/PeriodControl'
+import type { Period } from '../../lib/finance'
 import { useReporting } from '../../lib/reporting'
-import { LiveNotices, QUALITY, QualityChip, Unavailable, instant, native, num, reasonText, useLive, useScope, useSectionAsset, day, axis } from './common'
+import { useSettings } from '../../lib/settings'
+import { count } from '../../lib/text'
 import { useActiveWorkspace } from '../../lib/workspaceContext'
+import { readReportingPerformance, readResolved, readTradeResearch } from '../../data/live/research'
+import { TradeResearchCard } from './TradeResearch'
+import { AllAssetsComposition, LiveComposition } from './Composition'
+import { periodCovered, periodStart } from './Consolidated'
+import { LiveAttribution } from './Attribution'
+import { LivePerformanceReport, change, reportPoints, type ReportPoint } from './Report'
+import { LiveNotices, Unavailable, day, native, num, reporting, useLive, useRead, useScope } from './common'
 
 const RAIL: RailSection[] = [
-  { id: 'performance', label: 'Performance', icon: 'trend', children: [{ id: 'value', label: 'Value' }, { id: 'drawdown', label: 'Drawdown' }, { id: 'periodic', label: 'Periodic returns' }] },
+  { id: 'performance', label: 'Performance', icon: 'trend', children: [{ id: 'highlights', label: 'Summary' }, { id: 'returns', label: 'P&L, value and return' }, { id: 'drawdowns', label: 'Monthly and drawdowns' }, { id: 'metrics', label: 'Statistics' }] },
   { id: 'composition', label: 'Portfolio composition', icon: 'grid' },
   { id: 'attribution', label: 'Attribution', icon: 'bars' },
-  { id: 'costs', label: 'Trading costs', icon: 'table' },
-  { id: 'research', label: 'Trading research', icon: 'spark' },
-  { id: 'windows', label: 'Return windows', icon: 'flask' },
+  { id: 'patterns', label: 'Trading research', icon: 'spark' },
 ]
-
-function Metric({ label, m, help, signed }: { label: string; m: RatioMetric; help: string; signed?: boolean }) {
-  const v = m.value?.value
-  return (
-    <div className={cx('hl-tile', v == null ? 'neutral' : signed && v < 0 ? 'bad' : 'neutral')}>
-      <div className="l">{label}<InfoTip text={help} label={`About ${label}`} /></div>
-      <div className={cx('v', v != null && signed && v > 0 && 'gain', v != null && signed && v < 0 && 'loss', v == null && 't3')}>{v != null && signed && v > 0 ? '+' : ''}{fmtRatio(m.value)}</div>
-      <div className="f">{v == null ? reasonText(m.reason) : <>Since the period opening {m.quality === 'carry_forward_reference_estimate' && <QualityChip q={m.quality} />}</>}</div>
-    </div>
-  )
-}
+const iso = (d: string, end = false) => `${d}T${end ? '23:59:59.999' : '00:00:00.000'}Z`
 
 export default function LiveAnalytics() {
   useHashScroll()
   const live = useLive()
   const { snapshot } = useActiveWorkspace()
-  const { all, scope: chosen, control } = useScope(live)
-  // Sections that are per settlement asset by nature (attribution, costs, periodic returns) take one asset in the
-  // whole-portfolio view, with their own picker; aggregate sections use the backend's reporting-currency results.
-  const section = useSectionAsset(live, all, chosen)
-  const scope = section.scope
-  const asset = scope?.asset ?? ''
-  const perf = scope?.performance.ok ? scope.performance.value : null
-  const values = (perf?.history ?? []).map((p) => ({ t: p.asOf, v: num(p.value) }))
-  const dds = (perf?.history ?? []).map((p) => ({ t: p.asOf, v: p.drawdown ? p.drawdown.value * 100 : null }))
-  const period = scope?.period
+  const { settings } = useSettings()
+  const { all, scope, scopes, control } = useScope(live)
   const { currency } = useReporting()
-  const from = perf?.from ?? (period && period.from !== null ? period.from : null)
-  const readout = (t: string) => { const p = perf!.history.find((h) => h.asOf === t); return p && <><div className="t3">{instant(t)}</div><b>{native(p.value, asset)}</b><div className="t3">Drawdown {fmtRatio(p.drawdown)}{p.quality !== 'reconstructed_selected_value' ? `, ${QUALITY[p.quality].toLowerCase()}` : ''}{p.staleReferenceCount ? `, ${count(p.staleReferenceCount, 'stale mark')}` : ''}</div></> }
+  const whole = all || scopes.length <= 1 || !scope
+  const asset = whole ? null : scope!.asset
+  const asOf = live.valuation.asOf
+  const start = snapshot.historyStart
+  const today = asOf.slice(0, 10), first = start ? start.slice(0, 10) : today
+
+  // Period: a preset or a custom range (whole UTC days), always inside the portfolio's history and at most a year.
+  const [chosen, setPeriod] = useState<PeriodValue>(settings.defaultPeriod)
+  const available = (p: Period) => periodCovered(p, asOf, start)
+  const period: PeriodValue = typeof chosen === 'string' && !available(chosen) ? 'All' : chosen
+  const lastPreset = useRef<Period>('All')
+  if (typeof period === 'string') lastPreset.current = period
+  const range = useMemo(() => {
+    if (isCustom(period)) { const from = iso(period.start) < (start ?? '') ? start! : iso(period.start); const to = period.end >= today ? asOf : iso(period.end, true); return { from, to } }
+    return { from: periodStart(period, asOf, start), to: asOf }
+  }, [period, asOf, start, today])
+  const span = range.from ? Date.parse(range.to) - Date.parse(range.from) : 0
+  const prior = range.from && start && Date.parse(range.from) - span >= Date.parse(start) ? { from: new Date(Date.parse(range.from) - span).toISOString(), to: range.from } : null
+  const [compareOn, setCompareOn] = useState(true)
+  const compare = compareOn && !!prior
+
+  const rpKey = (f: string | null, t: string) => (whole && f ? JSON.stringify(['rp', live.portfolioId, t, f, currency]) : null)
+  const r = useRead(rpKey(range.from, range.to), () => readReportingPerformance(live.portfolioId, { from: range.from!, asOf: range.to, currency }))
+  const rPrior = useRead(compare && prior ? rpKey(prior.from, prior.to) : null, () => readReportingPerformance(live.portfolioId, { from: prior!.from, asOf: prior!.to, currency }))
+  // One asset: that asset's own performance, windowed to the period (value, return index and drawdown; no tracked series per point).
+  const perf = !whole && scope?.performance.ok ? scope.performance.value : null
+  // When the cutoff itself isn't eligible the backend withholds the drawdown series; it is then the backend's own
+  // result through the latest eligible point of the same period.
+  const lastEligible = [...(r.value?.history ?? [])].reverse().find((p) => p.eligible && p.twr != null)
+  const through = whole && r.value && r.value.maximumDrawdown == null && lastEligible && lastEligible.asOf !== range.to ? lastEligible.asOf : null
+  const rThrough = useRead(through ? rpKey(range.from, through) : null, () => readReportingPerformance(live.portfolioId, { from: range.from!, asOf: through!, currency }))
+  const ddAt = new Map((rThrough.value?.history ?? []).map((p) => [p.asOf, p.eligible && p.drawdown != null ? num(p.drawdown) : null]))
+  const pts: ReportPoint[] = whole ? reportPoints(r.value).map((p) => (p.dd == null && ddAt.has(p.t) ? { ...p, dd: ddAt.get(p.t)! } : p))
+    : (perf?.history ?? []).filter((p) => !range.from || (p.asOf >= range.from && p.asOf <= range.to)).map((p) => ({ t: p.asOf, value: num(p.value), pnl: null, realized: null, fees: null, ret: p.returnIndex != null ? num(p.returnIndex)! - 1 : null, dd: p.drawdown?.value ?? null }))
+  const priorPts = compare && rPrior.value ? reportPoints(rPrior.value) : null
+  const money = (n: number) => (whole ? reporting(n, currency) : native(String(n), asset!))
+  const smoney = (n: number) => `${n > 0 ? '+' : ''}${money(n)}`
+  const capital = r.value && r.value.flowCount === 0 && range.from === start ? num(r.value.openingValue) : null
+
+  const resolved = useRead(range.from ? JSON.stringify(['resolved', live.portfolioId, asset, range.to, range.from]) : null, () => readResolved(live.portfolioId, { asset, asOf: range.to, from: range.from! }))
+  const resolvedPrior = useRead(compare && prior ? JSON.stringify(['resolved', live.portfolioId, asset, prior.to, prior.from]) : null, () => readResolved(live.portfolioId, { asset, asOf: prior!.to, from: prior!.from }))
+  const winRate = (x: typeof resolved.value) => (x ? (x.winRate == null ? 'No data' : `${Math.round(x.winRate * 100)}%`) : '—')
+  const tq = { asset, currency: asset ? null : currency, asOf: range.to, from: range.from ?? asOf, groupBy: 'category' as const, offset: 0, limit: 1 }
+  const byCategory = useRead(range.from ? JSON.stringify(['attr', live.portfolioId, tq]) : null, () => readTradeResearch(live.portfolioId, tq))
+  const tqPrior = { ...tq, asOf: prior?.to ?? asOf, from: prior?.from ?? asOf }
+  const exitsPrior = useRead(compare && prior ? JSON.stringify(['attr', live.portfolioId, tqPrior]) : null, () => readTradeResearch(live.portfolioId, tqPrior))
+
+  const netPnl = change(pts, 'pnl'), realized = change(pts, 'realized'), fees = change(pts, 'fees')
+  const unrealized = netPnl != null && realized != null ? netPnl - realized : null
+  const priorNet = priorPts ? change(priorPts, 'pnl') : null
+  const groups = (byCategory.value?.groups ?? []).map((g) => ({ key: g.id ?? 'Uncategorized', net: num(g.knownNetRealized) })).filter((g) => g.net != null) as { key: string; net: number }[]
+  const top = [...groups].sort((a, b) => b.net - a.net)[0], worst = [...groups].sort((a, b) => a.net - b.net)[0]
+  const gains = groups.filter((g) => g.net > 0).reduce((a, g) => a + g.net, 0)
+  const label = isCustom(period) ? `${day(range.from, { month: 'short', day: 'numeric', year: 'numeric' })} – ${day(range.to, { month: 'short', day: 'numeric', year: 'numeric' })}` : `${day(range.from)} – ${day(range.to)}`
+
+  const stat = (k: string, cur: string, pri: string | null, d: { text: string; good: boolean } | null) => <tr key={k}><td>{k}</td><td className="r">{cur}</td>{compare && <><td className="r t3">{pri ?? '—'}</td><td className="r">{d ? <Delta tone={d.good ? 'gain' : 'loss'}>{d.text}</Delta> : <span className="t3">—</span>}</td></>}</tr>
+  const pctv = (v: number | null) => (v == null ? 'Unavailable' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${(Math.abs(v) * 100).toFixed(2)}%`)
+  const twrOf = (x: typeof r.value) => (x?.twr != null ? num(x.twr) : null), mddOf = (x: typeof r.value) => (x?.maximumDrawdown != null ? num(x.maximumDrawdown) : null)
+  const pf = priorPts
+  const statistics = (
+    <div className="dt-wrap"><table className="dt cmp">
+      <thead><tr><th scope="col">Metric</th><th scope="col" className="r">This period</th>{compare && <><th scope="col" className="r">Prior period</th><th scope="col" className="r">Change</th></>}</tr></thead>
+      <tbody>
+        {whole && stat('Time-weighted return', pctv(twrOf(r.value)), compare ? pctv(twrOf(rPrior.value)) : null, null)}
+        {whole && stat('Maximum drawdown', pctv(mddOf(r.value)), compare ? pctv(mddOf(rPrior.value)) : null, null)}
+        {stat('Net P&L (after fees)', netPnl == null ? 'Unavailable' : smoney(netPnl), pf && change(pf, 'pnl') != null ? smoney(change(pf, 'pnl')!) : null, netPnl != null && priorNet != null ? { text: smoney(netPnl - priorNet), good: netPnl >= priorNet } : null)}
+        {stat('Realized P&L (closed positions)', realized == null ? 'Unavailable' : smoney(realized), pf && change(pf, 'realized') != null ? smoney(change(pf, 'realized')!) : null, realized != null && pf && change(pf, 'realized') != null ? { text: smoney(realized - change(pf, 'realized')!), good: realized >= change(pf, 'realized')! } : null)}
+        {stat('Fees on closed positions', fees == null ? 'Unavailable' : money(fees), pf && change(pf, 'fees') != null ? money(change(pf, 'fees')!) : null, null)}
+        {stat('Exits', byCategory.value ? String(byCategory.value.sampleCount) : '—', exitsPrior.value ? String(exitsPrior.value.sampleCount) : null, null)}
+        {stat('Resolved win rate', resolved.value ? `${winRate(resolved.value)}${resolved.value.eligibleCount ? ` (${count(resolved.value.eligibleCount, 'resolved position')})` : ''}` : '—', resolvedPrior.value ? winRate(resolvedPrior.value) : null, null)}
+      </tbody>
+    </table></div>)
 
   return (
     <div className="shell">
       <SectionRail title="Analytics" sections={RAIL} />
       <main>
-        <PageHead title="Portfolio performance" caption={all ? `All assets, reported in ${currency}` : perf ? `${asset}, ${day(perf.from, { month: 'short', day: 'numeric', year: 'numeric' })} to ${day(perf.asOf, { month: 'short', day: 'numeric', year: 'numeric' })}` : asset} actions={control} />
-        <LiveNotices live={live} scope={all ? undefined : scope} />
-        {period && period.from !== null && period.bounded && <p className="t3">The period is limited to the latest 365 days the backend analyses at once.</p>}
+        <PageHead caption={label} title="Portfolio performance"
+          actions={<>{control}<Button icon="compare" variant={compare ? undefined : 'ghost'} disabled={!prior || !whole} title={prior ? undefined : 'Your history doesn’t cover a full prior period'} onClick={() => setCompareOn((c) => !c)}>{!prior || !whole ? 'No prior period' : compare ? 'Comparing to prior' : 'Compare to prior'}</Button></>} />
+        <LiveNotices live={live} scope={whole ? undefined : scope} />
+        <div className="period-row"><PeriodControl value={period} onChange={setPeriod} bounds={{ start: first, end: today, available }} />
+          <span className="t3 history-from">History from {day(start, { month: 'short', day: 'numeric', year: 'numeric' })}</span></div>
+        {whole && netPnl != null && <p className="summary">
+          Over this period you made <b className={netPnl >= 0 ? 'gain' : 'loss'}>{smoney(netPnl)}</b> net{compare && priorNet != null ? <>, <b>{smoney(netPnl - priorNet)}</b> vs. the prior period</> : ''}{realized != null && unrealized != null ? <>: <b>{smoney(realized)}</b> realized{byCategory.value ? ` on ${count(byCategory.value.sampleCount, 'exit')}` : ''} in the period, and <b>{smoney(unrealized)}</b> change in unrealized P&amp;L</> : ''}.
+          {top && top.net > 0 && <> <a href="#attribution">{top.key}</a> made {gains > 0 ? `${Math.round((top.net / gains) * 100)}%` : '—'} of realized gains.</>}
+          {worst && worst.net < 0 && <> The weakest group was <a href="#attribution">{worst.key}</a> ({smoney(worst.net)}).</>}
+        </p>}
 
-        {all ? <ConsolidatedPerformance live={live} start={snapshot.historyStart} currency={currency} /> : <div className="anchor" id="performance">
-          <Card id="value">
-            <CardHeader title="Performance" sub={perf ? `Valued ${instant(perf.asOf)}` : undefined} info="All figures are the backend’s performance result for this asset. Ratios are shown as percentages." />
-            <div className="card-b">
-              {!perf ? scope && <Unavailable r={scope.performance} what="Performance" /> : <>
-                <div className="hl">
-                  <div className="hl-tile neutral"><div className="l">Value<InfoTip text="The backend’s portfolio value for this asset at the cutoff." label="About Value" /></div><div className="v">{native(perf.ending.value, asset)}</div><div className="f">From {native(perf.opening.value, asset)} on {day(perf.from)} <QualityChip q={perf.ending.quality} /></div></div>
-                  <div className={cx('hl-tile', (num(perf.ending.gain) ?? 0) < 0 ? 'bad' : 'neutral')}><div className="l">Investment gain<InfoTip text="Change in value since the period opening after deposits and withdrawals, from the backend." label="About Investment gain" /></div><div className={cx('v', (num(perf.ending.gain) ?? 0) > 0 && 'gain', (num(perf.ending.gain) ?? 0) < 0 && 'loss', perf.ending.gain == null && 't3')}>{perf.ending.gain == null ? 'Unavailable' : `${(num(perf.ending.gain) ?? 0) > 0 ? '+' : ''}${native(perf.ending.gain, asset)}`}</div><div className="f">Since {day(perf.from)}</div></div>
-                  <Metric label="Time-weighted return" m={perf.twr} signed help="Return that removes the effect of deposits and withdrawals." />
-                  <Metric label="Maximum drawdown" m={perf.maximumDrawdown} signed help="Largest fall from a previous peak of the portfolio value in the period." />
-                  <Metric label="Annualized volatility" m={perf.annualizedVolatility} help="Standard deviation of daily returns, annualized." />
-                  <Metric label="Money-weighted return (annualized)" m={perf.annualizedMwr} signed help="Internal rate of return of the period’s external flows and values." />
-                </div>
-                <h4 className="perf-h">Value <small className="t3">{asset}</small></h4>
-                {values.length > 1 ? <TimeChart label={`Portfolio value in ${asset}`} h={220} includeZero={false} yFmt={axis}
-                  series={[{ id: 'v', label: 'Value', color: 'var(--color-gain-fg)', points: values, area: 0.12 }]} readout={readout} />
-                  : <p className="unavailable">Needs at least two valuations in the period.</p>}
-                <div className="anchor" id="drawdown">
-                  <h4 className="perf-h">Drawdown</h4>
-                  {dds.filter((d) => d.v != null).length > 1 ? <TimeChart label={`Drawdown from previous peak, ${asset}`} h={160} yFmt={(x) => `${x.toFixed(1)}%`}
-                    series={[{ id: 'dd', label: 'Drawdown', color: 'var(--color-loss-fg)', points: dds, area: 0.12 }]} readout={readout} />
-                    : <p className="unavailable">{perf.maximumDrawdown.value ? `Maximum drawdown ${fmtRatio(perf.maximumDrawdown.value)} from the backend; the chart needs at least two valuations.` : reasonText(perf.maximumDrawdown.reason)}</p>}
-                </div>
-              </>}
-            </div>
-          </Card>
-        </div>}
+        <section className="anchor section-stack" id="performance" aria-label="Performance">
+          {whole && r.loading ? <div className="card"><div className="card-b"><div className="skeleton" style={{ height: 'var(--space-12)' }} aria-busy="true" aria-label="Loading performance" /></div></div>
+            : whole && r.error ? <div className="card"><div className="card-b"><p className="unavailable" role="status">Performance unavailable. {r.error} <button type="button" className="link" onClick={r.retry}>Try again</button></p></div></div>
+            : !whole && !perf ? <div className="card"><div className="card-b">{scope && <Unavailable r={scope.performance} what="Performance" />}</div></div>
+            : <LivePerformanceReport rp={whole ? (r.value!.maximumDrawdown == null && rThrough.value?.maximumDrawdown != null ? { ...r.value!, maximumDrawdown: rThrough.value.maximumDrawdown } : r.value!) : { currency: asset!, twr: perf!.twr.value ? String(perf!.twr.value.value) : null, twrUnavailableReason: perf!.twr.reason, openingValue: perf!.opening.value, endingValue: perf!.ending.value, endingKnownSubtotal: null, endingEligible: true, endingReason: null, maximumDrawdown: perf!.maximumDrawdown.value ? String(perf!.maximumDrawdown.value.value) : null, native: [], history: [], flowCount: 1, episodes: [], trailing: perf!.trailing.map((t) => ({ windowDays: t.days, value: t.value == null ? null : String(t.value), coverage: t.coverage })), tracked: null }}
+                pts={pts} priorPts={priorPts} compare={compare} money={money} smoney={smoney} capital={capital}
+                winRate={{ value: resolved.value ? winRate(resolved.value) : resolved.loading ? '…' : 'Unavailable', foot: resolved.value ? `${count(resolved.value.eligibleCount, 'resolved position')}${resolved.value.eligibleCount < 30 ? '. Limited sample size' : ''}` : '' }}
+                custom={isCustom(period)} onRange={(f, t) => setPeriod({ start: f < first ? first : f, end: t > today ? today : t })} onReset={() => setPeriod(lastPreset.current)}
+                onMonth={(m) => setPeriod({ start: `${m}-01` < first ? first : `${m}-01`, end: (() => { const e = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).toISOString().slice(0, 10); return e > today ? today : e })() })}
+                statistics={statistics} />}
+        </section>
 
-        {all && section.control && <div className="section-asset row"><span className="t3">Periodic returns, attribution and trading costs are per settlement asset:</span>{section.control}</div>}
-        <PeriodicReturnsCard perf={perf} asset={asset} />
+        <section className="anchor" aria-label="Portfolio composition">
+          {whole ? <AllAssetsComposition scopes={live.scopes.flatMap((sc) => (sc.exposure.ok ? [{ asset: sc.asset, exp: sc.exposure.value }] : []))} portfolioId={live.portfolioId} asOf={asOf} from={start} currency={currency} />
+            : <LiveComposition exp={scope?.exposure.ok ? scope.exposure.value : null} asset={asset!} portfolioId={live.portfolioId} asOf={asOf} from={perf?.from ?? null} />}
+        </section>
 
-        {all ? <AllAssetsComposition scopes={live.scopes.flatMap((sc) => (sc.exposure.ok ? [{ asset: sc.asset, exp: sc.exposure.value }] : []))} portfolioId={live.portfolioId} asOf={live.valuation.asOf} from={snapshot.historyStart} currency={currency} />
-          : <LiveComposition exp={scope?.exposure.ok ? scope.exposure.value : null} asset={asset} portfolioId={live.portfolioId} asOf={live.valuation.asOf} from={from} />}
-        <TrackedAttributionCard perf={perf} exp={scope?.exposure.ok ? scope.exposure.value : null} asset={asset} />
-
-        <Card id="costs">
-          <CardHeader title="Trading costs" sub="Execution fees against traded notional" />
-          <div className="card-b">
-            {!perf ? scope && <Unavailable r={scope.performance} what="Trading costs" /> : (
-              <dl className="conc-stats">
-                <div><dt>Traded notional</dt><dd>{native(perf.grossNotional, asset)}</dd></div>
-                <div><dt>Net execution fees</dt><dd>{native(perf.netExecutionFees, asset)}</dd></div>
-                <div><dt>Fees ÷ notional</dt><dd>{fmtRatio(perf.feeToNotional.value, 2)}</dd></div>
-                <div><dt>Fee effects not reported</dt><dd>{perf.unknownFeeEffects ?? 'Unavailable'}</dd></div>
-              </dl>
-            )}
-            {perf && perf.unknownFeeEffects != null && perf.unknownFeeEffects > 0 && <p className="stale">{count(perf.unknownFeeEffects, 'fill')} had no reported fee, so fee totals are incomplete{perf.feeToNotional.value == null ? ` and the fee ratio is unavailable (${reasonText(perf.feeToNotional.reason).toLowerCase()})` : ''}.</p>}
-          </div>
-        </Card>
-
-        <TradeResearchCard portfolioId={live.portfolioId} asset={all ? null : asset} currency={currency} asOf={live.valuation.asOf} from={all ? snapshot.historyStart : from} />
-        {!all && <ReportingPerformanceCard portfolioId={live.portfolioId} asOf={live.valuation.asOf} from={from} currency={currency} />}
-        <ReturnWindowsCard perf={perf} asset={asset} portfolioId={live.portfolioId} />
+        {range.from && <LiveAttribution portfolioId={live.portfolioId} pts={pts} asOf={range.to} from={range.from} currency={currency} asset={asset} smoney={smoney} initial={settings.defaultGrouping === 'platform' ? 'Platform' : 'Category'} />}
+        <section className="anchor section-stack" id="patterns" aria-label="Trading research">
+          <TradeResearchCard portfolioId={live.portfolioId} asset={asset} currency={currency} asOf={range.to} from={range.from} />
+        </section>
       </main>
     </div>
   )
 }
+
