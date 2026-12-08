@@ -678,7 +678,7 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
       const category = 'category' in item && typeof item.category === 'string' ? item.category : null
       return { ...item, classification: classifyMarket(page.provider, fact?.nativeEvent ?? item.nativeEvent ?? '',
         fact?.category ?? category, fact?.expectedResolutionAt, cutoff,
-        fact?.underlying && fact.condition ? { underlying: fact.underlying, condition: fact.condition } : undefined, Boolean(fact?.binary)) }
+        fact?.underlying && fact.condition ? { underlying: fact.underlying, condition: fact.condition } : undefined, Boolean(fact?.binary), 'title' in item && typeof item.title === 'string' ? item.title : undefined) }
     }) })), coverage: 'bounded_provider_pages' }
   })
 

@@ -362,8 +362,9 @@ function errorBody(requestId: string, code: string, message: string) {
 
 export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const kalshiLive = createKalshiLive(options.config, options.database, options.kalshiTransport)
-  const polygonRpc = options.config.nodeEnv === 'development' && ['127.0.0.1', '::1'].includes(options.config.host)
-    && options.config.polymarketLiveEnabled ? options.config.polymarketPolygonRpc : undefined
+  const hosted = options.config.nodeEnv === 'production' && options.config.authMode === 'external'
+  const localMarketRuntime = options.config.nodeEnv === 'development' && ['127.0.0.1', '::1'].includes(options.config.host)
+  const polygonRpc = (hosted || localMarketRuntime) && options.config.polymarketLiveEnabled ? options.config.polymarketPolygonRpc : undefined
   const hyperliquid = options.config.hyperliquidEvaluationAuthorized ? new HyperliquidOutcomes() : undefined
   const manifold = options.config.manifoldEvaluationAuthorized ? new ManifoldMarketData() : undefined
   const sourceConfig = options.config.marketAcquisition
@@ -381,9 +382,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const dflowHelius = options.config.dflowMetadata?.heliusKey ? new HeliusMintVerifier(options.config.dflowMetadata.heliusKey) : undefined
   const hyperliquidAccounts = hyperliquid && options.config.hyperliquidAccountEvaluationAuthorized
     ? new HyperliquidAccountAdapter(options.database, hyperliquid) : undefined
+  const jupiterWalletEnabled = !hosted && Boolean(helius || jupiterMarkets)
   const registry = options.registry ?? createProviderRegistry(kalshiLive?.adapter,
-    polygonRpc ? new PolymarketAdapter(undefined, new PolymarketCollateralReader(polygonRpc)) : undefined,
-    helius || jupiterMarkets ? new JupiterAccountAdapter(options.database, helius ? new JupiterInventoryAdapter(options.database, helius) : undefined,
+    polygonRpc && !hosted ? new PolymarketAdapter(undefined, new PolymarketCollateralReader(polygonRpc)) : undefined,
+    jupiterWalletEnabled ? new JupiterAccountAdapter(options.database, helius ? new JupiterInventoryAdapter(options.database, helius) : undefined,
       jupiterMarkets, solanaTransactions) : undefined,
     options.config.dflowMetadata?.storage && options.config.dflowMetadata.walletInventory && dflowHelius
       ? new JupiterInventoryAdapter(options.database, dflowHelius, 'dflow') : undefined,
@@ -475,6 +477,15 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     },
     paperSettlement: { verifiedStandardBinary: 'evidence_dependent', unsupportedRefundOrVoid: 'unsupported' },
     sample: { sourceConfigured: Boolean(options.config.demoDataset), providerSupport: '/v1/providers' },
+    runtime: {
+      continuousMarketTrackingConfigured: Boolean(options.config.tracking),
+      continuousAccountTrackingConfigured: !hosted && Boolean(options.config.tracking),
+      nativeMarketAcquisition: { polymarket: liveAllowed, kalshi: Boolean(kalshiLive),
+        jupiter: Boolean(jupiterMarkets), hyperliquid: Boolean(hyperliquid), manifold: Boolean(manifold) },
+      fxAcquisition: { ecb: Boolean(options.config.ecbReferenceAuthorized), krakenUsdc: Boolean(options.config.krakenFxAuthorized),
+        coinGeckoPusd: Boolean(options.config.coingeckoPusdKey),
+        coinGeckoJupUsd: Boolean(options.config.coingeckoJupUsdKey && (hosted || jupiterMarkets)) },
+    },
   }))
 
   app.get('/healthz', {
@@ -594,7 +605,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     return { storedMarketEvidence, acquisitionSources: (['polymarket', 'kalshi'] as const).flatMap((venue) =>
     (['predexon', 'prediction'] as const).map((acquisitionProvider) => {
       const enabled = router.enabled(venue, acquisitionProvider)
-      return { venue, acquisitionProvider, enabled, authorization: enabled ? 'internal_evaluation_only' : 'disabled',
+      return { venue, acquisitionProvider, enabled, authorization: enabled ? hosted ? 'hosted_operator_authorized' : 'internal_evaluation_only' : 'disabled',
         authentication: 'not_checked_by_capability_endpoint', observedCoverage: 'unverified',
         discovery: true, currentReferences: true, historicalObservations: true, onDemandRefresh: true,
         walletEvidenceEnabled: venue === 'polymarket' && sourceConfig?.[acquisitionProvider]?.walletAuthorized === true, financialReconciliation: false,
@@ -602,7 +613,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     })), marketData: [
     { providerCode: 'hyperliquid', denomination: 'USDC', enabled: Boolean(hyperliquid), families: ['btc_usdc_perpetual_mark_touch', 'hype_usdc_perpetual_mark_touch'] },
     { providerCode: 'manifold', denomination: 'MANA', enabled: Boolean(manifold), families: ['virtual_binary_cpmm'] },
-  ].map((source) => ({ ...source, authorization: source.enabled ? 'internal_evaluation_only' : 'disabled',
+  ].map((source) => ({ ...source, authorization: source.enabled ? hosted ? 'hosted_operator_authorized' : 'internal_evaluation_only' : 'disabled',
     discovery: true, currentReferences: true, historicalObservations: true, onDemandRefresh: true,
     continuousTracking: source.enabled && Boolean(options.config.tracking), scenarioLab: true, historicalReplay: true,
     actualAccountTracking: source.providerCode === 'hyperliquid' && Boolean(hyperliquidAccounts), financialReconciliation: false,
@@ -618,12 +629,12 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     externalUse: 'unconfirmed',
   }, jupiterPrediction: {
     venue: 'jupiter', enabled: Boolean(jupiterMarkets), upstreams: ['polymarket', 'kalshi'], denomination: 'JUPUSD',
-    authorization: jupiterMarkets ? 'internal_evaluation_only' : 'disabled',
+    authorization: jupiterMarkets ? hosted ? 'hosted_operator_authorized' : 'internal_evaluation_only' : 'disabled',
     discovery: Boolean(jupiterMarkets), canonicalRegistration: Boolean(jupiterMarkets),
     upstreamIdentity: 'instrument_upstream_references (exact condition and CLOB tokens, or exact Kalshi ticker); never merged into the upstream market',
     currentReferences: jupiterMarkets ? 'jupiter_orderbook book midpoint, jupiter_quote fallback' : 'disabled',
     historicalObservations: jupiterMarkets ? 'executions only: jupiter_trade_feed and chain-verified jupiter_chain_verified_fill; no market price archive' : 'disabled',
-    walletTracking: jupiterMarkets ? 'positions, fills, payouts and lost positions from Jupiter history' : 'disabled',
+    walletTracking: jupiterWalletEnabled && jupiterMarkets ? 'positions, fills, payouts and lost positions from Jupiter history' : 'disabled',
     financialReconciliation: jupiterMarkets && solanaTransactions ? 'fills and payouts final only when matched to the finalized program instruction and exact JUPUSD transfer' : 'disabled',
     scenarioLab: Boolean(jupiterMarkets), historicalReplay: Boolean(jupiterMarkets),
   }, solanaIngestion: solanaIngestion ? { enabled: true, program: 'jupiter_prediction', commitment: 'finalized',
@@ -740,9 +751,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   ]
   const tracking = options.config.tracking
   let solanaIngestion: SolanaWalletIngestion | undefined
-  if (tracking && options.config.nodeEnv === 'development' && ['127.0.0.1', '::1'].includes(options.config.host)) {
+  if (tracking && (hosted || options.config.nodeEnv === 'development' && ['127.0.0.1', '::1'].includes(options.config.host))) {
     const outcomeWallets = [...(hyperliquidAccounts ? ['hyperliquid'] as const : []), ...(helius || jupiterMarkets ? ['jupiter'] as const : [])]
-    const refreshAccounts = () => initializeTrackedAccounts(options.database, options.config.devPrincipalId,
+    const refreshAccounts = () => hosted ? Promise.resolve([] as string[]) : initializeTrackedAccounts(options.database, options.config.devPrincipalId,
       undefined, liveAllowed, kalshiLive?.accountId, outcomeWallets, Boolean(jupiterMarkets))
     const accountIds = await refreshAccounts()
     trackingRuntime.accountIds = accountIds
@@ -768,7 +779,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     let cursor: string | undefined
     const reconcile = async () => {
       const rows = await options.database.select({ id: portfolios.id }).from(portfolios)
-        .where(and(eq(portfolios.ownerId, options.config.devPrincipalId), eq(portfolios.simulationOnly, false), cursor ? gt(portfolios.id, cursor) : undefined))
+        .where(and(hosted ? isNull(portfolios.archivedAt) : eq(portfolios.ownerId, options.config.devPrincipalId), eq(portfolios.simulationOnly, false), cursor ? gt(portfolios.id, cursor) : undefined))
         .orderBy(asc(portfolios.id)).limit(10)
       for (const row of rows) {
         if (stopping.signal.aborted) break
@@ -795,16 +806,17 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         ...(options.config.solanaIngestion?.stream ? [solanaIngestion.runStream(options.config.solanaIngestion.heliusKey, stopping.signal,
           (code) => app.log.warn({ code }, 'Solana finalized stream event'))] : []),
       ] : []),
-      ...(jupiterMarkets ? [loop(async (signal) => {
+      ...(jupiterMarkets && (!hosted || options.config.jupiterExecutionFeedAuthorized) ? [loop(async (signal) => {
         const feed = await collectJupiterTrades(options.database, jupiterMarkets, signal)
-        const chain = await projectChainExecutions(options.database)
+        const chain = hosted ? { inserted: 0 } : await projectChainExecutions(options.database)
         if (feed.inserted || chain.inserted) app.log.info({ feed, chain }, 'Jupiter executions recorded')
       }, 60_000)] : []),
     ]) })
     app.addHook('onClose', async () => { trackingRuntime.running = false; stopping.abort(); await running })
   }
   const pusdKey = options.config.coingeckoPusdKey
-  if ((options.config.ecbReferenceAuthorized || options.config.krakenFxAuthorized || pusdKey) && options.config.nodeEnv === 'development' && ['127.0.0.1', '::1'].includes(options.config.host)) {
+  const jupUsdKey = options.config.coingeckoJupUsdKey
+  if ((options.config.ecbReferenceAuthorized || options.config.krakenFxAuthorized || pusdKey || jupUsdKey) && (hosted || options.config.nodeEnv === 'development' && ['127.0.0.1', '::1'].includes(options.config.host))) {
     const stop = new AbortController()
     let task: Promise<void> | undefined
     const collect = async () => {
@@ -815,7 +827,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
             ecbDueAt = nextEcbRefresh(new Date(), latestDate)
           })] : []),
           ...(pusdKey ? [budget.reserve('coingecko').then(() => refreshPusd(options.database, pusdKey, stop.signal))] : []),
-          ...(pusdKey && jupiterMarkets ? [budget.reserve('coingecko').then(() => refreshStablecoin(options.database, 'JUPUSD', pusdKey, stop.signal))] : []),
+          ...(jupUsdKey && (hosted || jupiterMarkets) ? [budget.reserve('coingecko').then(() => refreshStablecoin(options.database, 'JUPUSD', jupUsdKey, stop.signal))] : []),
           ...(options.config.krakenFxAuthorized ? [refreshUsdc(options.database, stop.signal)] : []),
         ])
         if (options.config.fxReferenceRetentionDays) {
@@ -1261,7 +1273,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         .from(portfolios).where(and(eq(portfolios.id, params.data.portfolioId),
           eq(portfolios.ownerId, request.principalId!), eq(portfolios.simulationOnly, false))).limit(1)
       if (!portfolio) return reply.code(404).send(errorBody(request.id, 'not_found', 'The requested resource was not found.'))
-      if (!helius && !jupiterMarkets || portfolio.archivedAt || portfolio.isDemo || portfolio.isPaper) {
+      if (!jupiterWalletEnabled || portfolio.archivedAt || portfolio.isDemo || portfolio.isPaper) {
         return reply.code(422).send(errorBody(request.id, 'jupiter_wallet_tracking_unavailable', 'Jupiter wallet tracking requires an authorized actual workspace.'))
       }
       const { walletAddress, label } = body.data

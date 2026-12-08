@@ -18,8 +18,10 @@ export function kalshiCredentialSourceId(environment: 'demo' | 'production', key
 
 export function createKalshiLive(config: ServerConfig, database: Database, transport: KalshiTransport = fetch) {
   const settings = config.kalshi
-  if (config.nodeEnv !== 'development' || !['127.0.0.1', '::1'].includes(config.host) || !settings?.publicAuthorized) return null
-  const { environment, binding } = settings
+  const local = config.nodeEnv === 'development' && ['127.0.0.1', '::1'].includes(config.host)
+  if (!(local || config.nodeEnv === 'production' && config.authMode === 'external') || !settings?.publicAuthorized) return null
+  const { environment } = settings
+  const binding = local ? settings.binding : undefined
   const sourcePrefix = 'kalshi:' + environment + ':primary:0:'
   const publicClient = new KalshiClient(transport, environment)
   const cache: { entry?: { fingerprint: string; client: KalshiClient } } = {}
@@ -75,6 +77,6 @@ export function createKalshiLive(config: ServerConfig, database: Database, trans
   return {
     marketData: new KalshiMarketDataService(publicClient, environment === 'demo' ? 'demo:' : '', true),
     adapter: new KalshiAdapter(undefined, settings.accountAuthorized && binding ? resolve : undefined, environment),
-    accountId: settings.accountAuthorized ? binding?.accountId : undefined,
+    accountId: local && settings.accountAuthorized ? binding?.accountId : undefined,
   }
 }

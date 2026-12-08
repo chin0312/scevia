@@ -52,6 +52,7 @@ export interface ServerConfig extends DatabaseConfig {
   jupiterForecastKey?: string
   /** General Jupiter Prediction markets (Polymarket- and Kalshi-intermediated). Forecast keeps its own gate. */
   jupiterPredictionKey?: string
+  jupiterExecutionFeedAuthorized?: boolean
   /** Finalized Helius transaction ingestion for the Jupiter Prediction program and registered Solana scopes. */
   solanaIngestion?: { heliusKey: string; stream: boolean }
   coingeckoUnderlyingKey?: string
@@ -64,6 +65,7 @@ export interface ServerConfig extends DatabaseConfig {
   coingeckoHyperliquidKey?: string
   dflowMetadata?: { storage: boolean; walletInventory: boolean; heliusKey?: string }
   coingeckoPusdKey?: CoinGeckoAccess
+  coingeckoJupUsdKey?: CoinGeckoAccess
   fxReferenceRetentionDays?: number
   polymarketResolutionRpcAuthorized?: boolean
   polymarketStreamAuthorized?: boolean
@@ -122,13 +124,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
 
   const localDevelopment = parsed.NODE_ENV === 'development' && ['127.0.0.1', '::1'].includes(parsed.HOST)
   if (!hosted && !['127.0.0.1', '::1', 'localhost'].includes(parsed.HOST)) throw new Error('Development authentication requires a loopback host')
+  const allows = (local: string, deployment: string) => (localDevelopment && env[local] === 'YES') || (hosted && env[deployment] === 'YES')
+  const hostedWorker = hosted && env.HOSTED_MARKET_TRACKING_AUTHORIZED === 'YES'
+  const hostedJupiter = hosted && env.HOSTED_JUPITER_POLYMARKET_AUTHORIZED === 'YES'
+    && env.HOSTED_JUPITER_KALSHI_AUTHORIZED === 'YES'
   const hostedSample = parsed.DEPLOYMENT_PROFILE === 'hosted_demo' && env.HOSTED_SAMPLE_DATA_AUTHORIZED === 'YES'
   if (hostedSample && !env.DEMO_DATASET_PATH?.startsWith('/')) throw new Error('Authorized hosted Sample requires an absolute dataset path')
   const kalshi: KalshiConfig = {
     environment: parsed.KALSHI_ENVIRONMENT,
-    publicAuthorized: localDevelopment && parsed.KALSHI_PUBLIC_DATA_AUTHORIZED === 'YES',
+    publicAuthorized: allows('KALSHI_PUBLIC_DATA_AUTHORIZED', 'HOSTED_KALSHI_MARKET_DATA_AUTHORIZED'),
     accountAuthorized: localDevelopment && parsed.KALSHI_ACCOUNT_DATA_AUTHORIZED === 'YES',
   }
+  if (hosted && kalshi.publicAuthorized && kalshi.environment !== 'production') throw new Error('Hosted Kalshi catalog requires KALSHI_ENVIRONMENT=production')
   if (kalshi.accountAuthorized) {
     if (!kalshi.publicAuthorized) throw new Error('Kalshi account ingestion requires separate public catalog authorization')
     kalshi.binding = z.object({
@@ -138,7 +145,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       keyId: env.KALSHI_KEY_ID, keyFile: env.KALSHI_PRIVATE_KEY_FILE })
   }
   let polymarketPolygonRpc: URL | undefined
-  if (localDevelopment && parsed.POLYMARKET_LIVE_DATA_AUTHORIZED === 'YES' && parsed.POLYMARKET_POLYGON_RPC_AUTHORIZED === 'YES') {
+  const polymarketLive = allows('POLYMARKET_LIVE_DATA_AUTHORIZED', 'HOSTED_POLYMARKET_MARKET_DATA_AUTHORIZED')
+    || parsed.NODE_ENV === 'development' && parsed.HOST === 'localhost' && parsed.POLYMARKET_LIVE_DATA_AUTHORIZED === 'YES'
+  if (polymarketLive && allows('POLYMARKET_POLYGON_RPC_AUTHORIZED', 'HOSTED_POLYGON_RPC_AUTHORIZED')) {
     try {
       polymarketPolygonRpc = new URL(env.POLYMARKET_POLYGON_RPC_URL ?? '')
       if (polymarketPolygonRpc.protocol !== 'https:' || polymarketPolygonRpc.username || polymarketPolygonRpc.password
@@ -150,38 +159,43 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const heliusKey = z.string().min(1).max(256).safeParse(providerCredential('helius', env)).data
   if (jupiterForecast && (!jupiterKey || !heliusKey)) throw new Error('Configure JUPITER_API_KEY and HELIUS_API_KEY for approved Forecast access')
   const cgProKey = providerCredential('coingecko', env)
-  const hyperliquid = localDevelopment && env.HYPERLIQUID_OUTCOMES_EVALUATION_AUTHORIZED === 'YES'
+  const hyperliquid = allows('HYPERLIQUID_OUTCOMES_EVALUATION_AUTHORIZED', 'HOSTED_HYPERLIQUID_MARKET_DATA_AUTHORIZED')
   const marketAcquisition: NonNullable<ServerConfig['marketAcquisition']> = {}
-  if (localDevelopment) {
+  if (localDevelopment || hosted) {
     for (const source of ['predexon', 'prediction'] as const) {
       const prefix = source.toUpperCase()
-      const venues = (['polymarket', 'kalshi'] as const).filter((venue) => env[prefix + '_' + venue.toUpperCase() + '_MARKET_EVALUATION_AUTHORIZED'] === 'YES')
-      const walletAuthorized = env[prefix + '_POLYMARKET_WALLET_EVALUATION_AUTHORIZED'] === 'YES'
+      const venues = (['polymarket', 'kalshi'] as const).filter((venue) => allows(prefix + '_' + venue.toUpperCase() + '_MARKET_EVALUATION_AUTHORIZED', 'HOSTED_' + prefix + '_' + venue.toUpperCase() + '_MARKET_DATA_AUTHORIZED'))
+      const walletAuthorized = localDevelopment && env[prefix + '_POLYMARKET_WALLET_EVALUATION_AUTHORIZED'] === 'YES'
       if (!venues.length && !walletAuthorized) continue
       const key = providerCredential(source, env)
       if (!key) throw new Error('Configure the approved ' + source + ' API credential')
       marketAcquisition[source] = { key, venues, walletAuthorized }
     }
   }
+  const authorizedCoinGecko = () => cgProKey ? { proKey: z.string().max(256).parse(cgProKey) }
+    : z.string().min(1).max(256).parse(env.COINGECKO_DEMO_API_KEY)
   return {
     ...database,
     marketAcquisition,
-    hyperliquidAccountEvaluationAuthorized: hyperliquid && env.HYPERLIQUID_ACCOUNT_EVALUATION_AUTHORIZED === 'YES',
+    hyperliquidAccountEvaluationAuthorized: localDevelopment && hyperliquid && env.HYPERLIQUID_ACCOUNT_EVALUATION_AUTHORIZED === 'YES',
     ...(polymarketPolygonRpc ? { polymarketPolygonRpc,
-      polymarketResolutionRpcAuthorized: env.POLYMARKET_CTF_RESOLUTION_AUTHORIZED === 'YES' } : {}),
+      polymarketResolutionRpcAuthorized: allows('POLYMARKET_CTF_RESOLUTION_AUTHORIZED', 'HOSTED_POLYMARKET_CTF_RESOLUTION_AUTHORIZED') } : {}),
     kalshi,
-    ecbReferenceAuthorized: localDevelopment && env.ECB_FX_REFERENCE_AUTHORIZED === 'YES',
-    ...(localDevelopment && env.FX_REFERENCE_RETENTION_DAYS ? { fxReferenceRetentionDays:
+    ecbReferenceAuthorized: allows('ECB_FX_REFERENCE_AUTHORIZED', 'HOSTED_ECB_FX_AUTHORIZED'),
+    ...((localDevelopment || hostedWorker) && env.FX_REFERENCE_RETENTION_DAYS ? { fxReferenceRetentionDays:
       z.coerce.number().int().min(1).max(366).parse(env.FX_REFERENCE_RETENTION_DAYS) } : {}),
-    ...(localDevelopment && env.COINGECKO_PUSD_REFERENCE_AUTHORIZED === 'YES' ? {
-      coingeckoPusdKey: cgProKey ? { proKey: z.string().max(256).parse(cgProKey) }
-        : z.string().min(1).max(256).parse(env.COINGECKO_DEMO_API_KEY),
+    ...(allows('COINGECKO_PUSD_REFERENCE_AUTHORIZED', 'HOSTED_COINGECKO_PUSD_FX_AUTHORIZED') ? {
+      coingeckoPusdKey: authorizedCoinGecko(),
     } : {}),
+    ...(allows('COINGECKO_PUSD_REFERENCE_AUTHORIZED', 'HOSTED_COINGECKO_JUPUSD_FX_AUTHORIZED') ? {
+      coingeckoJupUsdKey: authorizedCoinGecko(),
+    } : {}),
+    jupiterExecutionFeedAuthorized: hosted ? hostedJupiter && env.HOSTED_JUPITER_EXECUTION_FEED_AUTHORIZED === 'YES' : localDevelopment,
     historicalReplayMaxDays: z.coerce.number().int().min(1).max(365).parse(env.HISTORICAL_REPLAY_MAX_DAYS ?? '365'),
     ...(cgProKey && jupiterForecast && env.COINGECKO_FORECAST_CONTEXT_AUTHORIZED === 'YES' ? { coingeckoForecastKey: cgProKey } : {}),
-    ...(cgProKey && hyperliquid && env.COINGECKO_HYPERLIQUID_CONTEXT_AUTHORIZED === 'YES' ? { coingeckoHyperliquidKey: cgProKey } : {}),
+    ...(cgProKey && hyperliquid && allows('COINGECKO_HYPERLIQUID_CONTEXT_AUTHORIZED', 'HOSTED_COINGECKO_HYPERLIQUID_CONTEXT_AUTHORIZED') ? { coingeckoHyperliquidKey: cgProKey } : {}),
     ...(jupiterForecast && jupiterKey && heliusKey ? { jupiterForecastKey: jupiterKey, heliusForecastKey: heliusKey } : {}),
-    ...(localDevelopment && env.JUPITER_PREDICTION_DATA_AUTHORIZED === 'YES' ? { jupiterPredictionKey: z.string().min(1).max(256).parse(jupiterKey) } : {}),
+    ...((hostedJupiter || localDevelopment && env.JUPITER_PREDICTION_DATA_AUTHORIZED === 'YES') ? { jupiterPredictionKey: z.string().min(1).max(256).parse(jupiterKey) } : {}),
     ...(localDevelopment && env.SOLANA_TRANSACTION_INGESTION_AUTHORIZED === 'YES' ? { solanaIngestion: {
       heliusKey: z.string().min(1).max(256).parse(heliusKey), stream: env.SOLANA_FINALIZED_STREAM_AUTHORIZED === 'YES' } } : {}),
     ...(localDevelopment && cgProKey && env.COINGECKO_UNDERLYING_CONTEXT_AUTHORIZED === 'YES' ? { coingeckoUnderlyingKey: cgProKey } : {}),
@@ -191,11 +205,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       ...(heliusKey ? { heliusKey } : {}),
     } } : {}),
     hyperliquidEvaluationAuthorized: hyperliquid,
-    manifoldEvaluationAuthorized: localDevelopment && env.MANIFOLD_INTERNAL_EVALUATION_AUTHORIZED === 'YES',
-    krakenFxAuthorized: localDevelopment && env.KRAKEN_USDC_REFERENCE_AUTHORIZED === 'YES',
-    polymarketStreamAuthorized: localDevelopment && env.POLYMARKET_MARKET_STREAM_AUTHORIZED === 'YES',
-    ...(localDevelopment && env.CONTINUOUS_TRACKING_ENABLED === 'YES' ? { tracking: {
-      accountIds: z.array(z.uuid()).max(20).parse((env.TRACKED_PROVIDER_ACCOUNT_IDS ?? '').split(',').map((id) => id.trim()).filter(Boolean)),
+    manifoldEvaluationAuthorized: allows('MANIFOLD_INTERNAL_EVALUATION_AUTHORIZED', 'HOSTED_MANIFOLD_MARKET_DATA_AUTHORIZED'),
+    krakenFxAuthorized: allows('KRAKEN_USDC_REFERENCE_AUTHORIZED', 'HOSTED_KRAKEN_USDC_FX_AUTHORIZED'),
+    polymarketStreamAuthorized: allows('POLYMARKET_MARKET_STREAM_AUTHORIZED', 'HOSTED_POLYMARKET_MARKET_STREAM_AUTHORIZED'),
+    ...((hostedWorker || localDevelopment && env.CONTINUOUS_TRACKING_ENABLED === 'YES') ? { tracking: {
+      accountIds: hosted ? [] : z.array(z.uuid()).max(20).parse((env.TRACKED_PROVIDER_ACCOUNT_IDS ?? '').split(',').map((id) => id.trim()).filter(Boolean)),
       retentionDays: z.coerce.number().int().min(1).max(366).parse(env.MARKET_TRACKING_RETENTION_DAYS),
       marketIntervalMs: z.coerce.number().int().min(60_000).max(3_600_000).parse(env.MARKET_TRACKING_INTERVAL_MS ?? '300000'),
       accountIntervalMs: z.coerce.number().int().min(300_000).max(3_600_000).parse(env.ACCOUNT_TRACKING_INTERVAL_MS ?? '900000'),
@@ -205,8 +219,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
         cacheMs: z.coerce.number().int().min(1000).max(3_600_000).parse(env.DEMO_DATASET_CACHE_MS ?? '60000') },
     } : {}),
     nodeEnv: parsed.NODE_ENV,
-    polymarketLiveEnabled: parsed.NODE_ENV === 'development' && ['127.0.0.1', '::1', 'localhost'].includes(parsed.HOST)
-      && parsed.POLYMARKET_LIVE_DATA_AUTHORIZED === 'YES',
+    polymarketLiveEnabled: polymarketLive,
     host: parsed.HOST,
     port: parsed.PORT,
     authMode: parsed.AUTH_MODE,

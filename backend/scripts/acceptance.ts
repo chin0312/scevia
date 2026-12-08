@@ -865,6 +865,11 @@ async function curatedSampleJourney() {
       check(canonicalLeg && market.canonicalEventId && market.canonicalMarketId, venue + ' Sample catalog did not map')
       const event = await v1('GET', '/market-events/' + position.catalog.eventId)
       check(event.canonicalEventId === market.canonicalEventId, venue + ' Sample event identity changed after refresh')
+      if (expected.classificationAudit) {
+        check(event.classification?.region?.value && market.classification?.region?.value === position.classification?.region?.value
+          && market.classification?.subcategory === position.classification?.subcategory,
+        venue + ' Sample Event, Market or Position classification contract is inconsistent')
+      }
       check(['venue', 'market'].includes(market.navigation?.kind), venue + ' navigation is unqualified')
       canonicalLegs.push({ venue, instrumentId: canonicalLeg })
       details[venue] = { navigationKind: market.navigation.kind, relatedTransactions: position.transactions.total }
