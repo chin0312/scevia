@@ -38,7 +38,7 @@ type Plan = {
   markets: { provider: 'polymarket' | 'kalshi' | 'hyperliquid' | 'jupiter'; market: string; source?: 'native'; follow?: boolean }[]
   history: { from: string; through: string }
   curatedSample?: { revision: string; marketCount: number; from: string; tradeExitCount: number;
-    cash: Array<{ venue: string; asset: string; balance: string }>; resolvedPayout: string; replay?: Json; requirePopulatedHistory?: boolean; alignedPair?: { instruments: [string, string]; from: string; through: string } }
+    cash: Array<{ venue: string; asset: string; balance: string }>; resolvedPayout: string; replay?: Json; requirePopulatedHistory?: boolean; minimumCalibrationSamples?: number; alignedPair?: { instruments: [string, string]; from: string; through: string } }
   fallback?: { instrumentId: string; source: 'predexon' | 'prediction' }[]
   discovery: { polymarket: string; kalshi: string; jupiter: string }
   stress: Json
@@ -804,7 +804,8 @@ async function curatedSampleJourney() {
     const period = { from: expected.from, asOf }
     const resolved = await v1('GET', root + '/analytics/resolved-positions?' + new URLSearchParams({ ...period, asset: 'USD' }))
     const payout = resolved.items.reduce((total: Decimal, item: Json) => total.add(item.grossPayout ?? 0), new Decimal(0))
-    check(payout.eq(expected.resolvedPayout) && resolved.calibration.sampleCount > 0, 'resolved Sample payout or calibration mismatch')
+    check(payout.eq(expected.resolvedPayout) && resolved.calibration.sampleCount >= (expected.minimumCalibrationSamples ?? 1),
+      'resolved Sample payout or calibration mismatch')
     const research = await v1('GET', root + '/analytics/trade-research?' + new URLSearchParams({ ...period, currency: 'USD',
       groupBy: 'holdingDurationBand', secondaryGroupBy: 'preExitPositionSizeBand' }))
     check(research.sampleCount === expected.tradeExitCount && research.items.some((item: Json) => item.reporting?.netRealized != null),
@@ -914,17 +915,24 @@ async function curatedSampleJourney() {
     if (expected.requirePopulatedHistory) check(eligibleReturnPoints > 1, 'curated consolidated returns are unavailable')
     const risk = await v1('GET', root + '/analytics/exposure?' + new URLSearchParams({ asset: 'USD', asOf }))
     check(risk.exposure.instruments.some((item: Json) => new Decimal(item.quantity).gt(0)), 'curated native exposure unavailable')
-    const resolvedHolding = resolved.items.find((row: Json) => row.selectedOutcomeOccurred === true && row.instrument)
-    check(resolvedHolding, 'curated winning settlement instrument unavailable')
-    const settledPosition = await v1('GET', root + '/accounting/position-detail?instrumentId=' + resolvedHolding.instrument)
-    const settledMarket = await v1('GET', '/markets/' + settledPosition.catalog.marketId)
-    const settledCanonical = settledMarket.outcomes.find((row: Json) => row.id === resolvedHolding.instrument)?.canonicalInstrumentId
-    const historicalEntry = settledPosition.transactions.items.find((row: Json) => row.observation.type === 'buy')
-    check(settledCanonical && historicalEntry, 'curated historical calibration identity unavailable')
-    const marketCalibration = await v1('POST', '/market-references/calibration', {
-      instruments: [settledCanonical], forecastAt: historicalEntry.observation.timestamp, resolvedThrough: asOf, method: 'historical_close',
-    })
-    check(marketCalibration.sampleCount + marketCalibration.excluded.length === 1, 'curated market calibration did not qualify its sample')
+    const resolvedHoldings = resolved.items.filter((row: Json) => row.selectedOutcomeOccurred === true && row.instrument)
+    check(resolvedHoldings.length > 0, 'curated winning settlement instrument unavailable')
+    const marketCalibration: { sampleCount: number; excluded: Json[] } = { sampleCount: 0, excluded: [] }
+    for (const resolvedHolding of resolvedHoldings) {
+      const settledPosition = await v1('GET', root + '/accounting/position-detail?instrumentId=' + resolvedHolding.instrument)
+      const settledMarket = await v1('GET', '/markets/' + settledPosition.catalog.marketId)
+      const settledCanonical = settledMarket.outcomes.find((row: Json) => row.id === resolvedHolding.instrument)?.canonicalInstrumentId
+      const historicalEntry = settledPosition.transactions.items.find((row: Json) => row.observation.type === 'buy')
+      check(settledCanonical && historicalEntry, 'curated historical calibration identity unavailable')
+      const observation = await v1('POST', '/market-references/calibration', {
+        instruments: [settledCanonical], forecastAt: historicalEntry.observation.timestamp, resolvedThrough: asOf, method: 'historical_close',
+      })
+      check(observation.sampleCount + observation.excluded.length === 1, 'curated market calibration did not qualify its sample')
+      marketCalibration.sampleCount += observation.sampleCount
+      marketCalibration.excluded.push(...observation.excluded)
+    }
+    if (expected.minimumCalibrationSamples !== undefined) check(marketCalibration.sampleCount >= expected.minimumCalibrationSamples,
+      'curated market calibration has insufficient verified samples')
     const hour = 3_600_000
     const gridThrough = Math.floor(Date.parse(through) / hour) * hour
     const correlation = await v1('POST', '/market-references/aligned', {
