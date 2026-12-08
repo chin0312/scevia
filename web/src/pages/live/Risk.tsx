@@ -53,7 +53,7 @@ export default function LiveRisk() {
     <div className="shell">
       <SectionRail title="Risk" sections={RAIL} />
       <main>
-        <PageHead title="Portfolio risk" caption={control ? asset : undefined} actions={control} />
+        <PageHead anchor={false} title="Portfolio risk" caption={control ? asset : undefined} actions={control} />
         <LiveNotices live={live} scope={scope} />
         <div className="tiles anchor" id="summary">
           <Tile label="Largest single event" info="The backend’s largest event share of known marked value." value={top1 ? fmtRatio(top1.weight) : 'Unavailable'} foot={top1 && largest ? names.get(largest.id) ?? 'Unmapped event' : undefined} />

@@ -5,7 +5,7 @@
    - Transaction history is a short view of the same records as Portfolio › Transactions (never a second copy, never
      derived from P&L or chart points, and a market price refresh is never a transaction). Clicking a row opens the
      record's detail in place; View all opens Transactions. */
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Icon } from './Icon'
 import { Drawer, Menu } from './overlays'
@@ -19,9 +19,9 @@ import { assetLabel } from '../lib/fx'
 import { day, num, qty } from '../lib/format'
 import { knownVenues, venueName } from '../data/venues'
 import { KIND_LABEL, listRecords, type BackendRecord } from '../data/live/records'
-import { describeInstruments, type InstrumentInfo } from '../data/live/instruments'
+import { describeInstruments, marketsFromScopes, type InstrumentInfo } from '../data/live/instruments'
 import { VENUE_OF } from '../data/live/marketCatalog'
-import { FAILURE_TEXT, failureKind } from '../data/liveWorkspace'
+import { FAILURE_TEXT, failureKind, type LiveScope } from '../data/liveWorkspace'
 
 const RECENT = 5
 const TRANSACTION_TYPES = new Set(['buy', 'sell', 'deposit', 'withdrawal', 'fee', 'rebate', 'reward', 'settlement', 'redemption', 'opening_position', 'opening_cash'])
@@ -74,7 +74,7 @@ export function TransactionHistory({ className }: { className?: string }) {
   const entry = useTransactionEntry()
   const [adding, setAdding] = useState(false)
   const live = snapshot.live
-  const backend = useBackendRecords(live?.portfolioId ?? null)
+  const backend = useBackendRecords(live?.portfolioId ?? null, undefined, live?.scopes)
   const [ws, setWs] = useWorkspace()
   const [open, setOpen] = useState<string | null>(null)
   const assetOf = (accountId: string) => snapshot.accounts.find((a) => a.id === accountId)?.denomination ?? snapshot.data?.accounts.find((a) => a.id === accountId)?.denomination ?? null
@@ -132,7 +132,10 @@ type Backend = { state: 'idle' | 'loading'; reload: () => void } | { state: 'err
 /** The backend portfolio's latest transactions (economic time, newest first). Records are read page by page (50) until
  *  `limit` transactions are found or 4 pages were read, so market marks and support records can't hide the latest
  *  transactions. `count` is the number of transactions when every record was read, else null. */
-export function useBackendRecords(portfolioId: string | null, limit = RECENT): Backend {
+export function useBackendRecords(portfolioId: string | null, limit = RECENT, scopes: LiveScope[] = []): Backend {
+  // The instrument → market map from what the workspace already read; read when the records arrive, not a dependency.
+  const scopesRef = useRef(scopes)
+  useEffect(() => { scopesRef.current = scopes })
   const [s, setS] = useState<{ id: string | null; v: { items: BackendRecord[]; exhausted: boolean; count: number | null; titles: Map<string, InstrumentInfo> } | { error: string } | null }>({ id: null, v: null })
   const [tick, setTick] = useState(0)
   const reload = useCallback(() => setTick((t) => t + 1), [])
@@ -155,7 +158,8 @@ export function useBackendRecords(portfolioId: string | null, limit = RECENT): B
       }
       const exhausted = offset >= total
       const items = found.slice(0, limit)
-      const titles = await describeInstruments(items.flatMap((r) => (r.values.instrument ? [r.values.instrument] : []))).catch(() => new Map<string, InstrumentInfo>())
+      const known = marketsFromScopes(scopesRef.current)
+      const titles = await describeInstruments(items.flatMap((r) => (r.values.instrument ? [r.values.instrument] : [])), fetch, { portfolioId, accountOf: (i) => items.find((r) => r.values.instrument === i)?.values.account ?? null, marketOf: (i) => known.get(i) ?? null }).catch(() => new Map<string, InstrumentInfo>())
       return { items, exhausted, count: exhausted ? found.length : null, titles }
     })().then((v) => alive && setS({ id: portfolioId, v }), (e) => alive && setS({ id: portfolioId, v: { error: FAILURE_TEXT[failureKind(e)] } }))
     return () => { alive = false }

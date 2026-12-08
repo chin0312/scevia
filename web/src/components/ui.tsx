@@ -115,9 +115,11 @@ export function Legend({ items }: { items: { label: string; color?: string; kind
   )
 }
 
-export function PageHead({ caption, title, actions }: { caption?: ReactNode; title: ReactNode; actions?: ReactNode }) {
+/** `anchor` (default) makes the head the page's #summary target; a page whose summary is its own block passes false so
+ *  the id stays unique. */
+export function PageHead({ caption, title, actions, anchor = true }: { caption?: ReactNode; title: ReactNode; actions?: ReactNode; anchor?: boolean }) {
   return (
-    <section className="page-head anchor" id="summary">
+    <section className="page-head anchor" id={anchor ? 'summary' : undefined}>
       <div>{caption && <div className="caps">{caption}</div>}<h1>{title}</h1></div>
       {actions && <div className="actions">{actions}</div>}
     </section>

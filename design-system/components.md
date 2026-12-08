@@ -74,7 +74,7 @@ Smaller screens reflow instead of shrinking. **Page columns follow the width of 
 - **Touch:** charts use `touch-action: pan-y` so the page still scrolls over them.
 
 ## Layout and text
-- **PageHeader** `.page-head`: caption (scope + period), H1 answering the page's question, actions on the right (max one primary). Don't put KPIs in it.
+- **PageHeader** `.page-head`: caption (scope + period), H1 answering the page's question, actions on the right (max one primary). Don't put KPIs in it. It is the page's `#summary` anchor unless the page's summary is its own block (`anchor={false}`), so the id stays unique.
 - **Layout patterns** (`components.css`). Choose one per section by what the panels are; never `align-items: start` everywhere, and no masonry:
   - comparable metrics side by side: `.grid` (equal height is the point, e.g. KPI tiles);
   - side-by-side panels share their top and bottom edges (`.grid`, stretched). The shorter one uses its height on purpose, never an empty band: `.card.fill` centres its body (donut + legend spread evenly) or keeps a list at the top; a dominant chart fills its row (`LineChart fill`, `.hero-chart`); a CTA sits at the bottom (`.start-card > .btn`). `.grid.top` (natural heights) is only for panels that aren't read as a row;

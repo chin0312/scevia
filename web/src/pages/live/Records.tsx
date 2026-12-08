@@ -20,8 +20,8 @@ import { count } from '../../lib/text'
 import { venueName } from '../../data/venues'
 import { KIND_LABEL, confirmAdjustment, confirmImport, listAccounts, listImports, listRecords, pausable, previewAdjustment, previewImport, postPaperSettlements, renameAccount, setAccountConnection, setAccountPaused, type AdjustAction, type AdjustPreview, type BackendRecord, type FinancialAccount, type ImportPreview, type RecordQuery } from '../../data/live/records'
 import { VENUE_OF } from '../../data/live/marketCatalog'
-import { describeInstruments } from '../../data/live/instruments'
-import { BackendError, FAILURE_TEXT, failureKind } from '../../data/liveWorkspace'
+import { describeInstruments, marketsFromScopes } from '../../data/live/instruments'
+import { BackendError, FAILURE_TEXT, failureKind, type LiveScope } from '../../data/liveWorkspace'
 import { Modal, useToast } from '../../components/overlays'
 
 const PAGE = 25
@@ -55,7 +55,7 @@ export default function LiveRecords() {
             <Button icon="plus" disabled={!entry.ok} title={entry.ok ? undefined : entry.reason} onClick={() => setAdding({ intent: 'transaction' })}>Record transaction…</Button>
           </div>
         </section>
-        {s === 'transactions' && <Transactions portfolioId={snapshot.live!.portfolioId} hypothetical={snapshot.summary.mode !== 'actual'} />}
+        {s === 'transactions' && <Transactions portfolioId={snapshot.live!.portfolioId} hypothetical={snapshot.summary.mode !== 'actual'} scopes={snapshot.live!.scopes} />}
         {s === 'accounts' && <Accounts portfolioId={snapshot.live!.portfolioId} editable={actual} />}
         {s === 'imports' && (actual ? <Imports portfolioId={snapshot.live!.portfolioId} />
           : snapshot.summary.mode === 'paper' ? <Callout icon="info">A paper portfolio holds hypothetical trades only, so files and source connections can’t be added to it. Record paper trades with Record transaction.</Callout>
@@ -88,7 +88,7 @@ function useLoad<T>(key: string, load: () => Promise<T>): [Load<T>, () => void] 
   return [s && s.key === key ? s.v : { state: 'loading' }, () => setTick((t) => t + 1)]
 }
 
-function Transactions({ portfolioId, hypothetical }: { portfolioId: string; hypothetical: boolean }) {
+function Transactions({ portfolioId, hypothetical, scopes }: { portfolioId: string; hypothetical: boolean; scopes: LiveScope[] }) {
   const [params, setParams] = useSearchParams()
   const q: RecordQuery = { search: params.get('q') ?? '', type: params.get('type') ?? '', source: (params.get('source') || undefined) as RecordQuery['source'], inclusion: (params.get('inclusion') || undefined) as RecordQuery['inclusion'],
     account: params.get('account') || undefined, instrument: params.get('instrument') || undefined }
@@ -114,7 +114,11 @@ function Transactions({ portfolioId, hypothetical }: { portfolioId: string; hypo
   const [adjust, setAdjust] = useState<{ r: BackendRecord; action: AdjustAction } | null>(null)
   const active = !!(q.search || q.type || q.source || q.inclusion || q.account || q.instrument)
   const ids = res.state === 'ready' ? res.value.items.flatMap((r) => (r.values.instrument ? [r.values.instrument] : [])).join(',') : ''
-  const [titles] = useLoad('titles|' + ids, () => describeInstruments(ids ? ids.split(',') : []))
+  const [titles] = useLoad('titles|' + ids, () => {
+    const items = res.state === 'ready' ? res.value.items : []
+    const known = marketsFromScopes(scopes)
+    return describeInstruments(ids ? ids.split(',') : [], fetch, { portfolioId, accountOf: (id) => items.find((r) => r.values.instrument === id)?.values.account ?? null, marketOf: (id) => known.get(id) ?? null })
+  })
   const info = (id: string | null) => (id && titles.state === 'ready' ? titles.value.get(id) ?? null : null)
   const cols = hypothetical ? 10 : 11
   const total = res.state === 'ready' ? res.value.total : null, pages = total == null ? 1 : Math.max(1, Math.ceil(total / PAGE))

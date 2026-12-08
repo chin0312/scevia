@@ -181,10 +181,10 @@ Performed against an isolated stack: PR #11 at `a48f296` in its own worktree, it
 
 ## 7. Live Sample on the acceptance backend
 
-The Sample served by `/v1/sample` was rebuilt on the isolated acceptance backend (PR #11 at `a48f296`, no code changes) using the backend's own capture CLI (`npm run demo:dataset -- capture`, see the backend's `docs/DEMO.md`), with the same provider authorizations as the local development backend:
+The Sample served by `/v1/sample` on the merged backend (`9d11e2c`, isolated integration database) is the curated, authorized capture the backend initializes on ordinary startup (it is never reset by startup):
 
-- 10 markets on four venues: Polymarket (4, chosen from the most active open events), Kalshi (3), Hyperliquid (2 outcome markets) and the existing Jupiter market (merged from the earlier capture, since the capture CLI has no Jupiter source). 696 real, timestamped provider prices; 11 hypothetical trades at historical reference prices (one partial sell), assumed fees labelled as assumptions.
-- Polymarket markets carry the verified `publicLink`, so positions show *View official event* to the real Polymarket event page. Kalshi, Hyperliquid and Jupiter captures carry no link, so those show the venue's home page; no URL is built from a title or id.
-- Kalshi `eventTitle` was replaced with the event title from Kalshi's public API (the capture stores the event ticker there), then the manifest was re-validated.
-- Continuous tracking and FX references (Kraken USDC, CoinGecko JUPUSD/PUSD) are enabled, so marks and USD values update live; values are still unavailable where a reference or fee is unknown.
-- The capture and plan live in the ignored `backend/.local-demo/` of the acceptance worktree. Reset keeps earlier Sample workspaces readable.
+- 15 markets on four venues: Kalshi 5, Hyperliquid 4, Polymarket 3, Jupiter 3; 36 hypothetical executions at historical reference prices (`transactions: 'hypothetical'`), 84 records in the portfolio's ledger (executions, opening cash and recorded marks).
+- Official navigation comes only from the backend (`navigation` / `upstreamNavigation` on `GET /markets/:id`): verified direct market and event links where the backend has them, otherwise the venue labelled as a venue, never a URL built from a title or id. Jupiter shows its separately mapped upstream market.
+- Refresh (`POST /demo/refresh`) updates a bounded batch of references per call and keeps holdings and identity; the UI reports how many markets were refreshed.
+- The Sample's captured instruments have no public reference row, so record lists name them through the portfolio: instrument → market comes from the exposure and performance-attribution rows the workspace already read (position detail only as a fallback), and `GET /markets/:id` gives the title.
+- Continuous tracking and FX references are enabled; a value stays unavailable where a reference or fee is unknown.

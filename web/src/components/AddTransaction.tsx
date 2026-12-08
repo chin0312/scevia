@@ -278,7 +278,7 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
       setSaving({ conflict, stale,
         error: stale ? 'The account’s records changed after this preview, or this operation was already used for a different record. Nothing was saved. Preview again to see the current effect.'
           : conflict ? 'The backend already has a different record with this operation, or the portfolio reached its manual-record limit. Nothing new was saved.'
-          : e instanceof BackendError && e.status === 422 ? (stage === 'record' ? 'The backend didn’t accept these values for this market and account.' : 'The backend didn’t accept this account.')
+          : e instanceof BackendError && e.status === 422 ? (PAPER_REFUSAL[e.code] ?? (stage === 'record' ? 'The backend didn’t accept these values for this market and account.' : 'The backend didn’t accept this account.'))
           : unclear ? `${FAILURE_TEXT[failureKind(e)]} It may or may not have been saved. Trying again with the same details won’t add it twice.`
           : FAILURE_TEXT[failureKind(e)] })
       if (stage === 'record') setReload((x) => x + 1) // a newly created account appears in the list for any edit

@@ -76,7 +76,7 @@ export default function LiveOverview() {
         <TransactionHistory />
       </SectionRail>
       <main>
-        <PageHead title="Portfolio overview" caption={control ? `${asset} holdings` : undefined} actions={control} />
+        <PageHead anchor={false} title="Portfolio overview" caption={control ? `${asset} holdings` : undefined} actions={control} />
         <LiveNotices live={live} scope={scope} />
 
         <div className="grid g-21 ov-hero anchor" id="summary">
