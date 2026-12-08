@@ -62,7 +62,7 @@ In Phase 10A, extend the market catalog service and Scenario Lab selector with t
 
 Use `GET /v1/providers` before enabling Forecast choices. Its `forecast` object distinguishes configuration and coverage. For example, configured development returns `discovery: "enabled"`, `identityVerification: "enabled"`, `reportedInventory: "partial_registered_mints"`, `currentReferences: "conditional_no_live_quote_validated"`, and `financialReconciliation: "unavailable"`. The registered Jupiter venue also reports `liveAccess: "enabled"`. Helius and aggregators remain acquisition or verification sources. Use the closed-round and missing-price states even with live access enabled.
 
-The PR #1 integration boundaries are `web/src/data/venues.ts` for enabled venue metadata, `web/src/data/markets.ts` and `web/src/lib/marketContext.tsx` for asynchronous discovery, `web/src/data/workspace.ts`, `web/src/lib/useWorkspace.ts` and `web/src/lib/workspaceContext.tsx` for owner-scoped reads, and `web/src/lib/financeContext.tsx` for canonical financial results. Preserve the fixture finance adapter for the Sample workspace. Actual holdings consume positions and coverage, then authoritative accounting, performance and exposure. The independent scenario adapter consumes backend evaluate, save, read and reevaluate. Keep the Demo entry gated on authorized quote evidence.
+The PR #1 integration boundaries are `web/src/data/venues.ts` for enabled venue metadata, `web/src/data/markets.ts` and `web/src/lib/marketContext.tsx` for asynchronous discovery, `web/src/data/workspace.ts`, `web/src/lib/useWorkspace.ts` and `web/src/lib/workspaceContext.tsx` for owner-scoped reads, and `web/src/lib/financeContext.tsx` for canonical financial results. Connect the Sample workspace to the authoritative Sample API. Keep the fixture adapter confined to explicitly labelled fixture development. Actual holdings consume positions and coverage, then authoritative accounting, performance and exposure. The independent scenario adapter consumes backend evaluate, save, read and reevaluate. Keep the Demo entry gated on authorized quote evidence.
 
 Example `GET /v1/market-evidence/jupiter/<eventId>/underlying?asOf=2026-06-11T01:30:00Z` returned the historical retrospective mode with no eligible data from the available recent archive. Without `asOf`, current mode returned BTC/USD, 31 history entries and annualized volatility from 29 contiguous returns. Keep the current and retrospective labels distinct and display missing authoritative open, settlement and basis values as unavailable.
 
@@ -77,7 +77,7 @@ Market-only capabilities live in `GET /v1/providers` → `marketData[]`. Keep th
 - `GET /v1/market-evidence/hyperliquid?q=70000` returns exact native markets with catalog counts and excluded families. `POST /v1/market-evidence` with `{"provider":"hyperliquid","market":"53902"}` registers or refreshes the shared canonical market. A successful registration provides canonical outcome UUIDs and observed, partial or unavailable quote status. Treat `identity_conflict` and `lifecycle_unverified` as reviewable availability states.
 - `GET /v1/market-references?instruments=<uuid>` returns decimal-string prices, nullable `lastKnownPrice`, lifecycle, clocks, revision, ETag and optional `liquidity` with `bestBid`, `bestAsk`, `bidQuantity`, `askQuantity`, `absoluteSpread` and `relativeSpread` (as a ratio). Present midpoint as indicative and stale values as qualified. Keep unavailable and closed states explicit.
 - `POST /v1/market-references/history` accepts `instrumentId`, `from`, `through` and optional `cursor`. Keep `from` and `through` fixed across pages. Follow the returned `nextCursor` backwards across 48-hour windows. Show `requestedRange`, `queriedRange`, `observationRange`, `partialCoverage` and `missingHourlyCloses`. Replay uses completed historical candle references under explicit execution assumptions and retains unknown listing-open coverage.
-- In PR #1's `web/src/data/workspace.ts` and `web/src/lib/workspaceContext.tsx`, map Demo initialization to `POST /v1/demo` and refresh to `POST /v1/demo/refresh` with the current `{portfolioId, revision}`. Consume per-market refresh outcomes before refetching `/v1/portfolios/:portfolioId/tracking/valuation`, `/accounting?view=detail`, `/analytics/performance` and `/analytics/exposure` for the existing charts and panels. These paths share evidence and return authoritative numbers. Original Demo capture quotes remain identifiable as initialization evidence. A partial or failed refresh is an explicit state, with no fallback to Sample.
+- In PR #1's `web/src/data/workspace.ts` and `web/src/lib/workspaceContext.tsx`, map Demo initialization to `POST /v1/demo` and refresh to `POST /v1/demo/refresh` with the current `{portfolioId, revision}`. Consume per-market refresh outcomes before refetching `/v1/portfolios/:portfolioId/tracking/valuation`, `/accounting?view=detail`, `/analytics/performance` and `/analytics/exposure` for the existing charts and panels. These paths share evidence and return authoritative numbers. Original Demo capture quotes remain identifiable as initialization evidence. A partial or failed refresh is an explicit state. Preserve the last genuine evidence with its freshness and show missing references without fixture substitution.
 - Use `/v1/simulations/:collectionId/scenarios` via the existing baseline token, evaluate and save flow, and `/v1/simulations/:collectionId/replays` via frozen evaluation previews. Keep hypothetical settlement assumptions visibly separate from verified settlement. `GET /v1/market-evidence/hyperliquid/:id/underlying` returns the contract threshold, deadline, settlement-reference definition, indicative BTC/USD spot and recent history, volatility and available stored contract marks and candles. Use the existing Scenario `rules` and outcome controls for explicitly hypothetical conditional risk.
 
 ### Multi-platform acquisition and Demo
@@ -173,6 +173,36 @@ Use `currency` on historical allocation to convert rows at each sampled cutoff. 
 Aligned references accept `comparisonBasis=native`, `normalized_binary` or `reporting_currency`. The binary basis requires reviewed one-unit payout rules. Provide `currency` for the reporting basis. Use each sample's FX evidence and the pair's coverage when presenting correlation.
 
 The operational inbox supports optional `portfolioId` on `GET /v1/notifications` and `POST /v1/notifications/read-all`. The filter applies before pagination and unread counting. Requests without the filter retain owner-wide behavior.
+
+## Start the four-venue Sample in local integration
+
+Use PR #11’s backend with the existing authorized development PostgreSQL database and 15-market capture. The database must contain the corresponding canonical catalog and historical evidence. Use the existing authorized integration database or an isolated clone if running acceptance. Keep the approved capture under the ignored `backend/.local-demo/` directory as `curated-sample.json`. Keep the provider settings, credentials, database URL and existing local bearer in the backend’s ignored `.env` file. Never place provider credentials in frontend configuration.
+
+From the repository root:
+
+```sh
+cd backend
+npm ci
+export NODE_ENV=development
+export HOST=127.0.0.1
+export PORT=3087
+export CORS_ORIGINS=http://localhost:5173
+export DEMO_CAPTURE_AUTHORIZED=YES
+export DEMO_DATASET_PATH="$(pwd -P)/.local-demo/curated-sample.json"
+npm run demo:dataset -- validate "$DEMO_DATASET_PATH"
+npm run db:migrate
+npm run build
+npm start
+```
+
+Use the frontend’s actual local origin in `CORS_ORIGINS` if it differs. The integration client calls `http://127.0.0.1:3087/v1` with the existing development bearer. The built backend was verified with CORS preflights and authenticated requests from `http://localhost:5173`. This is a local backend API check. The frontend adapter wiring is Phase 10.
+
+1. Read `GET /v1/sample`. If the workspace is absent, initialize with `POST /v1/sample` and `{}`. Repeating the request resumes the same workspace.
+2. Refresh with `POST /v1/demo/refresh` and the current `{ "portfolioId": "...", "revision": "..." }`. Use the latest returned revision for subsequent requests. Keep the stable portfolio ID and its hypothetical ledger.
+3. Refetch the selected portfolio’s authoritative accounting, tracking, performance and exposure endpoints. Refresh is bounded. Use the response’s refresh coverage and each reference’s timestamps to display freshness. An eligible current mark on one selected outcome does not establish live coverage for the other outcomes.
+4. If a previous capture remains selected, an intentional reset in a disposable integration account can send `resetFromPortfolioId` to `POST /v1/sample`. Ordinary startup and refresh preserve the workspace.
+
+The curated workspace contains 3 Polymarket, 5 Kalshi, 3 Jupiter and 4 Hyperliquid markets. It has 36 explicitly hypothetical executions in 12 markets. Three catalog entries are discovery-only. See the [frozen MVP acceptance checklist](FINAL_COMPLETION_CHECKLIST.md) for observed coverage and deferred cases.
 
 ## Authoritative Sample and shared detail
 
