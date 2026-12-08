@@ -14,7 +14,7 @@ Base main includes PR #11 and PR #12. Frontend reference is PR #1 at a7674e62125
 | Risk, liquidity and schedule | Conditionally retain. Exposure, reviewed settlement bounds and underlying stress. | Require eligible books, verified rules, and correct native or FX denominators. Hide liquidation capacity where only indicative marks exist. |
 | Overlap, relationships and correlation | Retain qualified comparisons. Reviewed relationship revisions and aligned historical references. | Preserve exact instrument, event, underlying and reviewed direction separately. Genuine archived Sample pair had 39 changes. Do not use correlation as settlement proof. |
 | Event, Market and Position details | Retain. Market event, market and position-detail reads. | Use canonical identity, provenance, eligible navigation and portfolio context. Preserve frozen Scenario and Replay reference details. |
-| Market discovery | Retain conditional provider search, resolve and registration. | Use exact outcomes, preserve disabled, stale and missing states, and never turn search suggestions into authoritative prices. |
+| Market discovery | Retain conditional provider search, resolve and registration. | Use exact outcomes, preserve disabled, stale and missing states, and never turn search suggestions into authoritative prices. Catalog pages include shared classification using stored reviewed facts when the exact native market is known. |
 | Scenario Lab, conversion and Historical Replay | Retain. Owner-scoped portfolio and independent baselines, authoritative evaluation and immutable saved results. | Preserve scoped hypothetical funds and per-asset assumptions. Use server preview and confirmation for Paper conversion. |
 | Notifications | Retain the operational inbox and read actions. | Bind owner and selected portfolio scope. Keep fixture-only notifications outside normal mode. |
 | Country | Remove as a product dimension. | Remove Country controls, drill-down grouping and comparison filters. Geographic scope stays in Region. |
@@ -42,3 +42,10 @@ The ordinary-server 16-market curated rerun reconciled all seven eligible open p
 - [x] Run the ordinary-server baseline, including restart and populated database migration. The checkpoint run passed 34/34. Run the independent hosted startup and migration smoke against trusted TLS PostgreSQL.
 - [ ] Revalidate the retained product scope and PostgreSQL CI at the final consolidation revision.
 - [ ] Confirm merged full-stack build, the selected identity provider, PostgreSQL TLS and source-by-source hosted acquisition permissions. No service or public data distribution is authorized by this checklist.
+
+## Frontend bindings for this increment
+
+- In live Composition, extend the snapshot and history dimension mapping for Region, Subcategory, Contract type and Resolution horizon. Send the desired basis to allocation history for horizon cost instead of using the marked-value-only Risk timeline. Keep the timeline for schedule presentation.
+- Keep the returned group IDs and backend weights. A named unknown bucket still belongs in the denominator. Use the linked Market Detail classification for position drill-down. Avoid deriving reviewed resolution or geographic facts from titles.
+- Remove the Country detail dimension and its geography drill-down grouping from the shared classification helper and fixture views. Display reviewed Global for the qualifying crypto price conditions. Keep insufficient geography Unclassified.
+- Read product capabilities for supported combinations, then use portfolio and market evidence status for per-selection availability. Keep region and research filters that still require backend parity qualified in live mode.

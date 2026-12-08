@@ -1344,7 +1344,8 @@ describe('migrations and canonical persistence', () => {
     const explorer = await app.inject({ method: 'GET', url: '/v1/market-catalog?provider=kalshi&event=KX-EVENT&status=all', headers })
     expect(explorer.statusCode, explorer.body).toBe(200)
     expect(explorer.json()).toMatchObject({ pages: [{ source: 'kalshi_public_market_api',
-      items: [{ nativeMarket: 'KX-FIXTURE', nativeEvent: 'KX-EVENT', outcomes: [{ side: 'yes' }, { side: 'no' }] }],
+      items: [{ nativeMarket: 'KX-FIXTURE', nativeEvent: 'KX-EVENT', outcomes: [{ side: 'yes' }, { side: 'no' }],
+        classification: { region: { value: 'Unclassified', provenance: 'insufficient_geographic_evidence' } } }],
     }] })
 
     const expanded = await app.inject({ method: 'POST', url: '/v1/market-catalog/resolve', headers,

@@ -1,3 +1,4 @@
+import { classifyMarket } from './classification.js'
 import { bindCatalogLink } from './catalog-navigation.js'
 import { ProviderAdapterError } from '../providers/adapter.js'
 import { PredexonError } from '../providers/predexon/client.js'
@@ -16,7 +17,7 @@ import { and, desc, eq, gt, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import type { FastifyInstance } from 'fastify'
 import type { Database } from '../db/client.js'
-import { events, instrumentUpstreamReferences, instruments, marketInstrumentMappings, marketLifecycleEvidence, type TrackedResolution, marketResearch, markets, marketTracking, sharedMarketObservations, users } from '../db/schema.js'
+import { events, instrumentUpstreamReferences, instruments, marketInstrumentMappings, marketLifecycleEvidence, type TrackedResolution, marketResearch, markets, marketTracking, reviewedBinaryRules, sharedMarketObservations, underlyingMarketMappings, users } from '../db/schema.js'
 import { normalizedRecordSchema } from '../domain/model.js'
 import { upsertMarket } from '../ingestion/persistence.js'
 import { PublicMarketError, type PolymarketMarketDataService } from '../providers/polymarket/market-data.js'
@@ -661,7 +662,24 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
         return { ...empty('provider_temporarily_unavailable'), failure }
       }
     }))
-    return { pages, coverage: 'bounded_provider_pages' }
+    const wanted = [...new Set(pages.flatMap((page) => page.items.map((item) => item.nativeMarket)))].slice(0, 500)
+    const facts = wanted.length ? await db.select({
+      venue: markets.providerCode, native: markets.externalId, category: markets.category, nativeEvent: events.externalId,
+      expectedResolutionAt: events.resolvesAt, underlying: underlyingMarketMappings.underlying, condition: underlyingMarketMappings.condition,
+      binary: reviewedBinaryRules.marketId,
+    }).from(markets).innerJoin(events, eq(events.id, markets.eventId))
+      .leftJoin(underlyingMarketMappings, and(eq(underlyingMarketMappings.marketId, markets.id), eq(underlyingMarketMappings.review, 'maintainer_reviewed')))
+      .leftJoin(reviewedBinaryRules, eq(reviewedBinaryRules.marketId, markets.id))
+      .where(and(inArray(markets.providerCode, [...venues]), inArray(markets.externalId, wanted))) : []
+    const byIdentity = new Map(facts.map((row) => [JSON.stringify([row.venue, row.native]), row]))
+    const cutoff = new Date().toISOString()
+    return { pages: pages.map((page) => ({ ...page, items: page.items.map((item) => {
+      const fact = byIdentity.get(JSON.stringify([page.provider, item.nativeMarket]))
+      const category = 'category' in item && typeof item.category === 'string' ? item.category : null
+      return { ...item, classification: classifyMarket(page.provider, fact?.nativeEvent ?? item.nativeEvent ?? '',
+        fact?.category ?? category, fact?.expectedResolutionAt, cutoff,
+        fact?.underlying && fact.condition ? { underlying: fact.underlying, condition: fact.condition } : undefined, Boolean(fact?.binary)) }
+    }) })), coverage: 'bounded_provider_pages' }
   })
 
   app.post('/market-catalog/resolve', { config: { rateLimit: { max: 12, timeWindow: '1 minute' } } }, async (request, reply) => {
