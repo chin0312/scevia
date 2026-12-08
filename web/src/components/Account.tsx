@@ -1,6 +1,5 @@
 /* Your Scevia account: personal identity, sign-in and data control. Not a financial account (those are in Portfolio).
-   Sign-in isn't available yet, so the menu shows the guest state honestly and offers the one control that works:
-   seeing and clearing what this browser tab keeps. */
+   Workspace access comes from the existing session and portfolio API. */
 import { useState } from 'react'
 import { DATA_GROUPS, clearGroup, groupKeys, sceviaKeys, clearScevia, type DataGroup } from '../lib/storage'
 import { Icon } from './Icon'
@@ -12,21 +11,20 @@ import { joinList } from '../lib/text'
 import type { WorkspaceMode } from '../data/workspace'
 
 export function AccountMenu({ onPrivacy }: { onPrivacy: () => void }) {
+  const { access } = useActiveWorkspace()
+  const authenticated = access === 'authenticated'
   return (
     <Menu label="Account" width={280} trigger={(t) => <button type="button" className="avatar" aria-label="Account" {...t}><Icon name="user" size={16} /></button>}>
       {(close) => (<>
-        <div className="menu-h"><span>Guest<small>Not signed in. Your workspace is kept in this tab</small></span></div>
+        <div className="menu-h"><span>{authenticated ? 'Authorized workspace' : 'Guest'}<small>{authenticated ? 'Your portfolios and saved research are stored by Scevia.' : 'Not signed in. Your workspace is kept in this tab'}</small></span></div>
         <button type="button" role="menuitem" className="menu-i" onClick={() => { close(); onPrivacy() }}><Icon name="shield" />Data &amp; privacy</button>
         <div className="menu-sep" />
-        <button type="button" role="menuitem" className="menu-i" disabled title="Scevia accounts aren’t available yet"><Icon name="user" />Sign in<small className="t3" style={{ marginLeft: 'auto' }}>not available yet</small></button>
+        {!authenticated && <button type="button" role="menuitem" className="menu-i" disabled title="Scevia accounts aren’t available yet"><Icon name="user" />Sign in<small className="t3" style={{ marginLeft: 'auto' }}>not available yet</small></button>}
       </>)}
     </Menu>
   )
 }
 
-/** What this build can actually do. The dialog describes current behaviour from these and the selected portfolio,
- *  so the integrated product changes the flags (and the portfolio data), not the text. */
-const CAPABILITIES = { accounts: false, serverStorage: false, readUserFiles: false } as const
 const MODE_DESC: Record<WorkspaceMode, string> = { fixture: 'fictional sample data', demo: 'real market data, virtual capital', actual: 'your records', paper: 'virtual capital, tracked forward' }
 
 const GROUP_DESC: Record<DataGroup, string> = {
@@ -40,7 +38,8 @@ export function PrivacyDialog({ onClose }: { onClose: () => void }) {
   const toast = useToast()
   const [confirm, setConfirm] = useState<DataGroup | 'all' | null>(null)
   const total = sceviaKeys().length
-  const { snapshot } = useActiveWorkspace()
+  const { snapshot, access } = useActiveWorkspace()
+  const authenticated = access === 'authenticated'
   const connected = (snapshot.data?.accounts ?? []).filter((x) => x.kind === 'connected')
   const run = () => {
     if (!confirm) return
@@ -51,17 +50,17 @@ export function PrivacyDialog({ onClose }: { onClose: () => void }) {
   }
   const label = confirm === 'all' ? 'everything Scevia keeps in this tab' : confirm ? DATA_GROUPS[confirm].label.toLowerCase() : ''
   return (
-    <Modal title="Data & privacy" sub={CAPABILITIES.accounts ? undefined : 'Not signed in'} onClose={onClose} width={600}
+    <Modal title="Data & privacy" sub={authenticated ? 'Authorized workspace' : 'Not signed in'} onClose={onClose} width={600}
       footer={confirm
         ? <><Button variant="ghost" onClick={() => setConfirm(null)}>Cancel</Button><Button variant="primary" onClick={run}>Clear {confirm === 'all' ? 'everything' : DATA_GROUPS[confirm].label.toLowerCase()}</Button></>
         : <><Button variant="ghost" onClick={onClose}>Close</Button><Button onClick={() => setConfirm('all')} disabled={total === 0}>Clear everything…</Button></>}>
       <dl className="kv privacy-state">
         <dt>Selected portfolio</dt><dd>{snapshot.summary.name} ({MODE_DESC[snapshot.summary.mode]})</dd>
         <dt>Connected accounts</dt><dd>{snapshot.summary.mode === 'actual' ? (connected.length ? joinList(connected.map((x) => x.label)) : 'None') : 'None. This portfolio doesn’t use your accounts.'}</dd>
-        <dt>Your files</dt><dd>{CAPABILITIES.readUserFiles ? 'Imported files are kept with this portfolio.' : 'Not read. Only bundled sample files can be imported.'}</dd>
-        <dt>Stored data</dt><dd>{CAPABILITIES.serverStorage ? 'Kept with your Scevia account.' : 'Kept only in this browser tab and removed when it closes. Nothing is sent to a server.'}</dd>
+        <dt>Your files</dt><dd>{authenticated ? 'Reviewed CSV imports are associated with your portfolio.' : 'Not read. Only bundled sample files can be imported.'}</dd>
+        <dt>Stored data</dt><dd>{authenticated ? 'Portfolio records and saved research are stored by Scevia. Clearing this tab only clears local browser data.' : 'Kept only in this browser tab and removed when it closes. Nothing is sent to a server.'}</dd>
       </dl>
-      <p className="t3">{PRODUCT_POLICIES[0]}{CAPABILITIES.accounts ? '' : ' Signing in, cloud sync, export and account deletion aren’t available yet.'}</p>
+      <p className="t3">{PRODUCT_POLICIES[0]}{authenticated ? '' : ' Signing in, cloud sync, export and account deletion aren’t available yet.'}</p>
       <div className="data-groups">
         {(Object.keys(DATA_GROUPS) as DataGroup[]).map((g) => { const n = groupKeys(g).length; return (
           <div key={g} className="src-row"><div><b>{DATA_GROUPS[g].label}</b><small className="t3">{GROUP_DESC[g]}</small></div>
