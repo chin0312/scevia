@@ -1,3 +1,4 @@
+import { allocationBases, allocationDimensions, classifyMarket, eventRegions } from '../tracking/classification.js'
 import { readEventRelationships } from '../tracking/event-relationships.js'
 import { calibrateBinaryReferences } from '../analytics/calibration.js'
 import { corroboratePaperSettlement, latestPaperReview, paperResolutionEvidence } from '../accounting/paper-resolution.js'
@@ -577,9 +578,29 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const keys = canonicalInstrumentKeys(input.evidence, asOf)
       const verified = [...holdings, ...records.map((row) => row.adjusted)]
         .some((row) => keys.has(instrumentKey(row, instrumentId)))
-      const [catalog] = verified ? await tx.select({ marketId: markets.id, eventId: markets.eventId })
-        .from(instruments).innerJoin(markets, eq(markets.id, instruments.marketId)).where(eq(instruments.id, instrumentId)) : []
-      return { catalog: catalog ?? null, context: query.data.asOf ? 'historical_reconstruction' : 'current_reconstruction', asOf,
+      const [catalog] = verified ? await tx.select({ marketId: markets.id, eventId: markets.eventId,
+        venue: markets.providerCode, eventNativeId: events.externalId, marketExternalId: markets.externalId, title: markets.title, category: markets.category,
+        expectedResolutionAt: events.resolvesAt, eventUpdatedAt: events.updatedAt, asset: instruments.settlementAssetCode, outcome: instruments.outcomeType })
+        .from(instruments).innerJoin(markets, eq(markets.id, instruments.marketId)).innerJoin(events, eq(events.id, markets.eventId))
+        .where(eq(instruments.id, instrumentId)) : []
+      let classification = null
+      if (catalog) {
+        const aliases = await simulationNatives(tx, [catalog.marketId])
+        const nativeMarket = aliases.get(catalog.marketId)?.native ?? catalog.marketId
+        const cutoff = new Date(asOf)
+        const [underlying] = await tx.select().from(underlyingMarketMappings).where(and(eq(underlyingMarketMappings.marketId, nativeMarket),
+          eq(underlyingMarketMappings.review, 'maintainer_reviewed'), lte(underlyingMarketMappings.reviewedAt, cutoff)))
+        const [binary] = await tx.select().from(reviewedBinaryRules)
+          .where(and(eq(reviewedBinaryRules.marketId, nativeMarket), lte(reviewedBinaryRules.reviewedAt, cutoff)))
+        const journal = (await lifecycleAt(tx, [nativeMarket], asOf, 501)).get(nativeMarket) ?? []
+        const schedule = journal.length <= 500 ? journal.at(-1)?.expectedResolutionAt : undefined
+        const capturedCategory = input.demoCapture ? demoMarketAt(input.demoCapture, catalog.venue, catalog.marketExternalId, asOf)?.asOf?.category : null
+        classification = { ...classifyMarket(catalog.venue, catalog.eventNativeId, catalog.category ?? capturedCategory ?? null,
+          schedule ?? (catalog.eventUpdatedAt <= cutoff ? catalog.expectedResolutionAt : null), asOf,
+          underlying, binary?.assetCode === catalog.asset, catalog.title),
+        venue: catalog.venue, settlementAsset: catalog.asset, outcome: catalog.outcome }
+      }
+      return { catalog: catalog ? { marketId: catalog.marketId, eventId: catalog.eventId } : null, classification, context: query.data.asOf ? 'historical_reconstruction' : 'current_reconstruction', asOf,
         portfolioId, instrumentId, account: account ?? null,
         mode: input.paper ? 'paper' : input.demoCapture ? 'sample' : 'actual',
         holdings, transactions: { total: records.length, limit, offset, items: records.slice(offset, offset + limit).map((row) => ({
@@ -1024,7 +1045,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     } }
   }
 
-  const researchDimension = z.enum(['market', 'event', 'outcome', 'venue', 'account', 'entryBasisBand', 'positionSizeBand', 'preExitPositionSizeBand', 'exitQuantityBand', 'holdingDurationBand', 'entryExecutionPriceBand', 'category', 'liquidityRole'])
+  const researchDimension = z.enum(['market', 'event', 'outcome', 'venue', 'account', 'entryBasisBand', 'positionSizeBand', 'preExitPositionSizeBand', 'exitQuantityBand', 'holdingDurationBand', 'entryExecutionPriceBand', 'category', 'liquidityRole', 'region', 'subcategory', 'contractType'])
   app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/trade-research', {
     config: { rateLimit: { max: 12, timeWindow: '1 minute' } },
   }, async (request, reply) => {
@@ -1032,6 +1053,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
     const parsed = analyticsQuery.extend({ asset: analyticsQuery.shape.asset.optional(), currency: reportingCurrency.optional(), from: z.iso.datetime({ offset: true }),
       category: z.string().trim().min(1).max(100).optional(),
+      region: z.enum(eventRegions).optional(),
       liquidityRole: z.enum(['maker', 'taker', 'unknown']).optional(),
       side: z.enum(['yes', 'no', 'up', 'down']).optional(),
       groupBy: researchDimension.default('venue'), secondaryGroupBy: researchDimension.optional(),
@@ -1061,9 +1083,20 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       }) : []
       const ids = [...new Set(exits.map((row) => row.instrument).filter((id): id is string => z.uuid().safeParse(id).success))]
       const catalog = ids.length ? await tx.select({ id: instruments.id, market: markets.id, event: markets.eventId,
-        outcome: instruments.outcomeType, title: markets.title, category: markets.category }).from(instruments)
-        .innerJoin(markets, eq(markets.id, instruments.marketId)).where(inArray(instruments.id, ids)) : []
+        outcome: instruments.outcomeType, title: markets.title, category: markets.category, marketExternalId: markets.externalId, nativeEvent: events.externalId }).from(instruments)
+        .innerJoin(markets, eq(markets.id, instruments.marketId)).innerJoin(events, eq(markets.eventId, events.id))
+        .where(inArray(instruments.id, ids)) : []
       const metadata = new Map(catalog.map((row) => [row.id, row]))
+      const catalogMarketIds = [...new Set(catalog.map((row) => row.market))]
+      const aliases = await simulationNatives(tx, catalogMarketIds)
+      const nativeMarkets = [...new Set(catalogMarketIds.map((id) => aliases.get(id)?.native ?? id))]
+      const reviewedUnderlyings = nativeMarkets.length ? await tx.select().from(underlyingMarketMappings)
+        .where(and(inArray(underlyingMarketMappings.marketId, nativeMarkets), eq(underlyingMarketMappings.review, 'maintainer_reviewed'),
+          lte(underlyingMarketMappings.reviewedAt, new Date(asOf)))) : []
+      const reviewedContracts = nativeMarkets.length ? await tx.select().from(reviewedBinaryRules)
+        .where(and(inArray(reviewedBinaryRules.marketId, nativeMarkets), lte(reviewedBinaryRules.reviewedAt, new Date(asOf)))) : []
+      const underlyingsByMarket = new Map(reviewedUnderlyings.map((row) => [row.marketId, row]))
+      const binaryByMarket = new Map(reviewedContracts.map((row) => [row.marketId, row]))
       const keys = canonicalInstrumentKeys(selected.evidence, asOf)
       const posted = new Map(state.ledger.map((row) => [JSON.stringify([row.eventId, row.asset]), row]))
       const sourceIds = [...new Set(exits.flatMap((event) => event.venue === 'kalshi' ? event.sources.flatMap((source) =>
@@ -1076,7 +1109,16 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const rows = exits.flatMap((event) => {
         const instrument = event.instrument && keys.has(instrumentKey(event, event.instrument)) ? metadata.get(event.instrument) : undefined
         if (query.side && instrument?.outcome !== query.side) return []
-        if (query.category && instrument?.category?.toLowerCase() !== query.category.toLowerCase()) return []
+        const capturedCategory = input.demoCapture && instrument
+          ? demoMarketAt(input.demoCapture, event.venue, instrument.marketExternalId, asOf)?.asOf?.category : null
+        const category = instrument?.category ?? capturedCategory ?? null
+        if (query.category && category?.toLowerCase() !== query.category.toLowerCase()) return []
+        const marketId = instrument ? aliases.get(instrument.market)?.native ?? instrument.market : ''
+        const underlying = underlyingsByMarket.get(marketId)
+        const binary = binaryByMarket.get(marketId)
+        const classification = classifyMarket(event.venue, instrument?.nativeEvent ?? '', category, null, asOf,
+          underlying, binary?.assetCode === event.asset, instrument?.title)
+        if (query.region && classification.region.value !== query.region) return []
         const roles = new Set(event.venue === 'kalshi' ? event.sources.flatMap((source) => {
           if (!('sourceRecordId' in source)) return []
           const role = roleBySource.get(source.sourceRecordId)
@@ -1109,7 +1151,9 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         } : null
         return [{ id: event.economicId, at: event.timestamp, venue: event.venue, account: event.account, asset: event.asset, reporting, liquidityRole,
           market: instrument?.market ?? null, event: instrument?.event ?? null, outcome: instrument?.outcome ?? null,
-          title: instrument?.title ?? null, category: instrument?.category ?? null, instrument: event.instrument, quantity: quantity.toFixed(),
+          title: instrument?.title ?? null, category: classification.category, classification, region: classification.region.value,
+          subcategory: classification.subcategory, contractType: classification.contractType,
+          instrument: event.instrument, quantity: quantity.toFixed(),
           executionNotional: notional ?? quantity.mul(event.price!).toFixed(),
           notionalBasis: event.verifiedNotional ? 'verified' : event.declaredNotional ? 'user_declared' : 'quantity_times_price',
           posted: Boolean(leg), fee: leg?.feeEffect?.amount ?? null, realized: leg?.realized ?? null,
@@ -1819,8 +1863,8 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     const { portfolioId } = request.params
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
     const parsed = analyticsQuery.extend({ asset: analyticsQuery.shape.asset.optional(), currency: reportingCurrency.optional(), from: z.iso.datetime({ offset: true }),
-      dimension: z.enum(['byPosition', 'byInstrument', 'byMarket', 'byEvent', 'byCategory', 'byVenue', 'byAccount', 'byOutcome', 'bySettlementAsset', 'byUnderlying']),
-      basis: z.enum(['marked_value', 'gross_acquisition_notional', 'fee_inclusive_basis', 'position_count', 'cash_inclusive']).default('marked_value'),
+      dimension: z.enum(allocationDimensions),
+      basis: z.enum(allocationBases).default('marked_value'),
       classification: z.enum(['known_by_cutoff', 'retrospective_current_catalog']).default('known_by_cutoff'),
       sampling: z.enum(['daily', 'weekly', 'monthly']).default('weekly'),
       evidenceMode: fxEvidenceMode.default('retrospective'),
@@ -1828,7 +1872,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     }).strict().safeParse(request.query)
     if (!parsed.success) return reply.code(422).send({ error: { code: 'invalid_allocation_history_scope' } })
     const scope = parsed.data
-    if (!scope.asset && !scope.currency || scope.currency && scope.basis === 'position_count') return reply.code(422).send({ error: { code: 'invalid_allocation_currency_scope' } })
+    if (scope.basis === 'position_count' ? scope.currency : !scope.asset && !scope.currency) return reply.code(422).send({ error: { code: 'invalid_allocation_currency_scope' } })
     if (scope.evidenceMode === 'knowledge' && scope.classification !== 'known_by_cutoff') return reply.code(422).send({ error: { code: 'incompatible_classification_clock' } })
     const start = Date.parse(scope.from)
     const end = Date.parse(scope.asOf)
@@ -1864,20 +1908,32 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const instrumentsInScope = [...new Set(evidence.flatMap(({ observation }) =>
         observation.instrument && z.uuid().safeParse(observation.instrument).success ? [observation.instrument] : []))]
       const catalog = instrumentsInScope.length ? await tx.select({ id: instruments.id, createdAt: instruments.createdAt,
-        market: markets.id, event: markets.eventId, category: markets.category, categoryAsOf: markets.updatedAt, outcome: instruments.outcomeType })
-        .from(instruments).innerJoin(markets, eq(instruments.marketId, markets.id))
+        market: markets.id, event: markets.eventId, title: markets.title, marketExternalId: markets.externalId, category: markets.category, categoryAsOf: markets.updatedAt, outcome: instruments.outcomeType, nativeEvent: events.externalId,
+        expectedResolutionAt: events.resolvesAt, eventAsOf: events.updatedAt })
+        .from(instruments).innerJoin(markets, eq(instruments.marketId, markets.id)).innerJoin(events, eq(markets.eventId, events.id))
         .where(inArray(instruments.id, instrumentsInScope)) : []
       const catalogById = new Map(catalog.map((row) => [row.id, row]))
       const ids = [...new Set(catalog.map((row) => row.market))]
-      const reviewed = scope.dimension === 'byUnderlying' && ids.length ? await tx.select().from(underlyingMarketMappings)
-        .where(and(inArray(underlyingMarketMappings.marketId, ids), lte(underlyingMarketMappings.reviewedAt, new Date(asOf)))) : []
+      const usesReviews = ['byUnderlying', 'byRegion', 'bySubcategory', 'byContractType'].includes(scope.dimension)
+      const aliases = usesReviews || scope.dimension === 'byResolutionHorizon' ? await simulationNatives(tx, ids) : new Map<string, { native: string }>()
+      const reviewIds = [...new Set(ids.map((id) => aliases.get(id)?.native ?? id))]
+      const reviewed = usesReviews && reviewIds.length ? await tx.select().from(underlyingMarketMappings)
+        .where(and(inArray(underlyingMarketMappings.marketId, reviewIds), eq(underlyingMarketMappings.review, 'maintainer_reviewed'),
+          lte(underlyingMarketMappings.reviewedAt, new Date(asOf)))) : []
+      const binaryRules = scope.dimension === 'byContractType' && reviewIds.length ? await tx.select().from(reviewedBinaryRules)
+        .where(and(inArray(reviewedBinaryRules.marketId, reviewIds), lte(reviewedBinaryRules.reviewedAt, new Date(asOf)))) : []
+      const schedules = scope.dimension === 'byResolutionHorizon' ? await lifecycleAt(tx, reviewIds, asOf, 5001) : undefined
+      if (schedules && [...schedules.values()].reduce((total, entries) => total + entries.length, 0) > 5000) {
+        return reply.code(422).send({ error: { code: 'allocation_history_schedule_limit' } })
+      }
       const selectedCutoffs = cutoffs.slice(scope.offset, scope.offset + scope.limit)
       const nativeAssets = [...new Set(evidence.map(({ observation }) => observation.asset)
         .filter((asset) => !scope.asset || asset === scope.asset))]
-      if (nativeAssets.length > 8) return reply.code(422).send({ error: { code: 'allocation_history_denomination_limit' } })
-      const [preference] = scope.currency ? await tx.select({ fiatSource: users.fiatReferenceSource, stablecoinSource: users.stablecoinReferenceSource })
+      if (scope.basis !== 'position_count' && nativeAssets.length > 8) return reply.code(422).send({ error: { code: 'allocation_history_denomination_limit' } })
+      const monetary = scope.basis !== 'position_count'
+      const [preference] = scope.currency && monetary ? await tx.select({ fiatSource: users.fiatReferenceSource, stablecoinSource: users.stablecoinReferenceSource })
         .from(users).where(eq(users.id, request.principalId!)).limit(1) : []
-      const rates = scope.currency ? await loadFx(tx, selectedCutoffs[0] ?? from, selectedCutoffs.at(-1) ?? asOf,
+      const rates = scope.currency && monetary ? await loadFx(tx, selectedCutoffs[0] ?? from, selectedCutoffs.at(-1) ?? asOf,
         { assets: nativeAssets, currency: scope.currency, mode: scope.evidenceMode, cutoffs: fxAnchors(selectedCutoffs) }) : []
       const project = prepareHistoricalProjection(evidence)
       const items = selectedCutoffs.map((at) => {
@@ -1886,9 +1942,9 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         const rows = new Map<string, Decimal>()
         let unmarkedPositions = 0, unavailablePositions = 0, unmappedPositions = 0, missingConversions = 0
         const references = new Map(nativeAssets.map((asset) => [asset,
-          scope.currency ? selectRate(rates, asset, scope.currency, at, { ...preference, mode: scope.evidenceMode }) : null]))
+          scope.currency && monetary ? selectRate(rates, asset, scope.currency, at, { ...preference, mode: scope.evidenceMode }) : null]))
         const add = (id: string, value: string, asset: string) => {
-          const amount = scope.currency ? convertAmount(value, references.get(asset)?.rate ?? null) : value
+          const amount = scope.currency && monetary ? convertAmount(value, references.get(asset)?.rate ?? null) : value
           if (amount === null) { missingConversions++; return }
           rows.set(id, (rows.get(id) ?? new AnalyticalDecimal(0)).plus(amount))
         }
@@ -1908,14 +1964,26 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           if (value === null) { unavailablePositions++; continue }
           const metadata = keys.has(instrumentKey(holding, holding.instrument)) ? catalogById.get(holding.instrument) : undefined
           const stable = metadata && (scope.evidenceMode === 'retrospective' || metadata.createdAt.toISOString() <= at) ? metadata : undefined
-          const category = stable && (scope.classification === 'retrospective_current_catalog' || stable.categoryAsOf.toISOString() <= at) ? stable.category : null
-          const underlying = stable ? [...new Set(reviewed.filter((row) => row.marketId === stable.market && row.reviewedAt.toISOString() <= at)
-            .map((row) => row.underlying))] : []
+          const categoryCutoff = scope.classification === 'retrospective_current_catalog' ? asOf : at
+          const historicalCategory = stable && stable.categoryAsOf.toISOString() <= categoryCutoff ? stable.category : null
+          const capturedCategory = stable && input.demoCapture
+            ? demoMarketAt(input.demoCapture, holding.venue, stable.marketExternalId, categoryCutoff)?.asOf?.category : null
+          const category = historicalCategory ?? capturedCategory ?? null
+          const reviewedMarket = stable ? aliases.get(stable.market)?.native ?? stable.market : undefined
+          const underlying = reviewed.find((row) => row.marketId === reviewedMarket && row.reviewedAt.toISOString() <= at)
+          const binary = binaryRules.some((row) => row.marketId === reviewedMarket && row.assetCode === holding.asset && row.reviewedAt.toISOString() <= at)
+          const expected = reviewedMarket ? schedules?.get(reviewedMarket)?.findLast((row) =>
+            row.retrievedAt.toISOString() <= at)?.expectedResolutionAt : null
+          const classification = classifyMarket(holding.venue, stable?.nativeEvent ?? '', category,
+            expected ?? (stable && (scope.classification === 'retrospective_current_catalog' || stable.eventAsOf.toISOString() <= at)
+              ? stable.expectedResolutionAt : null), at, underlying, binary, stable?.title)
           const group = {
             byPosition: JSON.stringify([holding.venue, holding.account, holding.instrument]), byInstrument: stable?.id,
             byMarket: stable?.market, byEvent: stable?.event, byCategory: category, byOutcome: stable?.outcome,
             byVenue: holding.venue, byAccount: JSON.stringify([holding.venue, holding.account]),
-            bySettlementAsset: holding.asset, byUnderlying: underlying.length === 1 ? underlying[0] : undefined,
+            bySettlementAsset: holding.asset, byUnderlying: classification.underlying,
+            byRegion: classification.region.value, byResolutionHorizon: classification.resolutionHorizon,
+            bySubcategory: classification.subcategory, byContractType: classification.contractType,
           }[scope.dimension]
           if (!group) unmappedPositions++
           const id = group ?? 'unmapped'
@@ -1931,11 +1999,11 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         }
         const groups = [...rows].map(([id, value]) => ({ id, knownValue: value.toFixed() }))
         const weights = concentration(groups.map((row) => row.knownValue))
-        return { asOf: at, unmarkedPositions, unavailablePositions, unmappedPositions, missingConversions, fxReferences: scope.currency ? [...references].map(([asset, reference]) => ({ asset, reference })) : [], denominator: weights?.denominator ?? null, concentration: weights,
+        return { asOf: at, unmarkedPositions, unavailablePositions, unmappedPositions, missingConversions, fxReferences: scope.currency && monetary ? [...references].map(([asset, reference]) => ({ asset, reference })) : [], denominator: weights?.denominator ?? null, concentration: weights,
           availability: weights === null ? 'unavailable' : unavailablePositions || unmappedPositions || missingConversions ? 'known_subset' : 'known_marked_scope',
           rows: groups.map((row, index) => ({ ...row, weight: weights?.weights[index] ?? null })) }
       })
-      return { from, asOf, asset: scope.asset ?? null, currency: scope.currency ?? null, dimension: scope.dimension, sampling: scope.sampling,
+      return { from, asOf, asset: scope.asset ?? null, currency: monetary ? scope.currency ?? null : null, unit: monetary ? 'amount' : 'position_count', dimension: scope.dimension, sampling: scope.sampling,
         evidenceMode: scope.evidenceMode, classification: scope.classification, basis: scope.basis, scope: scope.basis === 'cash_inclusive' ? 'selected_reconstructed_portfolio_scope' : 'selected_tracked_open_positions',
         total: cutoffs.length, offset: scope.offset, limit: scope.limit, items }
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' })

@@ -11,6 +11,7 @@ const config = loadConfig()
 const defillamaAuthorized = config.nodeEnv === 'development' && ['127.0.0.1', '::1'].includes(config.host)
   && process.env.DEFILLAMA_FX_ACQUISITION_AUTHORIZED === 'YES'
 const pusdKey = config.coingeckoPusdKey
+const jupUsdKey = config.coingeckoJupUsdKey
 const fetchArchive = source === 'ecb' && config.ecbReferenceAuthorized ? refreshEcb
   : source === 'ecb-annual' && config.ecbReferenceAuthorized ? refreshEcbAnnual
   : source === 'defillama-current' && defillamaAuthorized ? refreshDefillama
@@ -19,8 +20,8 @@ const fetchArchive = source === 'ecb' && config.ecbReferenceAuthorized ? refresh
   : source === 'kraken' && config.krakenFxAuthorized ? refreshUsdc
   : source === 'coingecko-pusd' && pusdKey ? (db: Parameters<typeof archivePusd>[0], signal: AbortSignal) => archivePusd(db, pusdKey, signal)
   // Exact JUPUSD mint, daily points with same-day reported volume only.
-  : source === 'coingecko-jupusd' && pusdKey ? (db: Parameters<typeof archiveStablecoin>[0], signal: AbortSignal) =>
-    archiveStablecoin(db, 'JUPUSD', pusdKey, signal, fetch, argument === undefined ? 90 : Number(argument))
+  : source === 'coingecko-jupusd' && jupUsdKey ? (db: Parameters<typeof archiveStablecoin>[0], signal: AbortSignal) =>
+    archiveStablecoin(db, 'JUPUSD', jupUsdKey, signal, fetch, argument === undefined ? 90 : Number(argument))
   : null
 if (!fetchArchive || process.env.FX_ARCHIVE_AUTHORIZED !== 'YES') throw new Error('Select and explicitly authorize the FX archive source')
 const { database, pool } = createDatabase(config)

@@ -1,0 +1,56 @@
+# Railway deployment preparation
+
+Use one application service and one persistent PostgreSQL service. No service has been provisioned.
+
+## Service settings after the frontend merge
+
+Use the repository root and Node 24. Configure the commands in Railway service settings or the project's existing Railway Infrastructure as Code. Start with one application replica and keep it awake if continuous workers are enabled.
+
+| Setting | Value |
+| --- | --- |
+| Build | sh backend/deploy/railway-build.sh |
+| Pre-deploy | npm run db:migrate --prefix backend |
+| Start | sh backend/deploy/railway-start.sh |
+| Readiness check | /readyz |
+| Listening port | Railway-provided PORT |
+
+The build requires the merged frontend and its lockfile. Keep pre-deploy limited to database work. Railway runs it in a separate container. The startup script serves the compiled SPA on the same origin as the API. API, documentation and missing static paths retain ordinary HTTP errors. Use /healthz for process liveness and /readyz for PostgreSQL connectivity. Hosted database connections require verifiable TLS. Keep TLS overrides out of the database URL. Set NODE_EXTRA_CA_CERTS before startup and migration if the approved database uses a private trust root. [Railway pre-deploy](https://docs.railway.com/deployments/pre-deploy-command) · [Railway health checks](https://docs.railway.com/deployments/healthchecks)
+
+## Runtime profiles
+
+| Profile | Authentication and data |
+| --- | --- |
+| local | Loopback and the ignored development bearer. Uses existing authorized local acquisition and tracking. |
+| hosted_demo | External authentication with pre-provisioned owners. HOSTED_SAMPLE_DATA_AUTHORIZED=YES and an absolute DEMO_DATASET_PATH permit an approved captured Sample. |
+| production | External authentication with pre-provisioned owners. Public signup, provider activation and Sample distribution require separate release validation. |
+
+Hosted profiles require DATABASE_URL, DB_SSL=true, explicit CORS_ORIGINS, EXTERNAL_AUTH_ISSUER (HTTPS), EXTERNAL_AUTH_AUDIENCE (the API audience) and EXTERNAL_AUTH_PUBLIC_KEY_FILE (absolute path to the issuer's RS256 SPKI public key). Hosted mode rejects DEV_AUTH_TOKEN. Rotate the public key through a planned redeploy with the issuer. An access token must have a valid signature, issuer, audience, subject and lifetime. Map the exact issuer and subject to an existing owner by provisioning users.auth_subject as JSON.stringify([issuer, subject]). The frontend must obtain an API access token from the selected issuer and use same-origin API paths. [JWT verification contract](https://github.com/panva/jose/blob/main/docs/jwt/verify/functions/jwtVerify.md)
+
+Use only approved owner-scoped Sample configuration and shared market, lifecycle and FX evidence. Export those separately from private wallets and unrelated development records. The 16-market capture stays outside Git. See [Sample readiness](SAMPLE_LIVE_READINESS.md).
+
+## Recovery and rollout
+
+Take and rehearse a database backup before migration. Retain the previous artifact and its schema compatibility requirements. Roll back the application only while the schema remains compatible. If rollback requires a schema restore, restore the backup to a separate PostgreSQL instance and verify ownership and evidence before switching. Record the backup cutoff and account for later writes. Verify graceful SIGTERM and lease recovery.
+
+After PR #1 merges, build the real frontend, verify browser authentication and signed-out behavior, test the production ingress rate budget and confirm PostgreSQL TLS. Validate the approved Sample import and restart on the intended host. Hosted provider acquisition is disabled by default. Verify the deployment rights, intended audience and data retention before granting each source flag. Never copy local evaluation flags into hosted configuration as a substitute for approval.
+
+The current PR #1 artifact was built from a temporary read-only source export. A local built-server test loaded its Replay deep link, loaded the hashed Vite bundle, returned a JSON 404 for an unknown API path and passed database readiness. A separate production-mode HTTP regression checks external owner isolation, rejection of the development bearer, and wrong-audience and unprovisioned claims. The compiled server also started in hosted-demo mode against disposable PostgreSQL using a trusted local TLS certificate. Migrations, readiness, the SPA route and the signed-out gate passed. Browser identity, Railway TLS and worker rights still require the intended environment.
+
+The audited PR #1 build still selects live mode through Vite development flags and sends its requests under the local development proxy prefix. Before a hosted release, the frontend integration must enable live mode in the intended hosted profile, replace that transport prefix with the same-origin API route, and attach issuer access tokens through its runtime authentication flow. Do not inject the local bearer in a production bundle. Serving the compiled HTML and bundles does not establish browser API authentication.
+
+## Hosted source and worker configuration
+
+These flags apply only to externally authenticated hosted_demo or production profiles. Each must be explicitly set to YES. Keep all others unset or NO. Local settings never grant hosted access. The public market endpoints can serve approved data to the configured application audience. Restrict ingress separately if the data is only approved for private demonstration.
+
+| Capability | Hosted authorization and dependencies |
+| --- | --- |
+| Polymarket public market data | HOSTED_POLYMARKET_MARKET_DATA_AUTHORIZED. The market stream separately requires HOSTED_POLYMARKET_MARKET_STREAM_AUTHORIZED and the tracking worker. |
+| Polygon resolution verification | HOSTED_POLYGON_RPC_AUTHORIZED with the server-side HTTPS POLYMARKET_POLYGON_RPC_URL, plus HOSTED_POLYMARKET_CTF_RESOLUTION_AUTHORIZED for supported CTF proof. Requires Polymarket public market authorization. No hosted wallet synchronization is enabled. |
+| Kalshi public market data | HOSTED_KALSHI_MARKET_DATA_AUTHORIZED and KALSHI_ENVIRONMENT=production. No exchange account credential is used. |
+| Jupiter Prediction | HOSTED_JUPITER_POLYMARKET_AUTHORIZED and HOSTED_JUPITER_KALSHI_AUTHORIZED with JUPITER_API_KEY. Both upstream approvals are needed because the existing service exposes both families. Public historical execution collection also needs HOSTED_JUPITER_EXECUTION_FEED_AUTHORIZED and the tracking worker. Forecast and private wallet ingestion remain local. |
+| Hyperliquid and Manifold | HOSTED_HYPERLIQUID_MARKET_DATA_AUTHORIZED or HOSTED_MANIFOLD_MARKET_DATA_AUTHORIZED. Manifold remains MANA-only. Optional Hyperliquid underlying context needs HOSTED_COINGECKO_HYPERLIQUID_CONTEXT_AUTHORIZED and a CoinGecko Pro key. |
+| Predexon and Prediction.com | Set HOSTED_PREDEXON_POLYMARKET_MARKET_DATA_AUTHORIZED, HOSTED_PREDEXON_KALSHI_MARKET_DATA_AUTHORIZED, HOSTED_PREDICTION_POLYMARKET_MARKET_DATA_AUTHORIZED, or HOSTED_PREDICTION_KALSHI_MARKET_DATA_AUTHORIZED individually. Set the selected service credential server-side, including PREDICTION_COM_API_KEY for Prediction.com. |
+| FX acquisition | HOSTED_ECB_FX_AUTHORIZED, HOSTED_KRAKEN_USDC_FX_AUTHORIZED, HOSTED_COINGECKO_PUSD_FX_AUTHORIZED, and HOSTED_COINGECKO_JUPUSD_FX_AUTHORIZED act independently. CoinGecko requires the existing Pro or Demo credential. Bounded historical backfill additionally needs FX_ARCHIVE_AUTHORIZED=YES. DefiLlama evaluation retains its separate local archive path. |
+| Shared market worker | HOSTED_MARKET_TRACKING_AUTHORIZED and MARKET_TRACKING_RETENTION_DAYS. Tune MARKET_TRACKING_INTERVAL_MS within its supported range. The worker services eligible shared markets for owned workspaces and uses existing leases and budgets. Hosted account collection is disabled and local account allowlists have no effect. |
+
+Secrets belong in application service variables or narrowly readable runtime mounts. Only the configured public issuer verification key may be bundled as a public artifact. Use an isolated authorized database to rehearse the Sample import, including native identities, outcome mappings, lifecycle evidence, archived quotes and required FX. Validate the private manifest before importing it, provision the external owner, and use the ordinary /v1/sample initializer. Copy approved evidence only and independently reconcile the seven open holdings and both settlement postings. A hosted configuration flag records operator authorization. It does not certify a provider license or deployment health.

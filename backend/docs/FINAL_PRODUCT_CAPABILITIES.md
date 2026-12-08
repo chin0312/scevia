@@ -1,0 +1,98 @@
+# Final product capability consolidation
+
+Base main includes PR #11 and PR #12. Initial frontend reference is PR #1 at a7674e62125844d0c4e1517b88ba24f0027fd73e. Follow-up review covers the changed live views at fd1ac74d9a6c5bc06e98a0542cae86ccdc49e7fa. The backend branch does not vendor its web files. Use the [live Sample record](SAMPLE_LIVE_READINESS.md) for evidence obtained on the accepted executable revision. Entries below separate demonstrated behavior from new work and missing evidence.
+
+| Surface | Decision and backend contract | Evidence or frontend binding |
+| --- | --- | --- |
+| Overview and live holdings | Retain. Portfolio accounting and tracking valuation supply quantity, basis, current mark, P&L and coverage. | Available for Actual, Paper and Sample when evidence supports each value. Keep tracked scope separate from complete cash and account reporting. |
+| Accounts, transactions and manual holding entry | Retain. Owner-scoped portfolio, provider-account, correction and accounting routes. | Bind previews and revision-checked confirmation. Holdings-first views must support unknown cash, fees and basis. |
+| Portfolios, Paper, Sample | Retain. Portfolio mode/lifecycle contracts and the shared Sample/Demo initialization and refresh routes. | Use Sample live refresh continuation and coverage. Avoid fixture fallback. Unverified Paper payouts must stay unavailable. |
+| Composition and history | Retain. Allocation history accepts a single cutoff for a current snapshot. | Market value, gross acquisition cost, fee-inclusive basis, and position counts have separate denominators. Cash-inclusive requires complete evidence. Details below. |
+| Performance and attribution | Conditionally retain. Native and reporting performance, periodic returns and attribution depend on eligible opening/closing evidence and FX. | Display method and qualified windows. The accepted Sample produced 101 eligible points. The final executable revision reproduced 101 eligible points after restart. |
+| Trading Research, cohorts and scatter | Retain. Trade research uses authoritative exit quantities, pre-exit size, exact notional, and fee or FX coverage. | Keep settled-outcome research separate. Maker/taker is conditional on exact reported fill evidence. Never assign a role to paper or hypothetical fills. |
+| Portfolio and market calibration | Conditionally retain. Resolved positions and market-reference calibration. | Accepted Sample had two verified observations per calibration surface. Display population size and exclusions. |
+| Risk, liquidity and schedule | Conditionally retain. Exposure, reviewed settlement bounds and underlying stress. | Require eligible books, verified rules, and correct native or FX denominators. Hide liquidation capacity where only indicative marks exist. |
+| Overlap, relationships and correlation | Retain qualified comparisons. Reviewed relationship revisions and aligned historical references. | Preserve exact instrument, event, underlying and reviewed direction separately. Genuine archived Sample pair had 39 changes. Do not use correlation as settlement proof. |
+| Event, Market and Position details | Retain. Market event, market and position-detail reads. | Use canonical identity, provenance, eligible navigation and portfolio context. Preserve frozen Scenario and Replay reference details. |
+| Market discovery | Retain conditional provider search, resolve and registration. | Use exact outcomes, preserve disabled, stale and missing states, and never turn search suggestions into authoritative prices. Catalog pages include shared classification using stored reviewed facts when the exact native market is known. |
+| Scenario Lab, conversion and Historical Replay | Retain. Owner-scoped portfolio and independent baselines, authoritative evaluation and immutable saved results. | Preserve scoped hypothetical funds and per-asset assumptions. Use server preview and confirmation for Paper conversion. |
+| Notifications | Retain the operational inbox and read actions. | Bind owner and selected portfolio scope. Keep fixture-only notifications outside normal mode. |
+| Country | Remove as a product dimension. | Remove Country controls, drill-down grouping and comparison filters. Geographic scope stays in Region. |
+| Synthetic fixture controls | Exclude from normal use. | Keep illustrative chart data, implied settlement and unavailable-source substitutions inside explicitly labelled fixture development. |
+| Deployment | Conditional. External identity and same-origin serving implemented for pre-provisioned owners. | Hosted live providers and public release require explicit authorization and operational validation. See [runbook](DEPLOYMENT_READINESS.md). |
+
+## Composition contract
+
+Use GET /v1/portfolios/:id/analytics/allocation-history. Groupings include byCategory, byVenue, byAccount, byOutcome, bySettlementAsset, byUnderlying, byRegion, byResolutionHorizon, bySubcategory and byContractType, plus position, instrument, market and event. Monetary measures require a native asset or reporting currency. Count is dimensionless and can span native denominations without FX. An optional asset restricts count to that asset. Cash and entitlements retain separate buckets unless settlement asset, account or venue gives meaningful affiliation.
+
+Horizon uses the existing Risk bucket names and a scheduled resolution date eligible at the requested cutoff. The date is a schedule hint and does not prove when a contract settles. Event, Market and Position detail expose classification, and Market and Position detail include provenance and reviewed contract facts where available. The region taxonomy reserves Global, North America, South America, Europe, Asia, Africa, Oceania, Multi-region and Unclassified. A reviewed deterministic rule maps the exact Kalshi US Federal Reserve decision series to North America. Missing geographic evidence stays Unclassified. Named central-bank subjects, exact benchmark series, bounded crypto topic rules and supported Hyperliquid contract templates qualify additional markets without using the exchange location or ticker as geography. Company headquarters alone does not qualify a global product or AI announcement. An exact US Federal Reserve series supplies Monetary policy. Reviewed global crypto price mappings supply Global, Crypto price and the reviewed price condition type. Independently reviewed binary rules supply Standard binary. Exact native aliases carry reviewed data onto Sample positions. Unmapped classifications remain explicit. Catalog discovery uses exact stored native facts when available. Trade Research exposes classifications and supports grouping by region, subcategory and contract type, with an optional region filter. Research classifications describe the selected analytical cutoff. Unknown subjects remain unclassified. Fixture-only controls are listed below.
+
+GET /v1/product-capabilities exposes the allocation dimensions, supported measures, Region taxonomy, deployment profile, supported settlement boundary and configured Sample state. Read provider status separately from GET /v1/providers. For unclassified positions, preserve their amounts and weights in the named unknown group.
+
+The ordinary-server 16-market curated rerun reconciled all seven eligible open positions for Region, Subcategory and Contract type. Region results were four Unclassified, one North America and two Global. The gross-cost horizon rows reconciled to 23.313058073268 USD with zero missing conversions. Of that amount 14.613651173268 USD had no eligible expected-resolution date. The existing resolved payouts and archived correlation checks passed in the same run.
+
+## Working checklist
+
+- [x] Confirm merged PRs #11 and #12 and no competing open deployment PR.
+- [x] Implement same-origin SPA serving with API error preservation and restricted external owner authentication. Exercise compiled page and authenticated API contracts independently.
+- [x] Add region and horizon breakdowns with mark and acquisition-cost support, and dimensionless cross-asset counts.
+- [x] Apply shared classifications in discovery, Event/Market/Position detail, composition and Trade Research. Use exact provider series, reviewed facts, qualified provider subjects and retained Sample categories. Leave evidence gaps unclassified.
+- [x] Record the page-by-page decisions and integration/removal checklist against the latest PR #1.
+- [x] Verify populated classification and composition results on the accepted private 16-market Sample.
+- [x] Run the ordinary-server baseline, including restart and populated database migration. The checkpoint run passed 34/34. Run the independent hosted startup and migration smoke against trusted TLS PostgreSQL.
+- [x] Revalidate the retained product scope and PostgreSQL CI on executable revision 623068625935b9442ccbc6ded9bfc2662df71692.
+- [x] Configure source-specific hosted permissions, worker and FX routes. The deterministic hosted integration checks the native public market worker and ECB persistence while private account collection stays disabled.
+- Release gates: the merged browser integration, selected identity provider, Railway PostgreSQL TLS and approved hosted source permissions. No service or public data distribution is authorized by this checklist.
+
+## Frontend bindings for this increment
+
+- In live Composition, extend the snapshot and history dimension mapping for Region, Subcategory, Contract type and Resolution horizon. Send the desired basis to allocation history for horizon cost instead of using the marked-value-only Risk timeline. Keep the timeline for schedule presentation.
+- The latest consolidated Composition can use the dimensionless cross-asset count without either an asset or currency. For amount measures, preserve native asset selection or consolidated FX, and enable the horizon snapshot with the same year-window bounds.
+- Bind the latest Consolidated Performance surface to reporting-performance as it currently does. Keep points where completeValue or eligible TWR are absent differentiated, and preserve the cutoff label when requesting drawdown through the last eligible point.
+- Keep the returned group IDs and backend weights. A named unknown bucket still belongs in the denominator. Use the linked Market Detail classification for position drill-down. Avoid deriving reviewed resolution or geographic facts from titles.
+- Remove the Country detail dimension and its geography drill-down grouping from the shared classification helper and fixture views. Display reviewed Global for the qualifying crypto price conditions. Keep insufficient geography Unclassified.
+- Read product capabilities for supported combinations, then use portfolio and market evidence status for per-selection availability. Expose supported research region, subcategory and contract-type groupings in the live adapter, and add maker/taker only where actual fill-role availability exists.
+
+The final classified Trade Research run reconciled all 12 exits across three groups. North America and Global each had three exits, and six were Unclassified. It retained both verified settlements and cash-inclusive composition. This run had 100 eligible return points and qualified the ending point as outside the declared history interval. Keep that qualification visible and verify current coverage after the tracking worker has run.
+
+### Specific fixture adjustments
+
+- Remove the Region → Country → Event hierarchy and Country breakdown drawer in the fixture Analytics composition view. The retained path is Region → Event → Position. Partition by authoritative groups and preserve unknown geography.
+- Remove the fixture Overview's hard-coded last-visit caption. A real last-visit comparison requires persisted visit state, which is outside the MVP. Use the current portfolio cutoff or an explicitly selected period.
+- Keep the fee review drawer for recorded or reviewed fee coverage. The fixture estimated-fee schedule and tooltip arithmetic cannot stand in for unknown provider fees on Actual portfolios.
+- Keep the Risk downside ladder and relationship actions only over supported reviewed payoffs. Suppress fixture-derived combinations and any equivalence label inferred solely from shared names, underlying or correlation.
+
+The classified Sample recovered its eligible ending return automatically. After two ordinary worker cycles and a restart, all seven open positions had eligible marks, all 101 return points were eligible, and the latest complete value was 4005.053413896584 USD. Jupiter’s latest held book advanced from 08:08:15 to 08:09:27 UTC across the restart. The Sample, its historical prices, and its 37 hypothetical trades were reused.
+
+## Page-by-page MVP decisions
+
+Reviewed PR #1 at fd1ac74d9a6c5bc06e98a0542cae86ccdc49e7fa. The fixture and live routes share presentation components. Fixture output is usable for design QA only. All paths below are relative to /v1.
+
+| Page or interaction | Decision | Authoritative binding and condition |
+| --- | --- | --- |
+| App shell and portfolio selector | Retain and integrate | Read /portfolios as the authenticated owner. Preserve mode and archive state. Resolve Sample through /sample and use the returned workspace. Remove fixture workspace IDs and venue counts from normal mode. |
+| Overview value, net P&L, cash, committed capital, holdings and recent activity | Retain conditionally | Use portfolio accounting, tracking/valuation, and record reads. Use tracked known components only under their tracked labels. Never present missing deposited capital, fees or cash as zero. Display refresh clock and source. |
+| Overview allocations, upcoming resolutions and win-rate tiles | Retain conditionally | Use allocation-history at the cutoff, exposure schedule, and resolved-positions. Show a denominator or verified sample count. Remove hard-coded last-visit tracking. |
+| Analytics Performance, Monthly, drawdowns and statistics | Retain conditionally | Use analytics/performance (including periodicReturns and drawdownEpisode) and analytics/reporting-performance. Retain eligible chart and comparison periods. Use the latest eligible cutoff for labelled drawdown. Omit fixture-only statistics with no eligible backend metric. |
+| Analytics Composition, filters, treemaps and attribution | Retain and integrate | Use allocation-history for dimension and basis selection across native and reporting units. Hierarchies drill from a retained group to event and position. Use authoritative attribution from performance responses. Country is removed from navigation, detail grouping and recorded classification displays. |
+| Trade Research, rank, cohort, distribution and scatter | Retain conditionally | Use analytics/trade-research rows, groups and coverage. Use entry execution price for price-band analysis, pre-exit size for position-size analysis, and backend age bands. Group by region, subcategory and contract type where relevant. Actual Maker/Taker uses reported roles. Omit the control when no eligible population exists. |
+| Portfolio calibration, market calibration, resolved positions | Retain conditionally | Use analytics/resolved-positions and /market-references/calibration. Render verified outcome count separately from closed trades and price observation coverage. |
+| Risk summaries, concentration, valuation and liquidity | Retain conditionally | Use analytics/exposure and liquidity evidence. Render known and unsupported components separately. Keep observed depth and mark-based calculations qualified. |
+| Risk payoffs, scenarios, downside ladder and schedule | Adjust | Use reviewed settlement bounds and analytics/underlying-stress where eligible. Label lifecycle schedule as a hint and suppress ladder segments or joint payoffs that require unreviewed relationships. Group horizon cost through allocation-history. |
+| Risk overlap, event relationships and correlation | Retain conditionally | Use analytics/overlap, /event-relationships/revisions and /market-references/aligned. Keep reviewed and candidate relations separate. Present overlap and correlation as descriptive measurements. |
+| Accounts connection, pause, rename, archive and restore | Retain conditionally | Use provider and portfolio capabilities plus owner-scoped portfolio and account routes. In hosted profiles keep private source connection controls hidden until separately authorized and implemented for that source. |
+| Manual and Paper records, preview and correction drawers | Retain and integrate | Use accounting manual-record preview and confirm, record and adjustment routes. Keep verified Paper settlement and conditional corrections. Hide unsupported void/refund and trading actions. |
+| Market discovery, external link, event/market/position DeepDive | Retain conditionally | Use /market-catalog, /market-catalog/resolve, /market-events/:id, /markets/:id and accounting/position-detail. Use returned native resolution, classification, reference qualification and official navigation. Hide unsupported direct-link assumptions. |
+| Scenario Lab setup, market selection, impact, comparison and save | Retain and integrate | Use owner-scoped scenario baseline, evaluate, save and comparison contracts on the selected portfolio or independent simulation. Use qualified prices and actual versus hypothetical accounting separately. |
+| Scenario-to-Paper | Retain conditionally | Use the server-generated preview and revision-bound confirmation. Disable when a required quote, funding bucket or authoritative scenario result is unavailable. |
+| Replay setup, trade path, charts and saved detail | Retain conditionally | Use the simulation replay API and immutable result detail. Keep verified chronology and explicitly hypothetical execution, risks and fees. Hide unavailable provider payouts and unsupported replay controls. |
+| Notifications, filters, settings and help | Retain and integrate | Read and mark notifications through the owner-scoped inbox. Use /preferences/reporting for currency. Keep display toggles client-side and remove any fixture notification or documentation link presented as live account activity. |
+| Account administration | Adjust | Supported owner identity and workspace actions remain. Keep signup, subscriptions and payment UI out of the MVP. Hosted authentication is an identity-provider binding and uses no development bearer. |
+
+Neither code nor fixture charts may infer settlement equivalence or convert known unknowns into observations. Shipping the latest browser integration remains a separate release operation.
+
+## Final backend acceptance
+
+The ordinary-server baseline passed 34/34, and curated step 35 passed on executable revision 623068625935b9442ccbc6ded9bfc2662df71692. The existing 16 markets and 37 hypothetical executions were preserved. The seven current holdings reconciled to five Global, one North America and one Unclassified. Cohort, calibration, composition, correlation, Scenario-to-Paper and frozen Replay checks passed. After two worker cycles and restart all seven marks were eligible and all 101 return points were eligible. Consolidated value after restart was 4005.109373167108 USD. The held Jupiter quote advanced from 08:32:15 to 08:33:27 UTC across restart.
+
+Lint, typecheck, 248 tests, production build and [PostgreSQL CI](https://github.com/chin0312/scevia/actions/runs/48020261299) passed. The compiled hosted-mode smoke exercised verified PostgreSQL TLS, migration, readiness, SPA routing and the signed-out gate. Provider rights, the Railway deployment and browser authentication remain separate release gates.

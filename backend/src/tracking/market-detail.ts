@@ -1,10 +1,12 @@
+import { demoMarketAt } from '../demo/dataset.js'
+import { classifyMarket } from './classification.js'
 import { boundNavigation } from './catalog-navigation.js'
 import { readEventRelationships } from './event-relationships.js'
-import { and, asc, eq, inArray, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, lte, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { Database } from '../db/client.js'
-import { events, instruments, instrumentUpstreamReferences, markets, portfolios } from '../db/schema.js'
+import { events, instruments, instrumentUpstreamReferences, markets, portfolios, reviewedBinaryRules, underlyingMarketMappings } from '../db/schema.js'
 import { parseKalshiLink } from '../providers/kalshi/market-data.js'
 import { parseCatalogLink } from './market-link.js'
 import { lifecycleAt, verifiedBinaryResolution } from './lifecycle.js'
@@ -37,7 +39,13 @@ export function registerMarketDetail(app: FastifyInstance, db: Database) {
         : undefined
       const [eventLink] = canonical && canonical !== event.id ? await tx.select({ link: events.officialLink }).from(events)
         .where(eq(events.id, canonical)) : [{ link: event.officialLink }]
-      return { event, navigation: boundNavigation(eventLink?.link, 'event') ?? link ?? venueNavigation(event.providerCode), identity: { kind: identity.kind, nativeId: identity.nativeId }, canonicalEventId: canonical, markets: constituents.slice(0, limit), limit, offset,
+      const categories = identity.kind === 'sample_capture'
+        ? [...new Set(identity.capture.markets.filter((market) => market.provider === event.providerCode && market.nativeEvent === identity.nativeId)
+          .map((market) => market.category))]
+        : (await tx.selectDistinct({ category: markets.category }).from(markets).where(eq(markets.eventId, id)).limit(2)).map((row) => row.category)
+      return { event, classification: classifyMarket(event.providerCode, identity.nativeId,
+        categories.length === 1 ? categories[0] ?? null : null, event.resolvesAt, new Date().toISOString(), undefined, false, event.name),
+        navigation: boundNavigation(eventLink?.link, 'event') ?? link ?? venueNavigation(event.providerCode), identity: { kind: identity.kind, nativeId: identity.nativeId }, canonicalEventId: canonical, markets: constituents.slice(0, limit), limit, offset,
         nextOffset: constituents.length > limit && offset + limit <= 10_000 ? offset + limit : null,
         relationships, context: 'current_catalog_metadata' }
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
@@ -77,6 +85,8 @@ export function registerMarketDetail(app: FastifyInstance, db: Database) {
       const latest = complete ? journal.at(-1) : undefined
       const verified = complete ? verifiedBinaryResolution(journal, market.providerCode, cutoff) : null
       const relationships = canonicalEventId ? await reviewedRelationships(tx, canonicalEventId, new Date()) : []
+      const capturedCategory = nativeIdentity.kind === 'sample_capture'
+        ? demoMarketAt(nativeIdentity.historicalCapture, market.providerCode, market.externalId, cutoff)?.asOf?.category : null
       const captureLink = nativeIdentity.kind === 'sample_capture'
         ? nativeIdentity.capture.markets.find((row) => row.provider === market.providerCode && row.nativeMarket === nativeIdentity.nativeId)?.publicLink
         : undefined
@@ -95,6 +105,10 @@ export function registerMarketDetail(app: FastifyInstance, db: Database) {
         market: boundNavigation(upstream?.market, 'market') ?? venueNavigation(exactUpstream.venue),
         event: boundNavigation(upstream?.event, 'event'),
       } : null
+      const [underlying] = canonical ? await tx.select().from(underlyingMarketMappings).where(and(eq(underlyingMarketMappings.marketId, canonical.id),
+        eq(underlyingMarketMappings.review, 'maintainer_reviewed'), lte(underlyingMarketMappings.reviewedAt, new Date(cutoff)))) : []
+      const [binary] = canonical ? await tx.select({ id: reviewedBinaryRules.marketId }).from(reviewedBinaryRules)
+        .where(and(eq(reviewedBinaryRules.marketId, canonical.id), lte(reviewedBinaryRules.reviewedAt, new Date(cutoff)))) : []
       return { ...identity, upstreamNavigation, navigation: boundNavigation(canonical?.link, 'market') ?? verifiedLink(captureLink, market.providerCode, 'market', nativeIdentity.nativeId) ?? venueNavigation(market.providerCode), identity: { kind: nativeIdentity.kind, nativeId: nativeIdentity.nativeId }, canonicalEventId,
         canonicalMarketId: canonical?.id ?? null, outcomes: outcomes.slice(0, 100).map((outcome) => ({
           ...outcome, canonicalInstrumentId: canonical ? canonicalOutcomes.find((row) =>
@@ -103,6 +117,8 @@ export function registerMarketDetail(app: FastifyInstance, db: Database) {
               && ((row.outcomeType === 'up' && outcome.outcomeType === 'yes') ||
                 (row.outcomeType === 'down' && outcome.outcomeType === 'no'))))?.id ?? null : null,
         })), outcomesTruncated: outcomes.length > 100, relationships, asOf: cutoff,
+        classification: classifyMarket(market.providerCode, eventAlias?.nativeId ?? event.externalId, market.category ?? capturedCategory ?? null,
+          latest?.expectedResolutionAt ?? (event.updatedAt.toISOString() <= cutoff ? event.resolvesAt : null), cutoff, underlying, Boolean(binary), market.title),
         metadataContext: 'current_catalog_metadata', lifecycleContext: 'locally_observed_by_cutoff',
         lifecycle: latest?.lifecycle ?? null,
         tradingWindow: {
@@ -136,7 +152,7 @@ async function catalogIdentity(db: Pick<Database, 'select'>, ownerId: string, ex
   const [capture] = await db.select({ demo: portfolios.demo }).from(portfolios).where(and(
     eq(portfolios.ownerId, ownerId), sql`coalesce(${portfolios.demo}->>'catalogRevision', ${portfolios.demo}->>'revision') = ${revision}`,
   )).limit(1)
-  return capture?.demo ? { kind: 'sample_capture' as const, nativeId, capture: capture.demo.dataset, prefix: 'simulation:' + revision + ':' } : null
+  return capture?.demo ? { kind: 'sample_capture' as const, nativeId, capture: capture.demo.dataset, historicalCapture: capture.demo, prefix: 'simulation:' + revision + ':' } : null
 }
 
 async function canonicalEvent(db: Pick<Database, 'select'>, event: typeof events.$inferSelect,
