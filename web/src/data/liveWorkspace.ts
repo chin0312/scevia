@@ -52,6 +52,9 @@ async function settle<T>(p: Promise<T>): Promise<Outcome<T>> { try { return { ok
    key is the full path with its query (portfolio, asset, accounts, cutoff), so no two scopes ever share a result; any
    write clears the window so a read after a mutation always goes to the backend. Keyed per transport. */
 const READ_WINDOW_MS = 1500
+/** The backend allows a bounded number of Sample refresh pages a minute (8), fewer than a large Sample needs. A refused
+ *  page is retried once after the window has passed; `wait` is replaceable in tests. */
+export const refreshPacing = { windowMs: 61_000, wait: (ms: number) => new Promise<void>((res) => setTimeout(res, ms)) }
 const reads = new WeakMap<typeof fetch, Map<string, { at: number; p: Promise<unknown> }>>()
 export function backendRequest(path: string, body?: object, transport: typeof fetch = fetch, method?: 'PATCH' | 'DELETE'): Promise<unknown> {
   let mine = reads.get(transport)
@@ -109,6 +112,8 @@ export interface LiveScope {
   /** The accounts that hold this asset (backend scope discovery). Sent as `accounts` so the backend values the asset
    *  over its own accounts; without it the backend selects every account and withholds the value. */
   accounts: string[]
+  /** The platform this scope is limited to (its accounts are that venue's), or undefined for every venue. */
+  venue?: string
   /** Start of the performance period, or null with the reason it isn't eligible. */
   period: { from: string; bounded: boolean } | { from: null; reason: string }
   performance: Outcome<Performance>
@@ -123,6 +128,8 @@ export interface LivePortfolio {
   scope: { status: 'available' | 'partial' | 'fallback'; issue: FailureKind | null }
   denominations: Outcome<{ asOf: string; groups: Denomination[]; unknownAccounts: number }>
   scopes: LiveScope[]
+  /** Per platform (backend venue code), its scopes: one per settlement asset it holds, over its own accounts. */
+  venues: { venue: string; scopes: LiveScope[] }[]
   /** The last on-demand Sample refresh: the backend refreshes a bounded batch, so `attempted` is usually less than
    *  `total`; markets outside the batch keep their earlier references. Null when no refresh ran in this load. */
   refresh: { attempted: number; total: number; statuses: Record<string, number>; pages: number; complete: boolean; stopped: string | null
@@ -171,8 +178,9 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
   }
   /** A complete Sample refresh: pages from offset 0, passing back each returned revision and `nextOffset` until it is
    *  null (up to four catalog entries a page). A concurrent change (409) re-reads the current revision once; the
-   *  workspace id and its hypothetical ledger are never replaced. A page the backend refuses (rate limit) ends the
-   *  sweep as incomplete with what was visited so far. Statuses are per visited entry, as the backend reports them;
+   *  workspace id and its hypothetical ledger are never replaced. A page refused by the refresh limit is retried once
+   *  after the limit's window; a page refused again (or for another reason) ends the sweep as incomplete with what was
+   *  visited so far. Statuses are per visited entry, as the backend reports them;
    *  `coverage` is the backend's tracking state of every catalog entry after the last page. */
   async function sweep(portfolioId: string, start: string): Promise<NonNullable<LivePortfolio['refresh']>> {
     type Page = { revision?: unknown; refresh?: unknown; refreshCoverage?: { attempted?: unknown; total?: unknown; nextOffset?: unknown }; trackingCoverage?: unknown }
@@ -184,12 +192,18 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
       const at: number = offset
       let page: Page
       try {
-        page = await run(revision, at).catch(async (e: unknown) => {
+        const attempt = () => run(revision, at).catch(async (e: unknown) => {
           if (!(e instanceof BackendError) || e.status !== 409) throw e
           const again = readDemo(await request('sample'))
           if (again.status !== 'available' || again.portfolioId !== portfolioId) throw e
           revision = again.revision
           return run(revision, at)
+        })
+        page = await attempt().catch(async (e: unknown) => {
+          // The refresh limit, not a failure: wait for the backend's window once, then continue from the same page.
+          if (!(e instanceof BackendError) || e.kind !== 'rate_limited' || pages === 0) throw e
+          await refreshPacing.wait(refreshPacing.windowMs)
+          return attempt()
         })
       } catch (e) {
         if (pages === 0) throw e
@@ -241,25 +255,36 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
       settle(request(prefix + '/analytics/denominations?' + new URLSearchParams({ asOf })).then(readDenominations)),
     ])
     const assets = scopeRes.ok ? scopeAssets(scopeRes.value) : [...new Set(valuation.cash.map((c) => c.asset))].sort()
-    const scopes = await Promise.all(assets.map(async (asset): Promise<LiveScope> => {
+    const assetAccounts = (asset: string, venue?: string) => [...new Set(scopeRes.ok
+      ? scopeRes.value.accounts.filter((a) => a.assets.includes(asset) && (!venue || a.venue === venue)).map((a) => a.id)
+      : valuation.cash.filter((c) => c.asset === asset && (!venue || c.venue === venue)).map((c) => c.account))].sort()
+    const makeScope = async (asset: string, accounts: string[], venue?: string): Promise<LiveScope> => {
       const period = eligiblePeriod(valuation, asset)
-      const accounts = [...new Set(scopeRes.ok ? scopeRes.value.accounts.filter((a) => a.assets.includes(asset)).map((a) => a.id)
-        : valuation.cash.filter((c) => c.asset === asset).map((c) => c.account))].sort()
       const sel: Record<string, string> = accounts.length ? { accounts: accounts.join(',') } : {}
       const [exposure, performance] = await Promise.all([
         settle(request(prefix + '/analytics/exposure?' + new URLSearchParams({ asset, asOf, ...sel })).then(readExposure)),
         period.from !== null ? settle(request(prefix + '/analytics/performance?' + new URLSearchParams({ asset, asOf, from: period.from, ...sel })).then(readPerformance))
           : Promise.resolve<Outcome<Performance>>({ ok: false, kind: 'not_eligible', code: period.reason }),
       ])
-      return { asset, accounts, period, exposure, performance, conflicts: revisionConflicts(performance.ok ? performance.value : null, exposure.ok ? exposure.value : null, asOf) }
-    }))
-    const live: LivePortfolio = { portfolioId, valuation, denominations, scopes, refresh: refreshed,
+      return { asset, accounts, venue, period, exposure, performance, conflicts: revisionConflicts(performance.ok ? performance.value : null, exposure.ok ? exposure.value : null, asOf) }
+    }
+    const scopes = await Promise.all(assets.map((asset) => makeScope(asset, assetAccounts(asset))))
+    // Platform scopes: a venue's own accounts per asset it holds. Where the venue is the asset's only venue, its scope
+    // is the asset scope itself (same accounts, same backend results), so nothing is read twice.
+    const venueList = [...new Set(scopeRes.ok ? scopeRes.value.accounts.map((a) => a.venue) : valuation.cash.map((c) => c.venue))]
+    const venues = await Promise.all(venueList.map(async (venue) => ({ venue, scopes: await Promise.all(assets.filter((a) => assetAccounts(a, venue).length).map((asset) => {
+      const own = assetAccounts(asset, venue), whole = scopes.find((sc) => sc.asset === asset)!
+      return own.join(',') === whole.accounts.join(',') ? Promise.resolve({ ...whole, venue }) : makeScope(asset, own, venue)
+    })) })))
+    const live: LivePortfolio = { portfolioId, valuation, denominations, scopes, venues, refresh: refreshed,
       scope: scopeRes.ok ? { status: scopeRes.value.status, issue: null } : { status: 'fallback', issue: scopeRes.kind } }
     const opens = valuation.cash.flatMap((c) => c.openingInventoryAt ?? []).sort()
     const complete = valuation.reporting.completeValue != null
     return { summary, status: 'ready', reason: refreshIssue, financialRevision: valuation.financialRevision, marketRevision: valuation.marketRevision,
       valuationAsOf: asOf, historyStart: opens[0] ?? null, accounts: [], checkedAt, data: null, live, streams: [
-        { id: 'market', state: 'partial', asOf, checkedAt, detail: 'Shared market references with backend freshness and coverage.' },
+        // Market data is recent when this load refreshed every catalog entry and every held position has a usable mark.
+        { id: 'market', state: refreshed?.complete && complete ? 'recent' : 'partial', asOf, checkedAt,
+          detail: refreshed?.complete && complete ? 'Every market refreshed for this valuation.' : 'Shared market references with backend freshness and coverage.' },
         { id: 'valuation', state: complete ? 'cached_snapshot' : 'partial', asOf, checkedAt, detail: 'Canonical backend valuation.' },
       ] }
   }

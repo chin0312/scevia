@@ -19,7 +19,7 @@ import { DEFAULT_FEES, estimateFee, type FeeAssumption, type FeeSchedule, type F
 import type { Denomination, PortfolioData, AccountRef, Category, ClosedTrade, DataSource, OpenPosition, Platform, RelClass, Relation, RiskEvent, Side } from '../data/types'
 import { orderVenues, venueName, venuesOf } from '../data/venues'
 import { composition, knownSubtotal as knownSubtotalOf, pearson, weightOverlap } from './analytics'
-import { DIMENSIONS, UNCLASSIFIED, comparableKey, countryOf, horizonOf, regionOf, underlyingOf, type Dimension } from './classification'
+import { DIMENSIONS, UNCLASSIFIED, comparableKey, horizonOf, regionOf, underlyingOf, type Dimension } from './classification'
 export type { RelClass, Relation }
 export type { RelProvenance } from '../data/types'
 
@@ -432,7 +432,8 @@ export type AllocationBy = 'category' | 'platform' | 'event'
 export const COMPOSITION_BY = DIMENSIONS
 export type CompositionBy = Dimension
 export type TreeLevel = Dimension | 'event' | 'market' | 'position'
-export type CompositionBasis = 'value' | 'cost' | 'count'
+/** Market value, gross cost (shares × execution price, before fees), cost with fees, or position count. */
+export type CompositionBasis = 'value' | 'gross' | 'cost' | 'count'
 /** A level of the composition hierarchy (treemap). */
 export interface CompositionNode { key: string; label: string; value: number; missing: number; ids: string[]; children?: CompositionNode[] }
 /** Dimensions allocation history can use: closed trades in the Sample portfolio record no event. */
@@ -802,7 +803,6 @@ export function createFinance(P: PortfolioData) {
       case 'subcategory': return ev?.subcategory ? [ev.subcategory, ev.subcategory] : g(UNCLASSIFIED)
       case 'underlying': return g(underlyingOf(ev?.underlying))
       case 'region': return g(regionOf(ev?.geography))
-      case 'country': return g(countryOf(ev?.geography))
       case 'platform': return [p.platform, venueName(p.platform)]
       case 'outcome': return [p.side, p.side]
       case 'horizon': return g(horizonOf(p.resolves, TODAY))
@@ -811,7 +811,7 @@ export function createFinance(P: PortfolioData) {
       case 'account': return [p.accountId, accountOf(p.accountId)?.label ?? 'Account']
     }
   }
-  const amountOn = (p: Position, basis: CompositionBasis) => basis === 'count' ? 1 : basis === 'cost' ? p.cost : Number.isFinite(p.value) ? p.value : null
+  const amountOn = (p: Position, basis: CompositionBasis) => basis === 'count' ? 1 : basis === 'cost' ? p.cost : basis === 'gross' ? p.cost - p.fees : Number.isFinite(p.value) ? p.value : null
   function compositionOf(f: PlatformFilter, by: TreeLevel, basis: CompositionBasis) {
     return composition(positionsFor(f).map((p) => { const [key, label] = groupOf(p, by); return { key, label, amount: amountOn(p, basis), ids: [p.id] } }))
   }
@@ -907,7 +907,7 @@ export function createFinance(P: PortfolioData) {
   }
   /** Classification of a position's event for attribute comparison. Each value is the group key and label; an
    *  unrecorded value is the Unclassified group, which is never shared. */
-  const CLASS_ATTRS = ['category', 'subcategory', 'underlying', 'region', 'country', 'contract', 'horizon', 'settlement'] as const
+  const CLASS_ATTRS = ['category', 'subcategory', 'underlying', 'region', 'contract', 'horizon', 'settlement'] as const
   function classOf(p: Position | undefined) {
     const c = Object.fromEntries(CLASS_ATTRS.map((d) => [d, p ? groupOf(p, d) : null])) as Record<(typeof CLASS_ATTRS)[number], [string, string] | null>
     return { classes: c, category: p?.category ?? null }

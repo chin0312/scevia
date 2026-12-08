@@ -157,9 +157,11 @@ test('Analytics: trade results grouped by the backend, exit fills paged on the s
   await expect(research).toContainText('3 of 5 verified settlements')
   await expect(research).toContainText('excluded, not counted as losses')
   expect(calls.some((c) => c.includes('resolved-positions?') && c.includes('side=no'))).toBe(true)
-  // A preset the backend can't support isn't offered (no placeholder).
+  // Maker/Taker uses the fill role the venue reported; with no reported role it says so instead of guessing a split.
   await research.getByRole('tab', { name: 'Cohorts' }).click()
-  await expect(preset.getByRole('radio', { name: 'Maker/Taker' })).toHaveCount(0)
+  await preset.getByRole('radio', { name: 'Maker/Taker' }).click()
+  await expect(research).toContainText('No exit in this period has a reported maker or taker role')
+  await preset.getByRole('radio', { name: 'Entry price' }).click()
   // Trade results: the fills themselves, paged on the server.
   await research.getByRole('tab', { name: 'Trade results' }).click()
   await expect(research.getByRole('table', { name: 'Exit fills' }).locator('tbody tr')).toHaveCount(25)
@@ -186,8 +188,8 @@ test('Risk: backend event concentration on committed capital and market value; v
   await expect(page.locator('#settlement')).toContainText('has a verified settlement rule yet')
   await expect(page.locator('#settlement')).not.toContainText('Gross payout')
   await expect(page.locator('#payoffs')).toContainText('Unverified rule')
-  // Per-asset liquidity isn't part of Risk any more.
-  await expect(page.locator('#liquidity')).toHaveCount(0)
+  // Liquidity appears only where the backend observed order books: indicative top-of-book coverage, never proceeds.
+  await expect(page.locator('#liquidity')).toContainText('Covered at top bid')
 })
 
 test('Overlap: compare portfolios reads the backend weighted overlap; relationships come from reviewed event detail', async ({ page }) => {

@@ -273,7 +273,7 @@ export default function Risk() {
                 const classified = rels.filter((r) => held.includes(r.a) && held.includes(r.b) && r.cls !== 'unknown')
                 const by = (c: RelClass) => classified.filter((r) => r.cls === c).length
                 const merged = exps.filter((e) => e.positions.length > 1).length
-                return <div className="rel-sum">{merged > 0 && <Chip tone="yes">{count(merged, 'combined event')}</Chip>}{(['equivalent', 'complementary', 'mutex', 'implies', 'related'] as RelClass[]).filter((c) => by(c)).map((c) => <Chip key={c} tone={REL_TEXT[c].tone}>{by(c)} {REL_TEXT[c].short.toLowerCase()}</Chip>)}<Chip>{count(Math.max(0, pairs - classified.length), 'unclassified pair')}</Chip></div> })()}
+                return <div className="rel-sum">{merged > 0 && <Chip tone="yes">{count(merged, 'combined event')}</Chip>}{(['equivalent', 'complementary', 'mutex', 'implies', 'related'] as RelClass[]).filter((c) => by(c)).map((c) => <Chip key={c} tone={REL_TEXT[c].tone}>{by(c)} {REL_TEXT[c].short.toLowerCase()}</Chip>)}<Chip>{count(Math.max(0, pairs - classified.length), 'other pair')} with no recorded relationship</Chip></div> })()}
               {exps.filter((e) => e.positions.length > 1).map((e) => (
                 <details className="rel" key={e.event.id}><summary className="h"><b>{e.event.name}</b><Chip tone="yes">Confirmed equivalent</Chip>
                   <span className="rel-k">If it resolves {e.worst.outcome}: <span className={e.worst.pnl < 0 ? 'loss' : 'gain'}>{sfmt(e.worst.pnl)}</span> combined</span></summary>

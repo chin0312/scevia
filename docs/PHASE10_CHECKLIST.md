@@ -2,6 +2,32 @@
 
 Durable working checklist for PR #1. Resume from here after a context break. Status: `[x]` done and verified, `[~]` in progress, `[ ]` open, `[!]` blocked (exact reason given).
 
+## Phase 10 — final MVP parity, four-venue Sample and demo readiness
+
+### Parity with PR #13 (backend capabilities in the Fixture layouts)
+- [x] Composition: every backend dimension (category, subcategory, underlying, region, platform, outcome, contract type, resolution horizon, account) on four bases (market value, gross cost, cost with fees, positions); allocation history.
+- [x] Country removed everywhere (classification, breakdowns, drill-downs, details, comparisons, tests); geography is Region → Event → Position (Fixture region drill-down key fixed).
+- [x] Trading research groups including `liquidityRole`; Maker/Taker only from venue-reported fill roles, otherwise a stated "no reported role" message.
+- [x] Risk: liquidity (observed books, coverage at the top bid; shown only when books were observed), horizon, relationships, correlation.
+- [x] Position detail (Live) shows backend classification: category and subcategory, platform, region, underlying, contract type.
+
+### Navigation and venues
+- [x] Platform-first scope: All | Polymarket | Kalshi | Jupiter | Hyperliquid with holding counts and official marks (bundled locally); carried across Overview, Analytics and Risk.
+- [x] Four-venue Fixture: Polymarket, Kalshi, Jupiter (JUPUSD), Hyperliquid (USDC); unit and e2e tests generalised.
+- [x] One MVP scope across Fixture, Sample, Actual and Paper (same pages, same sections; unavailable capabilities stated, not simulated).
+- [x] Hard-coded last-visit summary removed (Fixture summary and movers cover the selected period; position detail shows change since average cost).
+
+### Live Sample
+- [x] Expanded with the capture tooling (no fabrication): 36 markets (Kalshi 17, Polymarket 7, Jupiter 6, Hyperliquid 6), 98 executions (schema cap 100), 18 open holdings, 44 exits, 9 calibration observations, eight categories, history from 2026-06-01. Original capture kept for rollback; exactly one Sample.
+- [!] Honest gaps: 2026-12-06 history point has JUPUSD unvalued (no Jupiter reference that day); no exit carries a reported fill role.
+- [!] Fixture allocation history covers category, platform, outcome and account only: closed fixture trades carry no event classification.
+
+### Checks
+- [x] `npm run check`: lint, design lint (0 errors), contrast (0 failures), tokens, 382 unit tests, build.
+- [x] e2e (`VITE_SCEVIA_NATIVE= npx playwright test`) including the new `parity.spec.ts`.
+- [~] Real-backend acceptance on `127.0.0.1:3088` (`scevia_acceptance_p10b`, cloned from the expanded demo database).
+- [x] Demo runbook: `docs/DEMO_RUNBOOK.md` (start, refresh, rate limits, reset, rollback, 25-step demo path).
+
 ## Phase 10 — final UI fidelity (Fixture `5f59e36` is the UI spec)
 
 Reviewed HEAD `1d35b27`. The Fixture stays unchanged and hidden (`?devWorkspaces=1`). Sample, Actual and Paper use the Fixture's layouts with backend results; the backend stays the financial authority. Method: capture the Fixture and the Sample per page (`/tmp/fid`, 1440 first, then 1920/1280/1024/768/375), compare side by side, fix, recapture.

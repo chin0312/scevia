@@ -5,6 +5,7 @@ import { useMemo, useState } from 'react'
 import { venueName, venuesOf, type VenueId } from '../data/venues'
 import type { PlatformFilter } from '../lib/finance'
 import { Pills } from './ui'
+import { PlatformBadge } from './PlatformLogo'
 
 export function useVenueFilter(accounts: { venue: VenueId }[], preferred: PlatformFilter = 'all') {
   const venues = useMemo(() => venuesOf(accounts), [accounts])
@@ -18,5 +19,5 @@ export function VenueFilter({ venues, f, setF, counts }: { venues: VenueId[]; f:
   const options = ['All', ...venues.map(venueName)]
   const idOf = (label: string): PlatformFilter => (label === 'All' ? 'all' : venues.find((v) => venueName(v) === label) ?? 'all')
   const value = f === 'all' ? 'All' : venueName(f)
-  return <Pills label="Platform" options={options} value={value} onChange={(l) => setF(idOf(l))} counts={counts ? Object.fromEntries(options.map((o) => [o, counts(idOf(o))])) : undefined} />
+  return <Pills label="Platform" options={options} value={value} onChange={(l) => setF(idOf(l))} icons={Object.fromEntries(venues.map((v) => [venueName(v), <PlatformBadge key={v} p={v} size={16} />]))} counts={counts ? Object.fromEntries(options.map((o) => [o, counts(idOf(o))])) : undefined} />
 }

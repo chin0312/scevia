@@ -106,7 +106,7 @@ function PositionBody({ p, scope, open, close }: { p?: Position; scope: Platform
     performance: { facts: [
       { label: 'Return on cost', value: p.cost ? pct((p.upl / p.cost) * 100, 1) : 'Unavailable', tone: tone(p.upl) },
       { label: 'Average cost', value: p.avg.toFixed(3) },
-      { label: 'Mark change since your last visit', value: (p.mark - p.markAtLastVisit >= 0 ? '+' : '−') + Math.abs(p.mark - p.markAtLastVisit).toFixed(3), tone: tone(p.mark - p.markAtLastVisit) },
+      { label: 'Mark change since average cost', value: (p.mark - p.avg >= 0 ? '+' : '−') + Math.abs(p.mark - p.avg).toFixed(3), tone: tone(p.mark - p.avg) },
     ], body: <p className="t3 dd-note">First fill {fmtDate(p.opened, { month: 'short', day: 'numeric', year: 'numeric' })}. Fees paid on fills: {p.fees ? fmt(p.fees, 2) : 'none'}.</p> },
     transactions: { body: <>
       <div className="dt-wrap"><table className="dt">
@@ -126,7 +126,7 @@ function PositionBody({ p, scope, open, close }: { p?: Position; scope: Platform
     exposure: { facts: [
       { label: 'Category', value: cls('category'), foot: cls('subcategory') },
       { label: 'Underlying', value: cls('underlying') },
-      { label: 'Region', value: cls('region') }, { label: 'Country', value: cls('country') },
+      { label: 'Region', value: cls('region') },
     ], body: <>
       {sameEvent && sameEvent.positions.length > 1 ? <Callout icon="link">This contract is one of {count(sameEvent.positions.length, 'position')} on <b>{sameEvent.event.name}</b>.</Callout> : <p className="t3 dd-note">No other position on this event.</p>}
       <h5 className="caps">Related events</h5>
@@ -217,7 +217,7 @@ function EventFigures({ e, committed, scopeLabel, open }: { e: EventExposure; co
   </>)
 }
 
-/** A drill-down's sub-groups inside the group (e.g. countries within a region), on the group's own denominator. */
+/** A drill-down's sub-groups inside the group (e.g. events within a region), on the group's own denominator. */
 export interface GroupBreakdown { label: string; rows: { key: string; label: string; amount: string | null; share: number | null; count: number }[] }
 function GroupBody({ ids, open, breakdown }: { ids: string[]; open: (d: Detail) => void; breakdown?: GroupBreakdown }) {
   const { POS_BY_ID } = useFinance()

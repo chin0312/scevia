@@ -557,6 +557,7 @@ button.hist-b:not(:disabled):hover { filter: brightness(1.15); }
 .dim-tabs button:disabled { opacity: 0.45; cursor: not-allowed; }
 .ctl { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
 .ctl-label { flex: 0 0 auto; font-size: var(--font-size-xs); }
+.ctl > .seg { min-width: 0; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 .comp-bar-split { justify-content: space-between; padding: var(--space-3) 0; border-top: 1px solid var(--color-border-subtle); border-bottom: 1px solid var(--color-border-subtle); }
 .sa-partial-sw { background: var(--color-warn-fg); }
 .dd-head { flex-wrap: wrap; gap: var(--space-2); }

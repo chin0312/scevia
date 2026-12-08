@@ -26,7 +26,7 @@ export type ScenarioRoot = { kind: 'portfolio' | 'collection'; id: string }
 const base = (r: ScenarioRoot) => `${r.kind === 'portfolio' ? 'portfolios' : 'simulations'}/${enc(r.id)}/scenarios`
 const bundles = (r: ScenarioRoot) => `${base(r)}/denomination-scenarios`
 
-export type Fee = { mode: 'unavailable' } | { mode: 'excluded' } | { mode: 'fixed'; value: string } | { mode: 'rate'; value: string }
+export type Fee = { mode: 'provider'; role: 'taker' | 'maker' } | { mode: 'unavailable' } | { mode: 'excluded' } | { mode: 'fixed'; value: string } | { mode: 'rate'; value: string }
 export type OpKind = 'buy' | 'sell' | 'exit' | 'target_quantity' | 'buy_notional'
 export interface Operation { bucket: string; instrument: string; kind: OpKind; amount?: string; price: string; fee: Fee }
 /** A scenario-only bucket with its own starting capital (portfolio-based scenarios); actual accounts are untouched. */
@@ -45,7 +45,7 @@ export type Source = ActualSource | ScratchSource
 
 export interface Bucket { id: string; venue: string; account: string; cash: string | null; pending: string | null; inventoryComplete: boolean | null }
 export interface Holding { bucket: string; instrument: string; quantity: string; basis: string | null; mark: string | null; quantityKnown: boolean }
-export interface BaselineInstrument { id: string; mark: string | null; markAt: string | null; lifecycle: string | null; venue: string | null; outcome: string | null; market: string | null }
+export interface BaselineInstrument { id: string; mark: string | null; markAt: string | null; lifecycle: string | null; venue: string | null; outcome: string | null; market: string | null; feeSchedule?: boolean }
 /** A reviewed binary rule (exactly one of yes/no settles at one unit): the groups an outcome assumption can name. */
 export interface Rule { id: string; yes: string; no: string }
 export interface Baseline { token: string; source: Source; asOf: string; asset: string; buckets: Bucket[]; holdings: Holding[]; instruments: BaselineInstrument[]; rules: Rule[] }
@@ -56,7 +56,7 @@ function readBaseline(r: unknown, source: Source): Baseline {
     token: s(r.baselineToken)!, source: (isObj(r.baselineSource) ? r.baselineSource : source) as unknown as Source, asOf: s(r.asOf)!, asset: s(r.asset) ?? source.asset,
     buckets: arr(r.buckets).map((b) => ({ id: s(b.id) ?? '', venue: s(b.venue) ?? '', account: s(b.account) ?? '', cash: s(b.cash), pending: s(b.pending), inventoryComplete: typeof b.inventoryComplete === 'boolean' ? b.inventoryComplete : null })),
     holdings: arr(r.holdings).map((h) => ({ bucket: s(h.bucket) ?? '', instrument: s(h.instrument) ?? '', quantity: s(h.quantity) ?? '0', basis: s(h.basis), mark: s(h.mark), quantityKnown: h.quantityKnown !== false })),
-    instruments: [...arr(r.instruments), ...arr(r.publicInstruments)].map((i) => ({ id: s(i.id) ?? '', mark: s(i.mark), markAt: s(i.markAt), lifecycle: s(i.lifecycle), venue: s(i.venue) ?? s(i.provider), outcome: s(i.outcome), market: s(i.market) })),
+    instruments: [...arr(r.instruments), ...arr(r.publicInstruments)].map((i) => ({ id: s(i.id) ?? '', mark: s(i.mark), markAt: s(i.markAt), lifecycle: s(i.lifecycle), venue: s(i.venue) ?? s(i.provider), outcome: s(i.outcome), market: s(i.market), feeSchedule: isObj(i.feeSchedule) })),
     rules: arr(r.rules).flatMap((x) => (s(x.id) && s(x.yes) && s(x.no) ? [{ id: s(x.id)!, yes: s(x.yes)!, no: s(x.no)! }] : [])),
   }
 }
@@ -169,14 +169,21 @@ export interface DenominationResult {
   currency: string; startingValue: string | null; endingValue: string | null; investmentGain: string | null; fees: string | null
   rates: { asset: string; rate: string | null; availability: string | null }[]
   components: Evaluation[]; jointSettlement: string | null; digest: string | null
+  /** One settlement enumeration across every asset, in the reporting currency (start, verified and with assumptions). */
+  joint: { before: JointRange; verified: JointRange; conditional: JointRange } | null
 }
+/** A cash-inclusive settlement range across assets; `status` exact or no_open_exposure carries values, unavailable a reason. */
+export interface JointRange { status: string | null; reason: string | null; worst: string | null; best: string | null; payoutWorst: string | null; payoutBest: string | null; cash: string | null }
+const jointRange = (v: unknown): JointRange => { const o = isObj(v) ? v : {}
+  return { status: s(o.status), reason: s(o.reason), worst: s(o.worst), best: s(o.best), payoutWorst: s(o.payoutWorst), payoutBest: s(o.payoutBest), cash: s(o.cash) } }
 function readDenominations(r: unknown): DenominationResult {
   if (!isObj(r) || !Array.isArray(r.components)) throw new ContractError('denomination_evaluation')
   const rep = isObj(r.reporting) ? r.reporting : {}, refs = isObj(rep.references) ? rep.references : {}
   const joint = isObj(r.jointSettlement) ? r.jointSettlement : {}
   return { currency: s(rep.currency) ?? 'USD', startingValue: s(rep.startingValue), endingValue: s(rep.endingValue), investmentGain: s(rep.investmentGain), fees: s(rep.fees),
     rates: Object.entries(refs).map(([asset, v]) => ({ asset, rate: isObj(v) ? s(v.rate) : null, availability: isObj(v) ? s(v.availability) : null })),
-    components: (r.components as unknown[]).map(readEvaluation), jointSettlement: s(joint.status) === 'unavailable' ? s(joint.reason) : s(joint.status), digest: s(r.previewDigest) }
+    components: (r.components as unknown[]).map(readEvaluation), jointSettlement: s(joint.status) === 'unavailable' ? s(joint.reason) : s(joint.status), digest: s(r.previewDigest),
+    joint: isObj(joint.verified) ? { before: jointRange(joint.before), verified: jointRange(joint.verified), conditional: jointRange(joint.conditional) } : null }
 }
 export interface Component { baselineToken: string; input: ScenarioInput }
 export const evaluateDenominations = async (root: ScenarioRoot, components: Component[], t: typeof fetch = fetch) =>

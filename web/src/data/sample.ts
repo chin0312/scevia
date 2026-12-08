@@ -8,7 +8,7 @@
  */
 import { sampleFeeSchedule } from './sampleFees'
 import { rng } from '../lib/format'
-import type { CashFlow, Category, ClosedOutcome, ClosedTrade, Fill, OpenPosition, Platform, PortfolioData, RiskEvent, Side } from './types'
+import type { CashFlow, Category, ClosedOutcome, ClosedTrade, Denomination, Fill, OpenPosition, Platform, PortfolioData, RiskEvent, Side } from './types'
 
 /** "Today" for the sample portfolio. All periods are measured back from here. */
 const TODAY = '2026-11-24'
@@ -18,9 +18,10 @@ const HISTORY_START = '2025-01-06'
 const LAST_VISIT = '2026-11-17'
 
 /** Fees recorded on the sample's historical fills (fictional history). Not used for hypothetical trades. */
-const FEE_RATE: Record<Platform, number> = { pm: 0, ks: 0.007 }
+const FEE_RATE: Record<Platform, number> = { pm: 0, ks: 0.007, jupiter: 0.002, hyperliquid: 0.001 }
 /** The sample has one account per venue; its trades carry that account and its settlement asset. */
-const SAMPLE_ACCOUNT: Record<string, { accountId: string; denomination: 'USDC' | 'USD' }> = { pm: { accountId: 'pm-main', denomination: 'USDC' }, ks: { accountId: 'ks-main', denomination: 'USD' } }
+const SAMPLE_ACCOUNT: Record<string, { accountId: string; denomination: Denomination }> = { pm: { accountId: 'pm-main', denomination: 'USDC' }, ks: { accountId: 'ks-main', denomination: 'USD' },
+  jupiter: { accountId: 'jupiter-main', denomination: 'JUPUSD' }, hyperliquid: { accountId: 'hyperliquid-main', denomination: 'USDC' } }
 
 /* ── Cash flows (deposits > 0, withdrawals < 0). Never counted as performance. ── */
 const CASH_FLOWS: CashFlow[] = [
@@ -32,6 +33,11 @@ const CASH_FLOWS: CashFlow[] = [
   { date: '2026-05-11', platform: 'ks', amount: -1500 },
   { date: '2026-07-13', platform: 'pm', amount: 2000 },
   { date: '2026-08-10', platform: 'ks', amount: 5000 },
+  // Jupiter (JUPUSD) and Hyperliquid (USDC) accounts, opened later (fictional).
+  { date: '2025-03-03', platform: 'jupiter', amount: 3500 },
+  { date: '2025-05-05', platform: 'hyperliquid', amount: 4000 },
+  { date: '2026-04-06', platform: 'jupiter', amount: 1500 },
+  { date: '2026-06-08', platform: 'hyperliquid', amount: 1000 },
 ]
 
 /* ── Open positions: fills are the source of truth for average cost and fees ── */
@@ -56,6 +62,15 @@ const OPEN_POSITIONS: OpenPosition[] = [
   { id: 'eth', market: 'ETH ETFs net inflows > $1B in Nov', eventId: 'eth', category: 'Crypto', platform: 'ks', accountId: 'ks-main', marketId: 'ks-eth-etf-nov', feeSchedule: sampleFeeSchedule('ks', 'Crypto'), side: 'YES', mark: 0.52, markAtLastVisit: 0.5, resolves: '2026-12-02', fills: fills('ks', 3500, 0.45, ['2026-10-26', '2026-11-02', '2026-11-09']) },
   { id: 'cel', market: 'Celtics win 2027 NBA Finals', eventId: 'cel', category: 'Sports', platform: 'pm', accountId: 'pm-main', marketId: 'pm-celtics-2027', feeSchedule: sampleFeeSchedule('pm', 'Sports'), side: 'YES', mark: 0.26, markAtLastVisit: 0.25, resolves: '2027-06-20', fills: fills('pm', 6500, 0.21, ['2026-07-13', '2026-09-07', '2026-10-12']) },
   { id: 'chf', market: 'Chiefs win Super Bowl LXI', eventId: 'chf', category: 'Sports', platform: 'pm', accountId: 'pm-main', marketId: 'pm-chiefs-lxi', feeSchedule: sampleFeeSchedule('pm', 'Sports'), side: 'YES', mark: 0.12, markAtLastVisit: 0.13, resolves: '2027-02-14', fills: fills('pm', 4000, 0.17, ['2026-08-31', '2026-09-21', '2026-10-05']) },
+  // Jupiter: prediction markets settled in JUPUSD; no published fee schedule in the fixture (hypothetical fees unavailable).
+  { id: 'jcel', market: 'Celtics win the 2027 NBA Finals', eventId: 'cel', category: 'Sports', platform: 'jupiter', accountId: 'jupiter-main', marketId: 'jup-celtics-2027', feeSchedule: null, side: 'NO', mark: 0.75, markAtLastVisit: 0.74, resolves: '2027-06-20', fills: fills('jupiter', 1800, 0.71, ['2026-07-06', '2026-08-17', '2026-10-05']) },
+  { id: 'jagi', market: 'OpenAI announces AGI in 2026', eventId: 'agi', category: 'Technology', platform: 'jupiter', accountId: 'jupiter-main', marketId: 'jup-openai-agi-2026', feeSchedule: null, side: 'NO', mark: 0.95, markAtLastVisit: 0.94, resolves: '2026-12-31', fills: fills('jupiter', 2400, 0.9, ['2026-05-11', '2026-07-20', '2026-09-14']) },
+  { id: 'jsol', market: 'SOL above $300 on Dec 31', eventId: 'sol', category: 'Crypto', platform: 'jupiter', accountId: 'jupiter-main', marketId: 'jup-sol-300', feeSchedule: null, side: 'YES', mark: 0.18, markAtLastVisit: 0.21, resolves: '2026-12-31', fills: fills('jupiter', 3000, 0.22, ['2026-08-03', '2026-09-21', '2026-10-26']) },
+  // Hyperliquid: outcome contracts on perpetual marks, settled in USDC.
+  { id: 'hbtc', market: 'BTC mark touches $150k by Dec 31', eventId: 'btctouch', category: 'Crypto', platform: 'hyperliquid', accountId: 'hyperliquid-main', marketId: 'hl-btc-touch-150k', feeSchedule: null, side: 'YES', mark: 0.31, markAtLastVisit: 0.33, resolves: '2026-12-31', fills: fills('hyperliquid', 3500, 0.3, ['2026-09-07', '2026-10-05', '2026-11-02']) },
+  { id: 'hdip', market: 'BTC mark touches $55,000 by Dec 31', eventId: 'btcdip', category: 'Crypto', platform: 'hyperliquid', accountId: 'hyperliquid-main', marketId: 'hl-btc-touch-55k', feeSchedule: null, side: 'NO', mark: 0.88, markAtLastVisit: 0.86, resolves: '2026-12-31', fills: fills('hyperliquid', 2600, 0.83, ['2026-08-10', '2026-09-14', '2026-10-12']) },
+  { id: 'heth', market: 'ETH mark above $4,000 on Dec 31', eventId: 'eth4k', category: 'Crypto', platform: 'hyperliquid', accountId: 'hyperliquid-main', marketId: 'hl-eth-4000', feeSchedule: null, side: 'YES', mark: 0.42, markAtLastVisit: 0.39, resolves: '2026-12-31', fills: fills('hyperliquid', 2200, 0.37, ['2026-09-28', '2026-10-19', '2026-11-09']) },
+  { id: 'hhype', market: 'HYPE mark above $50 on Dec 31', eventId: 'hype', category: 'Crypto', platform: 'hyperliquid', accountId: 'hyperliquid-main', marketId: 'hl-hype-50', feeSchedule: null, side: 'NO', mark: 0.61, markAtLastVisit: 0.64, resolves: '2026-12-31', fills: fills('hyperliquid', 1500, 0.58, ['2026-10-05', '2026-10-26', '2026-11-16']) },
 ]
 
 /* ── Events: positions are grouped by the event that decides the payoff. Classification (subcategory, underlying,
@@ -63,14 +78,20 @@ const OPEN_POSITIONS: OpenPosition[] = [
    geography so the Unclassified state is exercised. ── */
 const EVENTS: RiskEvent[] = [
   { id: 'hot', name: '2026 hottest year on record', short: 'Hottest year', category: 'Climate', subcategory: 'Temperature records', underlying: ['Global surface temperature'], geography: { scope: 'global' }, contract: 'Binary' },
-  { id: 'fed', name: 'Dec 2026 FOMC decision', short: 'Fed cut', category: 'Economics', subcategory: 'Monetary policy', underlying: ['US federal funds rate'], geography: { scope: 'subjects', regions: ['North America'], countries: ['United States'] }, contract: 'Binary' },
-  { id: 'rec', name: 'US recession in 2027', short: 'Recession', category: 'Economics', subcategory: 'Growth', underlying: ['US real GDP'], geography: { scope: 'subjects', regions: ['North America'], countries: ['United States'] }, contract: 'Binary' },
+  { id: 'fed', name: 'Dec 2026 FOMC decision', short: 'Fed cut', category: 'Economics', subcategory: 'Monetary policy', underlying: ['US federal funds rate'], geography: { scope: 'subjects', regions: ['North America'] }, contract: 'Binary' },
+  { id: 'rec', name: 'US recession in 2027', short: 'Recession', category: 'Economics', subcategory: 'Growth', underlying: ['US real GDP'], geography: { scope: 'subjects', regions: ['North America'] }, contract: 'Binary' },
   { id: 'btc', name: 'Bitcoin above $150k, Dec 31', short: 'BTC > $150k', category: 'Crypto', subcategory: 'Price level', underlying: ['Bitcoin'], geography: { scope: 'non_geographic' }, contract: 'Binary' },
-  { id: 'shut', name: 'Shutdown before Feb 1', short: 'Shutdown', category: 'Politics', subcategory: 'Federal budget', underlying: [], geography: { scope: 'subjects', regions: ['North America'], countries: ['United States'] }, contract: 'Binary' },
-  { id: 'cpi', name: 'Nov CPI above 3.0%', short: 'CPI > 3%', category: 'Economics', subcategory: 'Inflation', underlying: ['US CPI'], geography: { scope: 'subjects', regions: ['North America'], countries: ['United States'] }, contract: 'Binary' },
-  { id: 'eth', name: 'ETH ETF inflows > $1B (Nov)', short: 'ETH flows', category: 'Crypto', subcategory: 'Fund flows', underlying: ['Ether', 'US spot ether ETFs'], geography: { scope: 'subjects', regions: ['North America'], countries: ['United States'] }, contract: 'Binary' },
-  { id: 'cel', name: 'Celtics win 2027 Finals', short: 'Celtics', category: 'Sports', subcategory: 'Basketball', underlying: [], geography: { scope: 'subjects', regions: ['North America'], countries: ['United States'] }, contract: 'Binary' },
+  { id: 'shut', name: 'Shutdown before Feb 1', short: 'Shutdown', category: 'Politics', subcategory: 'Federal budget', underlying: [], geography: { scope: 'subjects', regions: ['North America'] }, contract: 'Binary' },
+  { id: 'cpi', name: 'Nov CPI above 3.0%', short: 'CPI > 3%', category: 'Economics', subcategory: 'Inflation', underlying: ['US CPI'], geography: { scope: 'subjects', regions: ['North America'] }, contract: 'Binary' },
+  { id: 'eth', name: 'ETH ETF inflows > $1B (Nov)', short: 'ETH flows', category: 'Crypto', subcategory: 'Fund flows', underlying: ['Ether', 'US spot ether ETFs'], geography: { scope: 'subjects', regions: ['North America'] }, contract: 'Binary' },
+  { id: 'cel', name: 'Celtics win 2027 Finals', short: 'Celtics', category: 'Sports', subcategory: 'Basketball', underlying: [], geography: { scope: 'subjects', regions: ['North America'] }, contract: 'Binary' },
   { id: 'chf', name: 'Chiefs win Super Bowl LXI', short: 'Chiefs', category: 'Sports', subcategory: 'American football', underlying: [], contract: 'Binary' },
+  { id: 'agi', name: 'OpenAI announces AGI in 2026', short: 'AGI', category: 'Technology', subcategory: 'Artificial intelligence', underlying: [], geography: { scope: 'non_geographic' }, contract: 'Binary' },
+  { id: 'sol', name: 'SOL above $300, Dec 31', short: 'SOL > $300', category: 'Crypto', subcategory: 'Price level', underlying: ['Solana'], geography: { scope: 'global' }, contract: 'Binary' },
+  { id: 'btctouch', name: 'BTC touches $150k by Dec 31', short: 'BTC touch $150k', category: 'Crypto', subcategory: 'Price touch', underlying: ['Bitcoin'], geography: { scope: 'global' }, contract: 'Binary' },
+  { id: 'btcdip', name: 'BTC touches $55,000 by Dec 31', short: 'BTC < $55k', category: 'Crypto', subcategory: 'Price touch', underlying: ['Bitcoin'], geography: { scope: 'global' }, contract: 'Binary' },
+  { id: 'eth4k', name: 'ETH above $4,000, Dec 31', short: 'ETH > $4k', category: 'Crypto', subcategory: 'Price level', underlying: ['Ether'], geography: { scope: 'global' }, contract: 'Binary' },
+  { id: 'hype', name: 'HYPE above $50, Dec 31', short: 'HYPE > $50', category: 'Crypto', subcategory: 'Price level', underlying: ['HYPE'], geography: { scope: 'global' }, contract: 'Binary' },
 ]
 
 /* ── Closed trades (resolved or sold early), generated deterministically ── */
@@ -120,7 +141,37 @@ function generateClosedTrades(): ClosedTrade[] {
   out.forEach((t) => { const h = [...t.id].reduce((a, c) => (a * 33 + c.charCodeAt(0)) >>> 0, 5381) % 8; if (h !== 0) t.liquidity = h <= 3 ? 'maker' : 'taker' })
   return out
 }
-const CLOSED_TRADES: ClosedTrade[] = generateClosedTrades()
+/** Closed trades on Jupiter and Hyperliquid (a separate deterministic stream, so the original history is unchanged). */
+function generateNewVenueTrades(start: number): ClosedTrade[] {
+  const r = rng(20261), out: ClosedTrade[] = []
+  const TPL: Record<string, [Category, string][]> = {
+    jupiter: [['Sports', '{m} title fight goes the distance'], ['Politics', 'Stopgap funding passes by end of {m}'], ['Crypto', 'SOL above $250 at end of {m}'], ['Technology', 'New frontier model released in {m}']],
+    hyperliquid: [['Crypto', 'BTC mark above $110k at end of {m}'], ['Crypto', 'ETH mark touches $5k in {m}'], ['Crypto', 'HYPE mark above $40 at end of {m}'], ['Crypto', 'SOL mark below $150 at end of {m}']],
+  }
+  let opened = '2025-05-12', n = start
+  while (true) {
+    opened = addDays(opened, 6 + Math.floor(r() * 9))
+    const closed = addDays(opened, 3 + Math.floor(r() * 30))
+    if (closed > '2026-11-20') break
+    const platform: Platform = r() < 0.45 ? 'jupiter' : 'hyperliquid'
+    const [category, tpl] = TPL[platform][Math.floor(r() * TPL[platform].length)]
+    const side: Side = r() < 0.6 ? 'YES' : 'NO'
+    const entry = +(0.1 + r() * 0.8).toFixed(2)
+    const shares = (4 + Math.floor(r() * 16)) * 100
+    const month = MONTHS[Number(closed.slice(5, 7)) - 1] + ` ’${closed.slice(2, 4)}`
+    const early = r() < 0.35, wouldWin = r() < Math.min(0.95, Math.max(0.05, entry + (platform === 'hyperliquid' ? -0.02 : 0.03)))
+    let exit: number, outcome: ClosedOutcome
+    if (early) { exit = +Math.min(0.97, Math.max(0.03, entry + (r() - 0.45) * 0.3)).toFixed(2); outcome = 'Closed early' }
+    else { exit = wouldWin ? 1 : 0; outcome = wouldWin ? 'Won' : 'Lost' }
+    n += 1
+    out.push({ id: `t${n}`, market: tpl.replace('{m}', month), category, platform, side, opened, closed, shares, entry, exit,
+      fees: fee(platform, shares * entry) + (early ? fee(platform, shares * exit) : 0), feeKnown: true, outcome, heldWouldWin: early ? wouldWin : undefined, ...SAMPLE_ACCOUNT[platform] })
+  }
+  // Neither venue reports a fill's liquidity role in the fixture, so these trades carry none.
+  return out
+}
+const BASE_TRADES = generateClosedTrades()
+const CLOSED_TRADES: ClosedTrade[] = [...BASE_TRADES, ...generateNewVenueTrades(BASE_TRADES.length)]
 
 /** The bundled sample portfolio: a deterministic fixture for tests and for exploring Scevia without an account. */
 export const SAMPLE_PORTFOLIO: PortfolioData = {
@@ -128,6 +179,8 @@ export const SAMPLE_PORTFOLIO: PortfolioData = {
   accounts: [
     { id: 'pm-main', venue: 'pm', label: 'Wallet 0x7a…c2', kind: 'connected', sources: ['api'], denomination: 'USDC' },
     { id: 'ks-main', venue: 'ks', label: 'Main account', kind: 'connected', sources: ['api'], denomination: 'USD' },
+    { id: 'jupiter-main', venue: 'jupiter', label: 'Manual account', kind: 'manual', sources: ['manual'], denomination: 'JUPUSD' },
+    { id: 'hyperliquid-main', venue: 'hyperliquid', label: 'Manual account', kind: 'manual', sources: ['manual'], denomination: 'USDC' },
   ],
   cashFlows: CASH_FLOWS, openPositions: OPEN_POSITIONS, closedTrades: CLOSED_TRADES, events: EVENTS,
   relations: [
@@ -138,5 +191,7 @@ export const SAMPLE_PORTFOLIO: PortfolioData = {
   sources: {
     pm: { label: 'Polymarket', asOf: TODAY, stale: false },
     ks: { label: 'Kalshi', asOf: '2026-11-22', stale: true },
+    jupiter: { label: 'Jupiter', asOf: TODAY, stale: false },
+    hyperliquid: { label: 'Hyperliquid', asOf: TODAY, stale: false },
   },
 }

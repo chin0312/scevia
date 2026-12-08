@@ -25,7 +25,7 @@ import { JupiterAccountAdapter } from '../providers/jupiter/account.js'
 import { HeliusTransactions } from '../providers/solana/helius.js'
 import { collectJupiterTrades, projectChainExecutions } from '../tracking/jupiter-executions.js'
 import { SolanaWalletIngestion } from '../tracking/solana-ingestion.js'
-import { registerUnderlyingMappings } from './underlying-mappings.js'
+import { registerReviewedEventClassifications, registerUnderlyingMappings } from './underlying-mappings.js'
 import { HeliusMintVerifier, solanaAddress } from '../providers/jupiter/solana.js'
 import { JupiterForecastService } from '../providers/jupiter/market-data.js'
 import { JupiterPredictionService } from '../providers/jupiter/prediction.js'
@@ -411,7 +411,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     credentials: false,
     origin: (origin, callback) => callback(null, origin !== undefined && options.config.corsOrigins.includes(origin)),
   })
-  await app.register(rateLimit, { global: true, max: 100, timeWindow: '1 minute' })
+  await app.register(rateLimit, { global: true, max: options.config.requestsPerMinute ?? 100, timeWindow: '1 minute' })
   await app.register(swagger, {
     openapi: {
       openapi: '3.1.0',
@@ -1025,6 +1025,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       }
     } : undefined, options.config.coingeckoUnderlyingKey ? { coingecko: { proKey: options.config.coingeckoUnderlyingKey }, budget } : undefined, refreshMarketEvidence)
     if (options.config.coingeckoUnderlyingKey) registerUnderlyingMappings(privateApi, options.database)
+    registerReviewedEventClassifications(privateApi, options.database)
 
     privateApi.get('/portfolios', {
       schema: {

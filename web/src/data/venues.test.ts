@@ -29,8 +29,8 @@ describe('venue registry', () => {
     expect(venueForHost('example.com')).toBeNull()
     expect(parseMarketLink('https://example.com/market/1')).toMatchObject({ ok: false })
     // A fixture venue without market discovery isn't offered for scenario funding.
-    expect(scenarioVenues([], {}, true)).toEqual(['pm', 'ks'])
-    expect(scenarioVenues([{ venue: 'dev-x' }], { zz: 10 })).toEqual(['pm', 'ks', 'dev-x', 'zz'])
+    expect(scenarioVenues([], {}, true)).toEqual(['pm', 'ks', 'jupiter', 'hyperliquid'])
+    expect(scenarioVenues([{ venue: 'dev-x' }], { zz: 10 })).toEqual(['pm', 'ks', 'jupiter', 'hyperliquid', 'dev-x', 'zz'])
   })
   it('shows supported asset labels and leaves unknown codes as given', () => {
     expect(assetDisplay('PUSD')).toBe('pUSD')

@@ -132,11 +132,13 @@ export default function Analytics() {
 
 const COMP_BASIS: { id: CompositionBasis; label: string; denom: string }[] = [
   { id: 'value', label: 'Market value', denom: 'Market value of open positions (shares × latest mark)' },
-  { id: 'cost', label: 'Cost basis', denom: 'Capital committed to open positions, including purchase fees' },
+  { id: 'gross', label: 'Gross cost', denom: 'Gross cost of open positions (shares × execution price, before fees)' },
+  { id: 'cost', label: 'Cost with fees', denom: 'Capital committed to open positions, including purchase fees' },
+  { id: 'count', label: 'Positions', denom: 'Number of open positions' },
 ]
 const HIERARCHIES: { id: string; label: string; levels: TreeLevel[] }[] = [
   { id: 'cat', label: 'Category, event, position', levels: ['category', 'event', 'position'] },
-  { id: 'geo', label: 'Region, country, event, position', levels: ['region', 'country', 'event', 'position'] },
+  { id: 'geo', label: 'Region, event, position', levels: ['region', 'event', 'position'] },
   { id: 'venue', label: 'Platform, account, position', levels: ['platform', 'account', 'position'] },
 ]
 const HIST_DIM: Record<HistoryBy, string> = { category: 'Category', platform: 'Platform', outcome: 'Outcome', account: 'Account' }
@@ -149,27 +151,29 @@ function SampleComposition({ f, by, basis, setBy, setBasis, asOf, scope }: { f: 
   const [histBy, setHistBy] = useState<HistoryBy>('category')
   const c = useMemo(() => compositionOf(f, by, basis), [compositionOf, f, by, basis])
   const b = COMP_BASIS.find((x) => x.id === basis)!
+  // A count is a number of positions, never money.
+  const amt = (v: number) => (basis === 'count' ? count(v, 'position') : fmt(v))
   // Treemap on the same basis as the other charts; switching chart never changes the basis.
   const root = useMemo(() => toTree(hierarchyOf(f, HIERARCHIES.find((h) => h.id === hier)!.levels, basis)), [hierarchyOf, f, hier, basis])
-  const hist = useMemo(() => allocationHistory(f, histBy), [allocationHistory, f, histBy])
-  // Region drill-down: the region's countries on the same basis (country is metadata, not a primary dimension).
-  const countryBreakdown = (region: string): GroupBreakdown | undefined => {
-    const node = hierarchyOf(f, ['region', 'country'], basis).children?.find((n) => n.key === region)
+  // Region drill-down: the region's events on the same basis (Region → Event → Position; there is no country level).
+  const eventBreakdown = (region: string): GroupBreakdown | undefined => {
+    const node = hierarchyOf(f, ['region', 'event'], basis).children?.find((n) => n.key === `root/${region}`)
     if (!node?.children) return undefined
     const total = node.children.reduce((s, n) => s + n.value, 0)
-    return { label: 'Country', rows: node.children.map((n) => ({ key: n.key, label: n.label, amount: fmt(n.value), share: total ? n.value / total : null, count: n.ids.length })) }
+    return { label: 'Event', rows: node.children.map((n) => ({ key: n.key, label: n.label, amount: fmt(n.value), share: total ? n.value / total : null, count: n.ids.length })) }
   }
+  const hist = useMemo(() => allocationHistory(f, histBy), [allocationHistory, f, histBy])
   // Account is a separate dimension only where it differs from platform (more than one account on a platform).
   const multiAccount = new Set(ACCOUNTS.map((a) => a.venue)).size < ACCOUNTS.length
   return <CompositionExplorer sub={`Open positions on ${fmtDate(asOf, { month: 'short', day: 'numeric', year: 'numeric' })}, ${scope}`}
     dims={COMPOSITION_BY.map((d) => ({ id: d, label: DIMENSION_LABEL[d], unavailable: d === 'account' && !multiAccount ? 'one account per platform' : null }))} primary={[...PRIMARY_DIMENSIONS]} dim={by} onDim={(d) => setBy(d as CompositionBy)}
     bases={COMP_BASIS} basis={basis} onBasis={(x) => setBasis(x as CompositionBasis)}
-    rows={c.rows.map((r) => ({ key: r.key, label: r.label, value: r.amount, amount: r.amount == null ? null : fmt(r.amount), weight: r.weight, count: r.ids.length, openable: r.ids.length > 0 }))}
-    denominator={c.denominator == null ? null : `${b.denom}: ${fmt(c.denominator)}${c.complete ? '' : ' (known values only)'}`}
-    center={c.denominator == null ? undefined : <><b>{fmt(c.denominator)}</b><small className="t3">{b.label.toLowerCase()}</small></>}
+    rows={c.rows.map((r) => ({ key: r.key, label: r.label, value: r.amount, amount: r.amount == null ? null : amt(r.amount), weight: r.weight, count: r.ids.length, openable: r.ids.length > 0 }))}
+    denominator={c.denominator == null ? null : `${b.denom}: ${amt(c.denominator)}${c.complete ? '' : ' (known values only)'}`}
+    center={c.denominator == null ? undefined : <><b>{basis === 'count' ? c.denominator : fmt(c.denominator)}</b><small className="t3">{b.label.toLowerCase()}</small></>}
     note={c.missing ? `${count(c.missing, 'position')} without a value excluded.` : undefined}
-    fmtAmount={fmt}
-    onOpen={(key) => { const r = c.rows.find((x) => x.key === key); if (r && r.ids.length) details.open({ kind: 'group', title: r.label, sub: `${DIMENSION_LABEL[by]}, ${b.label.toLowerCase()}, ${scope}`, ids: r.ids, breakdown: by === 'region' ? countryBreakdown(key) : undefined }) }}
+    fmtAmount={amt}
+    onOpen={(key) => { const r = c.rows.find((x) => x.key === key); if (r && r.ids.length) details.open({ kind: 'group', title: r.label, sub: `${DIMENSION_LABEL[by]}, ${b.label.toLowerCase()}, ${scope}`, ids: r.ids, breakdown: by === 'region' ? eventBreakdown(key) : undefined }) }}
     tree={{ hierarchies: HIERARCHIES, hierarchy: hier, onHierarchy: setHier, root, onLeaf: (n) => n.leafId && details.open({ kind: 'position', id: n.leafId, scope: f }) }}
     history={{ dims: HISTORY_BY.map((d) => ({ id: d, label: HIST_DIM[d], unavailable: d === 'account' && !multiAccount ? 'one account per platform' : null })), dim: histBy, onDim: (d) => setHistBy(d as HistoryBy), fmt,
       data: { dates: hist.dates, labels: hist.dates.map((d) => fmtDate(d, { month: 'short', day: 'numeric' })), series: hist.series },

@@ -67,7 +67,7 @@ describe('workspace boundary', () => {
     expect(s.summary.mode).toBe('fixture')
     expect(s.streams.every((x) => ['fixture', 'unavailable'].includes(x.state))).toBe(true)
     expect(summaryState(s.streams)).toBe('fixture')
-    expect(s.accounts.map((a) => a.denomination)).toEqual(['USDC', 'USD'])
+    expect(s.accounts.map((a) => a.denomination)).toEqual(['USDC', 'USD', 'JUPUSD', 'USDC'])
   })
 })
 

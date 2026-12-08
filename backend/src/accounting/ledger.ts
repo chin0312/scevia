@@ -2,17 +2,30 @@ import { isQualifiedLastTrade, lastTradeExpired, lastTradeMethodology } from '..
 import { Decimal } from 'decimal.js'
 import type { Evidence, EvidenceReference, FinancialObservation } from './model.js'
 import { isLiveReferenceSource, liveReferenceExpired } from '../tracking/freshness.js'
+
+/** A mark whose validity isn't a live-quote window: captured evidence or an archival close (not a qualified last trade). */
+const durableReference = (reference: { source: string; method?: string } | null | undefined) =>
+  !reference || (!isLiveReferenceSource(reference.source) && !isQualifiedLastTrade(reference as Parameters<typeof isQualifiedLastTrade>[0])
+    && reference.method !== 'catalog_presence_unverified')
 export type { Evidence } from './model.js'
 
 const Money = Decimal.clone({ precision: 70, rounding: Decimal.ROUND_HALF_EVEN })
 const zero = () => new Money(0)
 const financialValues = ({ canonicalInstrumentId: _association, ...values }: FinancialObservation) => values
 
-export function replayAccounting(evidence: Evidence[], asOf: string, providerEvidencePresent = false) {
-  return prepareAccounting(evidence, asOf, providerEvidencePresent)(asOf, [])!
+/** `carryForward`: historical series (performance and allocation history, Historical Replay) value a contract at its
+ *  last eligible observed price (an expired live quote included) until a newer one arrives (last observation carried forward, docs/METHODOLOGY.md
+ *  "Missing observations"), labelled carried forward after 24 hours and stale after 7 days. Without it, a non-live mark
+ *  older than 24 hours is unavailable (current-state valuation). */
+export interface AccountingOptions { carryForward?: boolean }
+const CARRIED_MS = 86_400_000
+const STALE_CARRIED_MS = 7 * 86_400_000
+
+export function replayAccounting(evidence: Evidence[], asOf: string, providerEvidencePresent = false, options: AccountingOptions = {}) {
+  return prepareAccounting(evidence, asOf, providerEvidencePresent, options)(asOf, [])!
 }
 
-export function prepareAccounting(evidence: Evidence[], cutoff: string, providerEvidencePresent = false) {
+export function prepareAccounting(evidence: Evidence[], cutoff: string, providerEvidencePresent = false, options: AccountingOptions = {}) {
   const groups = new Map<string, Evidence[]>()
   const discrepancies: Array<{ reason: string; sources: EvidenceReference[]; scope: Pick<FinancialObservation, 'venue' | 'account' | 'asset' | 'instrument' | 'type' | 'feeAsset' | 'completeSet'> }> = []
   const sources = (items: Evidence[]): EvidenceReference[] => items.map((item) => 'batchId' in item
@@ -48,6 +61,9 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
     venue: string; account: string; asset: string; instrument: string
     quantity: Decimal; basis: Decimal | null; grossBasis: Decimal | null; meanAcquisitionTime: Decimal | null; acquisitionFees: Decimal | null; grossRealized: Decimal | null; netRealized: Decimal | null; observedInventory: boolean; declaredOpening: boolean; entitlements: Map<string, { quantity: Decimal; rate: Decimal }>; pendingQuantity: Decimal; pending: Decimal
     marketTerminalAt?: string; resolvedAt?: string; settledAt?: string; mark: Decimal | null; markAt: string | null; markSources: EvidenceReference[]; marketReference?: Evidence['marketReference']
+    /** The latest mark from a non-live reference (captured evidence, an archival close), kept so a later live quote
+     *  that expires falls back to it within its own validity instead of leaving the value unavailable. */
+    durable?: { mark: Decimal; markAt: string; markSources: EvidenceReference[]; marketReference?: Evidence['marketReference'] }
   }>()
   const cash = new Map<string, {
     venue: string; account: string; asset: string; delta: Decimal; opening: Decimal | null; openingAt: string | null
@@ -311,6 +327,8 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
         }
         holding.mark = price
         holding.markAt = event.timestamp
+        if (!durableReference(event.marketReference)) continue
+        holding.durable = { mark: price, markAt: event.timestamp, markSources: event.sources, marketReference: event.marketReference }
         continue
       }
       if (event.type === 'redemption') {
@@ -439,22 +457,43 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
       const entry = projected.get(key)
       if (!entry || entry.resolvedAt || entry.settledAt || entry.marketTerminalAt || (entry.markAt && row.timestamp < entry.markAt)) continue
       if (entry.markAt === row.timestamp) return null
-      projected.set(key, { ...entry, mark: new Money(row.price), markAt: row.timestamp,
-        markSources: sources([item]), marketReference: item.marketReference })
+      const mark = new Money(row.price)
+      projected.set(key, { ...entry, mark, markAt: row.timestamp, markSources: sources([item]), marketReference: item.marketReference,
+        ...(durableReference(item.marketReference) ? { durable: { mark, markAt: row.timestamp, markSources: sources([item]), marketReference: item.marketReference } } : {}) })
     }
     return project(asOf, projected)
   }
 
-  function project(asOf: string, positionsAtCutoff: typeof positions) {
+  function project(asOf: string, atCutoff: typeof positions) {
+    // An expired live quote falls back to the latest non-live mark while that mark is within its own 24-hour window
+    // (it was valid before the live quote arrived and stays so); without one the value is unavailable.
+    const positionsAtCutoff = new Map([...atCutoff].map(([key, entry]) => {
+      const reference = entry.marketReference
+      const expiredLive = entry.mark !== null && entry.markAt !== null && reference && isLiveReferenceSource(reference.source)
+        && liveReferenceExpired({ source: reference.source, effectiveAt: entry.markAt, observedAt: reference.observedAt }, asOf)
+      // Under carry-forward the newest observation is carried instead (labelled by its age below).
+      const fallback = !options.carryForward && expiredLive && entry.durable && Date.parse(asOf) - Date.parse(entry.durable.markAt) <= CARRIED_MS ? entry.durable : null
+      return [key, fallback ? { ...entry, mark: fallback.mark, markAt: fallback.markAt, markSources: fallback.markSources, marketReference: fallback.marketReference } : entry] as const
+    }))
     // A qualified historical last trade stands only for its maximum age from execution, then the value is unavailable.
     const expiredTrade = ({ markAt, marketReference }: typeof positions extends Map<string, infer Holding> ? Holding : never) =>
       markAt !== null && isQualifiedLastTrade(marketReference) && lastTradeExpired(marketReference!.observedAt ?? markAt, asOf)
     const staleMark = ({ markAt, marketReference }: typeof positions extends Map<string, infer Holding> ? Holding : never) => {
       if (markAt === null) return true
       if (isQualifiedLastTrade(marketReference)) return lastTradeExpired(marketReference!.observedAt ?? markAt, asOf)
+      if (options.carryForward) return false
       return marketReference && isLiveReferenceSource(marketReference.source)
         ? liveReferenceExpired({ source: marketReference.source, effectiveAt: markAt, observedAt: marketReference.observedAt }, asOf)
-        : Date.parse(asOf) - Date.parse(markAt) > 86_400_000
+        : Date.parse(asOf) - Date.parse(markAt) > CARRIED_MS
+    }
+    // Under carry-forward, the age of a valued mark: carried once it would otherwise expire (a live quote past its
+    // window, a non-live mark after 24 hours), stale after 7 days (still valued).
+    const carried = ({ markAt, marketReference }: typeof positions extends Map<string, infer Holding> ? Holding : never) => {
+      if (!options.carryForward || markAt === null || isQualifiedLastTrade(marketReference)) return null
+      const age = Date.parse(asOf) - Date.parse(markAt)
+      const expired = marketReference && isLiveReferenceSource(marketReference.source)
+        ? liveReferenceExpired({ source: marketReference.source, effectiveAt: markAt, observedAt: marketReference.observedAt }, asOf) : age > CARRIED_MS
+      return age > STALE_CARRIED_MS ? 'stale_carried_reference' : expired ? 'carried_forward_reference' : null
     }
     const partial = discrepancies.length > 0 || providerEvidencePresent
       || [...cash.values()].some((entry) => entry.opening === null || entry.inventoryOpeningAt === null || entry.incomplete || entry.pnlIncomplete)
@@ -543,7 +582,7 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
           markStatus: entry.mark === null ? 'unavailable' : staleMark(entry) ? 'stale' : 'estimated',
           valuationQualification: entry.mark === null ? entry.quantity.isZero() ? entry.settledAt ? 'settled_no_open_quantity' : 'no_open_quantity' : 'unavailable'
             : expiredTrade(entry) ? 'expired_last_trade' : isQualifiedLastTrade(entry.marketReference) ? lastTradeMethodology.qualification
-              : staleMark(entry) ? 'last_known_reference' : 'fresh_reference',
+              : staleMark(entry) ? 'last_known_reference' : carried(entry) ?? 'fresh_reference',
           referenceMarketValue: entry.quantity.isZero() ? '0' : expiredTrade(entry) ? null : entry.mark?.mul(entry.quantity).toFixed() ?? null,
           marketValue: entry.quantity.isZero() ? '0' : entry.mark === null || staleMark(entry) ? null : entry.quantity.mul(entry.mark).toFixed(),
           unrealized: positionAffected(entry) || (!entry.declaredOpening && !cash.get(JSON.stringify([entry.venue, entry.account, entry.asset]))?.inventoryOpeningAt) || entry.mark === null || staleMark(entry) || entry.basis === null

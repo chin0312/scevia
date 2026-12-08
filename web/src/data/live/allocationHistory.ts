@@ -2,7 +2,10 @@
 
      GET /portfolios/:id/analytics/allocation-history?asset=&asOf=&from=&dimension=&basis=&sampling=&offset=&limit=
 
-   Each item is the allocation at one cutoff, from the positions held then (never today's positions applied backwards).
+   Each item is the allocation at one cutoff, from the positions held then (never today's positions applied backwards),
+   grouped by the classification known at the request's cutoff (`retrospective_current_catalog`): a category, region
+   or underlying is a label of the event, so history uses today's reviewed labels rather than showing dates before a
+   review as unclassified.
    An item's availability is the backend's: `known_marked_scope` (complete), `known_subset` (some positions unmarked,
    unmapped or unconverted, counted) or `unavailable`. With `from` equal to `asOf` it is a single current snapshot, which
    Composition uses for groupings the exposure response doesn't carry (outcome, underlying, settlement asset, cost basis).
@@ -20,7 +23,7 @@ const optNat = (v: unknown, f: string) => (v == null ? null : nat(v, f))
 const dec = (v: unknown, f: string): Dec => { if (typeof v !== 'string' || readDecimal(v) == null) throw new ContractError(f); return v }
 const optDec = (v: unknown, f: string): Dec | null => (v == null ? null : dec(v, f))
 
-export const HISTORY_DIMENSIONS = ['byCategory', 'byVenue', 'byAccount', 'byOutcome', 'bySettlementAsset', 'byUnderlying', 'byEvent', 'byMarket', 'byInstrument', 'byPosition'] as const
+export const HISTORY_DIMENSIONS = ['byCategory', 'byVenue', 'byAccount', 'byOutcome', 'bySettlementAsset', 'byUnderlying', 'byRegion', 'byResolutionHorizon', 'bySubcategory', 'byContractType', 'byEvent', 'byMarket', 'byInstrument', 'byPosition'] as const
 export type HistoryDimension = (typeof HISTORY_DIMENSIONS)[number]
 export type HistoryBasis = 'marked_value' | 'fee_inclusive_basis' | 'gross_acquisition_notional' | 'position_count' | 'cash_inclusive'
 export type Sampling = 'daily' | 'weekly' | 'monthly'
@@ -57,7 +60,7 @@ export function readAllocationHistory(raw: unknown): AllocationHistory {
         concentration: readConcentration(o.concentration, f + '.concentration') } }) }
 }
 
-export interface AllocationQuery { asset: string; currency?: string; asOf: string; from: string; dimension: HistoryDimension; basis: HistoryBasis; sampling?: Sampling; limit?: number }
+export interface AllocationQuery { asset: string; currency?: string; venue?: string; asOf: string; from: string; dimension: HistoryDimension; basis: HistoryBasis; sampling?: Sampling; limit?: number }
 /** The sampling that keeps a range within one page (at most 31 cutoffs) without silently truncating it. */
 export function samplingFor(from: string, asOf: string): Sampling {
   const days = (Date.parse(asOf) - Date.parse(from)) / 86_400_000
@@ -66,7 +69,7 @@ export function samplingFor(from: string, asOf: string): Sampling {
 const cache = new Map<string, Promise<AllocationHistory>>()
 /** Cached per portfolio and full query (asset, cutoff, range, dimension, basis, sampling): the route is rate limited. */
 export function readAllocation(portfolioId: string, q: AllocationQuery, t: typeof fetch = fetch): Promise<AllocationHistory> {
-  const params = new URLSearchParams({ ...(q.currency ? { currency: q.currency } : { asset: q.asset }), asOf: q.asOf, from: q.from, dimension: q.dimension, basis: q.basis, sampling: q.sampling ?? samplingFor(q.from, q.asOf), limit: String(q.limit ?? 31) })
+  const params = new URLSearchParams({ ...(q.currency ? { currency: q.currency } : q.asset ? { asset: q.asset } : {}), asOf: q.asOf, from: q.from, dimension: q.dimension, basis: q.basis, sampling: q.sampling ?? samplingFor(q.from, q.asOf), limit: String(q.limit ?? 31), classification: 'retrospective_current_catalog', ...(q.venue ? { venue: q.venue } : {}) })
   const key = portfolioId + '?' + params
   let p = cache.get(key)
   if (!p) {

@@ -2,7 +2,7 @@
 
      POST /market-references/aligned
        { instruments (2–8 canonical outcome UUIDs), from, through (on the hourly or daily grid), frequency,
-         method: historical_close | historical_sample, evidenceMode, comparisonBasis, currency?, transformation }
+         method: historical_close | historical_sample | historical_archive (either), evidenceMode, comparisonBasis, currency?, transformation }
 
    The backend takes the last actual observation within each period (no carry-forward or interpolation; a missing sample
    is null) and correlates adjacent paired changes or returns. A sparse or constant series keeps the backend's
@@ -19,7 +19,7 @@ const n = (v: unknown, f: string) => { if (typeof v !== 'number' || !Number.isIn
 export type AlignedFrequency = 'hourly' | 'daily'
 export type AlignedTransformation = 'price_change' | 'percentage_return'
 export interface AlignedQuery {
-  instruments: string[]; from: string; through: string; frequency: AlignedFrequency; method: 'historical_close' | 'historical_sample'
+  instruments: string[]; from: string; through: string; frequency: AlignedFrequency; method: 'historical_close' | 'historical_sample' | 'historical_archive'
   transformation: AlignedTransformation; comparisonBasis?: 'native' | 'normalized_binary'; evidenceMode?: 'retrospective' | 'knowledge'
 }
 export interface AlignedPair {

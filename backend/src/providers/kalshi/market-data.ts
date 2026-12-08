@@ -126,6 +126,20 @@ export class KalshiMarketDataService {
     return includeFeeSchedule && this.loadFees && result.lifecycle === 'open' && result.establishedPayoutUnit === '1'
       ? { ...result, feeSchedule: await this.feeSchedule(result.eventTicker.slice(this.identityPrefix.length), signal) } : result
   }
+  /** The event's own title and its series, for the event name and Kalshi's canonical event page
+   *  (`kalshi.com/markets/<series>/<series title>/<event>`). */
+  async eventPage(eventTicker: string, signal: AbortSignal) {
+    const checked = ticker.parse(eventTicker)
+    const event = z.object({ event: z.object({ event_ticker: ticker, series_ticker: ticker, title: z.string().trim().min(1).max(500) }) })
+      .parse(await this.client.read('event', new URLSearchParams(), signal, checked)).event
+    if (event.event_ticker !== checked) throw new ProviderAdapterError('kalshi_event_identity_mismatch', false)
+    const series = z.object({ series: z.object({ ticker, title: z.string().trim().min(1).max(500) }) })
+      .parse(await this.client.read('series', new URLSearchParams(), signal, event.series_ticker)).series
+    if (series.ticker !== event.series_ticker) throw new ProviderAdapterError('kalshi_series_identity_mismatch', false)
+    const slug = series.title.toLowerCase().replace(/[^a-z0-9\s-]/g, '').trim().replace(/[\s-]+/g, '-')
+    return { title: event.title, seriesTicker: series.ticker, seriesTitle: series.title,
+      url: slug ? `https://kalshi.com/markets/${series.ticker.toLowerCase()}/${slug}/${event.event_ticker.toLowerCase()}` : null }
+  }
   async depth(id: string, signal: AbortSignal) {
     const result = await this.client.read('orderbook', new URLSearchParams({ depth: '5' }), signal, ticker.parse(id))
     // The native envelope has no source timestamp. Keep retrieval time separate.

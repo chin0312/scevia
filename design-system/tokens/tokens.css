@@ -99,6 +99,10 @@
   --color-data-6: #8E97A8;
   --color-platform-polymarket: #2E5CFF;
   --color-platform-kalshi: #00DD94;
+  --color-platform-jupiter: #00B6E7;
+  --color-platform-jupiter-start: #A4D756;
+  --color-platform-hyperliquid: #97FCE4;
+  --color-platform-hyperliquid-ground: #0F3933;
   --shadow-overlay: 0px 16px 40px 0px #00000099;
 }
 

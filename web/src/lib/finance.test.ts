@@ -9,7 +9,8 @@ const close = (a: number | null | undefined, b: number | null | undefined, eps =
 // Ranges are nullable (too many events); the sample is small enough that they always exist.
 const sr = (...a: Parameters<typeof settlementRange>) => settlementRange(...a)!
 const or = (...a: Parameters<typeof outcomeRange>) => outcomeRange(...a)!
-const F: PlatformFilter[] = ['all', 'pm', 'ks']
+const F: PlatformFilter[] = ['all', 'pm', 'ks', 'jupiter', 'hyperliquid']
+const VENUES = F.slice(1)
 // Published formulas, written out independently of lib/fees.ts.
 const kalshiFee = (q: number, p: number) => Math.ceil(0.07 * q * p * (1 - p) * 100 - 1e-9) / 100
 const pmFee = (rate: number, q: number, p: number) => Math.round(rate * q * p * (1 - p) * 1e5) / 1e5
@@ -26,14 +27,13 @@ describe('account identities', () => {
     close(a.fees, a.closedFees + a.openFees)
   })
   it('platform accounts add up to the total', () => {
-    const [all, pm, ks] = F.map(account)
-    for (const k of ['netDeposits', 'cash', 'positionsValue', 'totalValue', 'committed', 'unrealized', 'realized', 'fees', 'netPnl'] as const) close(all[k], pm[k] + ks[k])
-    expect(all.wins).toBe(pm.wins + ks.wins)
-    expect(all.resolved).toBe(pm.resolved + ks.resolved)
+    const all = account('all'), parts = VENUES.map((v) => account(v))
+    for (const k of ['netDeposits', 'cash', 'positionsValue', 'totalValue', 'committed', 'unrealized', 'realized', 'fees', 'netPnl'] as const) close(all[k], parts.reduce((s, a) => s + a[k], 0))
+    expect(all.wins).toBe(parts.reduce((s, a) => s + a.wins, 0))
+    expect(all.resolved).toBe(parts.reduce((s, a) => s + a.resolved, 0))
   })
   it('no platform has negative cash', () => {
-    expect(account('pm').cash).toBeGreaterThan(0)
-    expect(account('ks').cash).toBeGreaterThan(0)
+    for (const v of VENUES) expect(account(v).cash).toBeGreaterThan(0)
   })
   it('realized P&L is net of each trade’s fees, counted once', () => {
     close(account('all').realized, CLOSED_TRADES.reduce((s, t) => s + t.shares * (t.exit - t.entry) - t.fees, 0))
@@ -58,8 +58,8 @@ describe('history', () => {
     close(pts.at(-1)!.value, a.totalValue)
   })
   it('platform histories are real per-platform series that sum to the total (not scaled copies)', () => {
-    const all = series('all'), pm = series('pm'), ks = series('ks')
-    all.forEach((p, i) => close(p.value, pm[i].value + ks[i].value))
+    const all = series('all'), pm = series('pm'), parts = VENUES.map((v) => series(v))
+    all.forEach((p, i) => close(p.value, parts.reduce((s, x) => s + x[i].value, 0)))
     const ratio = pm.map((p, i) => p.value / all[i].value)
     expect(Math.max(...ratio) - Math.min(...ratio)).toBeGreaterThan(0.05)
   })
@@ -161,7 +161,11 @@ describe('relationships and feasible outcomes', () => {
     const r = sr(hs, rels)
     close(r.max, brute)
     expect(r.max).toBeLessThan(sr(hs, sourceRelations()).max)
-    close(r.min, -account('all').committed) // everything against you is still possible
+    let worst = Infinity
+    for (const o of jointOutcomes(ids)) if (isFeasible(o, rels)) worst = Math.min(worst, ids.reduce((s, id) => s + eventPnl(hs, id, o[id]), 0))
+    close(r.min, worst)
+    // Opposite sides of one event (Celtics YES on Polymarket, NO on Jupiter) can't both lose, so the worst case is above −committed.
+    expect(r.min).toBeGreaterThan(-account('all').committed)
   })
   it('related and unknown relationships don’t constrain outcomes', () => {
     const hs = Object.values(baseHoldings())
@@ -251,7 +255,7 @@ describe('scenario simulation', () => {
   })
   it('within available cash there is no shortfall', () => {
     const sim = simulate([{ id: 'fedk', to: POS_BY_ID.fedk.shares + 100, price: 0.65 }], FEES)
-    expect(sim.shortfall).toEqual({ pm: 0, ks: 0 })
+    expect(sim.shortfall).toEqual({ pm: 0, ks: 0, jupiter: 0, hyperliquid: 0 })
   })
   it('an invalid price is excluded and never creates a shortfall', () => {
     const sim = simulate([{ id: 'eth', to: 200000, price: 7 }], FEES)
@@ -398,9 +402,10 @@ describe('composition and overlap (Sample)', () => {
   })
   it('classifies by recorded geography and underlying: Global, Non-geographic, Unclassified and multi-label groups', async () => {
     const { FIXTURE } = await import('./fixtureFinance')
-    const labels = (by: 'region' | 'country' | 'underlying') => FIXTURE.compositionOf('all', by, 'value').rows.map((r) => r.label)
+    const labels = (by: 'region' | 'underlying') => FIXTURE.compositionOf('all', by, 'value').rows.map((r) => r.label)
     expect(labels('region')).toEqual(expect.arrayContaining(['North America', 'Global', 'Non-geographic', 'Unclassified']))
-    expect(labels('country')).toEqual(expect.arrayContaining(['United States', 'Global', 'Non-geographic', 'Unclassified']))
+    // Country isn't a classification (the backend excludes country grouping).
+    expect((await import('./classification')).DIMENSIONS).not.toContain('country' as never)
     // ETH ETF flows references two underlyings: one exclusive "Multiple underlyings" group, never split or double counted.
     const u = FIXTURE.compositionOf('all', 'underlying', 'value')
     expect(u.rows.find((r) => r.key === 'multiple')?.ids).toEqual(['eth'])
@@ -410,10 +415,11 @@ describe('composition and overlap (Sample)', () => {
   it('repeated exposure: one denominator per level, opaque groups never repeat, parts add to 1', async () => {
     const { FIXTURE } = await import('./fixtureFinance')
     const ev = FIXTURE.repeatedExposure('all', 'event', 'value')
-    expect(ev.groups.map((g) => g.key)).toEqual(['fed']) // two Fed contracts on different platforms
-    expect(ev.affected).toBe(2)
+    // Two Fed contracts on Kalshi and Polymarket; Celtics YES on Polymarket and NO on Jupiter.
+    expect(ev.groups.map((g) => g.key).sort()).toEqual(['cel', 'fed'])
+    expect(ev.affected).toBe(4)
     const total = positionsFor('all').reduce((a, p) => a + p.value, 0)
-    close(ev.split.repeated, (POS_BY_ID.fedk.value + POS_BY_ID.fedp.value) / total, 1e-9)
+    close(ev.split.repeated, (POS_BY_ID.fedk.value + POS_BY_ID.fedp.value + POS_BY_ID.cel.value + POS_BY_ID.jcel.value) / total, 1e-9)
     close((ev.split.repeated ?? 0) + (ev.split.single ?? 0) + (ev.split.unclassified ?? 0), 1, 1e-9)
     // Underlying: ETH (several underlyings) and Sports/Politics (none) are opaque and never repeated, even together.
     const un = FIXTURE.repeatedExposure('all', 'underlying', 'value')

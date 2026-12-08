@@ -95,7 +95,7 @@ const FIXTURE_REV = 'fixture-fx-2026-11-24'
  *  not a claim that the stablecoins trade at par. Tests pass their own table (e.g. a stale or missing rate). */
 export type FixtureRates = Record<string, { rate: number; observedAt: string }>
 const FIXTURE_USD_TO: FixtureRates = { EUR: { rate: 0.92, observedAt: FIXTURE_DATE }, GBP: { rate: 0.79, observedAt: FIXTURE_DATE } }
-const FIXTURE_STABLE_USD: Record<string, number> = { USDC: 1, PUSD: 1 }
+const FIXTURE_STABLE_USD: Record<string, number> = { USDC: 1, PUSD: 1, JUPUSD: 1 }
 const STALE_DAYS = 3
 
 export function fixtureFx(today = FIXTURE_DATE, prefs: FxPreferences = AUTO_FX, table: FixtureRates = FIXTURE_USD_TO): FxService {
@@ -104,11 +104,13 @@ export function fixtureFx(today = FIXTURE_DATE, prefs: FxPreferences = AUTO_FX, 
   // falls back to the eligible source, qualified.
   const stableSource = (asset: string): { source: string; fallback: boolean } => {
     const natural = asset === 'USDC' ? 'kraken_usdc_usd_ohlc' : 'coingecko_polygon_pusd_usd'
+    // JUPUSD has its own CoinGecko token reference (Solana), never a USDC or PUSD leg.
+    if (asset === 'JUPUSD') return { source: 'coingecko_solana_jupusd_usd', fallback: false }
     if (prefs.stablecoinSource === 'auto') return { source: natural, fallback: false }
     return SOURCE_SUPPORTS[prefs.stablecoinSource].includes(asset) ? { source: prefs.stablecoinSource, fallback: false } : { source: natural, fallback: true }
   }
   const ref = (base: string, quote: string, rate: number | null, kind: RateKind, observedAt: string | null, freshness?: RateFreshness, source = 'ecb_euro_reference', fallback = false): FxReference => ({
-    base, quote, rate, kind, source, sourceName: source.split(' + ').map((x) => SOURCE_LABEL[x as keyof typeof SOURCE_LABEL] ?? x).join(' and '), methodology: kind === 'stablecoin' ? 'stablecoin_market_reference' : 'fiat_reference', fixture: true, fallback,
+    base, quote, rate, kind, source, sourceName: source.split(' + ').map((x) => SOURCE_LABEL[x as keyof typeof SOURCE_LABEL] ?? (x === 'coingecko_solana_jupusd_usd' ? 'CoinGecko' : x)).join(' and '), methodology: kind === 'stablecoin' ? 'stablecoin_market_reference' : 'fiat_reference', fixture: true, fallback,
     observedAt, retrievedAt: observedAt, revision: FIXTURE_REV,
     freshness: freshness ?? (rate == null ? 'unavailable' : observedAt && (Date.parse(today) - Date.parse(observedAt)) / 86400000 > STALE_DAYS ? 'stale' : 'last_known'),
   })

@@ -20,9 +20,10 @@ import { useReporting } from '../../lib/reporting'
 import type { Exposure, InstrumentRow } from '../../data/live/contracts'
 import { readAllocation } from '../../data/live/allocationHistory'
 import { LiveOverlap, type ClosedRef, type ComparablePortfolio } from './Overlap'
+import { readJointSettlement } from '../../data/live/settlement'
 import { marketsFromScopes } from '../../data/live/instruments'
 import { useActiveWorkspace } from '../../lib/workspaceContext'
-import { LiveNotices, Unavailable, day, marketTitle, native, num, reporting, useBareEventNames, useLive, useRead, useReportingValuation, useScope, useSectionAsset, venueName } from './common'
+import { LiveNotices, Unavailable, contract, day, heldTitle, instant, marketTitle, native, num, pricePlaces, reasonText, reporting, useBareEventNames, useLive, useRead, useReportingValuation, useScope, venueName } from './common'
 
 const RAIL: RailSection[] = [
   { id: 'summary', label: 'Exposure summary', icon: 'home' },
@@ -31,6 +32,27 @@ const RAIL: RailSection[] = [
   { id: 'overlap', label: 'Overlap and relationships', icon: 'compare' },
   { id: 'calendar', label: 'Resolution and capital timing', icon: 'cal' },
 ]
+/** Observed order books of held instruments (the backend's liquidity block). Shown only where books were observed:
+ *  top-of-book coverage is indicative, never liquidation proceeds. */
+function LiquidityCard({ exps }: { exps: Exposure[] }) {
+  const rows = exps.flatMap((x) => (x.liquidity?.rows ?? []).map((b) => ({ b, x, i: x.instruments.find((i) => i.instrument === b.instrument) })))
+  const measured = exps.reduce((a, x) => a + (x.liquidity?.measured ?? 0), 0), open = exps.reduce<number | null>((a, x) => (a == null || x.liquidity?.open == null ? null : a + x.liquidity.open), 0)
+  return (
+    <Card id="liquidity" flush>
+      <CardHeader title="Liquidity" sub={`Observed order books for ${count(measured, 'held instrument')}${open != null ? ` of ${open} open` : ''}`} info="Best bid and ask from the venue's observed order book, and how much of each position the visible top bid would cover. Indicative only: it isn't a quote or liquidation proceeds." />
+      <div className="dt-wrap"><table className="dt">
+        <thead><tr><th scope="col">Position</th><th scope="col" className="r">Best bid</th><th scope="col" className="r">Best ask</th><th scope="col" className="r">Spread</th><th scope="col" className="r">Covered at top bid</th><th scope="col" className="r">Observed</th></tr></thead>
+        <tbody>{rows.map(({ b, x, i }) => { const places = pricePlaces(b.bestBid, b.bestAsk, b.absoluteSpread), rel = b.relativeSpread?.value ?? null
+          return <tr key={`${x.asset}:${b.instrument}`}>
+            <td className="mkt">{i && <PlatformBadge p={i.venue} size={16} />} {marketTitle(i?.title) ?? 'Unnamed market'}{i?.outcome ? ` ${i.outcome.toUpperCase()}` : ''}</td>
+            <td className="r">{contract(b.bestBid, places, x.asset)}</td><td className="r">{b.bestAsk ? contract(b.bestAsk, places, x.asset) : <span className="t3">No ask</span>}</td>
+            <td className="r">{rel == null ? <span className="t3">Unavailable</span> : `${(rel * 100).toFixed(1)}%`}</td>
+            <td className="r">{b.visibleBidQuantity} of {b.quantity}</td><td className="r t3">{b.observedAt ? instant(b.observedAt) : 'Unavailable'}</td>
+          </tr> })}</tbody>
+      </table></div>
+    </Card>
+  )
+}
 const DAY = 86_400_000
 const GROUP_BY = ['By event', 'By category', 'By platform', 'By account'] as const
 type GroupBy = (typeof GROUP_BY)[number]
@@ -54,19 +76,17 @@ export default function LiveRisk() {
     const id = w.mode === 'demo' ? w.backendId : w.id
     return id ? [{ id, label: w.name, mode: w.mode }] : []
   }), [list])
-  const { all, scope, scopes, control } = useScope(live)
-  const whole = all || scopes.length <= 1 || !scope
+  const { all, whole, venue, sel, scope, scopes, control } = useScope(live)
   const asset = whole ? null : scope!.asset
-  const section = useSectionAsset(live, all, scope)
   const asOf = live.valuation.asOf
-  const shown = all ? live.scopes : scope ? [scope] : []
+  const shown = all ? scopes : scope ? [scope] : []
   const money = (n: number | null | undefined) => (n == null ? 'Unavailable' : whole ? reporting(n, currency) : native(String(n), asset!))
   const smoney = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${money(Math.abs(n))}`
   const kmoney = (n: number) => { const a = Math.abs(n); return `${n < 0 ? '−' : ''}${whole ? '$' : ''}${a >= 1000 ? `${(a / 1000).toFixed(a >= 10000 ? 0 : 1)}k` : a.toFixed(a < 10 ? 2 : 0)}` }
 
   // Allocation at the cutoff: fee-inclusive basis and marked value per instrument (the same reads as the Overview),
   // and per group on the chosen basis with the backend's concentration statistics.
-  const scopeQ = whole ? { asset: '', currency } : { asset: asset! }
+  const scopeQ = whole ? { asset: '', currency } : { asset: asset!, ...sel }
   const recent = new Date(Date.parse(asOf) - 6 * DAY).toISOString()
   const q = (dimension: 'byInstrument' | (typeof DIM)[GroupBy], basis: 'fee_inclusive_basis' | 'marked_value') => ({ ...scopeQ, asOf, from: recent, dimension, basis, sampling: 'daily' as const, limit: 31 })
   const basisQ = q('byInstrument', 'fee_inclusive_basis'), markedQ = q('byInstrument', 'marked_value')
@@ -85,8 +105,8 @@ export default function LiveRisk() {
 
   // Holdings and events.
   const held: Held[] = useMemo(() => shown.flatMap((sc) => (sc.exposure.ok ? sc.exposure.value.instruments.filter((i) => i.lifecycle === 'open').map((i) => ({ i, asset: sc.asset, exp: (sc.exposure as { value: Exposure }).value, cost: null })) : [])), [shown])
-  const names = useBareEventNames(held.map((h) => ({ title: h.i.title, event: h.i.event })))
-  const title = (i: InstrumentRow) => marketTitle(i.title, i.event ? names.get(i.event) : null) ?? 'Unnamed market'
+  const names = useBareEventNames(held.map((h) => ({ title: h.i.title, event: h.i.event, venue: h.i.venue })))
+  const title = (i: InstrumentRow) => heldTitle(i.title, i.event ? names.get(i.event) : null) ?? 'Unnamed market'
   const withCost = held.map((h) => ({ ...h, cost: whole ? costOf(h.i.instrument) : num(h.i.tracked?.feeInclusiveBasis ?? h.i.basis) }))
   const daysTo = (t: string | null) => (t ? Math.max(0, Math.ceil((Date.parse(t) - Date.parse(asOf)) / DAY)) : null)
   const events: Ev[] = useMemo(() => [...withCost.reduce((m, h) => { const k = `${h.asset}|${h.i.market ?? h.i.instrument}`; return m.set(k, [...(m.get(k) ?? []), h]) }, new Map<string, Held[]>()).entries()].map(([id, hs]) => {
@@ -126,25 +146,29 @@ export default function LiveRisk() {
   const pctx = (v: number | null, d = 1) => (v == null ? '—' : `${v.toFixed(d)}%`)
   const openGroup = (g: (typeof groups)[number]) => g.hs[0] && openHeld(g.hs[0])
 
-  // Settlement outcomes: one settlement asset at a time.
-  const settleAssets = shown.filter((s) => s.exposure.ok && s.exposure.value.instruments.some((i) => i.lifecycle === 'open'))
-  const [settlePick, setSettlePick] = useState<string | null>(null)
-  const settle = settleAssets.find((s) => s.asset === settlePick) ?? settleAssets.find((s) => s.asset === section.scope?.asset) ?? settleAssets[0]
-  const sx = settle?.exposure.ok ? settle.exposure.value : null
+  // Settlement outcomes: the backend's joint settlement of every settlement asset together, in the reporting currency
+  // (reviewed constraints across venues and assets included). Basis per position is the backend's, converted at the cutoff.
+  const jointKey = JSON.stringify(['joint', live.portfolioId, currency, asOf, venue])
+  const joint = useRead(jointKey, () => readJointSettlement(live.portfolioId, { currency, asOf, venue }))
+  const posBasisQ = { asset: '', currency, asOf, from: asOf, dimension: 'byPosition' as const, basis: 'fee_inclusive_basis' as const, sampling: 'daily' as const, limit: 1, ...sel }
+  const posBasis = useRead(JSON.stringify(['alloc', live.portfolioId, posBasisQ]), () => readAllocation(live.portfolioId, posBasisQ))
+  const basisOfPos = (venueId: string, account: string, instrument: string) => num(posBasis.value?.items.at(-1)?.rows.find((r) => r.id === JSON.stringify([venueId, account, instrument]))?.knownValue ?? null)
+  const jx = joint.value
   const [pathView, setPathView] = useState<'Worst case' | 'Best case'>('Worst case')
-  const sAsset = settle?.asset ?? ''
-  const nfmt = (v: number) => native(String(v), sAsset)
-  const cashOf = live.valuation.cash.filter((c) => c.asset === sAsset).reduce<number | null>((a, c) => (a == null || c.balance == null ? null : a + num(c.balance)!), 0)
-  const path = sx?.paths ? (pathView === 'Worst case' ? sx.paths.worst : sx.paths.best) : null
-  const supported = sx ? sx.instruments.filter((i) => i.lifecycle === 'open' && sx.payouts[i.instrument]) : []
-  const unsupported = sx ? sx.instruments.filter((i) => i.lifecycle === 'open').length - supported.length : 0
-  const basisN = (i: InstrumentRow) => num(i.tracked?.feeInclusiveBasis ?? i.basis)
+  const nfmt = (v: number) => reporting(v, currency)
+  const rateTo = (asset: string) => num(jx?.fx.find((f) => f.asset === asset)?.rate ?? null)
+  const cashOf = num(jx?.cash ?? null)
+  const path = jx && jx.status === 'exact' ? (pathView === 'Worst case' ? jx.worst : jx.best) : null
+  const heldOf = (c: { venue: string; account: string; instrument: string }) => held.find((h) => h.i.instrument === c.instrument && h.i.account === c.account && h.i.venue === c.venue) ?? null
+  const unsupported = jx ? jx.positions.filter((p) => !p.supported && (!venue || p.venue === venue)).length : 0
   const payoutOf = (p: typeof path) => (p ? p.reduce((a, c) => a + num(c.payout)!, 0) : null)
-  const supportedBasis = supported.reduce<number | null>((a, i) => (a == null || basisN(i) == null ? null : a + basisN(i)!), 0)
-  const supportedValue = supported.reduce<number | null>((a, i) => (a == null || num(i.knownMarketValue) == null ? null : a + num(i.knownMarketValue)!), 0)
-  const pathParts = (path ?? []).map((c) => { const i = sx!.instruments.find((x) => x.instrument === c.instrument)!; const b = basisN(i); const pay = num(c.payout)!
-    return { c, i, pnl: b == null ? null : pay - b, outcome: pay > 0 ? i.outcome ?? 'Held outcome' : i.outcome === 'YES' ? 'NO' : i.outcome === 'NO' ? 'YES' : 'Other outcome' } }).sort((a, b) => (a.pnl ?? 0) - (b.pnl ?? 0))
+  const sumOrNull = (xs: (number | null)[]) => (xs.some((x) => x == null) ? null : xs.reduce<number>((a, x) => a + x!, 0))
+  const supportedBasis = path ? sumOrNull(path.map((c) => basisOfPos(c.venue, c.account, c.instrument))) : null
+  const supportedValue = path ? sumOrNull(path.map((c) => (c.change == null ? null : num(c.payout)! - num(c.change)!))) : null
+  const pathParts = (path ?? []).flatMap((c) => { const h = heldOf(c); if (!h) return []; const b = basisOfPos(c.venue, c.account, c.instrument); const pay = num(c.payout)!
+    return [{ c, i: h.i, asset: h.asset, pnl: b == null ? null : pay - b, outcome: pay > 0 ? h.i.outcome ?? 'Held outcome' : h.i.outcome === 'YES' ? 'NO' : h.i.outcome === 'NO' ? 'YES' : 'Other outcome' }] }).sort((a, b) => (a.pnl ?? 0) - (b.pnl ?? 0))
   const pMax = Math.max(1e-9, ...pathParts.map((x) => Math.abs(x.pnl ?? 0)))
+  const wholePnl = (p: typeof path) => { const pay = payoutOf(p), b = p ? sumOrNull(p.map((c) => basisOfPos(c.venue, c.account, c.instrument))) : null; return pay == null || b == null ? null : pay - b }
 
   // Downside ladder: capital at risk per event (what's lost if it resolves against the portfolio), largest first.
   const byLoss = events.filter((e) => e.cost != null && e.cost > 0)
@@ -154,12 +178,15 @@ export default function LiveRisk() {
   const ladderMax = Math.max(1e-9, ladder.at(-1) ?? 0)
   const ladderTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => f * ladderMax)
 
-  // Outcome payoffs per event, in the event's settlement asset.
+  // Outcome payoffs per event, in the reporting currency at the backend's reference rate for the cutoff (the native
+  // asset is shown only when no rate is available).
   const [filter, setFilter] = useState<'All events' | 'Next 30 days' | 'Above limit'>('All events')
   const rows = events.filter((e) => (filter === 'All events' ? true : filter === 'Next 30 days' ? e.days != null && e.days <= 30 : (shareOf(e.cost) ?? 0) > limit))
   const payoffOf = (e: Ev) => {
     const xs = e.hs.map((h) => { const p = h.exp.payouts[h.i.instrument], b = num(h.i.tracked?.feeInclusiveBasis ?? h.i.basis); return p && b != null ? { worst: num(p.worst)! - b, best: num(p.best)! - b } : null })
-    return xs.some((x) => x == null) ? null : { best: xs.reduce((a, x) => a + x!.best, 0), worst: xs.reduce((a, x) => a + x!.worst, 0) }
+    if (xs.some((x) => x == null)) return null
+    const r = rateTo(e.asset), k = r ?? 1
+    return { best: xs.reduce((a, x) => a + x!.best, 0) * k, worst: xs.reduce((a, x) => a + x!.worst, 0) * k, converted: r != null }
   }
   const poScale = Math.max(1e-9, ...rows.flatMap((e) => { const p = payoffOf(e); return p ? [Math.abs(p.best), Math.abs(p.worst)] : [] }))
 
@@ -171,15 +198,18 @@ export default function LiveRisk() {
   const buckets = BUCKETS.map(([label, f]) => { const es = events.filter((e) => f(e.days)); return { label, es, cost: es.reduce((a, e) => a + (e.cost ?? 0), 0), n: es.length } })
   const bTotal = buckets.reduce((a, b) => a + b.cost, 0)
   const closed = useMemo((): ClosedRef[] => { const m = marketsFromScopes(live.scopes)
-    return live.valuation.holdings.flatMap((h) => (h.asset === section.scope?.asset && num(h.quantity) === 0 && m.get(h.instrument) ? [{ instrument: h.instrument, market: m.get(h.instrument)!, venue: h.venue }] : [])) }, [live, section.scope?.asset])
-  const overlapExp = section.scope?.exposure.ok ? section.scope.exposure.value : null
+    return live.valuation.holdings.flatMap((h) => ((!venue || h.venue === venue) && num(h.quantity) === 0 && m.get(h.instrument) ? [{ instrument: h.instrument, market: m.get(h.instrument)!, venue: h.venue }] : [])) }, [live, venue])
+  // Overlap spans every settlement asset of the selection, in the reporting currency.
+  const overlapScopes = useMemo(() => live.scopes.flatMap((s) => (s.exposure.ok ? [{ asset: s.asset, exp: s.exposure.value }] : [])), [live])
   const failed = shown.filter((s) => !s.exposure.ok)
+  const liquid = shown.flatMap((s) => (s.exposure.ok && s.exposure.value.liquidity?.rows.length ? [s.exposure.value] : []))
+  const rail = liquid.length ? RAIL.map((x) => (x.id === 'settlement-area' ? { ...x, children: [...(x.children ?? []), { id: 'liquidity', label: 'Liquidity' }] } : x)) : RAIL
 
   return (
     <div className="shell">
-      <SectionRail title="Risk" sections={RAIL} />
+      <SectionRail title="Risk" sections={rail} />
       <main>
-        <PageHead caption={`${count(held.length, 'position')} across ${count(events.length, 'event')}${asset ? `, ${asset}` : ''}`} title="Portfolio risk"
+        <PageHead caption={`${count(held.length, 'position')} across ${count(events.length, 'event')}${venue ? `, ${venueName(venue)}` : ''}`} title="Portfolio risk"
           actions={<>{control}<Pills label="Group exposure" options={GROUP_BY} value={groupBy} onChange={setGroupBy} /><Link className="btn btn-primary" to="/scenario-lab">Stress-test in Lab</Link></>} />
         <LiveNotices live={live} scope={whole ? undefined : scope} />
         {failed.map((s) => <Unavailable key={s.asset} r={s.exposure} what={`Exposure in ${s.asset}`} />)}
@@ -237,20 +267,21 @@ export default function LiveRisk() {
         </div>
 
         <div className="anchor">
-          <LiveOverlap exp={overlapExp} asset={section.scope?.asset ?? ''} portfolioId={live.portfolioId} asOf={overlapExp?.asOf ?? asOf} portfolios={portfolios} closed={closed} assetControl={section.control} />
+          <LiveOverlap scopes={overlapScopes} portfolioId={live.portfolioId} asOf={asOf} currency={currency} venue={venue} portfolios={portfolios} closed={closed} />
         </div>
 
         <section className="anchor section-stack" id="settlement-area" aria-label="Settlement analysis">
           <Card id="settlement" flush>
-            <CardHeader title="Settlement outcomes" info={HELP.settlementPaths} sub={settleAssets.length > 1 ? `Settles in ${sAsset}; payouts in different assets aren’t added together` : undefined}
-              right={<div className="row exp-tools">{settleAssets.length > 1 && <Seg label="Settlement asset" options={settleAssets.map((s) => s.asset)} value={sAsset} onChange={setSettlePick} />}<Tabs label="Settlement path" options={['Worst case', 'Best case'] as const} value={pathView} onChange={setPathView} /></div>} />
-            {!sx ? <div className="card-b"><p className="unavailable">No open positions.</p></div>
-              : !sx.paths || !path ? <div className="card-b"><p className="unavailable">{supported.length ? 'The settlement result isn’t available for these positions.' : `None of the ${count(sx.instruments.filter((i) => i.lifecycle === 'open').length, 'position')} in ${sAsset} has a verified settlement rule yet, so their outcomes aren’t modelled.`}</p></div> : <>
+            <CardHeader title="Settlement outcomes" info={HELP.settlementPaths} sub={`Every settlement asset together, in ${currency}`}
+              right={<div className="row exp-tools"><Tabs label="Settlement path" options={['Worst case', 'Best case'] as const} value={pathView} onChange={setPathView} /></div>} />
+            {joint.loading ? <div className="card-b"><div className="skeleton" style={{ height: 160 }} aria-busy="true" aria-label="Loading settlement outcomes" /></div>
+              : !jx ? <div className="card-b"><p className="unavailable">Settlement outcomes couldn’t be loaded. {joint.error} <button type="button" className="link" onClick={joint.retry}>Try again</button></p></div>
+              : !path ? <div className="card-b"><p className="unavailable">{reasonText(jx.reason ?? 'unavailable')}</p></div> : <>
               <div className="card-b">
-                <SettlementRange worst={(cashOf ?? 0) + payoutOf(sx.paths.worst)!} best={(cashOf ?? 0) + payoutOf(sx.paths.best)!} current={supportedValue == null ? null : (cashOf ?? 0) + supportedValue} path={pathView} partial={unsupported > 0} fmt={nfmt} axis={(v) => v.toLocaleString('en-US', { maximumFractionDigits: 0 })} />
+                <SettlementRange worst={(cashOf ?? 0) + payoutOf(jx.worst)!} best={(cashOf ?? 0) + payoutOf(jx.best)!} current={supportedValue == null ? null : (cashOf ?? 0) + supportedValue} path={pathView} partial={unsupported > 0} fmt={nfmt} axis={(v) => v.toLocaleString('en-US', { maximumFractionDigits: 0 })} />
                 <dl className="conc-stats settle-stats" aria-label={unsupported ? 'Settlement values, supported holdings only' : 'Settlement values'}>
                   <div><dt>Gross payout</dt><dd>{nfmt(payoutOf(path)!)}</dd></div>
-                  <div><dt>Settlement P&amp;L</dt><dd className={supportedBasis == null ? 't3' : payoutOf(path)! - supportedBasis >= 0 ? 'gain' : 'loss'}>{supportedBasis == null ? 'Unavailable' : `${payoutOf(path)! - supportedBasis >= 0 ? '+' : '−'}${nfmt(Math.abs(payoutOf(path)! - supportedBasis))}`}</dd></div>
+                  <div><dt>Settlement P&amp;L</dt><dd className={supportedBasis == null ? 't3' : payoutOf(path)! - supportedBasis >= 0 ? 'gain' : 'loss'}>{supportedBasis == null ? '…' : `${payoutOf(path)! - supportedBasis >= 0 ? '+' : '−'}${nfmt(Math.abs(payoutOf(path)! - supportedBasis))}`}</dd></div>
                   <div><dt>Change from current value</dt><dd className={supportedValue == null ? 't3' : payoutOf(path)! - supportedValue >= 0 ? 'gain' : 'loss'}>{supportedValue == null ? 'Unavailable' : `${payoutOf(path)! - supportedValue >= 0 ? '+' : '−'}${nfmt(Math.abs(payoutOf(path)! - supportedValue))}`}</dd></div>
                   <div><dt>{unsupported ? 'With cash, known subtotal' : 'With cash'}</dt><dd>{cashOf == null ? 'Unavailable' : nfmt(cashOf + payoutOf(path)!)}</dd></div>
                 </dl>
@@ -258,11 +289,11 @@ export default function LiveRisk() {
               </div>
               <div className="dt-wrap"><table className="dt">
                 <thead><tr><th scope="col">Event</th><th scope="col">Outcome</th><th scope="col" aria-label="Contribution" /><th scope="col" className="r">Settlement P&amp;L</th></tr></thead>
-                <tbody>{pathParts.map(({ c, i, pnl, outcome }) => <tr key={c.instrument} className="clickable" tabIndex={0} onClick={() => setDeep({ key: `${i.venue}|${i.account}|${i.instrument}`, asset: sAsset })} onKeyDown={(ev) => { if (ev.key === 'Enter') { ev.preventDefault(); setDeep({ key: `${i.venue}|${i.account}|${i.instrument}`, asset: sAsset }) } }}>
-                  <td className="mkt">{title(i)}</td><td className="t2">{outcome}</td><td className="contrib"><span className="pat-track signed"><i className={(pnl ?? 0) >= 0 ? 'pos' : 'neg'} style={{ width: `${(Math.abs(pnl ?? 0) / pMax) * 50}%`, ...((pnl ?? 0) >= 0 ? { left: '50%' } : { right: '50%' }) }} /></span></td>
+                <tbody>{pathParts.map(({ c, i, asset: a, pnl, outcome }) => <tr key={`${c.account}|${c.instrument}`} className="clickable" tabIndex={0} onClick={() => setDeep({ key: `${i.venue}|${i.account}|${i.instrument}`, asset: a })} onKeyDown={(ev) => { if (ev.key === 'Enter') { ev.preventDefault(); setDeep({ key: `${i.venue}|${i.account}|${i.instrument}`, asset: a }) } }}>
+                  <td className="mkt"><PlatformBadge p={i.venue} size={16} /> {title(i)}</td><td className="t2">{outcome}</td><td className="contrib"><span className="pat-track signed"><i className={(pnl ?? 0) >= 0 ? 'pos' : 'neg'} style={{ width: `${(Math.abs(pnl ?? 0) / pMax) * 50}%`, ...((pnl ?? 0) >= 0 ? { left: '50%' } : { right: '50%' }) }} /></span></td>
                   <td className={cx('r', (pnl ?? 0) >= 0 ? 'gain' : 'loss')}>{pnl == null ? '—' : `${pnl >= 0 ? '+' : '−'}${nfmt(Math.abs(pnl))}`}</td></tr>)}</tbody>
               </table></div>
-              <div className="foot"><span>{sx.settlement.status === 'exact' ? `One feasible joint outcome of ${count(Number(sx.settlement.feasibleCount), 'possible combination')}` : 'Supported positions only'}</span><span /></div>
+              <div className="foot"><span>{jx.feasibleCount ? `One feasible joint outcome of ${count(Number(jx.feasibleCount), 'possible combination')}, across platforms and settlement assets` : 'Supported positions only'}</span><span /></div>
             </>}
           </Card>
 
@@ -305,7 +336,7 @@ export default function LiveRisk() {
             <div className="po-row h"><span>Event and side</span><span>Resolves</span><span>Better outcome</span><span>Worse outcome</span><span className="r">Share</span></div>
             {rows.length === 0 && <div className="empty"><p>No events match “{filter}”.</p><button type="button" className="link" onClick={() => setFilter('All events')}>Show all events</button></div>}
             {rows.map((e) => {
-              const p = payoffOf(e), f = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${native(String(Math.abs(v)), e.asset)}`
+              const p = payoffOf(e), f = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${p?.converted ? nfmt(Math.abs(v)) : native(String(Math.abs(v)), e.asset)}`
               return (
                 <button type="button" key={e.id} className="po-row po-btn hoverable" onClick={() => openEvent(e)} aria-label={`${e.name}: view position`}>
                   <div className="mk">{e.venues.map((v) => <PlatformBadge key={v} p={v} />)}<div><b>{e.name}</b><span className="row" style={{ marginTop: 'var(--space-1)', gap: 'var(--space-1)' }}><Chip tone={e.side === 'YES' ? 'yes' : e.side === 'NO' ? 'no' : 'warn'}>{e.side === 'Mixed' ? 'YES + NO' : e.side}</Chip>{e.hs.length > 1 && <Chip tone="accent">{count(e.hs.length, 'contract')}</Chip>}</span></div></div>
@@ -318,9 +349,10 @@ export default function LiveRisk() {
                 </button>
               )
             })}
-            {filter === 'All events' && settleAssets.map((s) => { const x = s.exposure.ok ? s.exposure.value.settlementAfterBasis.feeInclusive : null
-              return x && <div className="po-row t" key={s.asset}><span>{settleAssets.length > 1 ? `Whole portfolio, ${s.asset}` : 'Whole portfolio'}</span><span /><span className="gain r">{num(x.best)! >= 0 ? '+' : '−'}{native(String(Math.abs(num(x.best)!)), s.asset)} <small className="t3">best case</small></span><span className="loss r">{num(x.worst)! >= 0 ? '+' : '−'}{native(String(Math.abs(num(x.worst)!)), s.asset)} <small className="t3">worst case</small></span><span /></div> })}
+            {filter === 'All events' && jx?.status === 'exact' && (() => { const best = wholePnl(jx.best), worst = wholePnl(jx.worst)
+              return best != null && worst != null && <div className="po-row t"><span>Whole portfolio</span><span /><span className="gain r">{best >= 0 ? '+' : '−'}{nfmt(Math.abs(best))} <small className="t3">best case</small></span><span className="loss r">{worst >= 0 ? '+' : '−'}{nfmt(Math.abs(worst))} <small className="t3">worst case</small></span><span /></div> })()}
           </Card>
+          {liquid.length > 0 && <LiquidityCard exps={liquid} />}
         </section>
 
         <Card id="calendar">

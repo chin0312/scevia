@@ -30,7 +30,7 @@ export interface VenueInfo {
   /** Chart color token for the venue. */
   color?: string
   /** Brand mark drawn by PlatformBadge; other venues get a neutral initials badge. */
-  logo?: 'polymarket' | 'kalshi'
+  logo?: 'polymarket' | 'kalshi' | 'jupiter' | 'hyperliquid'
   /** Development fixture: identified as such wherever it appears. */
   fixture?: boolean
   /** The backend's provider code for this venue (e.g. `polymarket`), used to apply `/v1/providers` capabilities. */
@@ -57,6 +57,16 @@ const BUILTIN: VenueInfo[] = [
     ],
     capabilities: { marketDiscovery: true, currentReference: true, historicalReference: false, positions: true, accountHistory: true, settlement: ['binary'] },
   },
+  {
+    id: 'jupiter', providerCode: 'jupiter', name: 'Jupiter', network: 'Solana', settlementAssets: ['JUPUSD', 'USDC'], linkHosts: [], logo: 'jupiter', color: 'var(--color-platform-jupiter)',
+    accountMethods: [{ kind: 'manual', label: 'Manual records', status: 'available' }],
+    capabilities: { marketDiscovery: true, currentReference: true, historicalReference: true, positions: true, accountHistory: false, settlement: ['binary'] },
+  },
+  {
+    id: 'hyperliquid', providerCode: 'hyperliquid', name: 'Hyperliquid', settlementAssets: ['USDC'], linkHosts: [], logo: 'hyperliquid', color: 'var(--color-platform-hyperliquid)',
+    accountMethods: [{ kind: 'manual', label: 'Manual records', status: 'available' }],
+    capabilities: { marketDiscovery: true, currentReference: true, historicalReference: true, positions: true, accountHistory: false, settlement: ['binary'] },
+  },
 ]
 const registry = new Map<VenueId, VenueInfo>(BUILTIN.map((v) => [v.id, v]))
 
@@ -80,7 +90,8 @@ export function applyProviderSupport(list: ProviderSupport[]) {
 }
 /** The venue's entry, or a neutral one for an id this build doesn't know (shown by id, no capabilities). */
 export function venueInfo(id: VenueId): VenueInfo {
-  return registry.get(id) ?? { id, name: id, settlementAssets: [], linkHosts: [], accountMethods: [], capabilities: { marketDiscovery: false, currentReference: false, historicalReference: false, positions: false, accountHistory: false, settlement: [] } }
+  // Backend portfolios name venues by provider code (`polymarket`); the fixture by its own ids (`pm`). Both resolve here.
+  return registry.get(id) ?? [...registry.values()].find((v) => v.providerCode === id) ?? { id, name: id, settlementAssets: [], linkHosts: [], accountMethods: [], capabilities: { marketDiscovery: false, currentReference: false, historicalReference: false, positions: false, accountHistory: false, settlement: [] } }
 }
 export const venueName = (id: VenueId) => venueInfo(id).name
 const VENUE_FALLBACK_COLORS = ['var(--color-data-3)', 'var(--color-data-2)', 'var(--color-data-4)', 'var(--color-data-5)', 'var(--color-data-6)']

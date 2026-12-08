@@ -58,6 +58,18 @@ describe('restricted Kalshi contracts', () => {
       code: 'kalshi_http_429', retryable: true, retryAfterMs: 2000,
     })
   })
+  it('names an event by its own title and builds its canonical series event page', async () => {
+    const service = new KalshiMarketDataService(new KalshiClient(async (url) => {
+      if (url.pathname === '/trade-api/v2/events/KXFEDDECISION-27JAN') return Response.json({ event: {
+        event_ticker: 'KXFEDDECISION-27JAN', series_ticker: 'KXFEDDECISION', title: 'Fed decision in Jan 2027?' } })
+      expect(url.pathname).toBe('/trade-api/v2/series/KXFEDDECISION')
+      return Response.json({ series: { ticker: 'KXFEDDECISION', title: 'Fed meeting' } })
+    }))
+    expect(await service.eventPage('KXFEDDECISION-27JAN', signal)).toEqual({ title: 'Fed decision in Jan 2027?', seriesTicker: 'KXFEDDECISION',
+      seriesTitle: 'Fed meeting', url: 'https://kalshi.com/markets/kxfeddecision/fed-meeting/kxfeddecision-27jan' })
+    // The page binds as the event's official link.
+    expect(parseKalshiLink('https://kalshi.com/markets/kxfeddecision/fed-meeting/kxfeddecision-27jan')).toMatchObject({ kind: 'series_event', ticker: 'KXFEDDECISION-27JAN' })
+  })
   it('preserves missing historical closes and labels NO complements', async () => {
     const service = new KalshiMarketDataService(new KalshiClient(async (url) => {
       if (url.pathname === '/trade-api/v2/historical/markets/KX-V1') return Response.json({ market: {

@@ -18,14 +18,14 @@ type By = (typeof BY)[number]
 const GROUP: Record<By, ResearchGroup> = { Category: 'category', Platform: 'venue', Market: 'market', Side: 'outcome', Account: 'account' }
 const keyOf = (by: By, f: ExitFill) => (by === 'Category' ? f.category : by === 'Platform' ? f.venue : by === 'Market' ? f.market : by === 'Side' ? f.outcome : f.account)
 
-export function LiveAttribution({ portfolioId, pts, asOf, from, currency, asset, smoney, initial }: {
-  portfolioId: string; pts: ReportPoint[]; asOf: string; from: string; currency: string; asset: string | null
+export function LiveAttribution({ portfolioId, pts, asOf, from, currency, asset, venue, smoney, initial }: {
+  portfolioId: string; pts: ReportPoint[]; asOf: string; from: string; currency: string; asset: string | null; venue?: string | null
   smoney: (n: number) => string; initial: 'Category' | 'Platform'
 }) {
   const [by, setBy] = useState<By>(initial)
   const [all, setAll] = useState(false)
   const [open, setOpen] = useState<{ title: string; items: ExitFill[] } | null>(null)
-  const q = { asset, currency: asset ? null : currency, asOf, from, groupBy: GROUP[by], offset: 0, limit: 100 }
+  const q = { asset, currency: asset ? null : currency, ...(venue ? { venue } : {}), asOf, from, groupBy: GROUP[by], offset: 0, limit: 100 }
   const r = useRead(JSON.stringify(['attr', portfolioId, q]), () => readTradeResearch(portfolioId, q))
   const res = r.value
   const accounts = new Map<string, string>()

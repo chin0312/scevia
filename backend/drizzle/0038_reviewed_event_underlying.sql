@@ -1,0 +1,2 @@
+ALTER TABLE "scevia"."reviewed_event_classifications" ADD COLUMN "underlying" text;--> statement-breakpoint
+ALTER TABLE "scevia"."reviewed_event_classifications" ADD COLUMN "underlying_reviewed_at" timestamp with time zone;

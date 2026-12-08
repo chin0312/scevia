@@ -3,7 +3,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { FIXTURE_B } from '../src/data/devWorkspaces'
 import { createFinance } from '../src/lib/finance'
-import { account as sampleAccount } from '../src/lib/fixtureFinance'
+import { POSITIONS, account as sampleAccount } from '../src/lib/fixtureFinance'
 import { fmt } from '../src/lib/format'
 
 const B = createFinance(FIXTURE_B)
@@ -24,7 +24,7 @@ test('isolation: two workspaces show their own holdings, value, accounts, record
   await page.keyboard.press('Enter')
   await page.goto('/overview')
   await expect(page.locator('.hero-card')).toContainText(hero(sampleAccount('all').totalValue))
-  await expect(page.locator('#holdings tbody tr')).toHaveCount(10)
+  await expect(page.locator('#holdings tbody tr')).toHaveCount(POSITIONS.length)
 
   await choose(page, /Development fixture B/)
   await expect(page.getByLabel('Loading Development fixture B')).toBeVisible()
@@ -55,17 +55,17 @@ test('isolation: two workspaces show their own holdings, value, accounts, record
   await choose(page, /^Sample portfolio/)
   await expect(page.getByRole('heading', { level: 1 })).toContainText('Untitled scenario')
   await page.goto('/overview')
-  await expect(page.locator('#holdings tbody tr')).toHaveCount(10)
+  await expect(page.locator('#holdings tbody tr')).toHaveCount(POSITIONS.length)
 })
 
 test('isolation: a late response from a previous selection never replaces the current workspace', async ({ page }) => {
   await start(page, '/overview')
   await choose(page, /Development fixture B/) // takes 1.2 s
   await choose(page, /^Sample portfolio/)
-  await expect(page.locator('#holdings tbody tr')).toHaveCount(10)
+  await expect(page.locator('#holdings tbody tr')).toHaveCount(POSITIONS.length)
   await page.waitForTimeout(1600)
   await expect(page.getByRole('button', { name: /^Portfolio:/ })).toHaveAccessibleName('Portfolio: Sample portfolio')
-  await expect(page.locator('#holdings tbody tr')).toHaveCount(10)
+  await expect(page.locator('#holdings tbody tr')).toHaveCount(POSITIONS.length)
   await expect(page.locator('.hero-card')).toContainText(hero(sampleAccount('all').totalValue))
 })
 

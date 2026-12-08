@@ -9,7 +9,7 @@ import type { Exposure, Quality, Valuation } from '../../data/live/contracts'
 import { fmtContractPrice, fmtNative, fmtReporting, pricePlaces } from '../../lib/format'
 import { useActiveWorkspace } from '../../lib/workspaceContext'
 import { useReporting } from '../../lib/reporting'
-import { Callout, Chip, Pills, Seg } from '../../components/ui'
+import { Callout, Chip, PlatformBadge, Pills, Seg } from '../../components/ui'
 import { readLiveEvent } from '../../data/live/marketDetail'
 
 export const num = (d: string | null | undefined) => (d == null ? null : readDecimal(d))
@@ -77,26 +77,40 @@ export function useLive(): LivePortfolio {
   return snapshot.live!
 }
 /** The portfolio scope every module shows, shared across pages for the session (per portfolio): the whole portfolio
- *  (`All assets`, the default) or one settlement asset. Native amounts are never summed here: the whole-portfolio
- *  view takes aggregate figures from the backend's reporting-currency results and lists native rows side by side.
- *  With a single settlement asset the whole portfolio is that asset. */
-export const ALL_ASSETS = 'All assets'
+ *  (`All`, the default) or one platform, as in the Fixture's platform filter. A platform is the backend's venue; its
+ *  results come from the backend over that venue's own accounts (`accounts` / `venue` selections), never filtered or
+ *  summed here. Native amounts are never summed: the whole-portfolio view takes aggregate figures from the backend's
+ *  reporting-currency results. A platform that holds more than one settlement asset is shown per asset. */
+export const ALL_ASSETS = 'All'
 const scopeChoice = new Map<string, string>()
 const scopeSubs = new Set<() => void>()
 const subscribeScope = (f: () => void) => { scopeSubs.add(f); return () => { scopeSubs.delete(f) } }
 export function setScopeChoice(portfolioId: string, v: string) { scopeChoice.set(portfolioId, v); scopeSubs.forEach((f) => f()) }
+const openCount = (s: LiveScope) => (s.exposure.ok ? s.exposure.value.instruments.filter((i) => i.lifecycle === 'open').length : undefined)
+const sumCounts = (xs: LiveScope[]) => xs.reduce<number | undefined>((n, s) => (n == null || openCount(s) == null ? undefined : n + openCount(s)!), 0)
 export function useScope(live: LivePortfolio) {
-  const assets = live.scopes.map((s) => s.asset)
+  const venues = live.venues.map((v) => v.venue).sort((a, b) => VENUE_ORDER.indexOf(a) - VENUE_ORDER.indexOf(b) || a.localeCompare(b))
   const chosen = useSyncExternalStore(subscribeScope, () => scopeChoice.get(live.portfolioId) ?? ALL_ASSETS)
-  const value = assets.includes(chosen) ? chosen : ALL_ASSETS
-  const all = value === ALL_ASSETS && assets.length > 1
-  const scope: LiveScope | undefined = all ? undefined : live.scopes.find((s) => s.asset === value) ?? live.scopes[0]
-  // The Fixture's portfolio filter (pills with open-position counts); here the parts of a portfolio are its settlement assets.
-  const open = (s: LiveScope) => (s.exposure.ok ? s.exposure.value.instruments.filter((i) => i.lifecycle === 'open').length : undefined)
-  const counts: Record<string, number | undefined> = { All: live.scopes.reduce<number | undefined>((n, s) => (n == null || open(s) == null ? undefined : n + open(s)!), 0), ...Object.fromEntries(live.scopes.map((s) => [s.asset, open(s)])) }
-  const control = assets.length > 1 ? <Pills label="Settlement asset" options={['All', ...assets]} value={value === ALL_ASSETS ? 'All' : value} counts={counts} onChange={(v) => setScopeChoice(live.portfolioId, v === 'All' ? ALL_ASSETS : v)} /> : null
-  return { all, scope, scopes: live.scopes, control, label: all ? 'All assets' : scope?.asset ?? '' }
+  const venue = venues.includes(chosen) && venues.length > 1 ? chosen : null
+  const own = venue ? live.venues.find((v) => v.venue === venue)!.scopes : live.scopes
+  // One platform: its busiest asset (a platform normally settles in one asset). All: every asset, or the only one.
+  const busiest = [...own].sort((a, b) => (openCount(b) ?? 0) - (openCount(a) ?? 0))[0]
+  const all = !venue && live.scopes.length > 1
+  const scope: LiveScope | undefined = all ? undefined : busiest
+  /** True when figures come from the backend's whole-portfolio reporting-currency reads (no platform selected). */
+  const whole = !venue && (all || live.scopes.length <= 1 || !scope)
+  const counts: Record<string, number | undefined> = { All: sumCounts(live.scopes), ...Object.fromEntries(venues.map((v) => [venueName(v), sumCounts(live.venues.find((x) => x.venue === v)!.scopes)])) }
+  const options = ['All', ...venues.map(venueName)]
+  const control = venues.length > 1
+    ? <Pills label="Platform" options={options} value={venue ? venueName(venue) : 'All'} counts={counts}
+      icons={Object.fromEntries(venues.map((v) => [venueName(v), <PlatformBadge key={v} p={v} size={16} />]))}
+      onChange={(l) => setScopeChoice(live.portfolioId, l === 'All' ? ALL_ASSETS : venues.find((v) => venueName(v) === l) ?? ALL_ASSETS)} />
+    : null
+  /** Selection parameters for reads that accept a venue (allocation history, trade research, resolved positions). */
+  const sel = venue ? { venue } : {}
+  return { all, whole, venue, scope, scopes: own, multiAsset: own.length > 1, control, sel, label: venue ? venueName(venue) : 'All platforms' }
 }
+const VENUE_ORDER = ['polymarket', 'kalshi', 'jupiter', 'hyperliquid']
 /** A page section that works per settlement asset: in the whole-portfolio view it takes the first asset with open
  *  holdings unless the reader picks another, and says so. Never a sum across assets. */
 export function useSectionAsset(live: LivePortfolio, all: boolean, scope: LiveScope | undefined) {
@@ -158,19 +172,37 @@ export function marketTitle(title: string | null | undefined, eventName?: string
   return eventName && bareLabel(t) ? `${eventName} ${t}` : t
 }
 const bareLabel = (t: string) => !/[A-Za-z]{3,}/.test(t)
-/** Event names for instruments whose market title is a bare outcome label (read once per event, cached). */
-export function useBareEventNames(rows: { title: string | null; event: string | null }[]) {
-  const ids = [...new Set(rows.filter((r) => r.title && r.event && bareLabel(r.title)).map((r) => r.event!))].sort()
+/** A market of a multi-outcome event as people read it: Jupiter and Hyperliquid name each market by its outcome alone
+ *  (“San Antonio Spurs”, “No change”), so the event's name leads unless the title already carries it. */
+export function outcomeTitle(title: string | null | undefined, eventName: string | null | undefined, venue: string | null | undefined): string | null {
+  const t = marketTitle(title, eventName)
+  const ev = marketTitle(eventName)
+  if (!t || !ev || !(venue === 'jupiter' || venue === 'hyperliquid') || t.toLowerCase().includes(ev.toLowerCase()) || bareLabel(title ?? '')) return t
+  return `${ev}: ${t}`
+}
+/** Event names for instruments whose market title doesn't stand alone: a bare outcome label (“40,000”), or one outcome
+ *  of a multi-outcome Jupiter or Hyperliquid event (“No change”). Read once per event, cached. Use with `heldTitle`. */
+export function useBareEventNames(rows: { title: string | null; event: string | null; venue?: string | null }[]) {
+  const named = (r: { title: string | null; venue?: string | null }) => bareLabel(r.title!) || r.venue === 'jupiter' || r.venue === 'hyperliquid'
+  const ids = [...new Set(rows.filter((r) => r.title && r.event && named(r)).map((r) => r.event!))].sort()
+  const bare = new Set(rows.filter((r) => r.title && r.event && bareLabel(r.title)).map((r) => r.event!))
   const key = ids.join(',')
   const [st, setSt] = useState<{ key: string; m: Map<string, string> }>({ key: '', m: new Map() })
   useEffect(() => {
     if (!ids.length) return
     let on = true
-    Promise.all(ids.map((id) => readLiveEvent(id).then((e) => [id, e.name] as const, () => [id, null] as const)))
+    Promise.all(ids.map((id) => readLiveEvent(id).then((e) => [id, e.name && (bare.has(id) || e.markets.length > 1) ? e.name : null] as const, () => [id, null] as const)))
       .then((xs) => on && setSt({ key, m: new Map(xs.flatMap(([id, n]) => (n ? [[id, n] as const] : []))) }))
     return () => { on = false }
   }, [key]) // eslint-disable-line react-hooks/exhaustive-deps
   return st.key === key ? st.m : EMPTY_NAMES
+}
+/** A held market's title with its event when the title alone is ambiguous (names from `useBareEventNames`). */
+export function heldTitle(title: string | null | undefined, eventName: string | null | undefined): string | null {
+  const t = marketTitle(title, eventName)
+  const ev = marketTitle(eventName)
+  if (!t || !ev || bareLabel(title ?? '') || t.toLowerCase().includes(ev.toLowerCase())) return t
+  return `${ev}: ${t}`
 }
 const EMPTY_NAMES = new Map<string, string>()
 

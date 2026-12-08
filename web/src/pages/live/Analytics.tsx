@@ -14,7 +14,7 @@ import { count } from '../../lib/text'
 import { useActiveWorkspace } from '../../lib/workspaceContext'
 import { readReportingPerformance, readResolved, readTradeResearch } from '../../data/live/research'
 import { TradeResearchCard } from './TradeResearch'
-import { AllAssetsComposition, LiveComposition } from './Composition'
+import { AllAssetsComposition } from './Composition'
 import { periodCovered, periodStart } from './Consolidated'
 import { LiveAttribution } from './Attribution'
 import { LivePerformanceReport, change, reportPoints, type ReportPoint } from './Report'
@@ -33,9 +33,8 @@ export default function LiveAnalytics() {
   const live = useLive()
   const { snapshot } = useActiveWorkspace()
   const { settings } = useSettings()
-  const { all, scope, scopes, control } = useScope(live)
+  const { whole, venue, sel, scope, control } = useScope(live)
   const { currency } = useReporting()
-  const whole = all || scopes.length <= 1 || !scope
   const asset = whole ? null : scope!.asset
   const asOf = live.valuation.asOf
   const start = snapshot.historyStart
@@ -74,10 +73,10 @@ export default function LiveAnalytics() {
   const smoney = (n: number) => `${n > 0 ? '+' : ''}${money(n)}`
   const capital = r.value && r.value.flowCount === 0 && range.from === start ? num(r.value.openingValue) : null
 
-  const resolved = useRead(range.from ? JSON.stringify(['resolved', live.portfolioId, asset, range.to, range.from]) : null, () => readResolved(live.portfolioId, { asset, asOf: range.to, from: range.from! }))
-  const resolvedPrior = useRead(compare && prior ? JSON.stringify(['resolved', live.portfolioId, asset, prior.to, prior.from]) : null, () => readResolved(live.portfolioId, { asset, asOf: prior!.to, from: prior!.from }))
+  const resolved = useRead(range.from ? JSON.stringify(['resolved', live.portfolioId, asset, venue, range.to, range.from]) : null, () => readResolved(live.portfolioId, { asset, ...sel, asOf: range.to, from: range.from! }))
+  const resolvedPrior = useRead(compare && prior ? JSON.stringify(['resolved', live.portfolioId, asset, venue, prior.to, prior.from]) : null, () => readResolved(live.portfolioId, { asset, ...sel, asOf: prior!.to, from: prior!.from }))
   const winRate = (x: typeof resolved.value) => (x ? (x.winRate == null ? 'No data' : `${Math.round(x.winRate * 100)}%`) : '—')
-  const tq = { asset, currency: asset ? null : currency, asOf: range.to, from: range.from ?? asOf, groupBy: 'category' as const, offset: 0, limit: 1 }
+  const tq = { asset, currency: asset ? null : currency, ...sel, asOf: range.to, from: range.from ?? asOf, groupBy: 'category' as const, offset: 0, limit: 1 }
   const byCategory = useRead(range.from ? JSON.stringify(['attr', live.portfolioId, tq]) : null, () => readTradeResearch(live.portfolioId, tq))
   const tqPrior = { ...tq, asOf: prior?.to ?? asOf, from: prior?.from ?? asOf }
   const exitsPrior = useRead(compare && prior ? JSON.stringify(['attr', live.portfolioId, tqPrior]) : null, () => readTradeResearch(live.portfolioId, tqPrior))
@@ -136,13 +135,12 @@ export default function LiveAnalytics() {
         </section>
 
         <section className="anchor" aria-label="Portfolio composition">
-          {whole ? <AllAssetsComposition scopes={live.scopes.flatMap((sc) => (sc.exposure.ok ? [{ asset: sc.asset, exp: sc.exposure.value }] : []))} portfolioId={live.portfolioId} asOf={asOf} from={start} currency={currency} />
-            : <LiveComposition exp={scope?.exposure.ok ? scope.exposure.value : null} asset={asset!} portfolioId={live.portfolioId} asOf={asOf} from={perf?.from ?? null} />}
+          <AllAssetsComposition scopes={live.scopes.flatMap((sc) => (sc.exposure.ok ? [{ asset: sc.asset, exp: sc.exposure.value }] : []))} portfolioId={live.portfolioId} asOf={asOf} from={start} currency={currency} venue={venue} />
         </section>
 
-        {range.from && <LiveAttribution portfolioId={live.portfolioId} pts={pts} asOf={range.to} from={range.from} currency={currency} asset={asset} smoney={smoney} initial={settings.defaultGrouping === 'platform' ? 'Platform' : 'Category'} />}
+        {range.from && <LiveAttribution portfolioId={live.portfolioId} pts={pts} asOf={range.to} from={range.from} currency={currency} asset={asset} venue={venue} smoney={smoney} initial={settings.defaultGrouping === 'platform' ? 'Platform' : 'Category'} />}
         <section className="anchor section-stack" id="patterns" aria-label="Trading research">
-          <TradeResearchCard portfolioId={live.portfolioId} asset={asset} currency={currency} asOf={range.to} from={range.from} />
+          <TradeResearchCard portfolioId={live.portfolioId} asset={asset} venue={venue} currency={currency} asOf={range.to} from={range.from} />
         </section>
       </main>
     </div>

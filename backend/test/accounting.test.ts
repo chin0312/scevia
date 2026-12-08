@@ -107,6 +107,26 @@ describe('weighted-average replay', () => {
     expect(replayAccounting(rows, '2026-11-27T00:00:00Z').holdings).toMatchObject([{ markStatus: 'stale', marketValue: null }])
   })
 
+  it('falls back from an expired live quote to the latest archival mark within its own window', () => {
+    const rows = evidence([
+      row('opening', 0, 'opening_cash', { amount: '0' }),
+      row('inventory', 0, 'opening_inventory'),
+      row('funding', 1, 'deposit', { amount: '100' }),
+      row('buy', 2, 'buy', { instrument: 'A', quantity: '10', price: '0.40', fee: '0' }),
+      row('close', 3, 'mark', { instrument: 'A', price: '0.50' }),
+      row('book', 4, 'mark', { instrument: 'A', price: '0.60' }),
+    ])
+    const ref = (source: string, method: string, hour: number) => ({ source, method, revision: 'r', retrievedAt: time(hour), observedAt: time(hour) })
+    Object.assign(rows[4]!, { marketReference: ref('hyperliquid_historical_candles', 'historical_close', 3) })
+    Object.assign(rows[5]!, { marketReference: ref('hyperliquid_outcome_book', 'book_midpoint', 4) })
+    // Within the live window the book quote stands.
+    expect(replayAccounting(rows, '2026-11-25T04:01:00.000Z').holdings).toMatchObject([{ mark: '0.6', markStatus: 'estimated' }])
+    // After it expires, the archival close (still within 24 hours) values the position, never zero.
+    expect(replayAccounting(rows, time(6)).holdings).toMatchObject([{ mark: '0.5', markStatus: 'estimated', marketValue: '5' }])
+    // With no archival mark left in its window, the value is unavailable.
+    expect(replayAccounting(rows, '2026-11-26T03:30:00.000Z').holdings).toMatchObject([{ markStatus: 'stale', marketValue: null }])
+  })
+
   it('releases weighted basis at settlement and realizes no second gain at redemption', () => {
     const rows = evidence([
       row('cash', 0, 'opening_cash', { amount: '100' }),

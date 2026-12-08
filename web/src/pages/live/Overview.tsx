@@ -23,10 +23,9 @@ import { PERIODS, type Period } from '../../lib/finance'
 import { periodCovered, periodStart } from './Consolidated'
 import { fmtRatio } from '../../lib/format'
 import { count, joinList } from '../../lib/text'
-import { readStored, writeStored } from '../../lib/storage'
 import { useSettings } from '../../lib/settings'
 import { useActiveWorkspace } from '../../lib/workspaceContext'
-import { LiveNotices, Unavailable, contract, day, instant, marketTitle, native, num, pricePlaces, reporting, useBareEventNames, useLive, useRead, useReportingValuation, useScope, venueName } from './common'
+import { LiveNotices, Unavailable, contract, day, heldTitle, instant, marketTitle, native, num, pricePlaces, reporting, useBareEventNames, useLive, useRead, useReportingValuation, useScope, venueName } from './common'
 
 const RAIL: RailSection[] = [
   { id: 'summary', label: 'Summary', icon: 'home' },
@@ -64,13 +63,11 @@ export default function LiveOverview() {
   const { snapshot } = useActiveWorkspace()
   const { settings } = useSettings()
   const paper = snapshot.summary.mode === 'paper'
-  const { all, scope, scopes, control } = useScope(live)
+  const { all, whole, venue, sel: venueSel, scope, scopes, control } = useScope(live)
   const rep = useReportingValuation(live)
   const cur = rep.currency
   const v = live.valuation
   const asset = scope?.asset ?? null
-  // The whole portfolio is reported in the reporting currency; one asset chosen from several stays in that asset.
-  const whole = all || scopes.length <= 1 || !scope
   const inScope = useMemo(() => (all ? scopes : scope ? [scope] : []), [all, scopes, scope])
   const start = snapshot.historyStart
   const money = (d: string | number | null | undefined) => { const n = typeof d === 'number' ? d : num(d); return n == null ? 'Unavailable' : whole ? reporting(n, cur) : native(String(n), asset!) }
@@ -82,6 +79,8 @@ export default function LiveOverview() {
   const period: Period = covers(chosen) ? chosen : 'All'
   const from = periodStart(period, v.asOf, start)
   const allFrom = periodStart('All', v.asOf, start)
+  // The summary covers the selected period (never a remembered visit): what changed from its start to the cutoff.
+  const since = from ?? start ?? v.asOf
   const rpQ = (f: string | null) => (f ? JSON.stringify(['rp', live.portfolioId, v.asOf, f, cur]) : null)
   const consolidated = useRead(rpQ(from), () => readReportingPerformance(live.portfolioId, { from: from!, asOf: v.asOf, currency: cur }))
   const lifetime = useRead(rpQ(allFrom), () => readReportingPerformance(live.portfolioId, { from: allFrom!, asOf: v.asOf, currency: cur }))
@@ -93,24 +92,18 @@ export default function LiveOverview() {
   const held: Held[] = useMemo(() => inScope.flatMap((sc) => {
     const exp = sc.exposure.ok ? sc.exposure.value : null
     const described = new Map((exp?.instruments ?? []).map((i) => [i.account + '|' + i.instrument, i]))
-    return v.holdings.filter((h) => h.asset === sc.asset && (num(h.quantity) ?? 0) > 0).map((h) => ({ h, d: described.get(h.account + '|' + h.instrument) ?? null, scope: sc }))
+    return v.holdings.filter((h) => h.asset === sc.asset && (!sc.venue || h.venue === sc.venue) && (num(h.quantity) ?? 0) > 0).map((h) => ({ h, d: described.get(h.account + '|' + h.instrument) ?? null, scope: sc }))
   }), [inScope, v.holdings])
-  const events = useBareEventNames(held.map((x) => ({ title: x.d?.title ?? null, event: x.d?.event ?? null })))
-  const title = (d: InstrumentRow | null) => marketTitle(d?.title, d?.event ? events.get(d.event) : null) ?? 'Unnamed market'
-  const closed = useMemo(() => v.holdings.filter((h) => (!asset || all || h.asset === asset) && num(h.quantity) === 0 && h.tracked?.netRealized != null), [v.holdings, asset, all])
+  const events = useBareEventNames(held.map((x) => ({ title: x.d?.title ?? null, event: x.d?.event ?? null, venue: x.d?.venue ?? null })))
+  const title = (d: InstrumentRow | null) => heldTitle(d?.title, d?.event ? events.get(d.event) : null) ?? 'Unnamed market'
+  const closed = useMemo(() => v.holdings.filter((h) => (!asset || all || h.asset === asset) && (!venue || h.venue === venue) && num(h.quantity) === 0 && h.tracked?.netRealized != null), [v.holdings, asset, all, venue])
   const exposures = inScope.flatMap((sc) => (sc.exposure.ok ? [{ sc, e: sc.exposure.value }] : []))
   const exposureFailures = inScope.filter((sc) => !sc.exposure.ok)
   const staleMarks = held.filter((x) => x.h.markStatus === 'stale' || x.h.mark == null).length
 
-  // Last visit (per portfolio, this browser): the summary covers what changed since then, else the last 7 days.
-  const visitKey = `scevia-last-visit@${live.portfolioId}`
-  const [lastVisit] = useState(() => readStored<string | null>(visitKey, null, (x) => (typeof x === 'string' && Number.isFinite(Date.parse(x)) ? x : null)))
-  useEffect(() => { writeStored(visitKey, v.asOf) }, [visitKey, v.asOf])
-  const visited = lastVisit && lastVisit < v.asOf && Date.parse(v.asOf) - Date.parse(lastVisit) < 30 * DAY ? lastVisit : null
-  const since = visited ?? new Date(Date.parse(v.asOf) - 7 * DAY).toISOString()
 
   // Per-instrument marked value (since the last visit) and fee-inclusive basis at the cutoff, from allocation history.
-  const scopeQ = whole ? { asset: '', currency: cur } : { asset: asset! }
+  const scopeQ = whole ? { asset: '', currency: cur } : { asset: asset!, ...venueSel }
   const moveQ = { ...scopeQ, asOf: v.asOf, from: new Date(Date.parse(v.asOf) - 6 * DAY).toISOString(), dimension: 'byInstrument' as const, basis: 'marked_value' as const, sampling: 'daily' as const, limit: 31 }
   const moves = useRead(JSON.stringify(['alloc', live.portfolioId, moveQ]), () => readAllocation(live.portfolioId, moveQ))
   const basisQ = { ...scopeQ, asOf: v.asOf, from: new Date(Date.parse(v.asOf) - 6 * DAY).toISOString(), dimension: 'byInstrument' as const, basis: 'fee_inclusive_basis' as const, sampling: 'daily' as const, limit: 31 }
@@ -129,7 +122,7 @@ export default function LiveOverview() {
   const point = alloc.value?.items.at(-1) ?? null
   const slices = (point?.rows ?? []).filter((r) => r.id !== 'unmapped').sort((a, b) => (num(b.knownValue) ?? 0) - (num(a.knownValue) ?? 0))
     .map((r, i) => ({ key: r.id, label: allocBy === 'Platform' ? venueName(r.id) : r.id, value: num(r.knownValue) ?? 0, raw: r.knownValue, weight: r.weight, color: COLORS[i % COLORS.length] }))
-  const resolved = useRead(start ? JSON.stringify(['resolved', live.portfolioId, all ? null : asset, v.asOf, start]) : null, () => readResolved(live.portfolioId, { asset: all ? null : asset, asOf: v.asOf, from: start! }))
+  const resolved = useRead(start ? JSON.stringify(['resolved', live.portfolioId, all ? null : asset, venue, v.asOf, start]) : null, () => readResolved(live.portfolioId, { asset: all ? null : asset, ...venueSel, asOf: v.asOf, from: start! }))
 
   // Chart series: the whole portfolio in the reporting currency (value and tracked net P&L per point), or the asset's own value.
   const [chartTab, setChartTab] = useState<'Value' | 'Net P&L'>('Value')
@@ -159,14 +152,18 @@ export default function LiveOverview() {
   const total = rep.valuation?.reporting.completeValue ?? null
   const known = rep.valuation?.reporting.knownSubtotal ?? null
   const group = asset && live.denominations.ok ? live.denominations.value.groups.find((g) => g.asset === asset) ?? null : null
-  const cashRows = v.cash.filter((c) => all || !asset || c.asset === asset)
-  const nativeTotal = group ? (group.complete ? group.value : null) : asset && cashRows.length === 1 ? cashRows[0].portfolioValue : null
+  const cashRows = v.cash.filter((c) => (all || !asset || c.asset === asset) && (!venue || c.venue === venue))
+  // A platform that shares its asset with another platform is valued over its own accounts (the backend's performance
+  // ending value); otherwise the asset's own native group.
+  const sharedAsset = !!venue && !!scope && live.scopes.find((x) => x.asset === scope.asset)?.accounts.join(',') !== scope.accounts.join(',')
+  const nativeTotal = sharedAsset ? perf?.ending.value ?? null : group ? (group.complete ? group.value : null) : asset && cashRows.length === 1 ? cashRows[0].portfolioValue : null
   const heroValue = whole ? (total ?? known) : nativeTotal
   const marked = rpAll?.tracked?.markedValue
   const cashValue = whole ? (rpAll?.endingValue != null && marked?.knownSubtotal != null && !marked.unavailablePositions ? num(rpAll.endingValue)! - num(marked.knownSubtotal)! : null)
     : cashRows.every((c) => c.balance != null) && cashRows.length ? cashRows.reduce((a, c) => a + num(c.balance)!, 0) : null
-  const realized = whole ? rpAll?.tracked?.netRealized ?? null : nativeRp?.netRealized ?? null
-  const unrealized = whole ? rpAll?.tracked?.netUnrealized ?? null : nativeRp?.netUnrealized ?? null
+  const ownTracked = (m: 'netRealized' | 'netUnrealized') => perf?.trackedHoldings?.[m] ?? null
+  const realized = whole ? rpAll?.tracked?.netRealized ?? null : sharedAsset ? ownTracked('netRealized') : nativeRp?.netRealized ?? null
+  const unrealized = whole ? rpAll?.tracked?.netUnrealized ?? null : sharedAsset ? ownTracked('netUnrealized') : nativeRp?.netUnrealized ?? null
   const committedTotal = num(basisPoint?.denominator)
   const valueNum = num(heroValue)
   const committedShare = committedTotal != null && valueNum ? committedTotal / valueNum : null
@@ -241,7 +238,7 @@ export default function LiveOverview() {
         <TransactionHistory />
       </SectionRail>
       <main>
-        <PageHead anchor={false} title="Portfolio overview" caption={[paper && snapshot.summary.paper ? `Paper portfolio, tracked since ${day(snapshot.summary.paper.inceptionAt)}` : null, all ? null : `${asset} only`].filter(Boolean).join(' · ') || undefined} actions={control} />
+        <PageHead anchor={false} title="Portfolio overview" caption={[paper && snapshot.summary.paper ? `Paper portfolio, tracked since ${day(snapshot.summary.paper.inceptionAt)}` : null, venue ? `${venueName(venue)}${scopes.length > 1 ? `, ${asset}` : ''}` : null].filter(Boolean).join(' · ') || undefined} actions={control} />
         <LiveNotices live={live} scope={scope} />
 
         <div className="grid g-21 ov-hero anchor" id="summary">
@@ -283,7 +280,7 @@ export default function LiveOverview() {
             </div>
           </div>
           <div className="card ov-summary">
-            <CardHeader title="Summary" sub={visited ? `Since your last visit on ${day(visited, { month: 'short', day: 'numeric' })}` : `Over the last 7 days`} />
+            <CardHeader title="Summary" sub={`Since ${day(since, { month: 'short', day: 'numeric', year: 'numeric' })}, the start of the selected period`} />
             <div className="card-b" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-5)' }}>
               <p className="summary" style={{ fontSize: 'var(--font-size-md)' }}>
                 {sinceChange != null ? <>Net P&amp;L {sinceChange >= 0 ? 'rose' : 'fell'} <b className={sinceChange >= 0 ? 'gain' : 'loss'}>{smoney(sinceChange)}</b> since {day(since, { month: 'short', day: 'numeric' })}{leader && <>, led by <button type="button" className="link" onClick={() => openHeld(leader.x)}>{title(leader.x.d)}</button></>}{/[?.!]$/.test(leader ? title(leader.x.d) : '') ? ' ' : '. '}</> : <>{count(held.length, 'open position')} across {count(new Set(held.map((x) => x.h.venue)).size, 'platform')}. </>}

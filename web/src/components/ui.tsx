@@ -51,12 +51,12 @@ export function Tabs<T extends string>({ options, value, onChange, render, label
 }
 
 /* Filter pills (multi or single) */
-export function Pills<T extends string>({ options, value, onChange, counts, label = 'Filter' }: { options: readonly T[]; value: T; onChange: (v: T) => void; counts?: Partial<Record<T, number>>; label?: string }) {
+export function Pills<T extends string>({ options, value, onChange, counts, icons, label = 'Filter' }: { options: readonly T[]; value: T; onChange: (v: T) => void; counts?: Partial<Record<T, number>>; icons?: Partial<Record<T, ReactNode>>; label?: string }) {
   return (
     <div className="pills" role="radiogroup" aria-label={label}>
       {options.map((o) => (
-        <button key={o} type="button" role="radio" aria-checked={o === value} className={cx('pill', o === value && 'on')} onClick={() => onChange(o)}>
-          {o}{counts?.[o] != null && <span className="n">{counts[o]}</span>}
+        <button key={o} type="button" role="radio" aria-checked={o === value} className={cx('pill', o === value && 'on', icons?.[o] != null && 'has-icon')} onClick={() => onChange(o)}>
+          {icons?.[o] != null && <span className="pill-ic" aria-hidden="true">{icons[o]}</span>}{o}{counts?.[o] != null && <span className="n">{counts[o]}</span>}
         </button>
       ))}
     </div>

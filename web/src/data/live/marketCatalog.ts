@@ -15,7 +15,6 @@
    - a stale reference has no current price; its last known price is kept apart. */
 import { backendRequest, BackendError } from '../liveWorkspace'
 import { readDecimal } from '../workspace'
-import { registerVenues, type VenueInfo } from '../venues'
 import type { Platform } from '../types'
 import type { CatalogEvent, CatalogMarket, CatalogOutcome, LinkResolution, MarketCatalog, MarketStatus } from '../../lib/markets'
 
@@ -28,14 +27,7 @@ export const VENUE_OF: Record<string, Platform> = { polymarket: 'pm', kalshi: 'k
 const PROVIDER_OF: Record<string, string> = Object.fromEntries(Object.entries(VENUE_OF).map(([k, v]) => [v, k]))
 export const providerCode = (venue: Platform) => PROVIDER_OF[venue] ?? venue
 
-/** Presentation for the two venues the Sample doesn't have. Account connection stays unavailable here: discovering a
- *  venue's markets says nothing about connecting an account on it. */
-export const LIVE_VENUES: VenueInfo[] = [
-  { id: 'hyperliquid', providerCode: 'hyperliquid', name: 'Hyperliquid', settlementAssets: ['USDC'], linkHosts: [], accountMethods: [{ kind: 'manual', label: 'Manual records', status: 'available' }],
-    capabilities: { marketDiscovery: true, currentReference: true, historicalReference: true, positions: true, accountHistory: false, settlement: ['binary'] } },
-  { id: 'jupiter', providerCode: 'jupiter', name: 'Jupiter', network: 'Solana', settlementAssets: ['JUPUSD'], linkHosts: [], accountMethods: [{ kind: 'manual', label: 'Manual records', status: 'available' }],
-    capabilities: { marketDiscovery: true, currentReference: true, historicalReference: true, positions: true, accountHistory: false, settlement: ['binary'] } },
-]
+/** Jupiter and Hyperliquid are in the shared venue registry (data/venues.ts) with their official marks. */
 
 const side = (v: unknown): CatalogOutcome['outcome'] | null => { const t = s(v); return t && /^yes$/i.test(t) ? 'YES' : t && /^no$/i.test(t) ? 'NO' : null }
 /** Only an explicit lifecycle is trusted; anything else (a catalog candidate, a missing field) stays unknown. */
@@ -158,7 +150,6 @@ export function idVenue(id: string): Platform | null {
 }
 
 export function backendMarketCatalog(transport: typeof fetch = fetch): MarketCatalog {
-  registerVenues(LIVE_VENUES)
   const resolveBody = async (body: object, venue?: Platform): Promise<{ raw: Obj | null; failure: LinkResolution | null }> => {
     try {
       const raw = await backendRequest('market-catalog/resolve', body, transport)

@@ -5,7 +5,7 @@
    - Transaction history is a short view of the same records as Portfolio › Transactions (never a second copy, never
      derived from P&L or chart points, and a market price refresh is never a transaction). Clicking a row opens the
      record's detail in place; View all opens Transactions. */
-import { marketTitle } from '../pages/live/common'
+import { heldTitle, useBareEventNames } from '../pages/live/common'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Icon } from './Icon'
@@ -79,7 +79,10 @@ export function TransactionHistory({ className }: { className?: string }) {
   const [ws, setWs] = useWorkspace()
   const [open, setOpen] = useState<string | null>(null)
   const assetOf = (accountId: string) => snapshot.accounts.find((a) => a.id === accountId)?.denomination ?? snapshot.data?.accounts.find((a) => a.id === accountId)?.denomination ?? null
-  const titles = useMemo(() => new Map((live?.scopes ?? []).flatMap((s) => (s.exposure.ok ? s.exposure.value.instruments : [])).map((i) => [i.instrument, { title: i.title, outcome: i.outcome }])), [live])
+  const held = useMemo(() => (live?.scopes ?? []).flatMap((s) => (s.exposure.ok ? s.exposure.value.instruments : [])), [live])
+  const titles = useMemo(() => new Map(held.map((i) => [i.instrument, { title: i.title, outcome: i.outcome, event: i.event }])), [held])
+  // An outcome of a multi-outcome event (“No change”) is shown with its event, as on the other pages.
+  const eventNames = useBareEventNames(held.map((i) => ({ title: i.title, event: i.event, venue: i.venue })))
   const rows: Row[] | null = live
     ? backend.state === 'ready' ? backend.items.map((r) => {
       const v = r.values
@@ -87,7 +90,7 @@ export function TransactionHistory({ className }: { className?: string }) {
       const known = v.instrument ? backend.titles.get(v.instrument) : undefined
       const t = v.instrument ? (known?.title ? known : titles.get(v.instrument) ?? known ?? null) : null
       const trade = v.type === 'buy' || v.type === 'sell' || v.type === 'settlement' || v.type === 'opening_position'
-      return { key: r.key, type: KIND_LABEL[v.type] ?? v.type, title: marketTitle(t?.title) ?? (v.instrument ? 'Unmapped instrument' : venueName(VENUE_OF[v.venue] ?? v.venue)), side: v.type === 'buy' || v.type === 'sell' ? t?.outcome ?? null : null,
+      return { key: r.key, type: KIND_LABEL[v.type] ?? v.type, title: heldTitle(t?.title, v.instrument ? eventNames.get(titles.get(v.instrument)?.event ?? '') : null) ?? (v.instrument ? 'Unmapped instrument' : venueName(VENUE_OF[v.venue] ?? v.venue)), side: v.type === 'buy' || v.type === 'sell' ? t?.outcome ?? null : null,
         venue: VENUE_OF[v.venue] ?? v.venue, amount: trade ? (v.quantity == null ? null : `${num(v.quantity)} sh`) : v.amount == null ? null : `${v.type === 'withdrawal' || v.type === 'fee' ? '−' : '+'}${num(v.amount)}`,
         asset: trade ? null : v.asset, time: v.timestamp, status: r.inclusion === 'excluded' ? 'Excluded' : r.inclusion === 'unresolved' ? 'Awaiting review' : null, tone: r.inclusion === 'unresolved' ? 'warn' : null }
     }) : null

@@ -1,7 +1,7 @@
 /* Backend trading research: the same five views and cohort presets as the Sample portfolio, over the backend's exit fills (sales) after
    the period opening. Groups, bands and counts are the backend's (`groupBy`, `secondaryGroupBy`); bands are kept as the
-   backend defines them (four price bands, lower bound included) and never re-derived. Views that need data the backend
-   doesn't return (liquidity role) say what they need. Calibration uses the backend's resolved-positions bands. */
+   backend defines them (four price bands, lower bound included) and never re-derived. Maker/Taker uses the fill role the
+   venue reported and says so when no exit in the period has one. Calibration uses the backend's resolved-positions bands. */
 import { ReliabilityChart, type ReliabilityBin } from '../../components/research/Reliability'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Button, Callout, Card, CardHeader, Chip, Seg, Tabs, Tile, cx } from '../../components/ui'
@@ -11,14 +11,15 @@ import { FAILURE_TEXT, failureKind } from '../../data/liveWorkspace'
 import { RESEARCH_GROUPS, readResolved, readTradeResearch, type CalibrationBand, type CalibrationSet, type ResolvedSummary, type ExitFill, type ResearchGroup, type TradeResearch } from '../../data/live/research'
 import { day, native, num, venueName } from './common'
 import { COHORT_PRESETS, type CohortPreset } from '../analytics/researchViews'
-// Maker/Taker needs each fill's liquidity role, which the backend doesn't report: not offered.
-const PRESETS = COHORT_PRESETS.filter((p) => p !== 'Maker/Taker')
+// Maker/Taker groups exits by the fill role the venue reported. With no reported role in the period it shows that the
+// evidence is missing, never a guessed split.
+const PRESETS = COHORT_PRESETS
 
 export const RESEARCH_VIEWS = ['Cohorts', 'Scatter', 'Matrix', 'Calibration', 'Trade results'] as const
 export type ResearchView = (typeof RESEARCH_VIEWS)[number]
 const PAGE = 25
 const MIN = 5
-export const GROUP_LABEL: Record<ResearchGroup, string> = { venue: 'Venue', market: 'Market', event: 'Event', category: 'Category', outcome: 'Outcome', entryBasisBand: 'Entry basis (with fees)', entryExecutionPriceBand: 'Entry price', exitQuantityBand: 'Exit size', preExitPositionSizeBand: 'Position before exit', holdingDurationBand: 'Holding period', account: 'Account' }
+export const GROUP_LABEL: Record<ResearchGroup, string> = { liquidityRole: 'Liquidity role', venue: 'Venue', market: 'Market', event: 'Event', category: 'Category', outcome: 'Outcome', entryBasisBand: 'Entry basis (with fees)', entryExecutionPriceBand: 'Entry price', exitQuantityBand: 'Exit size', preExitPositionSizeBand: 'Position before exit', holdingDurationBand: 'Holding period', region: 'Region', subcategory: 'Subcategory', contractType: 'Contract type', account: 'Account' }
 const BAND: Record<string, string> = { '0_to_0.25': 'Below 0.25', '0.25_to_0.50': '0.25 to 0.50', '0.50_to_0.75': '0.50 to 0.75', '0.75_or_more': '0.75 or more', under_10: 'Under 10 contracts', '10_to_100': '10 to 100', '100_to_1000': '100 to 1,000', '1000_or_more': '1,000 or more',
   under_1_day: 'Under 1 day', '1_to_7_days': '1 to 7 days', '7_to_30_days': '7 to 30 days', '30_days_or_more': '30 days or more' }
 const BASIS: Record<string, string> = { verified: 'Reported amount', user_declared: 'Declared amount', quantity_times_price: 'Quantity × price' }
@@ -33,18 +34,19 @@ function useRead<T>(key: string, read: () => Promise<T>, enabled = true) {
 
 /** `asset: null` is the whole portfolio: grouped results come in `currency` (the backend converts each exit at its
  *  own cutoff); each fill keeps its own native amounts. `unit` is what grouped amounts are shown in. */
-interface Q { portfolioId: string; asset: string | null; currency: string | null; unit: string; asOf: string; from: string }
+interface Q { portfolioId: string; asset: string | null; currency: string | null; venue?: string | null; unit: string; asOf: string; from: string }
 /** One backend read for a grouping; keyed by everything that scopes the result. */
 function useResearch(q: Q, group: ResearchGroup, second: ResearchGroup | '', page = 0, limit = PAGE) {
-  const key = JSON.stringify([q.portfolioId, q.asset, q.currency, q.asOf, q.from, group, second, page, limit])
-  return useRead<TradeResearch>(key, () => readTradeResearch(q.portfolioId, { asset: q.asset, currency: q.currency, asOf: q.asOf, from: q.from, groupBy: group, ...(second ? { secondaryGroupBy: second } : {}), offset: page * limit, limit }))
+  const key = JSON.stringify([q.portfolioId, q.asset, q.currency, q.venue, q.asOf, q.from, group, second, page, limit])
+  return useRead<TradeResearch>(key, () => readTradeResearch(q.portfolioId, { asset: q.asset, currency: q.currency, ...(q.venue ? { venue: q.venue } : {}), asOf: q.asOf, from: q.from, groupBy: group, ...(second ? { secondaryGroupBy: second } : {}), offset: page * limit, limit }))
 }
 
 function labeler(r: TradeResearch | null | undefined) {
   return (dim: ResearchGroup, id: string | null) => (id == null ? (dim === 'preExitPositionSizeBand' || dim === 'holdingDurationBand' ? 'Not established' : dim === 'category' ? 'No category' : 'Not mapped')
+    : dim === 'liquidityRole' ? (id === 'maker' ? 'Maker (added liquidity)' : id === 'taker' ? 'Taker (took liquidity)' : 'Role not reported')
     : dim === 'venue' ? venueName(id) : dim === 'outcome' ? id.toUpperCase()
     : dim === 'market' ? r?.items.find((i) => i.market === id)?.title ?? 'Market' : dim === 'event' ? r?.items.find((i) => i.event === id)?.title ?? 'Event'
-    : dim === 'account' ? 'Account' : dim === 'category' ? id : BAND[id] ?? id)
+    : dim === 'account' ? 'Account' : dim === 'category' || dim === 'region' ? id : dim === 'subcategory' || dim === 'contractType' ? (id.charAt(0).toUpperCase() + id.slice(1)).replaceAll('_', ' ') : BAND[id] ?? id)
 }
 
 function Loading({ cur, retry, children }: { cur: { v: TradeResearch | null; error: string | null } | null; retry: () => void; children: (r: TradeResearch) => ReactNode }) {
@@ -54,11 +56,11 @@ function Loading({ cur, retry, children }: { cur: { v: TradeResearch | null; err
   return <>{children(cur.v)}</>
 }
 
-export function TradeResearchCard({ portfolioId, asset, currency, asOf, from }: { portfolioId: string; asset: string | null; currency: string; asOf: string; from: string | null }) {
+export function TradeResearchCard({ portfolioId, asset, venue, currency, asOf, from }: { portfolioId: string; asset: string | null; venue?: string | null; currency: string; asOf: string; from: string | null }) {
   const [view, setView] = useState<ResearchView>('Cohorts')
   const [preset, setPreset] = useState<CohortPreset>('Entry price')
   if (!from) return <Card id="research"><CardHeader title="Trading research" /><div className="card-b"><p className="unavailable">Trade research needs an eligible period opening{asset ? ` for ${asset}` : ''}.</p></div></Card>
-  const q: Q = { portfolioId, asset, currency: asset ? null : currency, unit: asset ?? currency, asOf, from }
+  const q: Q = { portfolioId, asset, currency: asset ? null : currency, venue, unit: asset ?? currency, asOf, from }
   const unit = q.unit
   return (
     <Card id="research" flush>
@@ -68,6 +70,7 @@ export function TradeResearchCard({ portfolioId, asset, currency, asOf, from }: 
         <div className="card-b res-tools res-presets"><span className="tool">Cohorts<Seg label="Cohort preset" options={PRESETS} value={preset} onChange={setPreset} /></span></div>
         {preset === 'Custom' && <Cohorts key="custom" q={q} />}
         {preset === 'Entry price' && <Cohorts key="entry" q={q} fixed={['entryExecutionPriceBand', 'entryBasisBand']} note="The backend’s four bands of the average price paid per contract, lower bound included. Entry price excludes fees; entry basis includes them." />}
+        {preset === 'Maker/Taker' && <Cohorts key="role" q={q} fixed={['liquidityRole']} needsRole note="Exit fills grouped by the fill role the venue reported: maker (a resting order was filled) or taker (the order filled against a resting one). Exits without a reported role are their own group." />}
         {preset === 'YES/NO' && <><Cohorts key="side" q={q} fixed={['outcome']} note="YES and NO exit fills compared directly; each outcome is its own population." /><h4 className="card-b comp-h">Matched entry-price bands</h4><Matrix q={q} asset={unit} fixed={['outcome', 'entryExecutionPriceBand']} /></>}
       </>}
       {view === 'Scatter' && <Scatter q={q} asset={unit} />}
@@ -78,7 +81,7 @@ export function TradeResearchCard({ portfolioId, asset, currency, asOf, from }: 
   )
 }
 
-function Cohorts({ q, fixed, note }: { q: Q; fixed?: ResearchGroup[]; note?: string }) {
+function Cohorts({ q, fixed, note, needsRole }: { q: Q; fixed?: ResearchGroup[]; note?: string; needsRole?: boolean }) {
   const options = fixed ?? RESEARCH_GROUPS.filter((g) => g !== 'entryBasisBand' && g !== 'entryExecutionPriceBand')
   const [group, setGroup] = useState<ResearchGroup>(options[0])
   const [metric, setMetric] = useState<'Win rate' | 'Known net realized'>('Win rate')
@@ -94,6 +97,7 @@ function Cohorts({ q, fixed, note }: { q: Q; fixed?: ResearchGroup[]; note?: str
     </div>
     {note && <p className="card-b t3 comp-denom">{note}</p>}
     <Loading cur={cur} retry={retry}>{(r) => {
+      if (needsRole && !((r.liquidityRoleCoverage?.maker ?? 0) + (r.liquidityRoleCoverage?.taker ?? 0))) return <div className="card-b"><p className="unavailable" role="status">No exit in this period has a reported maker or taker role, so there is no Maker/Taker split. {count(r.sampleCount, 'exit fill')} without a reported role.</p></div>
       const val = (g: TradeResearch['groups'][number]) => num(metric === 'Win rate' ? g.winRate : g.knownNetRealized)
       const max = Math.max(1e-9, ...r.groups.map((g) => Math.abs(val(g) ?? 0)))
       const signed = metric !== 'Win rate'

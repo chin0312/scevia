@@ -2,7 +2,7 @@ import { isLiveReferenceSource, liveReferenceWindowMs } from '../tracking/freshn
 import { isQualifiedLastTrade, lastTradeMethodology } from '../tracking/last-trade.js'
 import { coversAccounts, type AccountIdentity } from './scope.js'
 import { Decimal } from 'decimal.js'
-import { replayAccounting } from '../accounting/ledger.js'
+import { replayAccounting, type AccountingOptions } from '../accounting/ledger.js'
 import type { Evidence } from '../accounting/model.js'
 
 const D = Decimal.clone({ precision: 70, rounding: Decimal.ROUND_HALF_EVEN })
@@ -212,7 +212,7 @@ function valuation(replay: ValuationReplay, accounts: string[], asset: string, o
 }
 
 export function analyzePerformance(evidence: Evidence[], accounts: string[], asset: string, from: string, through: string, selectedScopes?: AccountIdentity[], requestedCutoffs: string[] = [],
-  projectAt?: (cutoff: string) => Replay) {
+  projectAt?: (cutoff: string) => Replay, options: AccountingOptions = {}) {
   const start = Date.parse(from)
   const end = Date.parse(through)
   const days = Math.floor((end - start) / dayMs) + 1
@@ -224,7 +224,7 @@ export function analyzePerformance(evidence: Evidence[], accounts: string[], ass
     replayCount += 1
     replayWork += rows.length
     if (replayWork > 1_600_000 || replayCount > 18_000) throw new Error('analytics_replay_limit')
-    return replayAccounting(rows, asOf)
+    return replayAccounting(rows, asOf, false, options)
   }
   const initialState = projectAt ? projectAt(from) : replayAt(evidence, from)
   const endingState = through === from ? initialState : projectAt ? projectAt(through) : replayAt(evidence, through)

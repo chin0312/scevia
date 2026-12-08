@@ -38,6 +38,8 @@ export interface EventDetail {
   official: OfficialLinkState
   markets: { id: string; title: string | null; lifecycle: string | null }[]; nextOffset: number | null
   relationships: ReviewedRelationship[]
+  /** The catalog event a Sample capture stands for; reviewed relationships are recorded between canonical events. */
+  canonicalEventId: string | null
 }
 
 const time = (v: unknown): TimeEvidence => {
@@ -84,6 +86,7 @@ export function readEventDetail(raw: unknown): EventDetail {
     identity: identity(v.identity, 'identity'), official: officialLink(v.navigation, venue),
     markets: (Array.isArray(v.markets) ? v.markets : []).filter(isObj).flatMap((m) => (s(m.id) ? [{ id: s(m.id)!, title: s(m.title), lifecycle: s(m.lifecycle) }] : [])),
     nextOffset: typeof v.nextOffset === 'number' ? v.nextOffset : null, relationships: relationships(v.relationships),
+    canonicalEventId: s(v.canonicalEventId),
   }
 }
 

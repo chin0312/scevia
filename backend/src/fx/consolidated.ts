@@ -19,7 +19,7 @@ export function consolidatePerformance(evidence: Evidence[], rates: Rates, asset
     const scopes = [...new Map(evidence.filter(({ observation }) => observation.asset === asset)
       .map(({ observation }) => [scope(observation), { venue: observation.venue, account: observation.account }])).values()]
     const data = analyzePerformance(evidence, [...new Set(scopes.map((item) => item.account))], asset, from, through, scopes,
-      [...new Set([...times.flatMap((time) => [before(time), time]), ...(replay?.cutoffs ?? [])])], replay?.projectAt)
+      [...new Set([...times.flatMap((time) => [before(time), time]), ...(replay?.cutoffs ?? [])])], replay?.projectAt, { carryForward: true })
     return { asset, data, points: new Map([...data.history, ...data.anchors].map((value) => [value.asOf, value])) }
   })
   const at = (time: string) => {

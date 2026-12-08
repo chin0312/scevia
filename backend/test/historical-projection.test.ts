@@ -50,7 +50,7 @@ function fixture() {
 function verify(evidence: Evidence[], days: number[]) {
   const project = prepareHistoricalProjection(evidence)
   for (const day of days) {
-    const before = replayAccounting(evidence, at(day))
+    const before = replayAccounting(evidence, at(day), false, { carryForward: true })
     const after = project(at(day))
     expect(after, at(day)).toMatchObject({
       status: before.status, cash: before.cash, holdings: before.holdings, ledger: before.ledger, discrepancies: before.discrepancies,
@@ -82,5 +82,23 @@ describe('prepared canonical historical projections', () => {
       referenceMarketValue: '10.4', marketReference: { revision: 'a-restored' },
     })
     expect(project(at(5)).discrepancies.filter((row) => row.reason === 'same_time_marks_conflict')).toHaveLength(2)
+  })
+
+  it('carries the last eligible non-live mark forward (labelled), where current-state valuation withholds it', () => {
+    const { evidence } = fixture()
+    const project = prepareHistoricalProjection(evidence)
+    let compared = 0
+    for (const day of [1, 2, 3, 4, 5, 6, 7, 8, 10, 11]) {
+      const current = replayAccounting(evidence, at(day))
+      for (const row of current.holdings.filter((h) => h.valuationQualification === 'last_known_reference' && h.mark !== null)) {
+        const carried = project(at(day)).holdings.find((h) => h.instrument === row.instrument && h.account === row.account)!
+        if (row.quantity !== '0') expect(row.marketValue).toBeNull()
+        expect(carried.mark).toBe(row.mark)
+        expect(['carried_forward_reference', 'stale_carried_reference']).toContain(carried.valuationQualification)
+        if (row.quantity !== '0') expect(carried.marketValue).not.toBeNull()
+        compared++
+      }
+    }
+    expect(compared).toBeGreaterThan(0)
   })
 })

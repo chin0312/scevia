@@ -33,7 +33,7 @@ const segColor = (by: 'Category' | 'Platform', key: string) => (by === 'Category
 type SortKey = 'market' | 'shares' | 'cost' | 'value' | 'upl' | 'days'
 
 export default function Overview() {
-  const { ACCOUNTS, CLOSED_TRADES, LAST_VISIT, TODAY, account, accountsOn, allocation, sourceOf, exposures, netPnlAt, periodAvailable, periodRange, positionsFor, series } = useFinance()
+  const { ACCOUNTS, CLOSED_TRADES, account, accountsOn, allocation, sourceOf, exposures, markAt, periodAvailable, periodRange, positionsFor, series } = useFinance()
   useHashScroll()
   const { settings } = useSettings()
   const { snapshot } = useActiveWorkspace()
@@ -62,7 +62,6 @@ export default function Overview() {
   const range = periodRange(period)
   const pts = useMemo(() => series(f, range.start, range.end), [f, range.start, range.end])
   const periodChange = pts[pts.length - 1].netPnl - pts[0].netPnl
-  const sinceVisit = useMemo(() => netPnlAt(f, TODAY) - netPnlAt(f, LAST_VISIT), [f])
 
   // Allocation selection is local to Allocation + Holdings. It never changes portfolio-wide figures.
   const allocData = useMemo(() => allocation(f, allocBy === 'Category' ? 'category' : 'platform'), [f, allocBy])
@@ -78,7 +77,9 @@ export default function Overview() {
     return [...r].sort((a, b) => (get(a) > get(b) ? 1 : -1) * sort.dir)
   }, [pos, sort, active?.by, active?.key]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const movers = useMemo(() => [...pos].map((p) => ({ p, move: (p.mark - p.markAtLastVisit) * p.shares })).sort((a, b) => Math.abs(b.move) - Math.abs(a.move)), [pos])
+  // The summary covers the selected period: each holding's mark change from the period start (or its first fill, if later).
+  const since = pts[0].date
+  const movers = useMemo(() => [...pos].map((p) => { const from = markAt(p, p.fills[0].date > since ? p.fills[0].date : since); return { p, from, move: (p.mark - from) * p.shares } }).sort((a, b) => Math.abs(b.move) - Math.abs(a.move)), [pos, since, markAt])
   const soon = exps.filter((e) => e.days <= 30)
   const soonCost = soon.reduce((a, e) => a + e.cost, 0)
   const crossPlatform = exps.find((e) => e.platforms.length > 1)
@@ -166,15 +167,15 @@ export default function Overview() {
           </div>
 
           <div className="card ov-summary">
-            <CardHeader title="Summary" sub={`Since your last visit on ${fmtDate(LAST_VISIT)}`} />
+            <CardHeader title="Summary" sub={`Since ${fmtDate(since)}, the start of the selected period`} />
             <div className="card-b" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-5)' }}>
               <p className="summary" style={{ fontSize: 'var(--font-size-md)' }}>
-                Net P&amp;L {sinceVisit >= 0 ? 'rose' : 'fell'} <b className={sinceVisit >= 0 ? 'gain' : 'loss'}>{sfmt(sinceVisit)}</b> since {fmtDate(LAST_VISIT)}{movers[0] && <>, led by <button type="button" className="link" onClick={() => openPos(movers[0].p)}>{movers[0].p.market}</button></>}. <b>{pct((acct.committed / acct.totalValue) * 100, 0)}</b> of value is committed to open contracts{soon.length ? <>, and <b>{soon.length} event{soon.length > 1 ? 's' : ''}</b> resolve within 30 days</> : ''}.
+                Net P&amp;L {periodChange >= 0 ? 'rose' : 'fell'} <b className={periodChange >= 0 ? 'gain' : 'loss'}>{sfmt(periodChange)}</b> since {fmtDate(since)}{movers[0] && <>, led by <button type="button" className="link" onClick={() => openPos(movers[0].p)}>{movers[0].p.market}</button></>}. <b>{pct((acct.committed / acct.totalValue) * 100, 0)}</b> of value is committed to open contracts{soon.length ? <>, and <b>{soon.length} event{soon.length > 1 ? 's' : ''}</b> resolve within 30 days</> : ''}.
               </p>
               <ul className="changes">
-                {movers.slice(0, 1).map(({ p, move }) => (
+                {movers.slice(0, 1).map(({ p, from, move }) => (
                   <li key={p.id}><span className="ic" style={{ background: move >= 0 ? 'var(--color-gain-bg)' : 'var(--color-loss-bg)', color: move >= 0 ? 'var(--color-gain-fg)' : 'var(--color-loss-fg)' }}>{move >= 0 ? '▲' : '▼'}</span>
-                    <div><b>{p.market} {p.side}</b> moved {p.markAtLastVisit.toFixed(2)} → {p.mark.toFixed(2)} ({sfmt(move)}).<br /><button type="button" className="link" onClick={() => openPos(p)}>View position</button> <Link to={handoffPath([p.id], `${p.market} on ${PLATFORM_NAME[p.platform]}`)}>Simulate in Scenario Lab →</Link></div></li>
+                    <div><b>{p.market} {p.side}</b> moved {from.toFixed(2)} → {p.mark.toFixed(2)} ({sfmt(move)}).<br /><button type="button" className="link" onClick={() => openPos(p)}>View position</button> <Link to={handoffPath([p.id], `${p.market} on ${PLATFORM_NAME[p.platform]}`)}>Simulate in Scenario Lab →</Link></div></li>
                 ))}
                 {soon.length > 0 && <li><span className="ic" style={{ background: 'var(--color-warn-bg)', color: 'var(--color-warn-fg)' }}>!</span><div><b>{fmt(soonCost)} resolves within 30 days</b> across {soon.length} event{soon.length > 1 ? 's' : ''}, {pct((soonCost / acct.committed) * 100, 0)} of committed capital.<br /><button type="button" className="link" onClick={() => scrollToSection('upcoming')}>See upcoming resolutions</button> <Link to="/risk#calendar">Analyze in Risk →</Link></div></li>}
                 {crossPlatform && <li><span className="ic" style={{ background: 'var(--color-accent-bg)', color: 'var(--color-accent-fg)' }}>⇄</span><div>Same {crossPlatform.event.short} outcome on <b>two platforms</b>. If it resolves {crossPlatform.worst.outcome}: <b className={crossPlatform.worst.pnl < 0 ? 'loss' : 'gain'}>{sfmt(crossPlatform.worst.pnl)}</b> combined.<br /><button type="button" className="link" onClick={() => details.open({ kind: 'event', id: crossPlatform.event.id, scope: f })}>View event exposure</button></div></li>}

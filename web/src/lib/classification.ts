@@ -1,7 +1,7 @@
 /* Investment classification dimensions shared by Composition, Risk and Scenario Lab, for every portfolio mode.
 
    Each dimension is an exclusive taxonomy, so its group weights add to 100% of one denominator:
-   - Region and Country are the geographic subject of the event (not the user, venue, network or settlement asset).
+   - Region is the geographic subject of the event (not the user, venue, network or settlement asset).
      An event about the whole world is Global; one with no geographic subject (a crypto price) is Non-geographic; one
      without recorded geography is Unclassified. An event with more than one subject goes to one "Multiple …" group
      instead of being split, because the source gives no allocated weights.
@@ -10,17 +10,14 @@
    Classifications are read from recorded metadata only; nothing here infers them from market titles. */
 import type { Geography } from '../data/types'
 
-/** Region is the one geographic breakdown in navigation. Country is kept as metadata: it is reached through a Region
- *  drill-down, the geographic treemap hierarchy, event and market details and comparison attributes, never as a
- *  second, near-duplicate primary view. */
+/** Region is the one geographic breakdown. Country isn't a classification in the MVP (the backend excludes country
+ *  grouping), so it appears in no view, drill-down, hierarchy, detail or comparison. */
 export const PRIMARY_DIMENSIONS = ['category', 'underlying', 'region', 'platform', 'outcome'] as const
 export const MORE_DIMENSIONS = ['subcategory', 'horizon', 'settlement', 'contract', 'account'] as const
 export const DIMENSIONS = [...PRIMARY_DIMENSIONS, ...MORE_DIMENSIONS] as const
-/** Metadata dimensions that exist for drill-down and details but aren't navigation choices. */
-export const DETAIL_DIMENSIONS = ['country'] as const
-export type Dimension = (typeof DIMENSIONS)[number] | (typeof DETAIL_DIMENSIONS)[number]
+export type Dimension = (typeof DIMENSIONS)[number]
 export const DIMENSION_LABEL: Record<Dimension, string> = {
-  category: 'Category', underlying: 'Underlying', region: 'Region', country: 'Country', platform: 'Platform', outcome: 'Outcome',
+  category: 'Category', underlying: 'Underlying', region: 'Region', platform: 'Platform', outcome: 'Outcome',
   subcategory: 'Subcategory', horizon: 'Resolution horizon', settlement: 'Settlement asset', contract: 'Contract type', account: 'Account',
 }
 
@@ -44,13 +41,13 @@ export function regionOf(g: Geography | null | undefined): Group {
   if (g.scope === 'non_geographic') return { key: 'non_geographic', label: 'Non-geographic' }
   return exclusive(g.regions, 'Unclassified', 'Multiple regions')
 }
-export function countryOf(g: Geography | null | undefined): Group {
-  if (!g) return UNCLASSIFIED
-  if (g.scope === 'global') return { key: 'global', label: 'Global' }
-  if (g.scope === 'non_geographic') return { key: 'non_geographic', label: 'Non-geographic' }
-  return exclusive(g.countries, 'Regional, no single country', 'Multiple countries')
-}
 export const underlyingOf = (u: readonly string[] | null | undefined) => exclusive(u, 'No financial underlying', 'Multiple underlyings')
+/** The backend's reviewed underlying ids as people read them; `none` is an event with no financial underlying. */
+export const UNDERLYING_LABEL: Record<string, string> = {
+  none: 'No financial underlying', us_federal_funds_rate: 'US federal funds rate', uk_bank_rate: 'UK Bank Rate', us_cpi: 'US CPI',
+  us_unemployment_rate: 'US unemployment rate', us_real_gdp: 'US real GDP', uk_real_gdp: 'UK real GDP', japan_real_gdp: 'Japan real GDP',
+  global_surface_temperature: 'Global surface temperature', bitcoin: 'Bitcoin', ethereum: 'Ether', solana: 'Solana', hyperliquid: 'HYPE',
+}
 
 /** Days from the as-of date to the scheduled resolution date, in the same buckets the backend uses. */
 export const HORIZONS = [['overdue', 'Past scheduled date'], ['within7Days', 'Within 7 days'], ['within30Days', '8 to 30 days'], ['within90Days', '31 to 90 days'], ['later', 'Over 90 days'], ['unknown', 'No scheduled date']] as const

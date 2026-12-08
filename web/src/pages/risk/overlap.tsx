@@ -120,6 +120,8 @@ export interface RepeatedModel {
   split: { repeated: number | null; single: number | null; unclassified: number | null }
   /** Positions in each part of the split. */
   counts: { repeated: number; single: number; unclassified: number }
+  /** Label of the positions outside every comparable group (default: unclassified or several values). */
+  otherLabel?: string
   rows: CompositionViewRow[]
   onOpen?: (key: string) => void
 }
@@ -135,7 +137,7 @@ export function RepeatedView({ level, m, basis, noun }: { level: RepeatLevel; m:
   const slices: LegendSlice[] = [
     { key: 'repeated', label: `Repeated ${LEVEL_LABEL[level].toLowerCase()} exposure`, value: m.split.repeated ?? 0, display: count(m.counts.repeated, 'position'), share: m.split.repeated, color: colorAt(0) },
     { key: 'single', label: 'Held once', value: m.split.single ?? 0, display: count(m.counts.single, 'position'), share: m.split.single, color: 'var(--color-border-strong)' },
-    ...(m.split.unclassified ? [{ key: 'unclassified', label: 'Unclassified or no single value', value: m.split.unclassified, display: count(m.counts.unclassified, 'position'), share: m.split.unclassified, color: 'var(--color-warn-fg)' }] : []),
+    ...(m.split.unclassified ? [{ key: 'unclassified', label: m.otherLabel ?? 'Unclassified or no single value', value: m.split.unclassified, display: count(m.counts.unclassified, 'position'), share: m.split.unclassified, color: 'var(--color-warn-fg)' }] : []),
   ]
   return <>
     <div className="tiles ov-tiles">
@@ -223,10 +225,10 @@ export function RelationshipsView({ rels, events, onEvent, unclassifiedPairs }: 
   const size = linked.length <= 3 ? 'rel-m-s' : linked.length <= 6 ? 'rel-m-m' : 'rel-m-l'
   return <>
     <div className="report-h rel-head">
-      <div className="rel-sum">{RELATION_ORDER.filter(by).map((c) => <Chip key={c} tone={REL_TEXT[c].tone}>{by(c)} {REL_TEXT[c].short.toLowerCase()}</Chip>)}<Chip>{count(unclassifiedPairs, 'unclassified pair')}</Chip></div>
+      <div className="rel-sum">{RELATION_ORDER.filter(by).map((c) => <Chip key={c} tone={REL_TEXT[c].tone}>{by(c)} {REL_TEXT[c].short.toLowerCase()}</Chip>)}<Chip>{count(unclassifiedPairs, 'other pair')} with no recorded relationship</Chip></div>
       {rels.length > 0 && <Seg label="Relationship view" options={['Matrix', 'List'] as const} value={view} onChange={setView} />}
     </div>
-    <p className="t3 comp-denom">Settlement logic between held events. Only verified relationships constrain outcomes in Risk. An empty cell or an unclassified pair isn’t independence, and a shared category isn’t a relationship.</p>
+    <p className="t3 comp-denom">Settlement logic between held events. Only verified relationships constrain outcomes in Risk. An empty cell or a pair with no recorded relationship isn’t independence, and a shared category isn’t a relationship.</p>
     {rels.length === 0 ? <p className="t3">No relationship is recorded between held events.</p> : <div className="rel-layout"><div className="rel-main">{
       view === 'List' ? <div role="list" className="rel-rows">{rels.map((r) => (
         <div role="listitem" key={keyOf(r)}><button type="button" className={cx('list-btn list-row', pick === keyOf(r) && 'on')} aria-pressed={pick === keyOf(r)} onClick={() => setPick((x) => (x === keyOf(r) ? null : keyOf(r)))}>
@@ -339,7 +341,7 @@ function Within({ venues }: { venues: string[] }) {
 }
 
 const dateText = (d: string | null) => (d ? fmtDate(d, { month: 'short', day: 'numeric', year: 'numeric' }) : 'Unavailable')
-const CLASS_ROWS = ['category', 'subcategory', 'underlying', 'region', 'country', 'contract', 'horizon', 'settlement'] as const
+const CLASS_ROWS = ['category', 'subcategory', 'underlying', 'region', 'contract', 'horizon', 'settlement'] as const
 function CompareSample() {
   const { EVENTS, positionsFor, eventAttributes, marketAttributes } = useFinance()
   const details = useDetails()

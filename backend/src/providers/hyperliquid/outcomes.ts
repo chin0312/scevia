@@ -13,10 +13,119 @@ export interface OutcomeBookEvidence {
   relativeSpread: string | null
 }
 const timestamp = z.number().int().positive().max(4_102_444_800_000)
-const candidate = z.object({ outcome: z.number().int().positive(), name: z.literal('template:priceTouch'),
-  quoteToken: z.literal('USDC'), venue: z.literal('out'), description: z.string().max(1000),
-  sideSpecs: z.tuple([z.object({ name: z.literal('template:Yes') }), z.object({ name: z.literal('template:No') })]) })
+const sides = z.tuple([z.object({ name: z.enum(['template:Yes', 'Yes']) }), z.object({ name: z.enum(['template:No', 'No']) })])
+const candidate = z.object({ outcome: z.number().int().positive(), name: z.string().max(100),
+  quoteToken: z.literal('USDC'), venue: z.literal('out'), description: z.string().max(1000), sideSpecs: sides })
+const question = z.object({ question: z.number().int().positive(), name: z.string().max(100), description: z.string().max(2000),
+  fallbackOutcome: z.number().int().positive(), namedOutcomes: z.array(z.number().int().positive()).max(200),
+  settledNamedOutcomes: z.array(z.number().int().positive()).max(200).default([]) })
 const touchRule = /^perp:(BTC|HYPE)\|priceDescription:\1-USDC perp mark\|seconds:3\|target:([1-9][0-9]{0,8})\|time:(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})$/
+const stamp = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})$/
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+/** `key:value|key:value` template fields, as Hyperliquid publishes them in `outcomeMeta`. */
+export function templateFields(description: string): Record<string, string> {
+  const out: Record<string, string> = Object.create(null)
+  for (const part of description.split('|')) {
+    const at = part.indexOf(':')
+    if (at > 0) out[part.slice(0, at)] = part.slice(at + 1)
+  }
+  return out
+}
+function instant(value: string | undefined) {
+  const m = value ? stamp.exec(value) : null
+  if (!m) return null
+  const text = `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:00.000Z`
+  const at = new Date(text)
+  return Number.isFinite(at.getTime()) && at.toISOString() === text ? at : null
+}
+/** Hyperliquid's URL slug: lowercase, alphanumerics and single hyphens (the app's own normalisation). */
+export function hyperliquidSlug(text: string) {
+  return text.toLowerCase().replace(/[^a-z0-9\s-]/g, '').replace(/\s+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '')
+}
+/** The official outcome page: `out:` venue, question name (if any), outcome name, then the side. */
+export function hyperliquidOutcomeUrl(parts: string[], side: 'yes' | 'no' = 'yes') {
+  return 'https://app.hyperliquid.xyz/outcomes/out:' + hyperliquidSlug([...parts, side].join(' '))
+}
+const utcName = (at: Date) => {
+  const h = at.getUTCHours(), m = String(at.getUTCMinutes()).padStart(2, '0')
+  return `${MONTHS[at.getUTCMonth()]} ${at.getUTCDate()} at ${h % 12 === 0 ? 12 : h % 12}:${m} ${h < 12 ? 'AM' : 'PM'} UTC`
+}
+const grouped = (n: string) => n.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+const day = (at: Date) => `${MONTHS[at.getUTCMonth()]} ${at.getUTCDate()}, ${at.getUTCFullYear()}`
+const tidy = (text: string) => text.replace(/\s+/g, ' ').trim()
+
+export interface HyperliquidCatalogRow {
+  id: string; family: 'price_touch' | 'policy_rate_decision' | 'tournament_winner'
+  /** Trading stops at this instant; after it a quote is ineligible. */
+  deadline: Date
+  /** When the outcome is scheduled to be decided (the decision or the touch deadline; a tournament's latest deadline). */
+  resolvesAt: Date
+  eventId: string; eventName: string; title: string; rules: string; link: string; eventLink: string
+  underlying?: 'BTC' | 'HYPE'; threshold?: string
+  outcomes: Array<{ id: string; side: 'yes' | 'no' }>
+}
+
+/** Standalone price-touch outcomes and the named outcomes of supported questions. A question is one event; each of its
+ *  named outcomes is a Yes/No market of that event, exactly as Hyperliquid lists them. Fallback outcomes, settled
+ *  outcomes and unsupported templates are excluded and counted. */
+export function hyperliquidCatalog(meta: { outcomes: unknown[]; questions?: unknown[] | undefined }) {
+  const byId = new Map<number, z.infer<typeof candidate>>()
+  for (const item of meta.outcomes) {
+    const row = candidate.safeParse(item).data
+    if (row && hyperliquidOutcomeId.safeParse(String(row.outcome)).success) byId.set(row.outcome, row)
+  }
+  const legs = (id: string) => [{ id: '#' + id + '0', side: 'yes' as const }, { id: '#' + id + '1', side: 'no' as const }]
+  const supported: HyperliquidCatalogRow[] = []
+  const inQuestion = new Set<number>()
+  for (const item of meta.questions ?? []) {
+    const q = question.safeParse(item).data
+    if (!q) continue
+    for (const id of [q.fallbackOutcome, ...q.namedOutcomes]) inQuestion.add(id)
+    const f = templateFields(q.description)
+    const family = q.name === 'template:policyRateDecision' ? 'policy_rate_decision' as const
+      : q.name === 'template:sportsTournamentWinner' ? 'tournament_winner' as const : null
+    if (!family) continue
+    const eventName = family === 'policy_rate_decision' ? `${f.institution ?? ''} ${f.decisionLabel ?? ''} rate decision`
+      : `${f.season ?? ''} ${f.competition ?? ''} winner`
+    const deadline = instant(family === 'policy_rate_decision' ? f.decisionDeadline : f.resolutionDeadline)
+    const scheduled = family === 'policy_rate_decision' ? instant(f.scheduledDecision) : deadline
+    if (!deadline || !scheduled || !tidy(eventName) || /\s{2,}|^\s|\s$/.test(tidy(eventName))) continue
+    const named = q.namedOutcomes.filter((id) => !q.settledNamedOutcomes.includes(id))
+      .flatMap((id) => { const row = byId.get(id); return row ? [row] : [] })
+    const titled = named.flatMap((row) => {
+      const name = family === 'policy_rate_decision'
+        ? { 'template:policyRateNoChange': 'No change', 'template:policyRateDecrease': 'Decrease', 'template:policyRateIncrease': 'Increase' }[row.name]
+        : row.name === 'template:sportsTournamentParticipant' ? templateFields(row.description).participant : undefined
+      return name && name.trim() ? [{ row, name: tidy(name) }] : []
+    })
+    if (!titled.length) continue
+    // The app opens a question on its first named outcome.
+    const eventLink = hyperliquidOutcomeUrl([eventName, titled[0]!.name])
+    for (const { row, name } of titled) {
+      const id = String(row.outcome)
+      // Rules belong to the event (the question), which every named outcome shares; the outcome is its market title.
+      supported.push({ id, family, deadline, resolvesAt: scheduled, eventId: 'q' + q.question, eventName: tidy(eventName), title: name,
+        rules: [q.name, q.description].join('\n'), link: hyperliquidOutcomeUrl([eventName, name]), eventLink,
+        outcomes: legs(id) })
+    }
+  }
+  for (const row of byId.values()) {
+    if (inQuestion.has(row.outcome) || row.name !== 'template:priceTouch') continue
+    const match = touchRule.exec(row.description)
+    const deadline = match ? instant(`${match[3]}${match[4]}${match[5]}-${match[6]}${match[7]}`) : null
+    if (!match || !deadline) continue
+    const underlying = match[1] as 'BTC' | 'HYPE'
+    const id = String(row.outcome)
+    const link = hyperliquidOutcomeUrl([`${underlying} touches ${match[2]} by ${utcName(deadline)}`])
+    supported.push({ id, family: 'price_touch', deadline, resolvesAt: deadline, eventId: id,
+      eventName: `${underlying} touches ${grouped(match[2]!)} by ${day(deadline)}`, title: `${underlying} touches ${grouped(match[2]!)} by ${day(deadline)}`,
+      // The rule identity recorded since the first release of this family; it never changes for a listed outcome.
+      rules: underlying + '-USDC perpetual mark touches ' + match[2] + ' for 3 seconds by ' + deadline.toISOString(),
+      link, eventLink: link, underlying, threshold: match[2]!, outcomes: legs(id) })
+  }
+  return supported
+}
 
 export class OutcomeNotListed extends Error {}
 export class OutcomeDefinitionConflict extends Error {}
@@ -49,21 +158,9 @@ export class HyperliquidOutcomes {
   }
 
   private async loadCatalog(signal: AbortSignal) {
-    const rows = z.object({ outcomes: z.array(z.unknown()).max(1500) }).parse(await this.info({ type: 'outcomeMeta' }, signal))
-    const supported = rows.outcomes.flatMap((item) => {
-      const row = candidate.safeParse(item).data
-      if (!row || !hyperliquidOutcomeId.safeParse(String(row.outcome)).success) return []
-      const match = touchRule.exec(row.description)
-      if (!match) return []
-      const deadlineText = `${match[3]}-${match[4]}-${match[5]}T${match[6]}:${match[7]}:00.000Z`
-      const deadline = new Date(deadlineText)
-      if (!Number.isFinite(deadline.getTime()) || deadline.toISOString() !== deadlineText) return []
-      const underlying = match[1] as 'BTC' | 'HYPE'
-      const id = String(row.outcome)
-      return [{ id, deadline, underlying, threshold: match[2]!,
-        title: underlying + '-USDC perpetual mark touches ' + match[2] + ' for 3 seconds by ' + deadline.toISOString(),
-        outcomes: [{ id: '#' + id + '0', side: 'yes' as const }, { id: '#' + id + '1', side: 'no' as const }] }]
-    })
+    const rows = z.object({ outcomes: z.array(z.unknown()).max(1500), questions: z.array(z.unknown()).max(500).optional() })
+      .parse(await this.info({ type: 'outcomeMeta' }, signal, 2_000_000))
+    const supported = hyperliquidCatalog(rows)
     const excludedByFamily: Record<string, number> = Object.create(null)
     const accepted = new Set(supported.map((row) => row.id))
     for (const value of rows.outcomes) {

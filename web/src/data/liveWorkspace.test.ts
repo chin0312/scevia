@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { BackendError, eligiblePeriod, failureKind, liveWorkspaceService, reportingValuation } from './liveWorkspace'
+import { describe, expect, it, onTestFinished } from 'vitest'
+import { BackendError, eligiblePeriod, failureKind, liveWorkspaceService, refreshPacing, reportingValuation } from './liveWorkspace'
 import { readValuation } from './live/contracts'
 import * as fx from './live/fixtures'
 
@@ -79,13 +79,42 @@ describe('live workspace service', () => {
     expect(r.snapshot.reason).toBe('partial_market_refresh')
   })
 
-  it('keeps the pages already refreshed when a later page is refused', async () => {
+  it('waits out the refresh limit once and continues from the refused page', async () => {
     let n = 0
+    const waits: number[] = []
+    const prev = refreshPacing.wait
+    refreshPacing.wait = async (ms) => { waits.push(ms) }
     const base = backend()
+    const offsets: number[] = []
     const service = liveWorkspaceService(async (input, options) => {
       if (String(input).endsWith('/demo/refresh')) {
         n++
         if (n === 2) return json(429, 'rate_limited')
+        const b = JSON.parse(String(options?.body)) as { offset: number }
+        offsets.push(b.offset)
+        await base(input, options)
+        return Response.json({ ...fx.demo, refresh: [{ status: 'observed' }], refreshCoverage: { attempted: 4, total: 8, offset: b.offset, nextOffset: b.offset === 0 ? 4 : null } })
+      }
+      return base(input, options)
+    })
+    try {
+      const r = await service.refresh(await service.load('demo'))
+      expect(waits).toEqual([refreshPacing.windowMs])
+      expect(offsets).toEqual([0, 4])
+      expect(r.snapshot.live?.refresh).toMatchObject({ attempted: 8, total: 8, pages: 2, complete: true, stopped: null })
+    } finally { refreshPacing.wait = prev }
+  })
+
+  it('keeps the pages already refreshed when a later page is refused again', async () => {
+    let n = 0
+    const prev = refreshPacing.wait
+    refreshPacing.wait = async () => {}
+    onTestFinished(() => { refreshPacing.wait = prev })
+    const base = backend()
+    const service = liveWorkspaceService(async (input, options) => {
+      if (String(input).endsWith('/demo/refresh')) {
+        n++
+        if (n >= 2) return json(429, 'rate_limited')
         await base(input, options)
         return Response.json({ ...fx.demo, refresh: [{ status: 'observed' }], refreshCoverage: { attempted: 4, total: 16, offset: 0, nextOffset: 4 } })
       }

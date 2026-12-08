@@ -186,8 +186,10 @@ function Exposure({ E, onFocus }: { E: Evaluation; onFocus: (e: EventProfile | n
   const ids = [...new Set([...after.map((e) => e.id), ...before.map((e) => e.id)])]
   const get = (xs: EventProfile[], id: string) => xs.find((x) => x.id === id) ?? null
   const val = (e: EventProfile | null) => (e == null ? 0 : metric === 'Committed' ? e.cost : e.worst)
+  // The ten largest events, plus every event the scenario changes (so a changed event never drops off the list).
+  const changed = (r: { b: EventProfile | null; a: EventProfile | null }) => !r.a || !r.b || r.a.cost !== r.b.cost || r.a.worst !== r.b.worst
   const rows = ids.map((id) => ({ id, b: get(before, id), a: get(after, id) }))
-    .sort((p, q) => (metric === 'Committed' ? val(q.a) - val(p.a) : val(p.a) - val(q.a))).slice(0, 10)
+    .sort((p, q) => (metric === 'Committed' ? val(q.a) - val(p.a) : val(p.a) - val(q.a))).filter((r, i) => i < 10 || changed(r))
   const total = after.reduce((s, e) => s + e.cost, 0), largest = [...after].sort((p, q) => q.cost - p.cost)[0]
   const worstOne = [...after].sort((p, q) => p.worst - q.worst)[0]
   return (

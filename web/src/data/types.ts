@@ -52,7 +52,7 @@ export interface OpenPosition {
 }
 
 /** Geographic subject of an event (what it is about, not where the user or venue is). */
-export type Geography = { scope: 'global' } | { scope: 'non_geographic' } | { scope: 'subjects'; regions: string[]; countries: string[] }
+export type Geography = { scope: 'global' } | { scope: 'non_geographic' } | { scope: 'subjects'; regions: string[] }
 /** Positions are grouped by the event that decides their payoff. Classification fields are recorded metadata; null or
  *  absent is unclassified, never inferred from the title. */
 export interface RiskEvent {

@@ -19,27 +19,31 @@ import { readLiveEvent, readLiveMarket, type EventDetail, type MarketDetail } fr
 import type { Exposure, InstrumentRow } from '../../data/live/contracts'
 import { colorAt } from '../../components/research/Treemap'
 import { contract, day, instant, native, num, pricePlaces, useLive, venueName } from './common'
-import { readLivePositionTransactions, type PositionTransactions } from '../../data/live/positionDetail'
+import { readLivePositionTransactions, readPositionClassification, type PositionClassification, type PositionTransactions } from '../../data/live/positionDetail'
 
 export const positionKey = (i: InstrumentRow) => `${i.venue}|${i.account}|${i.instrument}`
 export const positionTitle = (i: InstrumentRow) => `${i.title ?? 'Unnamed instrument'}${i.outcome ? ` (${i.outcome.toUpperCase()})` : ''}`
 
 export type LiveOpen = { kind: 'position'; id: string } | { kind: 'group'; title: string; sub: string; ids: string[] }
 
-/** Detail drawer stack for backend portfolios. Groups open as a list; a position opened from a group gets Back. */
-export function LiveDetail({ open, exp, asset, onClose }: { open: LiveOpen; exp: Exposure; asset: string; onClose: () => void }) {
+/** Detail drawer stack for backend portfolios. Groups open as a list; a position opened from a group gets Back.
+ *  With `scopes`, positions may come from several settlement assets: each opens in its own asset. */
+export function LiveDetail({ open, exp, asset, scopes, onClose }: { open: LiveOpen; exp: Exposure; asset: string; scopes?: { asset: string; exp: Exposure }[]; onClose: () => void }) {
   const [stack, setStack] = useState<LiveOpen[]>([open])
   useEffect(() => setStack([open]), [open])
   const top = stack[stack.length - 1]
   const back = stack.length > 1 ? () => setStack((s) => s.slice(0, -1)) : undefined
-  if (top.kind === 'position') return <LivePositionDetail id={top.id} exp={exp} asset={asset} onClose={onClose} onBack={back} />
-  return <LiveGroup top={top} exp={exp} asset={asset} onClose={onClose} back={back} onPosition={(id) => setStack((s) => [...s, { kind: 'position', id }])} />
+  const owner = (id: string) => scopes?.find((s) => s.exp.instruments.some((x) => positionKey(x) === id)) ?? { asset, exp }
+  if (top.kind === 'position') { const o = owner(top.id); return <LivePositionDetail id={top.id} exp={o.exp} asset={o.asset} onClose={onClose} onBack={back} /> }
+  return <LiveGroup top={top} rowsOf={(id) => { const o = owner(id); const i = o.exp.instruments.find((x) => positionKey(x) === id); return i ? { i, asset: o.asset } : null }}
+    onClose={onClose} back={back} onPosition={(id) => setStack((s) => [...s, { kind: 'position', id }])} />
 }
 
 /** A group of backend holdings. When every holding is on one event, the header carries the event's official page. */
-function LiveGroup({ top, exp, asset, onClose, back, onPosition }: { top: Extract<LiveOpen, { kind: 'group' }>; exp: Exposure; asset: string; onClose: () => void; back?: () => void; onPosition: (id: string) => void }) {
-  const rows = top.ids.map((id) => exp.instruments.find((x) => positionKey(x) === id)).filter((x): x is InstrumentRow => !!x)
-  const events = [...new Set(rows.map((r) => r.event))]
+function LiveGroup({ top, rowsOf, onClose, back, onPosition }: { top: Extract<LiveOpen, { kind: 'group' }>; rowsOf: (id: string) => { i: InstrumentRow; asset: string } | null; onClose: () => void; back?: () => void; onPosition: (id: string) => void }) {
+  const rows = top.ids.map(rowsOf).filter((x): x is { i: InstrumentRow; asset: string } => !!x)
+  const assets = [...new Set(rows.map((r) => r.asset))]
+  const events = [...new Set(rows.map((r) => r.i.event))]
   const eventId = events.length === 1 ? events[0] : null
   const [event, setEvent] = useState<EventDetail | 'error' | null>(null)
   useEffect(() => {
@@ -52,16 +56,18 @@ function LiveGroup({ top, exp, asset, onClose, back, onPosition }: { top: Extrac
     <Drawer title={top.title} sub={top.sub} onClose={onClose} size="research" actions={eventId ? <OfficialLinkAction state={linkState(event, 'event')} /> : undefined}>
       {back && <BackLink onBack={back} />}
       {rows.length === 0 ? <div className="empty"><p>These positions are no longer in the portfolio.</p></div>
-        : <ul className="plain-list group-list">{rows.map((i) => (
+        : <ul className="plain-list group-list">{rows.map(({ i, asset }) => (
           <li key={positionKey(i)}><button type="button" className="list-row list-btn" onClick={() => onPosition(positionKey(i))}>
             <span><b>{positionTitle(i)}</b><small className="t3" style={{ display: 'block' }}>{venueName(i.venue)}, {i.quantity} contracts</small></span>
             <span className="r tnum">{native(i.knownMarketValue, asset)}</span>
           </button></li>))}</ul>}
-      <p className="t3 dd-note">{count(rows.length, 'position')}. Amounts are the backend’s known marked values in {asset}.</p>
+      <p className="t3 dd-note">{count(rows.length, 'position')}. Amounts are the backend’s known marked values{assets.length === 1 ? ` in ${assets[0]}` : ', each in its own settlement asset'}.</p>
     </Drawer>
   )
 }
 
+const humanize = (v: string) => (/[_-]/.test(v) || v === v.toLowerCase() ? (v.charAt(0).toUpperCase() + v.slice(1)).replaceAll(/[_-]/g, ' ') : v)
+const cls = (c: PositionClassification | 'error' | null, k: keyof PositionClassification) => (c && c !== 'error' && c[k] ? humanize(c[k]!) : null)
 const BackLink = ({ onBack }: { onBack: () => void }) => <button type="button" className="link back-link" onClick={onBack}><Icon name="arrowRight" size={12} className="flip" /> Back</button>
 
 /** Loads the backend's market and event detail for an instrument row. Failures leave the parts unavailable. */
@@ -76,6 +82,17 @@ function useMarketContext(i: InstrumentRow | undefined) {
     return () => { live = false }
   }, [i?.market, i?.event])
   return { market, event }
+}
+/** The backend's classification of the position (subcategory, region, underlying, contract type). Failures leave it unavailable. */
+function useClassification(portfolioId: string, i: InstrumentRow | undefined, asOf: string) {
+  const [c, setC] = useState<PositionClassification | 'error' | null>(null)
+  useEffect(() => {
+    let live = true
+    setC(null)
+    if (i) readPositionClassification(portfolioId, i.instrument, i.account, asOf).then((x) => live && setC(x ?? 'error'), () => live && setC('error')); else setC('error')
+    return () => { live = false }
+  }, [portfolioId, i?.instrument, i?.account, asOf])
+  return c
 }
 /** The position's own ledger transactions from the backend's canonical position detail (account + instrument). */
 function PositionLedger({ portfolioId, instrument, account, asset }: { portfolioId: string; instrument: string; account: string; asset: string }) {
@@ -133,6 +150,7 @@ export function LivePositionDetail({ id, exp, asset, onClose, onBack }: { id: st
   const i = exp.instruments.find((x) => positionKey(x) === id)
   const { market, event } = useMarketContext(i)
   const { portfolioId } = useLive()
+  const cl = useClassification(portfolioId, i, exp.asOf)
   if (!i) return <Drawer title="Position" onClose={onClose}><div className="empty"><p>This position is no longer in the portfolio.</p></div></Drawer>
   const t = i.tracked
   const same = i.event ? exp.instruments.filter((x) => x.event === i.event && positionKey(x) !== id) : []
@@ -184,9 +202,11 @@ export function LivePositionDetail({ id, exp, asset, onClose, onBack }: { id: st
       {ed && <div className="row dd-event"><span className="t3">Event page</span><OfficialLinkAction state={ed.official} /></div>}
     </> },
     exposure: { facts: [
-      { label: 'Category', value: i.category ?? 'Unclassified' },
+      { label: 'Category', value: i.category ?? 'Unclassified', foot: cls(cl, 'subcategory') ?? undefined },
       { label: 'Platform', value: venueName(i.venue) },
-      { label: 'Region, country, underlying', value: 'Not classified by the backend' },
+      { label: 'Region', value: cls(cl, 'region') ?? (cl === null ? 'Loading' : 'Unclassified') },
+      { label: 'Underlying', value: cls(cl, 'underlying') ?? (cl === null ? 'Loading' : 'Unclassified') },
+      { label: 'Contract type', value: cls(cl, 'contractType') ?? (cl === null ? 'Loading' : 'Unclassified') },
     ], body: <>
       {same.length === 0 ? <p className="t3 dd-note">No other position on this event.</p> : <>
         <p className="t3 dd-note">{count(same.length, 'other position')} on the same event:</p>

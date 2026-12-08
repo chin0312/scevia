@@ -28,6 +28,14 @@ export function resolutionHorizon(expectedResolutionAt: Date | string | null | u
 }
 
 type ReviewedUnderlying = { underlying: string; condition: string }
+/** Subjects a maintainer may record for an event (snake_case; the frontend words them). */
+export const reviewedSubcategories = ['monetary_policy', 'inflation', 'labor_market', 'economic_growth', 'elections',
+  'party_nominations', 'geopolitics', 'climate', 'basketball', 'football', 'soccer', 'tennis', 'awards',
+  'artificial_intelligence', 'crypto_price', 'on_chain_activity'] as const
+/** Underlyings a maintainer may record for an event; `none` is an event with no financial underlying. */
+export const reviewedUnderlyings = ['none', 'us_federal_funds_rate', 'uk_bank_rate', 'us_cpi', 'us_unemployment_rate',
+  'us_real_gdp', 'uk_real_gdp', 'japan_real_gdp', 'global_surface_temperature', 'bitcoin', 'ethereum', 'solana', 'hyperliquid'] as const
+export type ReviewedEvent = { region: string; subcategory: string | null; underlying?: string | null }
 const globalPriceBenchmarks = new Set(['bitcoin', 'ethereum', 'solana', 'hyperliquid'])
 
 function classifySubject(venue: string, eventId: string, category: string | null, subject: string) {
@@ -38,7 +46,8 @@ function classifySubject(venue: string, eventId: string, category: string | null
     contractType: 'relative_performance', underlying: null,
   }
   const touch = venue === 'hyperliquid' && /^[1-9][0-9]{0,8}$/.test(nativeEvent)
-    ? /^(BTC|HYPE)-USDC perpetual mark touches [0-9]+(?:\.[0-9]+)? for 3 seconds by \d{4}-\d{2}-\d{2}T/.exec(title) : null
+    ? /^(BTC|HYPE)-USDC perpetual mark touches [0-9]+(?:\.[0-9]+)? for 3 seconds by \d{4}-\d{2}-\d{2}T/.exec(title)
+      ?? /^(BTC|HYPE) touches [0-9][0-9,]*(?:\.[0-9]+)? by [A-Z][a-z]{2} \d{1,2}, \d{4}$/.exec(title) : null
   if (touch) return { region: 'Global' as const, provenance: 'hyperliquid_verified_outcome_family', subcategory: 'crypto_price',
     contractType: 'price_touch', underlying: touch[1] === 'BTC' ? 'bitcoin' : 'hyperliquid' }
   if (/^(?:crypto|cryptocurrency|digital assets)$/i.test(category ?? '')) {
@@ -72,8 +81,12 @@ function classifySubject(venue: string, eventId: string, category: string | null
 }
 
 export function classifyMarket(venue: string, eventId: string, category: string | null,
-  expectedResolutionAt: Date | null | undefined, cutoff: string, underlying?: ReviewedUnderlying, binary = false, subject = '') {
-  const eventRegion = classifyEventRegion(venue, eventId)
+  expectedResolutionAt: Date | null | undefined, cutoff: string, underlying?: ReviewedUnderlying, binary = false, subject = '',
+  reviewed?: ReviewedEvent | null) {
+  const series = classifyEventRegion(venue, eventId)
+  // An exact venue series rule wins; a maintainer's event review fills what it leaves unclassified.
+  const eventRegion = series.value === 'Unclassified' && reviewed
+    ? { value: reviewed.region as (typeof eventRegions)[number], provenance: 'reviewed_event_classification' } : series
   const subjectFacts = classifySubject(venue, eventId, category, subject)
   const globalPrice = underlying && globalPriceBenchmarks.has(underlying.underlying)
   const contractType = underlying?.condition.startsWith('touch_') ? 'price_touch'
@@ -82,13 +95,15 @@ export function classifyMarket(venue: string, eventId: string, category: string 
   return {
     category,
     subcategory: eventRegion.provenance === 'kalshi_us_federal_reserve_decision_series' ? 'monetary_policy'
-      : globalPrice ? 'crypto_price' : subjectFacts?.subcategory ?? null,
+      : globalPrice ? 'crypto_price' : reviewed?.subcategory ?? subjectFacts?.subcategory ?? null,
     region: globalPrice && eventRegion.value === 'Unclassified'
       ? { value: 'Global' as const, provenance: 'reviewed_global_crypto_price_condition' }
       : eventRegion.value === 'Unclassified' && subjectFacts && subjectFacts.region !== 'Unclassified'
         ? { value: subjectFacts.region, provenance: subjectFacts.provenance } : eventRegion,
-    underlying: underlying?.underlying ?? subjectFacts?.underlying ?? null,
-    underlyingProvenance: underlying ? 'reviewed_underlying_mapping' : subjectFacts?.underlying ? subjectFacts.provenance : null,
+    // A reviewed price mapping wins; an event review records the underlying of non-price events (or that it has none).
+    underlying: underlying?.underlying ?? reviewed?.underlying ?? subjectFacts?.underlying ?? null,
+    underlyingProvenance: underlying ? 'reviewed_underlying_mapping' : reviewed?.underlying ? 'reviewed_event_classification'
+      : subjectFacts?.underlying ? subjectFacts.provenance : null,
     contractType,
     contractTypeProvenance: underlying ? 'reviewed_underlying_mapping' : subjectFacts?.contractType ? subjectFacts.provenance : binary ? 'reviewed_binary_payout' : null,
     resolutionHorizon: resolutionHorizon(expectedResolutionAt, cutoff),

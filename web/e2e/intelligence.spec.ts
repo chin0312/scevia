@@ -499,7 +499,7 @@ test('risk depth: basis, concentration metrics, same-path settlement and resolut
   await st.getByRole('tab', { name: 'Best case' }).click()
   await expect(st.locator('.settle-stats')).not.toContainText(tile)
   // Relationships summarize classifications without implying independence; timing keeps windows apart.
-  await expect(page.locator('#rel .rel-sum')).toContainText('unclassified pair')
+  await expect(page.locator('#rel .rel-sum')).toContainText('with no recorded relationship')
   const timing = page.getByRole('list', { name: 'Capital committed by resolution window' })
   await expect(timing.getByRole('listitem').first()).toContainText('Within 30 days')
   await expectCleanCopy(page.locator('main'), 'risk')
@@ -624,7 +624,8 @@ test('provider readiness: filters, groups and sources follow the portfolio’s o
   // Two venues (one fictional), two accounts on one venue, a new category, an uncategorized market, pUSD and USDC.
   await selectWorkspace(page, /Development fixture E/)
   const plat = page.getByRole('radiogroup', { name: 'Platform' })
-  await expect(plat.getByRole('radio')).toHaveText([/^All/, /^Polymarket/, /^Example venue \(fixture\)/])
+  await expect(plat.getByRole('radio')).toHaveCount(3)
+  for (const [i, name] of [/^All/, /^Polymarket/, /^Example venue \(fixture\)/].entries()) await expect(plat.getByRole('radio').nth(i)).toHaveAccessibleName(name)
   await expect(page.getByRole('radio', { name: /Kalshi/ })).toHaveCount(0)
   await plat.getByRole('radio', { name: /Example venue/ }).click()
   await expect(page.locator('main .page-head')).toContainText('Example venue (fixture) only')

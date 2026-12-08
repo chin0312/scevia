@@ -76,7 +76,7 @@ export const MAX_BUCKET_CAPITAL = 100_000_000
  *  a position is funded from a bucket with the market's own established denomination. */
 /** Legacy only: replays saved before markets carried their settlement asset used the bundled sample's rule. It's used
  *  to read those saves, never to infer the asset of a market or venue. */
-export const DEFAULT_ASSET: Record<Platform, Denomination> = { pm: 'USDC', ks: 'USD' }
+export const DEFAULT_ASSET: Record<Platform, Denomination> = { pm: 'USDC', ks: 'USD', jupiter: 'JUPUSD', hyperliquid: 'USDC' }
 export const bucketId = (venue: Platform, d: Denomination) => `virtual:${venue}:${d}`
 export const instrumentKeyOf = (p: Pick<ReplayPosition, 'market' | 'outcome'>) => `${p.market.provider}:${p.market.marketId}:${p.outcome}`
 

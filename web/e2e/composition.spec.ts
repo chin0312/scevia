@@ -9,13 +9,14 @@ test('Analytics composition: every dimension in one strip, two bases, chart view
   await expect(card).toContainText(fmt(value.denominator!))
   // Every dimension sits in one strip, primary ones first; Event, Market and Position aren't breakdown tabs.
   const strip = card.getByRole('tablist', { name: 'Group by' })
-  // Country isn't a primary dimension: it's reached from a Region (drill-down), the treemap, details and comparison.
+  // Country isn't a classification anywhere (the backend excludes country grouping).
+  await expect(strip.getByRole('tab', { name: 'Country' })).toHaveCount(0)
   await expect(strip.getByRole('tab').first()).toHaveText('Category')
   await expect(strip.getByRole('tab').nth(4)).toHaveText('Outcome')
   await expect(strip.getByRole('tab', { name: 'Contract type' })).toBeVisible()
   await expect(card.getByRole('combobox', { name: 'More group by dimensions' })).toHaveCount(0)
-  // Two bases only: no cash-inclusive or count basis, and no Table chart mode.
-  await expect(card.getByRole('radiogroup', { name: 'Basis' }).getByRole('radio')).toHaveText(['Market value', 'Cost basis'])
+  // The backend's four bases (no cash-inclusive basis on open positions), and no Table chart mode.
+  await expect(card.getByRole('radiogroup', { name: 'Basis' }).getByRole('radio')).toHaveText(['Market value', 'Gross cost', 'Cost with fees', 'Positions'])
   await expect(card.getByRole('radiogroup', { name: 'Chart' }).getByRole('radio')).toHaveText(['Donut', 'Treemap', 'Bars'])
   await expect(card.getByRole('tab', { name: 'All positions' })).toHaveCount(0)
   // Region shows Global, Non-geographic and Unclassified as their own groups.

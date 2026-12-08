@@ -97,7 +97,7 @@ Smaller screens reflow instead of shrinking. **Page columns follow the width of 
 - **Button** `.btn` `.btn-primary` (white) · `.btn-secondary` · `.btn-ghost` · `.btn-accent` (Scenario actions only). One primary per view. Disabled = 40% opacity and not focusable. Loading = spinner in place of the icon, width kept.
 - **IconButton** `.icon-btn`: needs `aria-label`. Hit area ≥ 34px.
 - **Segmented** `.seg`: 2–5 mutually exclusive options inside an analysis (period, grouping, metric). Same height as `.select` (`--layout-control-height-sm`), xs text, pill selection; disabled options at 40% with a reason. Don't use it for a card's primary views or for navigation between pages.
-- **Pills** `.pills`: filter chips (All / Polymarket / Kalshi; categories). Multi-select is allowed. Don't use pills for actions.
+- **Pills** `.pills`: filter chips (All / Polymarket / Kalshi / Jupiter / Hyperliquid; categories). Optional `icons` render a decorative mark before the label (`.pill-ic`, `aria-hidden`; the label names the option). Multi-select is allowed. Don't use pills for actions.
 - **Tabs** `.tabs`: a card's primary views, in its header. Don't nest them, and don't use tabs to switch pages.
 - **Slider** `.slider`: scenario position sizing. Must show current value, a "current" marker, and min/max. Keyboard: arrows ±100, PageUp/Down ±1,000.
 - **Field** `.field`: labelled input. Label always visible. Error text sits below the field in `loss-fg`.
@@ -106,7 +106,7 @@ Smaller screens reflow instead of shrinking. **Page columns follow the width of 
 - **Event relationships** (Risk `#rel`, event details, matrix chip): show class *and* provenance (verified / note / this scenario only). Copy says “settlement logic, not correlation”. No event-specific controls.
 - **Inspectable rows** (`.conc-btn`, `.po-btn`, `.attr-btn`, `.bucket-btn`, `.tl-btn`, `.list-btn`, chart steps `.step`, calendar `.cal-dot`): rows and chart marks that open a detail panel are real buttons (or `role="button"` with Enter/Space), with hover, focus-visible and, when empty, disabled states.
 - **Chip** `.chip` (+ `.yes .no .warn .info .accent`): status, side, or relationship labels. Text is required. Don't make chips clickable unless they're filters.
-- **PlatformBadge** `PlatformBadge` (`PlatformLogo.tsx`, `.plat.pm|.ks`): the official platform marks (Polymarket icon on its blue; Kalshi “K” in its green on canvas), `role="img"` with the platform name. Colours come from `--color-platform-*`; paths use `currentColor`. Never redraw or recolour the marks.
+- **PlatformBadge** `PlatformBadge` (`PlatformLogo.tsx`, `.plat.pm|.ks|.jup|.hyp`): the official platform marks, bundled locally from each venue's official source (Polymarket icon on its blue; Kalshi “K” in its green on canvas; Jupiter's gradient arcs on canvas; Hyperliquid's blob in its mint on its dark green). A venue without a registered mark gets a neutral badge with its initials, `role="img"` with the platform name. Colours come from `--color-platform-*`; paths use `currentColor`. Never redraw or recolour the marks.
 - **DataTable** `table.dt`: dense rows, sticky header, right-aligned numbers, row hover reveals a row action (e.g. Simulate). Empty → EmptyState in the table body. Partial → a footnote row.
 - **PayoffBar** `.payoff`: if-for / if-against two-sided bar for one position or event. Always labelled with the signed amount.
 - **ChartFrame** `.chart`: SVG chart with axis labels, direct labels or a legend, and a tooltip. Must have a text alternative (table toggle or summary).

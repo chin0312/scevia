@@ -86,7 +86,7 @@ test.afterAll(async () => {
  *  journey deliberately provokes (fault injection) or expects as a qualified refusal. */
 function journey(n: number, title: string, route: string, body: () => Promise<Result>, allow: number[] = []) {
   test(`${n} ${title}`, async () => {
-    test.setTimeout(150_000)
+    test.setTimeout(n === 3 ? 240_000 : 150_000)
     const harnessWaitMs = await paceToLimit()
     const from = calls.length, errFrom = pageErrors.length, retriesFrom = searchRetries
     let r: Result
@@ -145,8 +145,8 @@ async function choosePortfolio(name: RegExp) {
 /** A saved scenario's row or a saved replay's item, by its exact name (a copy's name contains the original's). */
 /** Scenario Lab views (Build, Analyze, Compare) after a starting path is chosen on the Lab's home. */
 const labView = async (v: 'Build' | 'Analyze' | 'Compare') => main().getByRole('tablist', { name: 'Scenario views' }).getByRole('tab', { name: v }).click()
-/** The shared scope pills (All plus each settlement asset, with open-position counts). */
-const scopeGroup = () => main().getByRole('radiogroup', { name: 'Settlement asset' }).first()
+/** The shared platform pills (All plus each venue, with open-position counts and the venue's mark). */
+const scopeGroup = () => main().getByRole('radiogroup', { name: 'Platform' }).first()
 const scopeRadio = (a: string) => scopeGroup().getByRole('radio', { name: new RegExp(`^${a}\\s*\\d*$`) })
 const scenarioRow = (n: string) => main().locator('#saved tbody tr:has(input[type=checkbox])').filter({ has: page.getByRole('cell', { name: n, exact: true }) })
 const replayItem = (n: string) => main().locator('#replay [role=listitem]').filter({ has: page.locator('b').getByText(n, { exact: true }) })
@@ -173,37 +173,41 @@ journey(2, 'Initialize or resume the curated Sample', 'GET /v1/sample', async ()
   await choosePortfolio(/Sample portfolio/)
   const s = (await api('GET', 'sample')).body
   const providers = s.markets.reduce((m: Record<string, number>, x: { provider: string }) => ({ ...m, [x.provider]: (m[x.provider] ?? 0) + 1 }), {})
-  expect(s.markets.length).toBe(16)
-  expect(providers).toEqual({ polymarket: 3, kalshi: 6, jupiter: 3, hyperliquid: 4 })
-  expect(s.trades.length).toBe(37)
+  expect(s.markets.length).toBe(36)
+  expect(providers).toEqual({ polymarket: 7, kalshi: 17, jupiter: 6, hyperliquid: 6 })
+  expect(s.trades.length).toBe(98)
   // The page reads the same Sample portfolio the backend reports.
   await settled()
   expect(calls.some((c) => c.path.includes(`portfolios/${s.portfolioId}/`))).toBe(true)
   await expect(main().locator('#holdings table tbody tr').first()).toBeVisible()
   state.holdings = await main().locator('#holdings table tbody tr').count()
-  // The whole portfolio by default: every open holding in every settlement asset (USD 2, USDC 4, JUPUSD 1).
-  expect(state.holdings).toBe(7)
+  // The whole portfolio by default: every open holding on every venue, in every settlement asset.
+  expect(state.holdings).toBe(18)
   await expect(scopeGroup().getByRole('radio', { checked: true })).toHaveText(/^All\s*\d*$/)
-  return { status: 'pass', evidence: 'genuine', assertion: `Sample ${s.portfolioId.slice(0, 8)} ready: 16 markets (PM 3, Kalshi 6, Jupiter 3, HL 4), 37 executions; all ${state.holdings} open holdings shown across assets by default` }
+  return { status: 'pass', evidence: 'genuine', assertion: `Sample ${s.portfolioId.slice(0, 8)} ready: 36 markets (PM 7, Kalshi 17, Jupiter 6, HL 6), 98 executions; all ${state.holdings} open holdings shown across assets by default` }
 })
 
 journey(3, 'Refresh the Sample without losing holdings or identity', 'POST /v1/demo/refresh', async () => {
   const before = (await api('GET', 'sample')).body
   await page.getByRole('button', { name: /^Data status/ }).click()
   await page.getByRole('menuitem', { name: /Refresh now/ }).click()
-  const notice = main().getByText(/Refreshed all 16 Sample markets in \d+ batches|Refreshed \d+ of 16 Sample markets/).first()
-  await expect(notice).toBeVisible({ timeout: 60_000 })
+  const notice = main().getByText(/Refreshed all 36 Sample markets in \d+ batches|Refreshed \d+ of 36 Sample markets/).first()
+  await expect(notice).toBeVisible({ timeout: 130_000 })
   const after = (await api('GET', 'sample')).body
   expect(after.portfolioId).toBe(before.portfolioId)
-  expect(after.markets.length).toBe(16)
+  expect(after.markets.length).toBe(36)
   // The refresh continues through every page of markets (offset → nextOffset), not only the first batch.
   const pages = calls.filter((c) => c.method === 'POST' && c.path.startsWith('demo/refresh') && c.status < 300).length
-  expect(await notice.innerText()).toMatch(/Refreshed all 16 Sample markets/)
+  expect(await notice.innerText()).toMatch(/Refreshed all 36 Sample markets/)
+  // 36 markets need 9 pages and the backend allows 8 a minute: the page waits out the limit once and continues, so a
+  // refused page followed by a complete sweep is the product's pacing, not a failure.
+  const paced = calls.filter((c) => c.method === 'POST' && c.path.startsWith('demo/refresh') && c.status === 429)
+  for (const c of paced) c.retried = true
   expect(pages).toBeGreaterThan(1)
   await expect(main().locator('#holdings table tbody tr').first()).toBeVisible()
   expect(await main().locator('#holdings table tbody tr').count()).toBe(state.holdings)
   expect(calls.some((c) => c.method === 'POST' && c.path.startsWith('demo/refresh') && c.status < 300)).toBe(true)
-  return { status: 'pass', evidence: 'genuine', assertion: `${(await notice.innerText()).slice(0, 90)}; same portfolio id, ${state.holdings} holdings kept` }
+  return { status: 'pass', evidence: 'genuine', assertion: `${(await notice.innerText()).slice(0, 90)}; same portfolio id, ${state.holdings} holdings kept${paced.length ? `; waited out the refresh limit ${paced.length}× and continued` : ''}` }
 })
 
 /* ─────────────── 4–7 Overview, detail, navigation, prices ─────────────── */
@@ -329,15 +333,15 @@ journey(9, 'Performance and attribution', 'GET analytics/reporting-performance, 
   expect(twrShown).toContain(pct + '%')
   // Attribution: the net P&L bridge from the backend's tracked results.
   await expect(main().locator('#attribution')).toContainText('Net P&L', { timeout: 20_000 })
-  // One settlement asset: its own native performance.
-  await scopeRadio('USDC').click()
+  // One platform (Kalshi, the only USD venue): its own native performance.
+  await scopeRadio('Kalshi').click()
   await settled()
-  const p = bodies.get('analytics/performance|USDC')
-  expect(p?.ending?.value, 'the page read USDC performance').toBeTruthy()
+  const p = bodies.get('analytics/performance|USD')
+  expect(p?.ending?.value, 'the page read Kalshi USD performance').toBeTruthy()
   expect(p.attribution?.scope).toBeTruthy()
   await expect(tile(main().locator('#performance'), 'Time-weighted return')).not.toHaveText(/Loading|…/, { timeout: 20_000 })
   await scopeRadio('All').click()
-  return { status: 'pass', evidence: 'genuine', assertion: `all assets: TWR ${pct}% equals the backend${rp.twr == null ? ' (through its latest eligible point)' : ''}, attribution bridge shown; USDC scope read its native performance (ending ${money(p.ending.value)} USDC) with attribution scope` }
+  return { status: 'pass', evidence: 'genuine', assertion: `all assets: TWR ${pct}% equals the backend${rp.twr == null ? ' (through its latest eligible point)' : ''}, attribution bridge shown; Kalshi scope read its native USD performance (ending ${money(p.ending.value)} USDC) with attribution scope` }
 })
 
 journey(10, 'Trading Research and Cohort Matrix', 'GET analytics/trade-research (groupBy, secondaryGroupBy)', async () => {
@@ -799,21 +803,26 @@ journey(31, 'Clean owner and selector hygiene', 'GET /v1/sample, /v1/portfolios'
   return { status: 'pass', evidence: 'deterministic', assertion: `owner started as ${state.initial}; selector offers ${offered.length} portfolios, no development fixture and no earlier acceptance leftovers` }
 })
 
-journey(32, 'One scope shared across pages', 'GET analytics/exposure per asset', async () => {
+journey(32, 'One platform scope shared across pages', 'GET analytics/exposure, analytics/performance (venue)', async () => {
   await go('Overview')
   const scope = () => scopeGroup()
   await expect(scope().getByRole('radio', { checked: true })).toHaveText(/^All\s*\d*$/)
+  // Platform-first: All and the four venues, each with its official mark and its open-position count.
+  for (const v of ['Polymarket', 'Kalshi', 'Jupiter', 'Hyperliquid']) await expect(scopeRadio(v).locator('svg')).toHaveCount(1)
   const assets = new Set((await main().locator('#holdings table tbody tr').allInnerTexts()).flatMap((t) => t.match(/\b(USDC|JUPUSD|USD)\b/g) ?? []))
   expect([...assets].sort()).toEqual(['JUPUSD', 'USD', 'USDC'])
-  await scopeRadio('USDC').click()
-  await expect(main().locator('#holdings table tbody tr')).toHaveCount(4)
+  const n = Number((await scopeRadio('Hyperliquid').innerText()).match(/(\d+)\s*$/)![1])
+  await scopeRadio('Hyperliquid').click()
+  await expect(main().locator('#holdings table tbody tr')).toHaveCount(n)
+  // Polymarket also settles in USDC: the Hyperliquid scope is the venue, never the asset.
+  for (const t of await main().locator('#holdings table tbody tr').allInnerTexts()) expect(t).not.toMatch(/Polymarket/)
   await go('Risk')
-  await expect(scope().getByRole('radio', { checked: true })).toHaveText(/^USDC\s*\d*$/)
-  await expect(main().locator('.page-head')).toContainText(/events?, USDC/)
+  await expect(scope().getByRole('radio', { checked: true })).toHaveText(/^Hyperliquid\s*\d*$/)
+  await expect(main().locator('.page-head')).toContainText('Hyperliquid')
   await scopeRadio('All').click()
   await go('Overview')
-  await expect(main().locator('#holdings table tbody tr')).toHaveCount(7)
-  return { status: 'pass', evidence: 'genuine', assertion: 'all 7 holdings in USD, USDC and JUPUSD by default; USDC chosen on Overview carries to Risk (4 holdings), and back to all assets' }
+  await expect(main().locator('#holdings table tbody tr')).toHaveCount(18)
+  return { status: 'pass', evidence: 'genuine', assertion: `all 18 holdings across four venues and three assets; Hyperliquid chosen on Overview (${n} holdings, no Polymarket USDC) carries to Risk, and back to All` }
 })
 
 journey(33, 'Recently closed positions and activity', 'GET tracking/valuation, accounting/records', async () => {

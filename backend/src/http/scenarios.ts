@@ -12,6 +12,8 @@ import { z } from 'zod'
 import { digest } from '../accounting/decisions.js'
 import type { Database } from '../db/client.js'
 import { portfolioScenarios as scenarios, portfolioScenarioBundles as bundles, instruments, markets, portfolios, sharedMarketObservations, users } from '../db/schema.js'
+import { JOINT, type JointSettlementInput } from '../scenarios/engine.js'
+import { jointSettlement } from '../analytics/exposure.js'
 import { evaluate, validateScenarioOperations, validateInstrumentIdentities, ScenarioError, type ScenarioBaseline, type ScenarioInput, type ScenarioInstrument } from '../scenarios/engine.js'
 
 const id = z.string().trim().min(1).max(200)
@@ -328,7 +330,7 @@ export function registerScenarioRoutes(app: FastifyInstance, db: Database,
     return run(current.baseline, value.input ?? current.input)
   }, evaluationResponse)
   const denominationEvaluation = z.object({
-    components: z.array(z.object({ baselineToken: z.string().length(64), input }).strict()).min(2).max(4),
+    components: z.array(z.object({ baselineToken: z.string().length(64), input }).strict()).min(1).max(4),
     reportingCurrency: reportingCurrency.optional(),
     reportingSource: fxReferenceSource.optional(),
     assumedUsdPerUnit: z.partialRecord(z.enum(['USDC', 'PUSD', 'JUPUSD']), cashAmount.refine((value) => new Decimal(value).gt(0))).optional(),
@@ -375,6 +377,23 @@ export function registerScenarioRoutes(app: FastifyInstance, db: Database,
       return bridge.endingValue === null || bridge.startingValue === null || bridge.addedCapital === null || bridge.withdrawnCapital === null
         ? null : new Report(bridge.endingValue).minus(bridge.startingValue).minus(bridge.addedCapital).plus(bridge.withdrawnCapital).toFixed()
     })
+    // One settlement enumeration across every asset of the scenario, in the reporting currency: each asset's groups pay
+    // its reference rate per unit, reviewed logic across assets is applied once, and cash is converted at the same rates.
+    const jointRange = (view: 'before' | 'verified' | 'conditional') => {
+      const parts = components.map((item) => ({ asset: item.asset, rate: refRate(item.asset),
+        joint: (item.settlement[view] as unknown as Record<symbol, JointSettlementInput | undefined>)[JOINT] }))
+      const blocked = parts.find((part) => !part.joint || part.joint.unavailable)
+      if (blocked) return { status: 'unavailable' as const, reason: blocked.joint?.unavailable ?? 'settlement_input_unavailable' }
+      if (parts.some((part) => part.rate === null)) return { status: 'unavailable' as const, reason: 'missing_fx_reference' }
+      const cash = parts.reduce((sum, part) => sum.plus(new Report(part.joint!.cash!).mul(part.rate!)), new Report(0))
+      if (parts.every((part) => part.joint!.groups.every((group) => !group.legs.length))) {
+        return { status: 'no_open_exposure' as const, cash: cash.toFixed(), worst: cash.toFixed(), best: cash.toFixed(), payoutWorst: '0', payoutBest: '0' }
+      }
+      const result = jointSettlement(parts.map((part) => ({ asset: part.asset, rate: part.rate, jointInputs: part.joint! })), basis!.currency)
+      if (result.status !== 'exact') return { status: 'unavailable' as const, reason: 'reason' in result ? result.reason : 'joint_settlement_unavailable' }
+      return { status: 'exact' as const, cash: cash.toFixed(), feasible: result.feasible, payoutWorst: result.worst.payout, payoutBest: result.best.payout,
+        worst: cash.plus(result.worst.payout).toFixed(), best: cash.plus(result.best.payout).toFixed() }
+    }
     const display = components.map((item) => {
       const rate = refRate(item.asset)
       const value = (amount: string | null) => rate === null || amount === null ? null : new Report(amount).mul(rate).toFixed()
@@ -402,7 +421,9 @@ export function registerScenarioRoutes(app: FastifyInstance, db: Database,
       components, indicativeUsd: comparable ? { valuationBasis: 'assumed_reporting_conversion', rates,
         value: components.reduce((sum, row) => sum.plus(new Report(row.bridge.endingValue!).mul(rates[row.asset]!)), new Report(0)).toFixed(),
       } : null,
-      fundingTransfers: false, jointSettlement: { status: 'unavailable', reason: 'cross_denomination_joint_settlement_unsupported' },
+      fundingTransfers: false, jointSettlement: basis ? { currency: basis.currency, before: jointRange('before'), ...jointRange('verified'),
+        verified: jointRange('verified'), conditional: jointRange('conditional') }
+        : { status: 'unavailable', reason: 'reporting_basis_unavailable' },
     }
   }
   route('POST', '/evaluate-denominations', denominationEvaluation, async ({ portfolioId }, value) => {

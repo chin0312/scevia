@@ -191,3 +191,17 @@ The Sample served by `/v1/sample` on the merged backend (`00315d3`, PR #12, isol
 - Refresh (`POST /demo/refresh`) updates a bounded batch per call; the frontend continues through every page (`offset` → `refreshCoverage.nextOffset`, carrying the revision, one retry on a moved revision) and reports "Refreshed all 16 Sample markets in N batches" with each market's tracking state, or exactly where it stopped. Holdings and identity are kept.
 - The Sample's captured instruments have no public reference row, so record lists name them through the portfolio: instrument → market comes from the exposure and performance-attribution rows the workspace already read (position detail only as a fallback), and `GET /markets/:id` gives the title.
 - Continuous tracking and FX references are enabled; a value stays unavailable where a reference or fee is unknown.
+
+## 8. Phase 10 parity: expanded four-venue Sample and restored capabilities
+
+The Sample is now the expanded capture (`curated-expanded.json`, built with the backend's capture tooling from authorized venue data; nothing fabricated). The previous capture (`curated-live-readiness.json`) is kept unchanged for rollback; exactly one Sample is offered.
+
+- 36 markets: Kalshi 17, Polymarket 7, Jupiter 6, Hyperliquid 6, across eight categories (Crypto, Economics, Technology, Sports, Politics, Culture, Climate, World). 98 hypothetical executions at historical reference prices (the dataset schema allows at most 100), 18 open holdings, 44 exits. Capital opens 2026-06-01, giving about six months of continuous daily history (backfilled from each venue's history endpoint; Jupiter has no trade-feed history, so its marks are live book midpoints only).
+- Calibration: 9 eligible resolved observations (Kalshi; closed Polymarket markets have no verified resolution in the backend).
+- Honest gaps: on 2026-12-06 the original Jupiter position has no reference, so that history point shows JUPUSD unvalued; no exit has a venue-reported fill role, so Maker/Taker says so instead of splitting.
+
+Restored from PR #13 in the Fixture's layouts: every backend composition dimension (category, subcategory, underlying, region, platform, outcome, contract type, resolution horizon, account) on four bases (market value, gross cost, cost with fees, count); allocation history; research groups including `liquidityRole`; Maker/Taker only with reported fill roles; Risk liquidity (observed books), horizon, relationships and correlation. Country is removed everywhere (the backend does not group by country); geography is Region → Event → Position.
+
+Navigation is platform-first: All | Polymarket | Kalshi | Jupiter | Hyperliquid, with official marks and per-venue holding counts. A venue scope sends `venue=` to the reads that support it and never assumes two settlement assets are interchangeable.
+
+Refresh pacing: `POST /demo/refresh` allows 8 calls a minute and refreshes 4 markets per call, so the 36-market Sample needs 9 calls. A page refused by that limit is retried once after the one-minute window and the sweep continues from the same offset; a second refusal ends the sweep as incomplete and says so.
