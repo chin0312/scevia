@@ -93,7 +93,7 @@ beforeAll(async () => {
   await pool.query('DROP SCHEMA IF EXISTS scevia CASCADE')
   await pool.query('DROP SCHEMA IF EXISTS drizzle CASCADE')
   await pool.end()
-  const created = createDatabase({ url, ssl: false }, 8)
+  const created = createDatabase({ url, ssl: false }, process.env.SCEVIA_PGLITE_HARNESS === '1' ? 7 : 8)
   database = created.database
   pool = created.pool
   await runMigrations(database)
@@ -1344,7 +1344,8 @@ describe('migrations and canonical persistence', () => {
     const explorer = await app.inject({ method: 'GET', url: '/v1/market-catalog?provider=kalshi&event=KX-EVENT&status=all', headers })
     expect(explorer.statusCode, explorer.body).toBe(200)
     expect(explorer.json()).toMatchObject({ pages: [{ source: 'kalshi_public_market_api',
-      items: [{ nativeMarket: 'KX-FIXTURE', nativeEvent: 'KX-EVENT', outcomes: [{ side: 'yes' }, { side: 'no' }] }],
+      items: [{ nativeMarket: 'KX-FIXTURE', nativeEvent: 'KX-EVENT', outcomes: [{ side: 'yes' }, { side: 'no' }],
+        classification: { region: { value: 'Unclassified', provenance: 'insufficient_geographic_evidence' } } }],
     }] })
 
     const expanded = await app.inject({ method: 'POST', url: '/v1/market-catalog/resolve', headers,
@@ -3392,10 +3393,16 @@ describe('provider contracts and API security', () => {
       DATABASE_URL: 'postgresql://scevia:secret@db.example.test/scevia',
       DB_SSL: 'true',
       AUTH_MODE: 'external',
+      DEPLOYMENT_PROFILE: 'hosted_demo',
       DEV_AUTH_TOKEN: TOKEN,
-      DEV_PRINCIPAL_ID: OWNER_ID,
       CORS_ORIGINS: 'https://app.example.test',
-    })).toThrow('external authentication principal resolver has not been configured')
+    })).toThrow('Remove development credentials from hosted deployment')
+    for (const override of ['sslmode=disable', 'sslmode=no-verify', 'uselibpqcompat=true']) {
+      expect(() => loadConfig({
+        DATABASE_URL: 'postgresql://scevia:secret@db.example.test/scevia?' + override,
+        DB_SSL: 'true',
+      })).toThrow('without TLS overrides in DATABASE_URL')
+    }
   })
 
   it('returns actual stored values while enforcing owner scope, pagination, and OpenAPI', async () => {
@@ -4097,7 +4104,7 @@ it('uses holdings-first values across manual entry, Analytics, and reviewed Risk
   expect(portfolio.statusCode, portfolio.body).toBe(201)
   const root = '/v1/portfolios/' + portfolio.json().id
   const account = await post(root + '/accounting/accounts', { venue: 'hyperliquid', label: 'Manual' })
-  const [event] = await database.insert(events).values({ providerCode: 'hyperliquid', externalId: 'holdings-first-event', name: 'Tracked event' }).returning()
+  const [event] = await database.insert(events).values({ providerCode: 'hyperliquid', externalId: 'holdings-first-event', name: 'Tracked event', resolvesAt: new Date(Date.now() + 86_400_000) }).returning()
   const [market] = await database.insert(markets).values({ providerCode: 'hyperliquid', eventId: event!.id, externalId: '610001',
     title: 'Tracked market', settlementAssetCode: 'USDC', lifecycle: 'open' }).returning()
   const legs = await database.insert(instruments).values(['yes', 'no'].map((outcome) => ({
@@ -4143,6 +4150,18 @@ it('uses holdings-first values across manual entry, Analytics, and reviewed Risk
   expect(historical.statusCode, historical.body).toBe(200)
   expect(historical.json().items[0]).toMatchObject({ asOf: from, denominator: null, rows: [] })
   expect(historical.json().items.at(-1)).toMatchObject({ denominator: '110', rows: [{ id: yes.id, knownValue: '110', weight: '1' }] })
+  for (const [dimension, basis, asset, group, denominator] of [
+    ['byResolutionHorizon', 'gross_acquisition_notional', 'USDC', 'within7Days', '80'],
+    ['byRegion', 'marked_value', 'USDC', 'Unclassified', '110'],
+    ['byRegion', 'position_count', '', 'Unclassified', '1'],
+    ['byContractType', 'gross_acquisition_notional', 'USDC', 'standard_binary', '80'],
+  ]) {
+    const params = new URLSearchParams({ asOf: query.get('asOf')!, from, dimension, basis })
+    if (asset) params.set('asset', asset)
+    const result = await get(root + '/analytics/allocation-history?' + params)
+    expect(result.statusCode, result.body).toBe(200)
+    expect(result.json().items.at(-1)).toMatchObject({ denominator, rows: [{ id: group, knownValue: denominator, weight: '1' }] })
+  }
   const scenario = await post(root + '/scenarios/baseline', { mode: 'actual', asset: 'USDC',
     accounts: [account.json().id], asOf: query.get('asOf') })
   expect(scenario.statusCode, scenario.body).toBe(200)
@@ -5053,4 +5072,132 @@ it('tracks a Jupiter book retrieved after market metadata and sanitizes acquisit
   const [released] = await database.select().from(marketTracking).where(eq(marketTracking.marketId, market!.id))
   expect(released).toMatchObject({ failures: 1, leaseToken: null, leaseUntil: null, nextAttemptAt: failed!.nextAttemptAt })
   expect(onMarketFailure).toHaveBeenCalledTimes(1)
+})
+
+it('serves the built SPA without swallowing API errors and keeps hosted owners isolated', async () => {
+  const { SignJWT, generateKeyPair, exportSPKI } = await import('jose')
+  const directory = await mkdtemp(join(tmpdir(), 'scevia-hosted-'))
+  try {
+    const { privateKey, publicKey } = await generateKeyPair('RS256', { extractable: true })
+    const keyFile = join(directory, 'auth.pem')
+    await writeFile(keyFile, await exportSPKI(publicKey))
+    const webDistPath = await mkdtemp(join(directory, 'dist-'))
+    await writeFile(join(webDistPath, 'index.html'), '<main>Compiled Scevia</main>')
+    await writeFile(join(webDistPath, 'chunk.js'), 'export {}')
+    await writeFile(join(webDistPath, '.env'), 'PRIVATE=fixture')
+    const issuer = 'https://identity.scevia.invalid', audience = 'scevia-api'
+    const [owner] = await database.insert(users).values({ authSubject: JSON.stringify([issuer, 'alice']) }).returning()
+    await database.insert(portfolios).values({ ownerId: owner!.id, name: 'Alice hosted workspace' })
+    const app = await buildApp({ database, config: { ...testConfig(), nodeEnv: 'production', authMode: 'external',
+      deploymentProfile: 'hosted_demo', externalAuth: { issuer, audience, publicKeyFile: keyFile }, webDistPath } })
+    openApps.push(app)
+    const get = (url: string, authorization?: string) => app.inject({ url, headers: { accept: 'text/html',
+      ...(authorization ? { authorization } : {}) } })
+    const sign = (subject: string, target = audience) => new SignJWT({}).setProtectedHeader({ alg: 'RS256' }).setIssuer(issuer)
+      .setAudience(target).setSubject(subject).setIssuedAt().setExpirationTime('10 minutes').sign(privateKey)
+    expect((await get('/scenario-lab/replay')).body).toContain('Compiled Scevia')
+    expect((await get('/chunk.js')).body).toContain('export {}')
+    for (const path of ['/v1/unknown', '/api/unknown', '/missing.js', '/.env', '/docs/unknown']) {
+      const response = await get(path)
+      expect(response.statusCode, path).toBe(404)
+      expect(response.body).not.toContain('Compiled Scevia')
+    }
+    expect((await get('/v1/portfolios', 'Bearer ' + TOKEN)).statusCode).toBe(401)
+    expect((await get('/v1/portfolios', 'Bearer ' + await sign('alice', 'another-service'))).statusCode).toBe(401)
+    expect((await get('/v1/portfolios', 'Bearer ' + await sign('bob'))).statusCode).toBe(403)
+    const authorized = await get('/v1/portfolios', 'Bearer ' + await sign('alice'))
+    expect(authorized.statusCode, authorized.body).toBe(200)
+    expect(authorized.json().items.map((item: { name: string }) => item.name)).toEqual(['Alice hosted workspace'])
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
+it('runs explicitly authorized hosted public acquisition and tracking without enabling account acquisition', async () => {
+  const { fxReferences, marketWatches } = await import('../src/db/schema.js')
+  const directory = await mkdtemp(join(tmpdir(), 'scevia-hosted-acquisition-'))
+  const keyPath = join(directory, 'issuer.pub')
+  const { publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+  await writeFile(keyPath, publicKey.export({ format: 'pem', type: 'spki' }))
+  const base = { NODE_ENV: 'production', DEPLOYMENT_PROFILE: 'production', AUTH_MODE: 'external',
+    DATABASE_URL: 'postgresql://fixture@localhost/fixture', DB_SSL: 'true', HOST: '0.0.0.0',
+    EXTERNAL_AUTH_ISSUER: 'https://identity.example.test', EXTERNAL_AUTH_AUDIENCE: 'scevia-api',
+    EXTERNAL_AUTH_PUBLIC_KEY_FILE: keyPath, CORS_ORIGINS: 'https://scevia.example.test',
+    KALSHI_ENVIRONMENT: 'production', KALSHI_PUBLIC_DATA_AUTHORIZED: 'YES', KALSHI_ACCOUNT_DATA_AUTHORIZED: 'YES',
+    CONTINUOUS_TRACKING_ENABLED: 'YES', JUPITER_API_KEY: 'fixture-key' }
+  expect(loadConfig(base)).toMatchObject({ kalshi: { publicAuthorized: false, accountAuthorized: false }, ecbReferenceAuthorized: false })
+  expect(loadConfig(base).tracking).toBeUndefined()
+  expect(loadConfig({ ...base, HOSTED_JUPITER_POLYMARKET_AUTHORIZED: 'YES' }).jupiterPredictionKey).toBeUndefined()
+  expect(loadConfig({ ...base, HOSTED_JUPITER_POLYMARKET_AUTHORIZED: 'YES', HOSTED_JUPITER_KALSHI_AUTHORIZED: 'YES' }).jupiterPredictionKey).toBe('fixture-key')
+  const config = loadConfig({ ...base, HOSTED_KALSHI_MARKET_DATA_AUTHORIZED: 'YES',
+    HOSTED_MARKET_TRACKING_AUTHORIZED: 'YES', HOSTED_ECB_FX_AUTHORIZED: 'YES', MARKET_TRACKING_RETENTION_DAYS: '30' })
+  expect(config).toMatchObject({ kalshi: { publicAuthorized: true, accountAuthorized: false }, tracking: { accountIds: [] } })
+  const fixture = { ticker: 'KX-HOSTED', event_ticker: 'KX-HOSTED-E', title: 'Hosted fixture',
+    market_type: 'binary', status: 'active', yes_bid_dollars: '0.46', yes_ask_dollars: '0.54', notional_value_dollars: '1' }
+  const transport = vi.fn(async (url: URL, request: RequestInit) => {
+    expect(request.method).toBe('GET')
+    expect(new Headers(request.headers).has('KALSHI-ACCESS-KEY')).toBe(false)
+    const path = url.pathname.replace('/trade-api/v2', '')
+    if (path === '/markets') return Response.json({ cursor: '', markets: [fixture] })
+    if (path === '/markets/KX-HOSTED') return Response.json({ market: fixture })
+    throw new Error('unexpected hosted provider request')
+  })
+  const [event] = await database.insert(events).values({ providerCode: 'kalshi', externalId: fixture.event_ticker, name: fixture.title }).returning()
+  const [market] = await database.insert(markets).values({ providerCode: 'kalshi', eventId: event!.id, externalId: fixture.ticker,
+    title: fixture.title, lifecycle: 'open', settlementAssetCode: 'USD' }).returning()
+  await database.insert(instruments).values(['yes', 'no'].map((side) => ({
+    marketId: market!.id, externalId: fixture.ticker + ':' + side, outcomeName: side, outcomeType: side, settlementAssetCode: 'USD',
+  })))
+  await database.insert(marketTracking).values({ marketId: market!.id })
+  await database.insert(marketWatches).values({ portfolioId: PORTFOLIO_ID, marketId: market!.id })
+  const date = new Date().toISOString().slice(0, 10)
+  const fxTransport = vi.fn(async (uri: URL | string | Request) => {
+    expect(String(uri)).toContain('ecb.europa.eu')
+    return new Response('<Cube time="' + date + '"><Cube currency="USD" rate="1.25"/></Cube>')
+  })
+  const hostedDb = createDatabase({ url: process.env.TEST_DATABASE_URL!, ssl: false }, 1)
+  vi.stubGlobal('fetch', fxTransport)
+  try {
+    const app = await buildApp({ database: hostedDb.database, config, kalshiTransport: transport })
+    openApps.push(app)
+    try {
+      await app.listen({ host: '127.0.0.1', port: 0 })
+      const listing = await app.inject('/v1/market-catalog/kalshi')
+      expect(listing.json()).toMatchObject({ items: [{ marketTicker: fixture.ticker }] })
+      await vi.waitFor(async () => {
+        const [job] = await hostedDb.database.select().from(marketTracking).where(eq(marketTracking.marketId, market!.id))
+        expect(job?.lastSuccessAt).toBeInstanceOf(Date)
+        const rates = await hostedDb.database.select().from(fxReferences).where(eq(fxReferences.source, 'ecb_euro_reference'))
+        expect(fxTransport).toHaveBeenCalled()
+        expect(rates.map((rate) => rate.quote)).toContain('USD')
+      }, { timeout: 3000 })
+      expect(transport.mock.calls.some(([url]) => url.pathname.endsWith('/markets/KX-HOSTED'))).toBe(true)
+      expect((await app.inject('/v1/portfolios')).statusCode).toBe(401)
+    } finally { await app.close(); openApps.splice(openApps.indexOf(app), 1) }
+  } finally {
+    vi.unstubAllGlobals()
+    await hostedDb.pool.end()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it('classifies exact event subjects without treating venue or company location as geography', async () => {
+  const { classifyMarket } = await import('../src/tracking/classification.js')
+  const cutoff = '2026-12-08T00:00:00Z'
+  const classify = (venue: string, id: string, category: string, subject: string) =>
+    classifyMarket(venue, id, category, null, cutoff, undefined, false, subject)
+  expect(classify('polymarket', '1', 'Crypto', 'Will Bitcoin dip to $40,000 by December 31, 2026?')).toMatchObject({
+    region: { value: 'Global', provenance: 'provider_crypto_benchmark_subject' }, underlying: 'bitcoin',
+    contractType: null, subcategory: 'crypto_price', resolutionHorizon: 'unknown',
+  })
+  expect(classify('polymarket', '2', 'Economics', 'Will the Bank of Japan raise interest rates on Friday?')).toMatchObject({
+    region: { value: 'Asia' }, subcategory: 'monetary_policy',
+  })
+  expect(classify('kalshi', 'KXBTCVSGOLD-26', 'Economics', 'Will Bitcoin outperform gold in 2026?')).toMatchObject({
+    region: { value: 'Global' }, contractType: 'relative_performance',
+  })
+  expect(classify('kalshi', 'OAIAGI', 'Technology', 'Will OpenAI announce the creation of AGI?')).toMatchObject({
+    region: { value: 'Unclassified' }, subcategory: 'artificial_intelligence',
+  })
+  expect(classify('hyperliquid', '123', 'Crypto', 'Will Bitcoin be discussed in Japan?')).toMatchObject({
+    region: { value: 'Unclassified' }, underlying: null,
+  })
 })
