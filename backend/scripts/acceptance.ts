@@ -912,7 +912,7 @@ async function curatedSampleJourney() {
       check(holding, 'curated Sample scenario holding unavailable')
       const scenarioPath = root + '/scenarios'
       const baseline = await v1('POST', scenarioPath + '/baseline', {
-        mode: 'actual', asOf: through, venue: 'kalshi', asset: 'USD', accounts: [holding.account],
+        mode: 'actual', asOf: new Date().toISOString(), venue: 'kalshi', asset: 'USD', accounts: [holding.account],
       })
       check(baseline.holdings.some((row: Json) => row.instrument === holding.instrument && row.quantity === holding.quantity),
         'curated scenario baseline lost the Sample position')
@@ -923,7 +923,8 @@ async function curatedSampleJourney() {
       const frozen = await v1('POST', scenarioPath + '/evaluate', { scenarioId: scenario.id })
       check(frozen.trackedScope?.startingHoldingsValue != null
         && new Decimal(frozen.trackedScope.startingHoldingsValue).eq(frozen.trackedScope.endingHoldingsValue),
-      'curated Sample scenario holdings changed without an operation')
+      'curated Sample scenario cannot reconcile an unchanged tracked value: ' +
+          JSON.stringify({ status: frozen.status, tracked: frozen.trackedScope, availability: frozen.availability }))
       check(same(frozen, await v1('POST', scenarioPath + '/evaluate', { scenarioId: scenario.id })),
         'curated Sample scenario frozen value changed')
       return { mode: 'tracked_sample', holdingsValue: frozen.trackedScope.endingHoldingsValue }
