@@ -53,3 +53,12 @@ The ordinary-server 16-market curated rerun reconciled all seven eligible open p
 - Read product capabilities for supported combinations, then use portfolio and market evidence status for per-selection availability. Expose supported research region, subcategory and contract-type groupings in the live adapter, and add maker/taker only where actual fill-role availability exists.
 
 The final classified Trade Research run reconciled all 12 exits across three groups. North America and Global each had three exits, and six were Unclassified. It retained both verified settlements and cash-inclusive composition. This run had 100 eligible return points and qualified the ending point as outside the declared history interval. Keep that qualification visible and verify current coverage after the tracking worker has run.
+
+### Specific fixture adjustments
+
+- Remove the Region → Country → Event hierarchy and Country breakdown drawer in the fixture Analytics composition view. The retained path is Region → Event → Position. Partition by authoritative groups and preserve unknown geography.
+- Remove the fixture Overview's hard-coded last-visit caption. A real last-visit comparison requires persisted visit state, which is outside the MVP. Use the current portfolio cutoff or an explicitly selected period.
+- Keep the fee review drawer for recorded or reviewed fee coverage. The fixture estimated-fee schedule and tooltip arithmetic cannot stand in for unknown provider fees on Actual portfolios.
+- Keep the Risk downside ladder and relationship actions only over supported reviewed payoffs. Suppress fixture-derived combinations and any equivalence label inferred solely from shared names, underlying or correlation.
+
+The classified Sample recovered its eligible ending return automatically. After two ordinary worker cycles and a restart, all seven open positions had eligible marks, all 101 return points were eligible, and the latest complete value was 4005.053413896584 USD. Jupiter’s latest held book advanced from 08:08:15 to 08:09:27 UTC across the restart. The Sample, its historical prices, and its 37 hypothetical trades were reused.
