@@ -63,8 +63,7 @@ test('visual review at six widths', async ({ page }) => {
   test.setTimeout(600_000)
   writeFileSync('acceptance/widths.jsonl', '')
   await page.setViewportSize({ width: 1920, height: 900 })
-  await page.goto('/overview')
-  await page.evaluate(() => sessionStorage.setItem('scevia-workspace', JSON.stringify('demo')))
+  await page.addInitScript(() => sessionStorage.setItem('scevia-workspace', JSON.stringify('demo')))
   await page.goto('/overview')
   await expect(page.locator('main #holdings')).toBeVisible({ timeout: 30_000 })
 

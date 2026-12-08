@@ -185,7 +185,8 @@ journey(2, 'Initialize or resume the curated Sample', 'GET /v1/sample', async ()
   await expect(main().locator('#holdings table tbody tr').first()).toBeVisible()
   state.holdings = await main().locator('#holdings table tbody tr').count()
   // The whole portfolio by default: every open holding on every venue, in every settlement asset.
-  const valuation = (await api('GET', `portfolios/${s.portfolioId}/tracking/valuation`)).body
+  const valuation = bodies.get('tracking/valuation|')
+  expect(valuation?.holdings, 'the Sample page must have read a successful valuation').toBeDefined()
   const eligible = valuation.holdings.filter((holding: { quantity: string }) => Number(holding.quantity) > 0)
   expect(eligible.length).toBeGreaterThan(0)
   expect(state.holdings).toBe(eligible.length)
@@ -578,7 +579,7 @@ journey(21, 'Save and read back a multi-denomination Scenario', 'POST /evaluate-
   await name.press('Enter')
   await main().getByRole('button', { name: 'Save scenario' }).click()
   await labView('Compare')
-  await main().getByRole('radio', { name: 'Multi-asset' }).click()
+  await expect(main().getByRole('radio', { name: 'Multi-asset' })).toBeChecked()
   const row = scenarioRow(bundleName)
   await expect(row).toBeVisible({ timeout: 20_000 })
   const list = (await api<{ items: { id: string; name: string }[] }>('GET', bundlePath())).body.items
@@ -649,7 +650,7 @@ journey(20, 'Build and evaluate an independent Scenario', 'POST simulations/:c/s
 
 journey(23, 'Convert an eligible Scenario into a Paper Portfolio', 'POST simulations/:c/scenarios/denomination-scenarios/:id/paper/preview, /confirm', async () => {
   await labView('Compare')
-  await main().getByRole('radio', { name: 'Multi-asset' }).click()
+  await expect(main().getByRole('radio', { name: 'Multi-asset' })).toBeChecked()
   const row = scenarioRow(`Acceptance scratch ${RUN}`)
   await row.getByRole('button', { name: 'Create paper portfolio…' }).click()
   const dlg = page.getByRole('dialog')

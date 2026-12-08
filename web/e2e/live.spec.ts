@@ -506,7 +506,7 @@ test('Scenario Lab: a frozen backend baseline, an explicit change with an unknow
   await page.getByLabel('Scenario name').press('Enter')
   await page.getByRole('button', { name: 'Save scenario' }).click()
   await page.getByRole('tablist', { name: 'Scenario views' }).getByRole('tab', { name: 'Compare' }).click()
-  await page.getByRole('radio', { name: 'Multi-asset' }).click()
+  await expect(page.getByRole('radio', { name: 'Multi-asset' })).toBeChecked()
   await expect(page.locator('#saved')).toContainText('Exit BTC')
   await page.getByLabel('Compare Trim HYPE').check()
   await page.getByLabel('Compare Exit BTC').check()

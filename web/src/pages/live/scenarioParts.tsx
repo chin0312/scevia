@@ -97,7 +97,7 @@ type View = { kind: 'one'; id: string; v: Evaluation | null; error: string | nul
 type Dialog = { kind: 'rename' | 'duplicate' | 'delete' | 'paper' | 'rebase'; s: SavedScenario; bundle: boolean }
 
 export function SavedScenarios({ root, scratch, tick, name, onChanged }: { root: ScenarioRoot; scratch: boolean; tick: number; name: (id: string) => string; onChanged: () => void }) {
-  const [tab, setTab] = useState<Kind>('Scenarios')
+  const [tab, setTab] = useState<Kind>('Multi-asset')
   const bundle = tab === 'Multi-asset'
   const [list, setList] = useState<{ key: string; v: SavedScenario[] | null; error: string | null } | null>(null)
   const [reload, setReload] = useState(0)
