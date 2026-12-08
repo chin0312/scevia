@@ -1280,6 +1280,9 @@ describe('migrations and canonical persistence', () => {
       status: 'active', last_price_dollars: '0.4', notional_value_dollars: '1' }
     const fill = { fill_id: 'fixture-fill', market_ticker: nativeMarket.ticker, action: 'buy', side: 'no', outcome_side: 'no',
       count_fp: '2.5', yes_price_dollars: '0.6', no_price_dollars: '0.4', fee_cost: '0.1', created_time: '2026-11-25T01:00:00Z' }
+    const sale = { ...fill, fill_id: 'fixture-maker-exit', action: 'sell', outcome_side: 'yes', book_side: 'bid',
+      is_taker: false, count_fp: '1', yes_price_dollars: '0.4', no_price_dollars: '0.6', fee_cost: '0.01', created_time: '2026-11-25T02:00:00Z' }
+    let includeSale = false
     let emptyPositions = false
     let interruptPositions = false
     const seen: string[] = []
@@ -1289,7 +1292,7 @@ describe('migrations and canonical persistence', () => {
       const path = url.pathname.replace('/trade-api/v2', '')
       if (path === '/markets') return Response.json({ markets: [nativeMarket], cursor: '' })
       if (path === '/markets/KX-FIXTURE') return Response.json({ market: nativeMarket })
-      if (path === '/portfolio/fills' || path === '/historical/fills') return Response.json({ fills: [fill], cursor: '' })
+      if (path === '/portfolio/fills' || path === '/historical/fills') return Response.json({ fills: includeSale ? [fill, sale] : [fill], cursor: '' })
       if (path === '/historical/positions') return Response.json({ market_positions: [{ ticker: nativeMarket.ticker,
         position_fp: '0', market_exposure_dollars: '0', last_updated_ts: '2026-11-20T00:00:00Z' }], cursor: '' })
       if (path === '/portfolio/positions' && interruptPositions && url.searchParams.get('settlement_status') === 'unsettled') {
@@ -1403,6 +1406,15 @@ describe('migrations and canonical persistence', () => {
     } })
     expect(publicScenario.statusCode, publicScenario.body).toBe(200)
     expect(publicScenario.json()).toMatchObject({ positions: [{ instrument: no!.id, value: '0.6' }], bridge: { endingValue: '10' } })
+    includeSale = true
+    expect((await sync()).statusCode).toBe(200)
+    const roleResearch = await app.inject({ method: 'GET', headers, url: prefix + '/analytics/trade-research?'
+      + new URLSearchParams({ asset: 'USD', accounts: account!.id, from: '2026-11-25T00:00:00Z',
+        asOf: '2026-11-25T05:00:00Z', liquidityRole: 'maker', groupBy: 'liquidityRole' }) })
+    expect(roleResearch.statusCode, roleResearch.body).toBe(200)
+    expect(roleResearch.json()).toMatchObject({ sampleCount: 1, liquidityRoleCoverage: { maker: 1, taker: 0, unknown: 0 },
+      groups: [{ id: 'maker', knownNetRealized: '0.15' }], items: [{ liquidityRole: 'maker', realized: '0.15' }] })
+
   })
 
   it('returns authorized performance and reviewed settlement risk from persisted accounting evidence', async () => {

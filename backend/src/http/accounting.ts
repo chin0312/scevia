@@ -23,7 +23,7 @@ import { and, count, desc, eq, inArray, isNotNull, isNull, lte, or, sql } from '
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { Database } from '../db/client.js'
-import { financialImportBatches as batches, portfolios, providerAccounts, users, marketTracking, sharedMarketObservations, sourceRecords, instruments, markets, events, reviewedBinaryRules, reviewedSettlementConstraints, portfolioAccountingDecisions as decisions } from '../db/schema.js'
+import { financialImportBatches as batches, portfolios, providerAccounts, users, marketTracking, sharedMarketObservations, sourceRecords, fills, instruments, markets, events, reviewedBinaryRules, reviewedSettlementConstraints, portfolioAccountingDecisions as decisions } from '../db/schema.js'
 import { normalizeManualEvent, parseFinancialCsv } from '../accounting/csv.js'
 import { loadProviderEvidence } from '../accounting/provider-evidence.js'
 import type { Evidence, PortfolioDecision } from '../accounting/model.js'
@@ -1023,7 +1023,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     } }
   }
 
-  const researchDimension = z.enum(['market', 'event', 'outcome', 'venue', 'account', 'entryBasisBand', 'positionSizeBand', 'preExitPositionSizeBand', 'exitQuantityBand', 'holdingDurationBand', 'entryExecutionPriceBand', 'category'])
+  const researchDimension = z.enum(['market', 'event', 'outcome', 'venue', 'account', 'entryBasisBand', 'positionSizeBand', 'preExitPositionSizeBand', 'exitQuantityBand', 'holdingDurationBand', 'entryExecutionPriceBand', 'category', 'liquidityRole'])
   app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/trade-research', {
     config: { rateLimit: { max: 12, timeWindow: '1 minute' } },
   }, async (request, reply) => {
@@ -1031,6 +1031,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
     const parsed = analyticsQuery.extend({ asset: analyticsQuery.shape.asset.optional(), currency: reportingCurrency.optional(), from: z.iso.datetime({ offset: true }),
       category: z.string().trim().min(1).max(100).optional(),
+      liquidityRole: z.enum(['maker', 'taker', 'unknown']).optional(),
       side: z.enum(['yes', 'no', 'up', 'down']).optional(),
       groupBy: researchDimension.default('venue'), secondaryGroupBy: researchDimension.optional(),
       offset: z.coerce.number().int().min(0).max(5000).default(0),
@@ -1064,10 +1065,24 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const metadata = new Map(catalog.map((row) => [row.id, row]))
       const keys = canonicalInstrumentKeys(selected.evidence, asOf)
       const posted = new Map(state.ledger.map((row) => [JSON.stringify([row.eventId, row.asset]), row]))
+      const sourceIds = [...new Set(exits.flatMap((event) => event.venue === 'kalshi' ? event.sources.flatMap((source) =>
+        'sourceRecordId' in source ? [source.sourceRecordId] : []) : []))]
+      const roleRows = sourceIds.length ? await tx.select({ id: sourceRecords.id, account: fills.providerAccountId,
+        isTaker: sql<unknown>`${sourceRecords.payload}->'is_taker'` }).from(fills)
+        .innerJoin(sourceRecords, eq(sourceRecords.id, fills.sourceRecordId))
+        .where(and(inArray(sourceRecords.id, sourceIds), inArray(fills.providerAccountId, accounts))) : []
+      const roleBySource = new Map(roleRows.map((row) => [row.id, row]))
       const rows = exits.flatMap((event) => {
         const instrument = event.instrument && keys.has(instrumentKey(event, event.instrument)) ? metadata.get(event.instrument) : undefined
         if (query.side && instrument?.outcome !== query.side) return []
         if (query.category && instrument?.category?.toLowerCase() !== query.category.toLowerCase()) return []
+        const roles = new Set(event.venue === 'kalshi' ? event.sources.flatMap((source) => {
+          if (!('sourceRecordId' in source)) return []
+          const role = roleBySource.get(source.sourceRecordId)
+          return role?.account === event.account && typeof role.isTaker === 'boolean' ? [role.isTaker ? 'taker' : 'maker'] : []
+        }) : [])
+        const liquidityRole = roles.size === 1 ? [...roles][0]! : 'unknown'
+        if (query.liquidityRole && query.liquidityRole !== liquidityRole) return []
         const leg = posted.get(JSON.stringify([event.economicId, event.asset]))
         const quantity = new AnalyticalDecimal(event.quantity!)
         const basis = leg?.basisDelta == null ? null : new AnalyticalDecimal(leg.basisDelta).abs()
@@ -1091,7 +1106,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           grossRealized: convertAmount(leg?.grossRealized ?? null, fx.rate),
           netRealized: convertAmount(leg?.realized ?? null, fx.rate),
         } : null
-        return [{ id: event.economicId, at: event.timestamp, venue: event.venue, account: event.account, asset: event.asset, reporting,
+        return [{ id: event.economicId, at: event.timestamp, venue: event.venue, account: event.account, asset: event.asset, reporting, liquidityRole,
           market: instrument?.market ?? null, event: instrument?.event ?? null, outcome: instrument?.outcome ?? null,
           title: instrument?.title ?? null, category: instrument?.category ?? null, instrument: event.instrument, quantity: quantity.toFixed(),
           executionNotional: notional ?? quantity.mul(event.price!).toFixed(),
@@ -1135,6 +1150,11 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           breakeven: ranked.length - gains.length - losses.length, unavailable: rows.length - ranked.length },
         largestGains: gains.slice(0, 5), largestLosses: losses.slice(-5).reverse(),
         dailyExitActivity: [...activity].sort(([left], [right]) => left.localeCompare(right)).map(([day, exits]) => ({ day, exits })),
+        liquidityRoleCoverage: {
+          maker: rows.filter((row) => row.liquidityRole === 'maker').length,
+          taker: rows.filter((row) => row.liquidityRole === 'taker').length,
+          unknown: rows.filter((row) => row.liquidityRole === 'unknown').length,
+        },
         categoryCoverage: { labeled: rows.filter((row) => row.category !== null).length,
           unlabeled: rows.filter((row) => row.category === null).length },
         sampleCount: rows.length, postedCount: rows.filter((row) => row.posted).length,
