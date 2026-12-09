@@ -40,3 +40,6 @@ App: `web/` (Vite + React + TS). Run `npm run dev` in `web/`. Current state, lim
 - `node design-system/lint/design-lint.mjs <changed paths>` must report 0 errors.
 - `node design-system/lint/design-lint.mjs --contrast` must pass if tokens changed.
 - Render the page in a browser and look at it. Don't trust code alone.
+
+## Product quality gate
+Fix incomplete capabilities at the source, narrow them to a trustworthy scope, or remove the UI and corresponding controls and section links. Preserve provenance, evidence limits and actionable recovery. Never fill absent financial values with zero or present incomplete totals as complete. Use Fixture for design and the backend for live calculations. See [the product roadmap](docs/PRODUCT_ROADMAP.md).

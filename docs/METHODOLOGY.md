@@ -444,3 +444,5 @@ Scenario Lab freezes one baseline per native asset and evaluates them together. 
 ### Saved multi-asset scenario comparison
 
 Compare uses frozen evaluation values and saved reporting conversions. Change from start subtracts each scenario’s own starting value, and % of own start divides that change by positive starting value. Both can reflect funding changes. Investment gain is shown separately using the backend result. Open-position allocation groups saved marked values by settlement asset. A shared monetary settlement axis requires a common reporting currency.
+
+See the [product roadmap](PRODUCT_ROADMAP.md) for delivery priorities and [Issue #2](https://github.com/chin0312/scevia/issues/2) for release acceptance.
