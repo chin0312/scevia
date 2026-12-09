@@ -168,6 +168,11 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
   // The bundled fixture is a labelled development fixture, listed only when this tab explicitly asked for development
   // workspaces (`?devWorkspaces=1`); normal navigation never shows it.
   let sampleId: string | null = null
+  let readOnlyDemo: Promise<boolean> | undefined
+  const isReadOnlyDemo = () => readOnlyDemo ??= request('product-capabilities').then(
+    (value) => (value as { readOnlyDemo?: boolean } | null)?.readOnlyDemo === true,
+    (error: unknown) => { readOnlyDemo = undefined; throw error },
+  )
   const summaries = async (): Promise<WorkspaceSummary[]> => {
     const portfolios = readPortfolioList(await request('portfolios'))
     if (!portfolios) throw new BackendError('invalid_response', 'invalid_portfolio_list')
@@ -238,7 +243,7 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
       // Resume the owner's Sample, or initialize it through the backend's own workflow. An unavailable Sample is its
       // own state; the fixture is never put in its place.
       let demo = readDemo(await request('sample'))
-      if (demo.status === 'initialization_required') demo = readDemo(await request('sample', {}))
+      if (demo.status === 'initialization_required' && !(import.meta.env.PROD && await isReadOnlyDemo())) demo = readDemo(await request('sample', {}))
       if (demo.status !== 'available' || demo.mode !== 'demo') {
         return { summary, status: 'unavailable', reason: demo.status === 'unavailable' ? demo.reason : 'real_demo_unavailable',
           financialRevision: null, marketRevision: null, valuationAsOf: null, historyStart: null,
@@ -246,7 +251,7 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
       }
       portfolioId = demo.portfolioId
       sampleId = demo.portfolioId
-      if (refresh) refreshed = await sweep(portfolioId, demo.revision)
+      if (refresh && !(import.meta.env.PROD && await isReadOnlyDemo())) refreshed = await sweep(portfolioId, demo.revision)
       if (refreshed && (!refreshed.complete || Object.keys(refreshed.statuses).some((st) => st !== 'observed'))) refreshIssue = 'partial_market_refresh'
     }
     const prefix = 'portfolios/' + encodeURIComponent(portfolioId)

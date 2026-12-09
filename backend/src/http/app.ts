@@ -360,14 +360,13 @@ function errorBody(requestId: string, code: string, message: string) {
   return { error: { code, message, requestId } }
 }
 
-/** Non-GET routes a public read-only demo may call: they compute and return results without storing anything
- *  (the Sample's capture refresh only re-applies its approved capture). */
+/** Non-GET routes a public read-only demo may call: they compute and return results without storing anything. */
 export const PUBLIC_DEMO_COMPUTATIONS = [
   /\/scenarios\/(baseline|baseline\/instruments|evaluate|evaluate-denominations|compare)$/,
   /\/denomination-scenarios\/compare$/,
   /\/analytics\/(overlap|underlying-stress|conditional-settlement)$/,
   /\/market-references\/aligned$/,
-  /\/demo\/refresh$/,
+  /^\/v1\/simulations\/:collectionId\/replays\/evaluate$/,
 ]
 
 export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
@@ -478,6 +477,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   app.get('/v1/product-capabilities', async () => ({
     profile: options.config.deploymentProfile ?? 'local',
+    readOnlyDemo: options.config.authMode === 'public_demo',
     portfolioModes: ['actual', 'paper', 'sample'],
     composition: {
       dimensions: allocationDimensions, bases: allocationBases, eventRegions, countryGrouping: 'excluded',
@@ -919,8 +919,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     privateApi.addHook('preHandler', async (request, reply) => {
       if (options.config.authMode === 'public_demo') {
         // Read-only public demo: reads, plus computations that persist nothing (scenario previews and evaluations,
-        // aligned references, analytical what-ifs) and the Sample's own capture refresh. Every other write is refused.
-        if (!['GET', 'HEAD'].includes(request.method) && !PUBLIC_DEMO_COMPUTATIONS.some((pattern) => pattern.test(request.routeOptions.url ?? ''))) {
+        // aligned references and analytical what-ifs). Every other write is refused.
+        if (!['GET', 'HEAD'].includes(request.method) && !(request.method === 'POST' && PUBLIC_DEMO_COMPUTATIONS.some((pattern) => pattern.test(request.routeOptions.url ?? '')))) {
           return reply.code(403).send(errorBody(request.id, 'read_only_demo', 'This public demo is read-only.'))
         }
         request.principalId = options.config.publicDemoPrincipalId!

@@ -25,7 +25,8 @@ import { NotificationCentre } from './Notifications'
 import { Layer, Menu, ToastProvider } from './overlays'
 import { SettingsModal } from './Settings'
 import { DataStatus, PORTFOLIO_SECTIONS, PortfolioSelector, WorkspaceGate } from './Workspace'
-import { cx } from './ui'
+import { Callout, cx } from './ui'
+import { backendRequest } from '../data/liveWorkspace'
 import { phrase } from '../lib/text'
 import { useFinanceCtx } from '../lib/financeContext'
 
@@ -203,7 +204,22 @@ function ActiveFinance({ children }: { children: ReactNode }) {
 }
 
 /** Pages remount when the workspace changes, so no filter, selection or open panel carries over between portfolios. */
-function WorkspaceOutlet() { return <Outlet key={useActiveWorkspace().snapshot.summary.id} /> }
+function WorkspaceOutlet() {
+  const { snapshot } = useActiveWorkspace()
+  const [readOnly, setReadOnly] = useState(false)
+  useEffect(() => {
+    if (!import.meta.env.PROD) return
+    let active = true
+    void backendRequest('product-capabilities').then((result) => {
+      if (active && (result as { readOnlyDemo?: boolean } | null)?.readOnlyDemo) setReadOnly(true)
+    }, () => undefined)
+    return () => { active = false }
+  }, [])
+  return <>
+    {readOnly && <Callout>Read-only demo. You can analyze scenarios and replay historical data. Saving changes and creating portfolios are disabled.</Callout>}
+    <Outlet key={snapshot.summary.id} />
+  </>
+}
 
 export function AppLayout() {
   const [palette, setPalette] = useState(false)

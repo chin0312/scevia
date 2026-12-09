@@ -4,7 +4,7 @@ import { buildApp } from './http/app.js'
 
 async function start(): Promise<void> {
   const config = loadConfig()
-  const { database, pool } = createDatabase(config)
+  const { database, pool } = createDatabase(config, undefined, config.authMode === 'public_demo')
   const app = await buildApp({ config, database }).catch(async (error: unknown) => {
     await pool.end()
     throw error

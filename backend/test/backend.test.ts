@@ -5131,13 +5131,16 @@ it('serves an unauthenticated public demo read-only: reads and stateless computa
   const listed = await app.inject({ url: '/v1/portfolios' })
   expect(listed.statusCode, listed.body).toBe(200)
   for (const [method, url, body] of [['POST', '/v1/portfolios', { name: 'Visitor' }], ['PUT', '/v1/preferences/reporting', { currency: 'EUR' }],
-    ['POST', `/v1/portfolios/${PORTFOLIO_ID}/scenarios`, {}], ['POST', '/v1/notifications/read-all', {}]] as const) {
+    ['POST', `/v1/portfolios/${PORTFOLIO_ID}/scenarios`, {}], ['POST', '/v1/demo/refresh', {}], ['POST', '/v1/demo', {}], ['POST', '/v1/sample', {}],
+    ['POST', '/v1/simulations', {}], ['POST', `/v1/simulations/${PORTFOLIO_ID}/replays`, {}], ['POST', '/v1/notifications/read-all', {}]] as const) {
     const refused = await app.inject({ method, url, payload: body })
     expect(refused.statusCode, url).toBe(403)
     expect(refused.json().error.code).toBe('read_only_demo')
   }
   // A stateless computation reaches its own validation instead of the read-only gate.
   const preview = await app.inject({ method: 'POST', url: `/v1/portfolios/${PORTFOLIO_ID}/scenarios/baseline`, payload: {} })
+  const replay = await app.inject({ method: 'POST', url: `/v1/simulations/${PORTFOLIO_ID}/replays/evaluate`, payload: {} })
+  expect(replay.statusCode).toBe(404) // Existing portfolio is not an independent simulation collection.
   expect(preview.statusCode).not.toBe(403)
 })
 
