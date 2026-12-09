@@ -30,7 +30,6 @@ export function AssumptionStrip({ scratch, added, fee, asOf, asset, assumptions,
   return (
     <div className="assume-bar" role="group" aria-label="Scenario assumptions">
       <span><span className="t3">Starts from</span> {scratch ? 'empty portfolio' : 'current portfolio'}</span>
-      <span><span className="t3">Reporting currency</span> {asset || '—'}</span>
       <span><span className="t3">Added capital</span> {added ? native(added, asset) : 'none'}</span>
       <span><span className="t3">Fees</span> {fee}</span>
       <span><span className="t3">Outcome assumptions</span> {assumptions ? count(assumptions, 'outcome') : 'none'}</span>
@@ -132,7 +131,7 @@ const Line = ({ l, v, tone, sub }: { l: ReactNode; v: ReactNode; tone?: string; 
 const rangeOf = (r: Range | undefined, asset: string) => (r?.worst == null || r.best == null ? 'Unavailable' : `${native(r.worst, asset)} – ${native(r.best, asset)}`)
 export const changePct = (d: string | null) => { const n = num(d); return n == null ? 'n/a' : Math.abs(n) < 0.00005 ? '—' : `${n > 0 ? '+' : '−'}${Math.abs(n * 100).toFixed(2)}%` }
 
-export function CashValue({ r, busy, error, asset, venueOf, onAnalyze, onCover }: { r: Evaluation | null; busy: boolean; error: string | null; asset: string; venueOf: (bucket: string) => string; onAnalyze: () => void; onCover: (bucket: string, amount: string) => void }) {
+export function CashValue({ r, busy, error, asset, venueOf, onAnalyze, onCover, onRetry }: { r: Evaluation | null; busy: boolean; error: string | null; onRetry?: () => void; asset: string; venueOf: (bucket: string) => string; onAnalyze: () => void; onCover: (bucket: string, amount: string) => void }) {
   const f = r?.funding ?? []
   const buys = sum(f.map((x) => x.purchases)), sells = sum(f.map((x) => x.grossSales)), short = f.filter((x) => n0(x.nativeShortfall ?? x.shortfall) > 0)
   const end = sum(f.map((x) => x.endingCash))
@@ -140,7 +139,7 @@ export function CashValue({ r, busy, error, asset, venueOf, onAnalyze, onCover }
     <Card id="build-summary" className="build-summary">
       <CardHeader title="Cash & value" sub={busy ? 'Updating…' : 'Updates as you type'} />
       <div className="card-b bs" aria-live="polite" aria-busy={busy}>
-        {error && <Callout tone="warn" icon="alert">Not calculated. {error}</Callout>}
+        {error && <Callout tone="warn" icon="alert">Not calculated. {error} {onRetry && !busy && <button type="button" className="link" onClick={onRetry}>Try again</button>}</Callout>}
         {!r && !error && <div className="skeleton" style={{ height: 180 }} />}
         {r && <>
           <Line l="Starting cash" v={native(sum(f.map((x) => x.startingCash)), asset)} />

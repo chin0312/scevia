@@ -45,18 +45,6 @@ export function splitInput(input: ScenarioInput, bs: Baseline[]): { asset: strin
 
 const range = (j: JointRange | undefined, authority: string, payoffs: Payoffs | null): Range => ({ authority, coverage: j?.status === 'exact' || j?.status === 'no_open_exposure' ? 'complete_selected_model' : 'unavailable_or_supported_subset',
   worst: j?.worst ?? null, best: j?.best ?? null, status: j?.status === 'unavailable' ? 'unavailable' : j?.status ?? null, payoutWorst: j?.payoutWorst ?? null, payoutBest: j?.payoutBest ?? null, payoffs })
-/** Every asset's payoffs together, amounts converted at the asset's reporting rate (a missing rate leaves them unavailable).
- *  Markets settle in one asset each, so lists concatenate; an asset without payoffs makes the whole view partial. */
-export function mergePayoffs(parts: { payoffs: Payoffs | null; rate: string | null }[]): Payoffs | null {
-  if (!parts.length) return null
-  const c = (v: string | null, rate: string | null) => (v == null ? null : Number(v) === 0 ? '0' : rate == null ? null : mul(v, rate))
-  const ps = parts.flatMap((p) => (p.payoffs ? [p] : []))
-  const status = ps.length < parts.length || ps.some((p) => p.payoffs!.status === 'unavailable') ? (ps.length ? 'partial' : 'unavailable') : ps.some((p) => p.payoffs!.status === 'partial') || ps.some((p) => p.rate == null) ? 'partial' : 'available'
-  return { status,
-    markets: ps.flatMap(({ payoffs, rate }) => payoffs!.markets.map((m) => ({ ...m, basis: c(m.basis, rate), outcomes: m.outcomes.map((o) => ({ ...o, payout: c(o.payout, rate), pnl: c(o.pnl, rate) })) }))),
-    events: ps.flatMap(({ payoffs, rate }) => payoffs!.events.map((e) => ({ ...e, basis: c(e.basis, rate), worstPnl: c(e.worstPnl, rate), bestPnl: c(e.bestPnl, rate) }))),
-    exclusions: ps.flatMap((p) => p.payoffs!.exclusions), constraints: ps.flatMap((p) => p.payoffs!.constraints) }
-}
 const STATUS_ORDER = ['underfunded', 'partial', 'calculated']
 
 /** The backend's per-asset results as one result in the reporting currency. Amounts are converted at the backend's
@@ -80,9 +68,10 @@ export function mergeEvaluation(d: DenominationResult): Evaluation {
     operations: cs.flatMap((e) => e.operations.map((o) => ({ ...o, bucket: nsId(e.asset, o.bucket), nativeAmounts: { notional: o.notional, feeAmount: o.feeAmount }, notional: conv(o.notional, e.asset), feeAmount: conv(o.feeAmount, e.asset), realized: conv(o.realized, e.asset) }))),
     positions: cs.flatMap((e) => e.positions.map((p) => ({ ...p, bucket: nsId(e.asset, p.bucket), value: conv(p.value, e.asset), basis: conv(p.basis, e.asset), unrealized: conv(p.unrealized, e.asset),
       initialValue: conv(p.initialValue ?? null, e.asset), initialBasis: conv(p.initialBasis ?? null, e.asset) }))),
-    settlement: { before: range(d.joint?.before, 'reviewed_rules', mergePayoffs(cs.map((e) => ({ payoffs: e.settlement.before.payoffs, rate: rateOf(e.asset) })))),
-      verified: range(d.joint?.verified, 'reviewed_rules', mergePayoffs(cs.map((e) => ({ payoffs: e.settlement.verified.payoffs, rate: rateOf(e.asset) })))),
-      conditional: range(d.joint?.conditional, 'scenario_assumptions', mergePayoffs(cs.map((e) => ({ payoffs: e.settlement.conditional.payoffs, rate: rateOf(e.asset) })))) },
+    // Payoffs come consolidated from the backend (one joint enumeration across assets); never stitched together here.
+    settlement: { before: range(d.joint?.before, 'reviewed_rules', d.payoffs?.before ?? null),
+      verified: range(d.joint?.verified, 'reviewed_rules', d.payoffs?.verified ?? null),
+      conditional: range(d.joint?.conditional, 'scenario_assumptions', d.payoffs?.conditional ?? null) },
     additionalCapitalRequired: sum((e) => e.additionalCapitalRequired), knownAdditionalCapitalRequired: sum((e) => e.knownAdditionalCapitalRequired),
   }
 }

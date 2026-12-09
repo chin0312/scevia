@@ -14,6 +14,7 @@ import type { Database } from '../db/client.js'
 import { portfolioScenarios as scenarios, portfolioScenarioBundles as bundles, instruments, markets, portfolios, sharedMarketObservations, users } from '../db/schema.js'
 import { JOINT, type JointSettlementInput } from '../scenarios/engine.js'
 import { jointSettlement } from '../analytics/exposure.js'
+import { consolidatedPayoffs, unavailablePayoffs } from '../scenarios/payoffs.js'
 import { evaluate, validateScenarioOperations, validateInstrumentIdentities, ScenarioError, type ScenarioBaseline, type ScenarioInput, type ScenarioInstrument } from '../scenarios/engine.js'
 
 const id = z.string().trim().min(1).max(200)
@@ -394,6 +395,12 @@ export function registerScenarioRoutes(app: FastifyInstance, db: Database,
       return { status: 'exact' as const, cash: cash.toFixed(), feasible: result.feasible, payoutWorst: result.worst.payout, payoutBest: result.best.payout,
         worst: cash.plus(result.worst.payout).toFixed(), best: cash.plus(result.best.payout).toFixed() }
     }
+    // Payoffs by market and event for the whole scenario, consolidated across assets in the reporting currency.
+    const jointPayoffs = (view: 'before' | 'verified' | 'conditional') => basis
+      ? consolidatedPayoffs(components.map((item) => { const joint = (item.settlement[view] as unknown as Record<symbol, JointSettlementInput | undefined>)[JOINT]
+        return { asset: item.asset, rate: refRate(item.asset), groups: joint?.groups ?? [], constraints: joint?.constraints ?? [], missing: joint?.missing ?? [],
+          graphLimit: joint?.graphLimit ?? false, ...(joint?.payoff ? { payoff: joint.payoff } : {}) } }))
+      : unavailablePayoffs('missing_fx_reference')
     const display = components.map((item) => {
       const rate = refRate(item.asset)
       const value = (amount: string | null) => rate === null || amount === null ? null : new Report(amount).mul(rate).toFixed()
@@ -417,7 +424,8 @@ export function registerScenarioRoutes(app: FastifyInstance, db: Database,
           hypotheticalEndingValue: converted((item) => item.trackedScope?.hypotheticalEndingValue ?? null),
           grossChange: converted((item) => item.trackedScope?.grossChange ?? null),
           netChange: converted((item) => item.trackedScope?.netChange ?? null),
-        } : null, fees: converted((item) => item.bridge.fees), hypotheticalRealized: converted((item) => item.hypotheticalRealized) } } : {}),
+        } : null, fees: converted((item) => item.bridge.fees), hypotheticalRealized: converted((item) => item.hypotheticalRealized),
+        payoffs: { before: jointPayoffs('before'), verified: jointPayoffs('verified'), conditional: jointPayoffs('conditional') } } } : {}),
       components, indicativeUsd: comparable ? { valuationBasis: 'assumed_reporting_conversion', rates,
         value: components.reduce((sum, row) => sum.plus(new Report(row.bridge.endingValue!).mul(rates[row.asset]!)), new Report(0)).toFixed(),
       } : null,

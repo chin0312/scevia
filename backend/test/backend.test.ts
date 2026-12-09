@@ -5163,6 +5163,22 @@ it('serves an unauthenticated public demo read-only: reads and stateless computa
   expect(draft.statusCode).toBe(404)
   const update = await app.inject({ method: 'PATCH', url: `/v1/portfolios/${PORTFOLIO_ID}/scenarios/denomination-scenarios/${crypto.randomUUID()}`, payload: { revision: 1 } })
   expect(update.statusCode).toBe(403)
+  // Independent scenarios: the demo owner's collection is pre-provisioned (it can't be created at request time). Visitors
+  // can preview and evaluate from scratch in it, but nothing is saved.
+  const { ensureSimulationCollection } = await import('../src/http/simulations.js')
+  const collection = (await ensureSimulationCollection(database, OWNER_ID))!
+  expect(await ensureSimulationCollection(database, OWNER_ID)).toBe(collection)
+  expect((await app.inject({ url: '/v1/simulations' })).json()).toEqual({ collection: { id: collection } })
+  const scratch = await app.inject({ method: 'POST', url: `/v1/simulations/${collection}/scenarios/baseline`, payload: { mode: 'scratch', asset: 'USD', asOf: new Date().toISOString(),
+    buckets: [{ id: 'v', venue: 'kalshi', account: 'virtual-v', cash: '1000' }], catalog: [] } })
+  expect(scratch.statusCode, scratch.body).toBe(200)
+  const token = scratch.json().baselineToken
+  const evaluated = await app.inject({ method: 'POST', url: `/v1/simulations/${collection}/scenarios/evaluate-denominations`, payload: { components: [{ baselineToken: token,
+    input: { operations: [], funding: [], marks: [], rules: [], constraints: [], outcomes: [] } }] } })
+  expect(evaluated.statusCode, evaluated.body).toBe(200)
+  const saved = await app.inject({ method: 'POST', url: `/v1/simulations/${collection}/scenarios/denomination-scenarios`, payload: { name: 'Visitor', previewDigest: evaluated.json().previewDigest,
+    components: [{ baselineToken: token, input: { operations: [], funding: [], marks: [], rules: [], constraints: [], outcomes: [] } }] } })
+  expect(saved.statusCode).toBe(403)
 })
 
 it('runs explicitly authorized hosted public acquisition and tracking without enabling account acquisition', async () => {

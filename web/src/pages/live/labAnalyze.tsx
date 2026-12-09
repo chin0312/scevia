@@ -22,6 +22,13 @@ const CASH_COLOR = 'var(--color-border-strong)'
 const n0 = (d: string | null | undefined) => num(d ?? null) ?? 0
 const qty = (d: string | null | undefined) => { const n = num(d ?? null); return n == null ? '—' : n.toLocaleString('en-US', { maximumFractionDigits: 2 }) }
 const COVERAGE: Record<string, string> = { complete_selected_model: 'Every position is covered by a reviewed settlement rule.', supported_subset: 'Covers positions with reviewed settlement rules only.', unavailable_or_supported_subset: 'Some positions have no reviewed settlement rule, so the range is unavailable.' }
+/** Plain reasons for a payoff the backend couldn't establish completely. */
+const GAP: Record<string, string> = { unsupported_holding: 'a market without a reviewed settlement rule', unknown_quantity: 'an unknown quantity', unknown_basis: 'an unknown cost basis',
+  missing_fx_reference: 'no conversion rate for its settlement asset', connected_rule_unavailable: 'a linked market without a reviewed rule', joint_enumeration_limit: 'too many linked markets to evaluate exactly',
+  inventory_incomplete: 'an incomplete account inventory', reviewed_graph_limit: 'too many linked markets to evaluate exactly', no_feasible_outcomes: 'assumptions no outcome satisfies' }
+export const gapText = (gaps: string[]) => [...new Set(gaps.map((g) => GAP[g] ?? 'incomplete settlement data'))].join(', ')
+/** Whether a market or event absent from these payoffs is known to be absent (so exactly zero), not just unreported. */
+const absenceKnown = (p: Payoffs | null) => !!p && p.status !== 'unavailable' && !p.gaps.includes('inventory_incomplete')
 const KIND: Record<string, { label: string; text: string }> = {
   exclusive: { label: 'Mutually exclusive', text: 'Both can’t resolve YES, so that combination is excluded.' },
   equivalent: { label: 'Same result', text: 'They settle the same way, so mixed combinations are excluded.' },
@@ -111,7 +118,7 @@ export function AnalyzeView({ r, asset, info, venueOf, outcomes, onEdit, extra }
         <SettlementRange c={c} outcomes={outcomes} />
         <Card id="matrix">
           <CardHeader title="Outcome matrix" sub="Settlement P&L of two markets’ positions in each joint outcome" info="P&L is the payout minus cost basis of every position on each market. Excluded combinations come from reviewed settlement relationships; markets without one aren’t assumed to be independent." />
-          <div className="card-b"><OutcomeMatrix c={c} touched={touched} /></div>
+          <div className="card-b"><OutcomeMatrix c={c} touched={touched} outcomesAssumed={outcomes > 0} /></div>
         </Card>
       </div>
       <Card id="payoff">
@@ -215,7 +222,7 @@ function Exposure({ c, onFocus }: { c: Ctx; onFocus: (key: string | null) => voi
   // Worst settlement per event: the backend's feasible worst P&L of the event's positions together. An event held
   // without a reviewed rule has no worst settlement (n/a); an event not held on a side is exactly zero there.
   const worst = (p: Payoffs | null, held: Map<string, number | null>, k: string) => {
-    if (!held.has(k)) return p ? 0 : null
+    if (!held.has(k)) return absenceKnown(p) ? 0 : null
     const e = p?.events.find((x) => x.id === k)
     return e ? num(e.worstPnl) : null
   }
@@ -227,7 +234,9 @@ function Exposure({ c, onFocus }: { c: Ctx; onFocus: (key: string | null) => voi
   const total = [...ca.values()].reduce<number>((s, x) => s + (x ?? 0), 0)
   const largest = [...ca].filter(([, x]) => x != null).sort((p, q) => q[1]! - p[1]!)[0]
   const worstOne = after?.status === 'available' ? [...after.events].filter((e) => num(e.worstPnl) != null).sort((p, q) => num(p.worstPnl)! - num(q.worstPnl)!)[0] : undefined
-  const missing = rows.filter((r) => metric === 'Worst settlement' && !r.exited && r.a == null).length
+  const missingRows = rows.filter((r) => metric === 'Worst settlement' && !r.exited && r.a == null)
+  const missing = missingRows.length
+  const missingWhy = gapText(missingRows.flatMap((r) => after?.events.find((e) => e.id === r.k)?.gaps ?? ['unsupported_holding']))
   const money = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${native(String(Math.abs(v)), c.asset, 0)}`
   return (
     <Card id="a-exposure">
@@ -238,7 +247,7 @@ function Exposure({ c, onFocus }: { c: Ctx; onFocus: (key: string | null) => voi
         {rows.length === 0 ? <div className="empty"><p>No open positions.</p></div> : <>
           <PairBars label="Event exposure before and after" fmtV={(v) => (metric === 'Committed' ? native(String(v), c.asset, 0) : money(v))}
             rows={rows.map((r) => ({ key: r.k, label: c.eventTitle(r.k), before: r.b, after: r.exited ? 0 : r.a, tag: r.isNew ? <Chip tone="accent">New</Chip> : r.exited ? <Chip>Exited</Chip> : null, onClick: () => onFocus(r.k) }))} />
-          <p className="t3 chart-note">{largest && total > 0 ? `Largest event: ${c.eventTitle(largest[0])}, ${Math.round((largest[1]! / total) * 100)}% of committed capital. ` : ''}{metric === 'Worst settlement' && worstOne ? `Worst single event: ${c.eventTitle(worstOne.id)} at ${money(num(worstOne.worstPnl)!)}. ` : ''}{missing ? `${count(missing, 'event')} without a reviewed settlement rule show n/a. ` : ''}Select an event to list its positions.</p>
+          <p className="t3 chart-note">{largest && total > 0 ? `Largest event: ${c.eventTitle(largest[0])}, ${Math.round((largest[1]! / total) * 100)}% of committed capital. ` : ''}{metric === 'Worst settlement' && worstOne ? `Worst single event: ${c.eventTitle(worstOne.id)} at ${money(num(worstOne.worstPnl)!)}. ` : ''}{missing ? `${count(missing, 'event')} show n/a: ${missingWhy}. ` : ''}{metric === 'Worst settlement' && after?.status === 'partial' && !worstOne ? 'Worst single event is unavailable until every event is fully covered. ' : ''}Select an event to list its positions.</p>
         </>}
       </div>
     </Card>
@@ -320,29 +329,45 @@ function marketsOf(c: Ctx) {
     const a = after?.markets.find((m) => m.id === id), b = before?.markets.find((m) => m.id === id), m = (a ?? b)!
     const title = c.info(m.yes)?.title ?? c.info(m.no)?.title ?? c.eventTitle(m.event)
     // A market absent from one side's payoffs holds nothing there (exactly zero) when that side's payoffs exist.
-    const side = (x: Market | undefined, p: Payoffs | null, w: Winner) => (x ? pnlOf(x, w) : p ? 0 : null)
+    const side = (x: Market | undefined, p: Payoffs | null, w: Winner) => (x ? pnlOf(x, w) : absenceKnown(p) ? 0 : null)
     return { id, m, title, held: [m.yes, m.no].filter((i) => c.r.positions.some((p) => p.instrument === i && (n0(p.quantity) !== 0 || n0(p.initialQuantity) !== 0))),
-      before: (w: Winner) => side(b, before, w), after: (w: Winner) => side(a, after, w), feasible: (w: Winner) => a?.outcomes.find((o) => o.winner === w)?.feasible ?? null }
+      before: (w: Winner) => side(b, before, w), after: (w: Winner) => side(a, after, w), feasible: (w: Winner) => a?.outcomes.find((o) => o.winner === w)?.feasible ?? null,
+      assumed: (w: Winner) => c.r.settlement.conditional.payoffs?.markets.find((x) => x.id === id)?.outcomes.find((o) => o.winner === w)?.feasible ?? null,
+      gaps: [...(a?.coverage === 'partial' ? (after?.events.find((e) => e.id === m.event)?.gaps ?? []) : [])] }
   })
 }
-function OutcomeMatrix({ c, touched }: { c: Ctx; touched: string[] }) {
+function OutcomeMatrix({ c, touched, outcomesAssumed }: { c: Ctx; touched: string[]; outcomesAssumed: boolean }) {
   const after = c.r.settlement.verified.payoffs
   // Markets this scenario holds on either side (connected but unheld markets add nothing to a cell).
   const all = marketsOf(c).filter((x) => x.held.length > 0)
-  const pick = [...all.filter((x) => touched.includes(x.m.yes) || touched.includes(x.m.no)), ...all.filter((x) => !touched.includes(x.m.yes) && !touched.includes(x.m.no))]
+  const changed = (x: (typeof all)[number]) => touched.includes(x.m.yes) || touched.includes(x.m.no)
+  const ordered = [...all.filter(changed), ...all.filter((x) => !changed(x))]
+  // Open on the most informative pair: two markets with a reviewed relationship, else two of one event, else the first two.
+  const linked = after?.constraints.map((e) => [ordered.find((x) => x.id === e.left), ordered.find((x) => x.id === e.right)]).find(([l, r]) => l && r)
+  const sameEvent = ordered.flatMap((x, i) => ordered.slice(i + 1).filter((y) => y.m.event === x.m.event).map((y) => [x, y]))[0]
+  const lead = (linked ?? sameEvent) as (typeof all)[number][] | undefined
+  const pick = lead ? [...lead, ...ordered.filter((x) => !lead.includes(x))] : ordered
   const [sel, setSel] = useState<[string | null, string | null]>([null, null])
   if (!after || after.status === 'unavailable') return <div className="empty"><p>Unavailable: the reviewed settlement rules for these positions couldn’t be evaluated together.</p></div>
   const aId = sel[0] && all.some((x) => x.id === sel[0]) ? sel[0] : pick[0]?.id ?? null
   const bId = sel[1] && all.some((x) => x.id === sel[1]) && sel[1] !== aId ? sel[1] : pick.find((x) => x.id !== aId)?.id ?? null
   if (!aId || !bId) return <div className="empty"><p>The outcome matrix needs two markets with reviewed settlement rules. {all.length === 1 ? 'This scenario holds one; its payoffs are shown below.' : 'Add positions to see joint outcomes.'}</p></div>
   const A = all.find((x) => x.id === aId)!, B = all.find((x) => x.id === bId)!
-  const excluded = (wa: Winner, wb: Winner) => after.exclusions.some((x) => (x.left === aId && x.right === bId && x.combinations.some(([p, q]) => p === wa && q === wb)) || (x.left === bId && x.right === aId && x.combinations.some(([p, q]) => p === wb && q === wa)))
-    || A.feasible(wa) === false || B.feasible(wb) === false
-  const unknown = A.feasible('yes') == null || B.feasible('yes') == null
+  const pairExcluded = (p: Payoffs | null, wa: Winner, wb: Winner) => !!p && p.exclusions.some((x) => (x.left === aId && x.right === bId && x.combinations.some(([u, v]) => u === wa && v === wb)) || (x.left === bId && x.right === aId && x.combinations.some(([u, v]) => u === wb && v === wa)))
+  // Each cell is verified possible, impossible under reviewed rules, excluded only by this scenario's own assumptions,
+  // or unknown (feasibility couldn't be established). Only verified-possible cells are ranked.
+  const state = (wa: Winner, wb: Winner): 'possible' | 'impossible' | 'assumed' | 'unknown' => {
+    if (A.feasible(wa) === false || B.feasible(wb) === false || pairExcluded(after, wa, wb)) return 'impossible'
+    if (A.feasible(wa) == null || B.feasible(wb) == null) return 'unknown'
+    if (outcomesAssumed && (A.assumed(wa) === false || B.assumed(wb) === false || pairExcluded(c.r.settlement.conditional.payoffs, wa, wb))) return 'assumed'
+    return 'possible'
+  }
+  const unknown = (['yes', 'no'] as Winner[]).some((w) => A.feasible(w) == null || B.feasible(w) == null)
   const edge = after.constraints.find((x) => (x.left === aId && x.right === bId) || (x.left === bId && x.right === aId))
   const sum = (x: number | null, y: number | null) => (x == null || y == null ? null : x + y)
-  const cells = (['yes', 'no'] as Winner[]).flatMap((wa) => (['yes', 'no'] as Winner[]).map((wb) => ({ wa, wb, before: sum(A.before(wa), B.before(wb)), after: sum(A.after(wa), B.after(wb)), impossible: !unknown && excluded(wa, wb) })))
-  const feasible = cells.filter((x) => !x.impossible && x.after != null && x.before != null)
+  const gaps = [...A.gaps, ...B.gaps]
+  const cells = (['yes', 'no'] as Winner[]).flatMap((wa) => (['yes', 'no'] as Winner[]).map((wb) => ({ wa, wb, before: sum(A.before(wa), B.before(wb)), after: sum(A.after(wa), B.after(wb)), state: state(wa, wb), why: gaps.length ? gapText(gaps) : 'cost basis unknown' })))
+  const feasible = cells.filter((x) => x.state === 'possible' && x.after != null && x.before != null)
   const delta = (x: (typeof cells)[number]) => x.after! - x.before!
   const best = [...feasible].sort((x, y) => delta(y) - delta(x))[0], worst = [...feasible].sort((x, y) => delta(x) - delta(y))[0]
   const money = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${native(String(Math.abs(v)), c.asset, 0)}`
@@ -356,9 +381,9 @@ function OutcomeMatrix({ c, touched }: { c: Ctx; touched: string[] }) {
       <span className="spacer" />
       {edge ? <Chip tone="accent">{KIND[edge.kind]?.label ?? edge.kind}</Chip> : <Chip>No direct relationship</Chip>}
     </div>
-    <p className="t3" style={{ fontSize: 'var(--font-size-xs)', marginBottom: 'var(--space-3)' }}>{unknown ? 'Feasibility is unavailable for these markets: they connect to a market without a reviewed settlement rule, so no combination is marked impossible.'
+    <p className="t3" style={{ fontSize: 'var(--font-size-xs)', marginBottom: 'var(--space-3)' }}>{unknown ? 'Feasibility is unknown for some combinations: these markets link to a market without a reviewed settlement rule. Unknown combinations aren’t ranked.'
       : edge ? `${KIND[edge.kind]?.text ?? ''} That changes the settlement range, not any probability.`
-      : cells.some((x) => x.impossible) ? 'No direct relationship, but reviewed relationships through other markets in this scenario exclude some combinations.'
+      : cells.some((x) => x.state === 'impossible') ? 'No direct relationship, but reviewed relationships through other markets in this scenario exclude some combinations.'
       : 'No reviewed relationship applies: all four combinations are possible. That isn’t an assumption that they’re independent.'}</p>
     <div className="matrix">
       <div />
@@ -366,19 +391,21 @@ function OutcomeMatrix({ c, touched }: { c: Ctx; touched: string[] }) {
       {(['yes', 'no'] as Winner[]).map((wa) => (<FragmentRow key={wa} label={<><b>{A.title}</b> resolves {W(wa)}<br /><small>{side(A, wa)}</small></>} cells={cells.filter((x) => x.wa === wa)} money={money} />))}
     </div>
     <div style={{ marginTop: 'var(--space-4)' }}>
-      <Callout icon="spark">{!best || (Math.abs(delta(best)) < 1 && Math.abs(delta(worst!)) < 1) ? <>This scenario doesn’t change these two markets. Pick markets you adjusted.</>
+      <Callout icon="spark">{!best ? <>No combination can be ranked: {unknown ? 'feasibility is unknown' : 'payoffs are unavailable'} for these markets.</> : (Math.abs(delta(best)) < 1 && Math.abs(delta(worst!)) < 1) ? <>This scenario doesn’t change these two markets. Pick markets you adjusted.</>
         : <>Biggest improvement: <b>{A.title} {W(best.wa)}, {B.title} {W(best.wb)}</b> <b className={delta(best) >= 0 ? 'gain' : 'loss'}>{money(delta(best))}</b>. Biggest deterioration: <b>{A.title} {W(worst!.wa)}, {B.title} {W(worst!.wb)}</b> <b className={delta(worst!) < 0 ? 'loss' : 'gain'}>{money(delta(worst!))}</b>, ending at <b className={worst!.after! < 0 ? 'loss' : 'gain'}>{money(worst!.after!)}</b>.</>}</Callout>
     </div>
   </>)
 }
-function FragmentRow({ label, cells, money }: { label: ReactNode; cells: { before: number | null; after: number | null; impossible: boolean }[]; money: (v: number) => string }) {
+type Cell = { before: number | null; after: number | null; state: 'possible' | 'impossible' | 'assumed' | 'unknown'; why: string }
+function FragmentRow({ label, cells, money }: { label: ReactNode; cells: Cell[]; money: (v: number) => string }) {
   return (<>
     <div className="mh row"><span>{label}</span></div>
-    {cells.map((v, i) => v.impossible ? <div key={i} className="cell impossible"><div className="caps">Not possible</div><div className="was">Excluded by a reviewed settlement relationship</div></div>
-      : v.after == null ? <div key={i} className="cell"><div className="caps">Scenario</div><div className="v t3">Unavailable</div><div className="was">cost basis unknown</div></div>
-      : <div key={i} className={cx('cell', v.after >= 0 ? 'pos' : 'neg')}>
+    {cells.map((v, i) => v.state === 'impossible' ? <div key={i} className="cell impossible"><div className="caps">Not possible</div><div className="was">Excluded by a reviewed settlement relationship</div></div>
+      : v.state === 'assumed' ? <div key={i} className="cell impossible"><div className="caps">Excluded by your assumption</div><div className="was">Possible under reviewed rules</div></div>
+      : v.after == null ? <div key={i} className="cell"><div className="caps">{v.state === 'unknown' ? 'Feasibility unknown' : 'Scenario'}</div><div className="v t3">Unavailable</div><div className="was">{v.why}</div></div>
+      : <div key={i} className={cx('cell', v.state === 'unknown' ? 'unknown' : v.after >= 0 ? 'pos' : 'neg')}>
         {v.before == null || Math.abs(v.after - v.before) < 0.5 ? <span className="delta flat">—</span> : <span className={cx('delta', v.after > v.before ? 'good' : 'bad')}>{money(v.after - v.before)}</span>}
-        <div className="caps">Scenario</div><div className={cx('v', v.after >= 0 ? 'gain' : 'loss')}>{money(v.after)}</div><div className="was">{v.before == null ? 'start unavailable' : `was ${money(v.before)}`}</div></div>)}
+        <div className="caps">{v.state === 'unknown' ? 'Feasibility unknown' : 'Scenario'}</div><div className={cx('v', v.after >= 0 ? 'gain' : 'loss')}>{money(v.after)}</div><div className="was">{v.before == null ? 'start unavailable' : `was ${money(v.before)}`}</div></div>)}
   </>)
 }
 

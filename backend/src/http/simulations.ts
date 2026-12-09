@@ -25,17 +25,7 @@ export function registerOwnerPreferences(app: FastifyInstance, db: Database) {
     return { collection: collection ?? null }
   })
   app.post('/simulations', async (request, reply) => {
-    const owner = request.principalId!
-    const id = await db.transaction(async (tx) => {
-      const [user] = await tx.select({ id: users.id }).from(users).where(eq(users.id, owner)).for('update')
-      if (!user) return null
-      const [existing] = await tx.select({ id: portfolios.id }).from(portfolios)
-        .where(and(eq(portfolios.ownerId, owner), eq(portfolios.simulationOnly, true))).limit(1)
-      if (existing) return existing.id
-      const [row] = await tx.insert(portfolios).values({ ownerId: owner, name: 'Independent simulations', simulationOnly: true })
-        .returning({ id: portfolios.id })
-      return row!.id
-    })
+    const id = await ensureSimulationCollection(db, request.principalId!)
     return id ? { collection: { id } } : reply.code(404).send({ error: { code: 'not_found' } })
   })
   app.get('/preferences/reporting', async (request) => {
@@ -52,5 +42,20 @@ export function registerOwnerPreferences(app: FastifyInstance, db: Database) {
       ...(parsed.data.stablecoinSource !== undefined ? { stablecoinReferenceSource: parsed.data.stablecoinSource && referenceFamily(parsed.data.stablecoinSource) } : {}) }).where(eq(users.id, request.principalId!))
       .returning(reportingPreference)
     return row ?? reply.code(404).send({ error: { code: 'not_found' } })
+  })
+}
+
+/** The owner's independent simulation collection, created once (idempotent). Used by `POST /simulations` and by the
+ *  public demo's provisioning script, since the read-only demo refuses that write at request time. */
+export async function ensureSimulationCollection(db: Database, owner: string): Promise<string | null> {
+  return db.transaction(async (tx) => {
+    const [user] = await tx.select({ id: users.id }).from(users).where(eq(users.id, owner)).for('update')
+    if (!user) return null
+    const [existing] = await tx.select({ id: portfolios.id }).from(portfolios)
+      .where(and(eq(portfolios.ownerId, owner), eq(portfolios.simulationOnly, true))).limit(1)
+    if (existing) return existing.id
+    const [row] = await tx.insert(portfolios).values({ ownerId: owner, name: 'Independent simulations', simulationOnly: true })
+      .returning({ id: portfolios.id })
+    return row!.id
   })
 }

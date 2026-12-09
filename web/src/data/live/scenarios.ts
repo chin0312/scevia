@@ -87,20 +87,37 @@ export type Range = { authority: string | null; coverage: string | null; worst: 
   /** Payoffs by reviewed market and canonical event from the same rules (null when the backend sent none). */
   payoffs: Payoffs | null }
 export type Winner = 'yes' | 'no'
+export type Coverage = 'complete' | 'partial' | 'unavailable'
+/** A limitation the backend names (unknown quantity or basis, a holding without a reviewed market, missing conversion,
+ *  a rule-incomplete or too-large constraint component, incomplete inventory). */
+export type PayoffGap = string
 export interface Payoffs {
   status: 'available' | 'partial' | 'unavailable'
-  markets: { id: string; event: string; yes: string; no: string; basis: string | null; outcomes: { winner: Winner; payout: string | null; pnl: string | null; feasible: boolean | null }[] }[]
-  events: { id: string; markets: string[]; basis: string | null; worstPnl: string | null; bestPnl: string | null }[]
+  gaps: PayoffGap[]
+  markets: { id: string; event: string; yes: string; no: string; basis: string | null; coverage: Coverage
+    outcomes: { winner: Winner; payout: string | null; pnl: string | null; feasible: boolean | null }[] }[]
+  /** Each canonical event across every venue and asset. worst/best are present only when `coverage` is complete. */
+  events: { id: string; markets: string[]; basis: string | null; coverage: Coverage; gaps: PayoffGap[]; unsupported: string[]
+    worstPayout: string | null; bestPayout: string | null; worstPnl: string | null; bestPnl: string | null }[]
   exclusions: { left: string; right: string; combinations: [Winner, Winner][] }[]
   constraints: { left: string; right: string; kind: string }[]
 }
 const winner = (v: unknown): Winner | null => (v === 'yes' || v === 'no' ? v : null)
+const coverage = (v: unknown): Coverage => (v === 'complete' || v === 'partial' ? v : 'unavailable')
+const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
 export function readPayoffs(v: unknown): Payoffs | null {
   if (!isObj(v) || !['available', 'partial', 'unavailable'].includes(String(v.status))) return null
-  return { status: v.status as Payoffs['status'],
-    markets: arr(v.markets).flatMap((m) => (s(m.id) && s(m.yes) && s(m.no) ? [{ id: s(m.id)!, event: s(m.event) ?? s(m.id)!, yes: s(m.yes)!, no: s(m.no)!, basis: s(m.basis),
+  return { status: v.status as Payoffs['status'], gaps: strings(v.gaps),
+    markets: arr(v.markets).flatMap((m) => (s(m.id) && s(m.yes) && s(m.no) ? [{ id: s(m.id)!, event: s(m.event) ?? s(m.id)!, yes: s(m.yes)!, no: s(m.no)!, basis: s(m.basis), coverage: coverage(m.coverage),
       outcomes: arr(m.outcomes).flatMap((o) => (winner(o.winner) ? [{ winner: winner(o.winner)!, payout: s(o.payout), pnl: s(o.pnl), feasible: typeof o.feasible === 'boolean' ? o.feasible : null }] : [])) }] : [])),
-    events: arr(v.events).flatMap((e) => (s(e.id) ? [{ id: s(e.id)!, markets: Array.isArray(e.markets) ? e.markets.filter((x): x is string => typeof x === 'string') : [], basis: s(e.basis), worstPnl: s(e.worstPnl), bestPnl: s(e.bestPnl) }] : [])),
+    events: arr(v.events).flatMap((e) => {
+      if (!s(e.id)) return []
+      const cov = coverage(e.coverage)
+      // A range is read only for a complete event; anything else is withheld, never shown as the event's result.
+      const ok = cov === 'complete'
+      return [{ id: s(e.id)!, markets: strings(e.markets), basis: s(e.basis), coverage: cov, gaps: strings(e.gaps), unsupported: strings(e.unsupported),
+        worstPayout: ok ? s(e.worstPayout) : null, bestPayout: ok ? s(e.bestPayout) : null, worstPnl: ok ? s(e.worstPnl) : null, bestPnl: ok ? s(e.bestPnl) : null }]
+    }),
     exclusions: arr(v.exclusions).flatMap((x) => (s(x.left) && s(x.right) && Array.isArray(x.combinations) ? [{ left: s(x.left)!, right: s(x.right)!,
       combinations: x.combinations.flatMap((c) => (Array.isArray(c) && winner(c[0]) && winner(c[1]) ? [[c[0], c[1]] as [Winner, Winner]] : [])) }] : [])),
     constraints: arr(v.constraints).flatMap((c) => (s(c.left) && s(c.right) && s(c.kind) ? [{ left: s(c.left)!, right: s(c.right)!, kind: s(c.kind)! }] : [])) }
@@ -195,6 +212,8 @@ export interface DenominationResult {
   components: Evaluation[]; jointSettlement: string | null; digest: string | null
   /** One settlement enumeration across every asset, in the reporting currency (start, verified and with assumptions). */
   joint: { before: JointRange; verified: JointRange; conditional: JointRange } | null
+  /** Payoffs by market and canonical event across every asset, consolidated by the backend in the reporting currency. */
+  payoffs: { before: Payoffs | null; verified: Payoffs | null; conditional: Payoffs | null } | null
 }
 /** A cash-inclusive settlement range across assets; `status` exact or no_open_exposure carries values, unavailable a reason. */
 export interface JointRange { status: string | null; reason: string | null; worst: string | null; best: string | null; payoutWorst: string | null; payoutBest: string | null; cash: string | null }
@@ -207,7 +226,8 @@ function readDenominations(r: unknown): DenominationResult {
   return { currency: s(rep.currency) ?? 'USD', startingValue: s(rep.startingValue), endingValue: s(rep.endingValue), investmentGain: s(rep.investmentGain), fees: s(rep.fees),
     rates: Object.entries(refs).map(([asset, v]) => ({ asset, rate: isObj(v) ? s(v.rate) : null, availability: isObj(v) ? s(v.availability) : null })),
     components: (r.components as unknown[]).map(readEvaluation), jointSettlement: s(joint.status) === 'unavailable' ? s(joint.reason) : s(joint.status), digest: s(r.previewDigest),
-    joint: isObj(joint.verified) ? { before: jointRange(joint.before), verified: jointRange(joint.verified), conditional: jointRange(joint.conditional) } : null }
+    joint: isObj(joint.verified) ? { before: jointRange(joint.before), verified: jointRange(joint.verified), conditional: jointRange(joint.conditional) } : null,
+    payoffs: isObj(rep.payoffs) ? { before: readPayoffs(rep.payoffs.before), verified: readPayoffs(rep.payoffs.verified), conditional: readPayoffs(rep.payoffs.conditional) } : null }
 }
 export interface Component { baselineToken: string; input: ScenarioInput }
 export const evaluateDenominations = async (root: ScenarioRoot, components: Component[], t: typeof fetch = fetch) =>
@@ -226,7 +246,10 @@ export async function readBundle(root: ScenarioRoot, id: string, t: typeof fetch
   if (!isObj(r) || !isObj(r.result)) throw new ContractError('denomination_scenario')
   const frozen = isObj(r.frozen) ? r.frozen : {}
   return { ...savedOf(r), result: readDenominations(r.result),
-    inputs: arr(frozen.components).map((c) => (isObj(c.input) ? c.input : emptyInput()) as unknown as ScenarioInput) }
+    inputs: arr(frozen.components).map((c) => (isObj(c.input) ? c.input : emptyInput()) as unknown as ScenarioInput),
+    /** The saved scenario's own instruments (from its frozen baselines), so its markets are described even when the
+     *  scenario being edited doesn't hold them. */
+    instruments: arr(frozen.components).flatMap((c) => arr(isObj(c.baseline) ? c.baseline.instruments : [])).flatMap((i) => (s(i.id) ? [{ id: s(i.id)!, market: s(i.market), event: s(i.event), outcome: s(i.outcome) }] : [])) }
 }
 /** Renames a saved scenario; its frozen components and result stay exactly as saved. */
 export const renameBundle = async (root: ScenarioRoot, id: string, revision: number, name: string, t: typeof fetch = fetch) =>

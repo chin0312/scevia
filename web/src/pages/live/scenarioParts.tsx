@@ -3,7 +3,8 @@
    these components only show it. */
 import { useEffect, useState } from 'react'
 import { Button, Callout, Card, CardHeader, Seg, Tile, cx } from '../../components/ui'
-import { Modal, useToast } from '../../components/overlays'
+import { Menu, Modal, useToast } from '../../components/overlays'
+import { Icon } from '../../components/Icon'
 import { useActiveWorkspace } from '../../lib/workspaceContext'
 import { operationId } from '../../data/live/records'
 import { count } from '../../lib/text'
@@ -97,7 +98,7 @@ type View = { kind: 'one'; id: string; v: Evaluation | null; error: string | nul
   | { kind: 'compare'; v: Comparison | null; error: string | null } | { kind: 'bundles'; v: BundleComparison | null; error: string | null }
 type Dialog = { kind: 'rename' | 'duplicate' | 'delete' | 'paper' | 'rebase'; s: SavedScenario; bundle: boolean }
 
-export function SavedScenarios({ root, scratch, tick, name, onChanged, onOpen, activeId, comparedElsewhere = false }: { root: ScenarioRoot; scratch: boolean; tick: number; name: (id: string) => string; onChanged: () => void
+export function SavedScenarios({ root, scratch, tick, name, onChanged, onOpen, activeId, comparedElsewhere = false, title = 'Saved scenarios', id = 'saved', readOnly = false }: { root: ScenarioRoot; title?: string; id?: string; readOnly?: boolean; scratch: boolean; tick: number; name: (id: string) => string; onChanged: () => void
   /** Reopens a saved multi-asset scenario in Build (its own frozen baseline). */ onOpen?: (s: SavedScenario) => void; activeId?: string | null
   /** Multi-asset scenarios are compared in the Lab's own Compare view; this list then only manages them. */ comparedElsewhere?: boolean }) {
   const [tab, setTab] = useState<Kind>('Multi-asset')
@@ -144,8 +145,8 @@ export function SavedScenarios({ root, scratch, tick, name, onChanged, onOpen, a
   const max = bundle ? 4 : 8
   const pick = !(bundle && comparedElsewhere), cols = pick ? 4 : 3
   return (
-    <Card id="saved" flush>
-      <CardHeader title="Saved scenarios" sub="Each keeps its own frozen baseline; reopening it doesn’t use newer prices."
+    <Card id={id} flush>
+      <CardHeader title={title} sub="Each keeps its own frozen baseline; reopening it doesn’t use newer prices."
         right={<span className="row"><Seg label="Saved kind" options={['Scenarios', 'Multi-asset'] as const} value={tab} onChange={switchTab} />
           {pick && <Button size="sm" variant="ghost" disabled={picked.length < 2 || picked.length > max} onClick={() => void compare()}>Compare{picked.length >= 2 ? ` ${picked.length}` : ''}</Button>}</span>} />
       <div className="dt-wrap">
@@ -160,13 +161,17 @@ export function SavedScenarios({ root, scratch, tick, name, onChanged, onOpen, a
               <td>{s.name}</td><td className="t2">{s.updatedAt ? instant(s.updatedAt) : '—'}</td>
               <td className="r"><span className="row" style={{ justifyContent: 'flex-end', flexWrap: 'wrap' }}>
                 <Button size="sm" variant="ghost" disabled={bundle && !!onOpen && activeId === s.id} onClick={() => void open(s)}>{bundle && onOpen ? (activeId === s.id ? 'Open now' : 'Open in Build') : 'Open'}</Button>
-                <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'rename', s, bundle })}>Rename</Button>
-                <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'duplicate', s, bundle })}>Duplicate</Button>
-                {bundle ? (!scratch && <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'rebase', s, bundle })}>Rebase…</Button>)
-                  : scratch ? <Button size="sm" variant="ghost" onClick={() => void refresh(s)}>Update references</Button>
-                  : <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'rebase', s, bundle })}>Rebase…</Button>}
-                <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'paper', s, bundle })}>Create paper portfolio…</Button>
-                <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'delete', s, bundle })}>Delete…</Button>
+                {!readOnly && <Menu label={`More actions for ${s.name}`} width={240} trigger={(t) => <button type="button" className="btn btn-sm btn-ghost" aria-label={`More actions for ${s.name}`} {...t}><Icon name="more" size={15} /></button>}>
+                  {(close) => <>
+                    <button type="button" role="menuitem" className="menu-i" onClick={() => { close(); setDialog({ kind: 'rename', s, bundle }) }}>Rename</button>
+                    <button type="button" role="menuitem" className="menu-i" onClick={() => { close(); setDialog({ kind: 'duplicate', s, bundle }) }}>Duplicate</button>
+                    {bundle ? (!scratch && <button type="button" role="menuitem" className="menu-i" onClick={() => { close(); setDialog({ kind: 'rebase', s, bundle }) }}>Rebase…</button>)
+                      : scratch ? <button type="button" role="menuitem" className="menu-i" onClick={() => { close(); void refresh(s) }}>Update references</button>
+                      : <button type="button" role="menuitem" className="menu-i" onClick={() => { close(); setDialog({ kind: 'rebase', s, bundle }) }}>Rebase…</button>}
+                    <button type="button" role="menuitem" className="menu-i" onClick={() => { close(); setDialog({ kind: 'paper', s, bundle }) }}>Create paper portfolio…</button>
+                    <button type="button" role="menuitem" className="menu-i" onClick={() => { close(); setDialog({ kind: 'delete', s, bundle }) }}>Delete…</button>
+                  </>}
+                </Menu>}
               </span></td></tr>)}
           </tbody>
         </table>

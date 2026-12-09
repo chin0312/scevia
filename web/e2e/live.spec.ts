@@ -455,19 +455,108 @@ test('imports: a rejected file names its rows; an accepted one is confirmed with
   await expect.poll(() => confirmed).toEqual(['r1'])
 })
 
-test('Scenario Lab: a frozen backend baseline, an explicit change with an unknown fee, a backend result, save and compare', async ({ page }) => {
-  const TOKEN = 'f'.repeat(64)
-  const evaluations: unknown[] = []
-  const result = (ending: string, change: string | null, status = 'calculated') => ({ status, asset: 'USDC', mode: 'actual', baselineAsOf: fx.AS_OF, availability: { funding: 'available', fees: 'unavailable', underfunded: status === 'underfunded' },
-    bridge: { startingValue: '99.221185', addedCapital: '0', withdrawnCapital: '0', executionEffect: '-0.1', fees: null, remarkEffect: '0', endingValue: ending, normalizedChange: change },
-    funding: [{ bucket: 'b1', actualOrScratchStartingCash: '91.35431', purchases: '0', grossSales: '3.0', fees: null, endingCash: '94.35431', shortfall: '0' }],
-    operations: [], positions: [{ bucket: 'b1', instrument: fx.BTC.instrument, initialQuantity: '10', quantity: '0', mark: '0.31991', value: '0', basis: null, unrealized: null }],
-    settlement: { verified: { coverage: 'complete_selected_scope', cashInclusive: { worst: '94.35', best: '101.35' }, result: { status: 'exact' } }, conditional: {} }, additionalCapitalRequired: '0', knownAdditionalCapitalRequired: '0' })
-  const bundle = (ending: string) => ({
-    previewDigest: TOKEN,
-    components: [result(ending, '-0.003')],
-    reporting: { currency: 'USD', startingValue: '99.221185', endingValue: ending, investmentGain: '-0.321185', fees: null, references: { USDC: { rate: '1' } } },
+const TOKEN = 'f'.repeat(64)
+const result = (ending: string, change: string | null, status = 'calculated') => ({ status, asset: 'USDC', mode: 'actual', baselineAsOf: fx.AS_OF, availability: { funding: 'available', fees: 'unavailable', underfunded: status === 'underfunded' },
+  bridge: { startingValue: '99.221185', addedCapital: '0', withdrawnCapital: '0', executionEffect: '-0.1', fees: null, remarkEffect: '0', endingValue: ending, normalizedChange: change },
+  funding: [{ bucket: 'b1', actualOrScratchStartingCash: '91.35431', purchases: '0', grossSales: '3.0', fees: null, endingCash: '94.35431', shortfall: '0' }],
+  operations: [], positions: [{ bucket: 'b1', instrument: fx.BTC.instrument, initialQuantity: '10', quantity: '0', mark: '0.31991', value: '0', basis: null, unrealized: null }],
+  settlement: { verified: { coverage: 'complete_selected_scope', cashInclusive: { worst: '94.35', best: '101.35' }, result: { status: 'exact' } }, conditional: {} }, additionalCapitalRequired: '0', knownAdditionalCapitalRequired: '0' })
+const bundle = (ending: string) => ({
+  previewDigest: TOKEN,
+  components: [result(ending, '-0.003')],
+  reporting: { currency: 'USD', startingValue: '99.221185', endingValue: ending, investmentGain: '-0.321185', fees: null, references: { USDC: { rate: '1' } } },
+})
+const LAB_BASELINE = { methodology: 'weighted-average-scenario-v1', mode: 'actual', asset: 'USDC', asOf: fx.AS_OF, baselineToken: TOKEN,
+  buckets: [{ id: 'b1', venue: 'hyperliquid', account: 'acct', cash: '91.35431', pending: '0', inventoryComplete: true }],
+  holdings: [{ bucket: 'b1', instrument: fx.BTC.instrument, quantity: '10', quantityKnown: true, basis: '2.8793', mark: '0.31991' }], instruments: [{ id: fx.BTC.instrument, mark: '0.31991', outcome: 'YES' }], revisions: {} }
+/** The Lab with one held position, an empty saved list, and an evaluation answered by `evaluate` (async allowed). */
+async function labDraft(page: Page, evaluate: (route: Route, n: number) => Promise<void>, extra: Handler = () => undefined) {
+  await backend(page, (path, q, method) => {
+    if (path.endsWith('/scenarios/baseline')) return { body: LAB_BASELINE }
+    if (path.endsWith('/denomination-scenarios')) return { body: { items: [] } }
+    if (path.endsWith('/scenarios')) return { body: { items: [] } }
+    return extra(path, q, method)
   })
+  let n = 0
+  await page.route('**/scenarios/evaluate-denominations', (route) => evaluate(route, n++))
+  await openDemo(page, '/scenario-lab')
+  await page.getByRole('button', { name: 'Modify current portfolio' }).click()
+  await page.getByRole('button', { name: 'Add markets…' }).first().click()
+  await page.getByRole('dialog').getByRole('checkbox', { name: /^Select / }).first().check()
+  await page.getByRole('button', { name: 'Add 1 position' }).click()
+}
+const answer = (route: Route, body: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+const target = (page: Page) => page.getByLabel(/^Target shares of /)
+
+test('Scenario Lab: an older response never replaces the latest draft’s result, and a stale result is labelled as updating', async ({ page }) => {
+  const slow: (() => void)[] = []
+  await labDraft(page, async (route) => {
+    const ops = (route.request().postDataJSON() as { components: { input: { operations: { amount?: string; kind: string }[] } }[] }).components[0].input.operations
+    const op = ops[0]
+    if (!op) return answer(route, bundle('99.221185'))
+    // The first edit (target 5) answers last; the latest edit (target 0, an exit) answers first.
+    if (op.kind !== 'exit') { await new Promise<void>((r) => slow.push(r)); return answer(route, bundle('77.7')) }
+    return answer(route, bundle('98.9'))
+  })
+  await target(page).fill('5')
+  await expect.poll(() => slow.length).toBe(1)
+  await target(page).fill('0')
+  await expect(page.getByText(/98\.90/).first()).toBeVisible()
+  slow.forEach((r) => r()); await page.waitForTimeout(300)
+  await expect(page.getByText(/98\.90/).first()).toBeVisible()
+  await expect(page.getByText(/77\.70/)).toHaveCount(0)
+  // Editing again shows the previous figures labelled as updating until the new answer arrives.
+  await page.route('**/scenarios/evaluate-denominations', async (route) => { await new Promise((r) => setTimeout(r, 1500)); return answer(route, bundle('97.5')) })
+  await target(page).fill('2')
+  await expect(page.getByRole('status').filter({ hasText: 'Updating for your latest changes' })).toBeVisible()
+  await expect(page.getByText(/97\.50/).first()).toBeVisible({ timeout: 6000 })
+  await expect(page.getByRole('status').filter({ hasText: 'Updating for your latest changes' })).toHaveCount(0)
+})
+
+test('Scenario Lab: a failed evaluation is shown with a retry and recovers; an expired baseline asks to freeze again', async ({ page }) => {
+  let fail = true
+  await labDraft(page, async (route) => {
+    const ops = (route.request().postDataJSON() as { components: { input: { operations: unknown[] } }[] }).components[0].input.operations
+    if (!ops.length) return answer(route, bundle('99.221185'))
+    if (fail) return answer(route, { error: { code: 'service_unavailable', message: 'Temporarily unavailable.' } }, 503)
+    return answer(route, bundle('98.9'))
+  })
+  await target(page).fill('0')
+  await expect(page.getByText('Not calculated.').first()).toBeVisible()
+  fail = false
+  await page.getByRole('button', { name: 'Try again' }).first().click()
+  await expect(page.getByText(/98\.90/).first()).toBeVisible()
+  await page.route('**/scenarios/evaluate-denominations', (route) => answer(route, { error: { code: 'baseline_preview_expired', message: 'Expired.' } }, 409))
+  await target(page).fill('3')
+  await expect(page.getByRole('button', { name: 'Freeze it again' })).toBeVisible()
+})
+
+test('Scenario Lab: a background portfolio refresh keeps the scenario’s frozen start and offers an explicit refresh', async ({ page }) => {
+  let captures = 0
+  page.on('request', (r) => { if (r.url().endsWith('/scenarios/baseline')) captures++ })
+  await labDraft(page, (route) => answer(route, bundle('98.9')))
+  await target(page).fill('0')
+  await expect(page.getByText(/98\.90/).first()).toBeVisible()
+  const before = captures
+  await page.getByRole('button', { name: /^Data status/ }).click()
+  await page.getByRole('menuitem', { name: 'Refresh now' }).click()
+  await expect(page.getByText('Newer portfolio data is available.')).toBeVisible()
+  expect(captures).toBe(before)
+  await expect(target(page)).toHaveValue('0')
+  await page.getByRole('button', { name: 'Refresh the start' }).click()
+  await expect.poll(() => captures).toBe(before + 1)
+  await expect(target(page)).toHaveValue('0')
+})
+
+test('Scenario Lab in the public read-only demo: computations work, persistence actions are hidden', async ({ page }) => {
+  await labDraft(page, (route) => answer(route, bundle('98.9')), (path) => (path === 'product-capabilities' ? { body: { readOnlyDemo: true } } : undefined))
+  await target(page).fill('0')
+  await expect(page.getByText(/98\.90/).first()).toBeVisible()
+  await expect(page.getByRole('button', { name: /^Save/ })).toHaveCount(0)
+})
+
+test('Scenario Lab: a frozen backend baseline, an explicit change with an unknown fee, a backend result, save and compare', async ({ page }) => {
+  const evaluations: unknown[] = []
   let saved = [{ id: '11111111-2222-4333-8444-555555555555', name: 'Trim HYPE', revision: 1, updatedAt: '2026-12-06T12:00:00Z' }]
   await backend(page, (path, _q, method) => {
     if (path.endsWith('/scenarios/baseline')) return { body: { methodology: 'weighted-average-scenario-v1', mode: 'actual', asset: 'USDC', asOf: fx.AS_OF, baselineToken: TOKEN,
@@ -508,13 +597,13 @@ test('Scenario Lab: a frozen backend baseline, an explicit change with an unknow
   await page.getByLabel('Scenario name').press('Enter')
   await page.getByRole('button', { name: 'Save scenario' }).click()
   await page.getByRole('tablist', { name: 'Scenario views' }).getByRole('tab', { name: 'Compare' }).click()
-  await expect(page.getByRole('radio', { name: 'Multi-asset' })).toBeChecked()
-  await expect(page.locator('#saved')).toContainText('Exit BTC')
+  // Compare compares; managing saved scenarios (rename, delete…) lives on the Lab's home, not in a second list here.
+  await expect(page.locator('#saved')).toHaveCount(0)
   // The Lab's Compare view: the scenario being edited (saved as Exit BTC) next to the other saved scenario and the start.
   const pick = page.getByRole('region', { name: 'Scenarios to compare' })
   await expect(pick.getByLabel('Include Exit BTC in the comparison')).toBeChecked()
   await expect(pick.getByLabel('Include Trim HYPE in the comparison')).toBeChecked()
-  await expect(page.locator('#saved').getByLabel('Compare Trim HYPE')).toHaveCount(0)
+  await expect(pick.getByText(/^Start, /).first()).toBeVisible()
   await expect(page.getByLabel('Value at reference marks, absolute')).toContainText(/Trim HYPE\s*100 USD/)
   await expect(page.getByRole('heading', { name: 'Capital deployment' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Allocation by category' })).toBeVisible()

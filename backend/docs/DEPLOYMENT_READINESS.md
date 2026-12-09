@@ -40,6 +40,7 @@ Use only approved owner-scoped Sample configuration and shared market, lifecycle
   - the Sample's own capture refresh.
 - Every other write answers `403 read_only_demo`. The frontend shows "This public demo is read-only."
 - Set `REQUESTS_PER_MINUTE` (for example 600) so the Scenario Lab's parallel previews fit.
+- Independent scenarios (Build from scratch, the Lab's research example) need the demo owner's simulation collection, which the read-only gate can't create at request time. Provision it once with `PUBLIC_DEMO_PRINCIPAL_ID=<owner> npm run demo:provision` (idempotent). Previews and evaluations in it persist nothing; saving stays refused. Without it, the Lab says building from scratch isn't available.
 - The hosted database must already hold the owner, the Sample portfolio (its capture is stored with it) and the shared market, lifecycle, FX and review evidence. Copy those from an approved environment; never copy private wallets or unrelated workspaces.
 
 ## Recovery and rollout

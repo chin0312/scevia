@@ -30,7 +30,7 @@ it('preserves authoritative totals and keeps missing FX and conditional payouts 
     currency: 'USD', startingValue: '30', endingValue: null, investmentGain: null, fees: null,
     rates: [{ asset: 'PUSD', rate: null, availability: 'unavailable' }], components: [],
     jointSettlement: null, digest: null,
-    joint: { before: payout, verified: { ...payout, status: 'unavailable', worst: null, best: null }, conditional: payout },
+    joint: { before: payout, verified: { ...payout, status: 'unavailable', worst: null, best: null }, conditional: payout }, payoffs: null,
   }
   const evaluation = mergeEvaluation(result)
   expect(evaluation.bridge).toMatchObject({ startingValue: '30', endingValue: null, normalizedChange: null, fees: null })

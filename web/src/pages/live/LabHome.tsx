@@ -10,13 +10,15 @@ import type { LiveExample } from './labExamples'
 
 import { defaultFundingAsset, type VirtualBucket } from './labMulti'
 
-export function LabHome({ value, cash, positions, events, loading, vb, setVb, vbOk, onCurrent, onScratch, examples = [], onExample, resume }: {
+export function LabHome({ value, cash, positions, events, loading, vb, setVb, vbOk, onCurrent, onScratch, examples = [], onExample, resume, independent }: {
   value: string | null; cash: string | null; positions: number; events: number; loading: boolean
   vb: VirtualBucket[]; setVb: (f: (v: VirtualBucket[]) => VirtualBucket[]) => void; vbOk: boolean
   onCurrent: () => void; onScratch: () => void
   examples?: LiveExample[]; onExample?: (ex: LiveExample) => void
   /** The draft still open in this tab, if it has anything to return to. */
   resume?: { title: string; detail: string; onResume: () => void } | null
+  /** The independent example: virtual funds on real markets, available without a portfolio. */
+  independent?: { onStart: () => void; busy: boolean; error: string | null }
 }) {
   const empty = !loading && positions === 0
   const nav = useNavigate()
@@ -73,11 +75,15 @@ export function LabHome({ value, cash, positions, events, loading, vb, setVb, vb
           <Button icon="clock" onClick={() => nav('/scenario-lab/replay', { state: { start: true } })}>Start Historical Replay</Button>
         </section>
       </div>
-      {onExample && <section className="home-ex" aria-labelledby="ex-h">
-        <h3 id="ex-h" className="caps">Examples from this portfolio</h3>
-        {examples.length ? <div className="row" style={{ flexWrap: 'wrap' }}>{examples.map((ex) => <Button key={ex.id} size="sm" variant="ghost" icon="flask" onClick={() => onExample(ex)}>{ex.name}</Button>)}</div>
-          : <p className="t3">Examples need an open holding with an eligible market price. Refresh this portfolio or open the Live Sample.</p>}
-      </section>}
+      <section className="home-ex" aria-labelledby="ex-h">
+        <h3 id="ex-h" className="caps">Explore an example</h3>
+        <div className="row" style={{ flexWrap: 'wrap' }}>
+          {independent && <Button size="sm" variant="ghost" icon="flask" disabled={independent.busy} onClick={independent.onStart}>{independent.busy ? 'Preparing example…' : 'Cross-venue research example'}</Button>}
+          {onExample && examples.map((ex) => <Button key={ex.id} size="sm" variant="ghost" icon="flask" onClick={() => onExample(ex)}>{ex.name}</Button>)}
+        </div>
+        <small className="t3">{independent ? 'The research example uses virtual funds on real markets and needs no portfolio. ' : ''}{onExample && !examples.length && !empty ? 'Examples from this portfolio need an open holding with an eligible price.' : ''}</small>
+        {independent?.error && <small className="loss" role="alert">The example couldn’t be prepared. {independent.error}</small>}
+      </section>
     </div>
   )
 }

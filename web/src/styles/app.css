@@ -376,3 +376,4 @@ button.choice > svg:last-child { margin-left: auto; color: var(--color-text-tert
 .drawer-actions-h { align-items: center; }
 .drawer-actions-h .official-link { display: inline-flex; }
 .official-note { flex-basis: 100%; }
+.cell.unknown { background: transparent; border-style: dashed; }

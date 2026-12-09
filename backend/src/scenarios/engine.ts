@@ -3,7 +3,7 @@ import { connectedMarkets } from '../analytics/exposure.js'
 import { Decimal } from 'decimal.js'
 import { concentration } from '../analytics/performance.js'
 import { settlementRisk, type BinaryGroup, type SettlementConstraint } from '../analytics/settlement.js'
-import { scenarioPayoffs, type ScenarioPayoffs } from './payoffs.js'
+import { scenarioPayoffs, unavailablePayoffs, type PayoffInputRow, type ScenarioPayoffs } from './payoffs.js'
 
 const D = Decimal.clone({ precision: 70, rounding: Decimal.ROUND_HALF_EVEN })
 const zero = () => new D(0)
@@ -12,7 +12,9 @@ const add = (left: Decimal | null, right: Decimal | null) => left === null || ri
 export const methodology = 'weighted-average-scenario-v1'
 /** Settlement inputs of one asset's scenario for a joint settlement across assets (not serialized). `cash` is the cash
  *  and pending amount the range adds, or null when the asset's cash-inclusive range is ineligible. */
-export interface JointSettlementInput { groups: BinaryGroup[]; constraints: SettlementConstraint[]; missing: string[]; graphLimit: boolean; cash: string | null; unavailable: string | null }
+export interface JointSettlementInput { groups: BinaryGroup[]; constraints: SettlementConstraint[]; missing: string[]; graphLimit: boolean; cash: string | null; unavailable: string | null
+  /** For consolidated payoffs across settlement assets: this view's holdings, events and coverage, in native units. */
+  payoff?: { rows: PayoffInputRow[]; events: Record<string, string>; unsupported: Array<{ instrument: string; event: string | null }>; inventoryComplete: boolean; status: ScenarioPayoffs['status'] | null } }
 export const JOINT = Symbol('jointSettlementInput')
 const withJoint = <T extends object>(value: T, joint: JointSettlementInput): T => Object.defineProperty(value, JOINT, { value: joint, enumerable: false })
 export interface FundingBucket { id: string; venue: string; account: string; cash: string | null; pending: string | null; inventoryComplete?: boolean; inventoryAt?: string | null; tradingVenue?: string; cashObservation?: { sourceRecordId: string; asOf: string } }
@@ -376,8 +378,9 @@ function evaluateInternal(baseline: ScenarioBaseline, changes: ScenarioInput, op
     if (hypothetical && baseline.rules.some((rule) => rule.fixed !== undefined && outcomes.has(rule.id) && outcomes.get(rule.id) !== rule.fixed)) {
       return withJoint({ authority: 'scenario_assumptions', declaredPayouts: conditionalRules, unsupported: [], result: { status: 'unavailable' as const, reason: 'no_feasible_outcomes' },
         cashInclusive: null, basisRelative: null, coverage: 'unavailable_or_supported_subset',
-        payoffs: { status: 'unavailable', reason: 'no_feasible_outcomes', markets: [], events: [], exclusions: [], constraints: [] } as ScenarioPayoffs },
-        { groups: [], constraints: [], missing: [], graphLimit: false, cash: null, unavailable: 'no_feasible_outcomes' })
+        payoffs: unavailablePayoffs('no_feasible_outcomes') },
+        { groups: [], constraints: [], missing: [], graphLimit: false, cash: null, unavailable: 'no_feasible_outcomes',
+          payoff: { rows: [], events: {}, unsupported: [], inventoryComplete, status: 'unavailable' } })
     }
     if (hypothetical && (outcomes.size !== input.outcomes.length || [...outcomes.keys()].some((id) => !rules.some((rule) => rule.id === id)))) {
       throw new ScenarioError('invalid_outcome_scope')
@@ -395,8 +398,9 @@ function evaluateInternal(baseline: ScenarioBaseline, changes: ScenarioInput, op
       return withJoint({ authority, declaredPayouts, unsupported: [], coverage: 'confirmed_no_open_exposure',
         result: { status: 'no_open_exposure' as const, grossPayout: '0' },
         cashInclusive: value === null ? null : { best: value, worst: value }, basisRelative: { best: '0', worst: '0' },
-        payoffs: { status: 'available', reason: null, markets: [], events: [], exclusions: [], constraints: [] } as ScenarioPayoffs },
-        { groups: [], constraints: [], missing: [], graphLimit: false, cash: value, unavailable: value === null ? 'cash_unavailable' : null })
+        payoffs: { status: 'available', reason: null, gaps: [], markets: [], events: [], exclusions: [], constraints: [] } as ScenarioPayoffs },
+        { groups: [], constraints: [], missing: [], graphLimit: false, cash: value, unavailable: value === null ? 'cash_unavailable' : null,
+          payoff: { rows: [], events: {}, unsupported: [], inventoryComplete: true, status: 'available' } })
     }
     const allGroups = rules.map((rule) => ({
       ...rule, ...(hypothetical && outcomes.has(rule.id) ? { fixed: outcomes.get(rule.id)! } : {}),
@@ -420,12 +424,18 @@ function evaluateInternal(baseline: ScenarioBaseline, changes: ScenarioInput, op
       : settlementRisk(allGroups.filter((group) => included.has(group.id)),
       constraints.filter((edge) => included.has(edge.left) && included.has(edge.right)),
       baseline.missingRules?.filter((id) => included.has(id)))
-    const payoffs = scenarioPayoffs(allGroups.filter((group) => included.has(group.id)),
-      constraints.filter((edge) => included.has(edge.left) && included.has(edge.right)),
-      (baseline.missingRules ?? []).filter((id) => constraints.some((edge) => (edge.left === id && included.has(edge.right)) || (edge.right === id && included.has(edge.left)))),
-      rows, (group) => instruments.get(group.yes)?.event ?? instruments.get(group.no)?.event ?? group.id, !!baseline.settlementGraphLimited)
     const unsupported = rows.filter((row) => !row.quantity.isZero() && (row.quantityKnown === false
       || !rules.some((rule) => [rule.yes, rule.no].includes(row.instrument)))).map((row) => key(row.bucket, row.instrument))
+    const eventOfGroup = (group: { yes: string; no: string; id: string }) => instruments.get(group.yes)?.event ?? instruments.get(group.no)?.event ?? group.id
+    // Holdings no reviewed market covers (an unknown quantity is covered by its market and reported there).
+    const uncovered = rows.filter((row) => !row.quantity.isZero() && !rules.some((rule) => [rule.yes, rule.no].includes(row.instrument)))
+      .map((row) => ({ instrument: row.instrument, event: instruments.get(row.instrument)?.event ?? null }))
+    const payoffGroups = allGroups.filter((group) => included.has(group.id) || rows.some((row) => row.quantityKnown === false && [group.yes, group.no].includes(row.instrument)))
+    const payoffMissing = (baseline.missingRules ?? []).filter((id) => constraints.some((edge) => (edge.left === id && included.has(edge.right)) || (edge.right === id && included.has(edge.left))))
+    const payoffs = scenarioPayoffs({ groups: payoffGroups, constraints: constraints.filter((edge) => included.has(edge.left) && included.has(edge.right)),
+      missing: payoffMissing, rows, eventOf: eventOfGroup, unsupported: uncovered, inventoryComplete, limited: !!baseline.settlementGraphLimited })
+    const payoffInput = { rows: rows.map((row) => ({ instrument: row.instrument, quantity: row.quantity, basis: row.basis, quantityKnown: row.quantityKnown !== false })),
+      events: Object.fromEntries(payoffGroups.map((group) => [group.id, eventOfGroup(group)])), unsupported: uncovered, inventoryComplete, status: payoffs.status }
     const cash = after ? endingCash : openingCash
     const allBasis = rows.reduce((known, row) => add(known, row.basis), zero() as Decimal | null)
     const rangeCash = inventoryComplete && !unsupported.length && cash !== null && pending !== null && !cash.lt(0)
@@ -438,7 +448,7 @@ function evaluateInternal(baseline: ScenarioBaseline, changes: ScenarioInput, op
       basisRelative: result.status === 'exact' && (inventoryComplete || input.scope === 'tracked_holdings') && !unsupported.length && allBasis !== null
         ? { best: new D(result.best.payout).minus(allBasis).toFixed(), worst: new D(result.worst.payout).minus(allBasis).toFixed() } : null },
       { groups: allGroups, constraints, missing: baseline.missingRules ?? [], graphLimit: !!baseline.settlementGraphLimited, cash: rangeCash,
-        unavailable: unsupported.length ? 'unsupported_positions' : rangeCash === null ? 'cash_unavailable' : null })
+        unavailable: unsupported.length ? 'unsupported_positions' : rangeCash === null ? 'cash_unavailable' : null, payoff: payoffInput })
   }
   const baselinePositions = new Map(baseline.holdings.map((row) => [key(row.bucket, row.instrument), row]))
   const original = baseline.holdings.map((row) => ({ ...row, quantity: new D(row.quantity), basis: amount(row.basis) }))

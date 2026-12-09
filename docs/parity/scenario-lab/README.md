@@ -10,48 +10,56 @@ Screenshots in this folder were taken on Dec 9, 2026 from the Fixture sample (po
 | Build | `fixture-build.jpg` | `live-build.jpg` |
 | Analyze | `fixture-analyze.jpg` | `live-analyze.jpg` |
 | Compare | `fixture-compare.jpg` | `live-compare.jpg` |
-| Mobile | `fixture-*-mobile.jpg` | `live-*-mobile.jpg` |
+| Independent example (Build / Analyze / Compare) | — | `live-example-build.jpg`, `live-example-analyze.jpg`, `live-example-compare.jpg` |
+| Mobile | `fixture-*-mobile.jpg` | `live-*-mobile.jpg`, `live-example-*-mobile.jpg` |
 
-## Capability matrix
+Live screenshots were retaken after the remediation pass (PR #16 review); Fixture screenshots are from the earlier run
+and are unchanged.
 
-| Area | Fixture capability | Live | Source of the figures |
-| --- | --- | --- | --- |
-| Home | Modify current portfolio, Build from scratch, Historical Replay | ✅ | Backend valuation |
-| Home | Resume the open draft | ✅ new `.home-resume` strip | Tab state |
-| Home | Saved scenarios, open into Build | ✅ reopened as a draft pinned to its saved frozen baseline | `POST …/denomination-scenarios/:id/draft` |
-| Home | Examples | ✅ from this portfolio's eligible holdings; a graceful note when none apply | Backend exposure |
-| Home | No open positions | ✅ unavailable note, *Modify* disabled | — |
-| Build | Position builder, funding, assumptions, Cash & value | ✅ debounced, stale-safe evaluation | `/evaluate-denominations` |
-| Analyze | Summary, Value bridge | ✅ start includes added capital; fees shown as cost | Evaluation bridge |
-| Analyze | Allocation (category / platform / event, focus) | ✅ | Evaluation positions |
-| Analyze | Event exposure: worst settlement / committed | ✅ | New backend `payoffs.events` |
-| Analyze | Resolution timeline | ✅ | Catalog resolution dates |
-| Analyze | Settlement range | ✅ with coverage note | `settlement.before / verified / conditional` |
-| Analyze | Outcome matrix with “Not possible” cells | ✅ held markets only; impossibility from reviewed exclusions | New backend `payoffs.exclusions` |
-| Analyze | Payoff by event | ✅ | New backend `payoffs.events` |
-| Analyze | Positions in detail with Edit | ✅ | Evaluation positions |
-| Analyze | — | ➕ Underlying price stress (Live only) | Backend |
-| Compare | Current portfolio, active draft (unsaved), saved scenarios, up to 5 | ✅ | Saved frozen results |
-| Compare | Absolute / Change from start / % of own start | ✅ | — |
-| Compare | Value at marks, Settlement range, Capital deployment, Category allocation | ✅ categories beyond the top 5 group as “Other” | — |
-| Compare | Detailed table hiding rows unavailable everywhere | ✅ | — |
-| Lifecycle | Save, Save as new, Save changes, Rename, Duplicate, Reopen, Delete, Reset | ✅ | Bundle routes |
-| Lifecycle | Rebase | ✅ preview → confirm, conflict asks for a new preview | Bundle rebase routes |
-| Lifecycle | Paper conversion | ✅ existing ScenarioToPaper flow | Backend digest |
+## 1. Implemented UI
 
-## Known limits (honest, not gaps in the UI)
+| Area | Live behavior |
+| --- | --- |
+| Home | Modify current portfolio, Build from scratch, Historical Replay, *Resume* strip for the open draft |
+| Home | *Cross-venue research example*: virtual funds per venue on real canonical Sample markets (eligible recent reference only); no portfolio needed |
+| Home | Saved scenarios listed by origin (*Independent scenarios*, *From <portfolio>*), opened into Build; secondary actions in a *More actions* menu |
+| Build | Position builder, funding, assumptions, Cash & value; the start is frozen for the whole scenario, with an explicit *Refresh the start* when newer data exists |
+| Build / Analyze | Latest-draft evaluation: debounced, out-of-order responses ignored, previous result kept under “Updating for your latest changes…”, *Try again* on failure |
+| Analyze | Summary, Value bridge, Allocation, Event exposure, Resolution timeline, Settlement range, Outcome matrix, Payoff by event, Positions in detail |
+| Analyze | Outcome matrix cells: possible / not possible (reviewed) / excluded by your assumption / feasibility unknown; opens on two related markets |
+| Analyze | Underlying price stress **removed** (not in the Fixture) |
+| Compare | Draft, start and saved scenarios from both origins, up to 5; draft start labelled *Start, <date>*; per-column currency, mixed-currency note; saved-only markets described from their frozen baselines |
+| Compare | Duplicate Saved Scenarios section **removed**; managing lives on Home |
+| Copy | Reporting currency shown only when it isn't USD; developer terms removed from notes |
+| Public demo | Read-only: Save, Rename, Duplicate, Rebase, Delete hidden; scratch uses the pre-provisioned collection |
 
-- A draft captured today on the sample shows value **Unavailable** because one USDC position has no current mark. Saved
-  scenarios frozen on Dec 8 are fully valued.
+## 2. Verified backend behavior
+
+| Behavior | How it was verified |
+| --- | --- |
+| Holdings of one instrument across accounts/buckets are aggregated exactly before payoffs | `scenario-payoffs.test.ts` (multi-account YES+NO, exact decimals, unknown quantity propagates) |
+| Coverage and gaps: unknown quantity, missing basis, unsupported holdings, incomplete inventory make events partial; worst/best only for complete events | `scenario-payoffs.test.ts`; `labModel.test.ts` (UI withholds partial ranges) |
+| Cross-venue/multi-asset payoffs are consolidated by the backend over jointly constrained outcomes (`reporting.payoffs`), not summed per asset | `scenario-payoffs.test.ts` (USD+USDC: exclusive 0–150, implies 0–100; missing FX → `missing_fx_reference`; missing rule → `connected_rule_unavailable`) |
+| Real backend, saved Sample multi-asset scenario (JUPUSD/USD/USDC) | 56 markets, 47 events, all complete; single-market events reconcile with their markets; joint worst payout ≥ sum of event worsts |
+| Public demo: provisioned collection readable, scratch baseline and evaluation allowed, saving refused (403) | `backend.test.ts` public demo test; `npm run demo:provision` |
+| Frozen start kept on background refresh; stale/out-of-order evaluation; retry after failure | `web/e2e/live.spec.ts` |
+
+## 3. Remaining limitations
+
+- Provider fee parameters are unavailable for the catalog markets, so the research example runs with fees excluded
+  (shown in the assumptions strip). Totals with fees included show as unavailable rather than zero.
 - Exact joint payoffs are enumerated per connected component of at most 12 markets; larger or rule-incomplete
-  components are reported as partial/unavailable instead of approximated.
-- A saved scenario that mixes sizing modes or fee settings across positions can't be shown as one row per position, so
-  reopening it says so instead of rewriting it.
-- Examples need an open holding with an eligible frozen price; a portfolio without one gets a note, not a made-up example.
-- Public read-only demo: reading, evaluating, comparing and reopening work; save/rename/delete/rebase are refused (403).
+  components are partial/unavailable, never approximated.
+- A draft captured today on the Sample shows value **Unavailable** where a USDC position has no current mark.
+- A saved scenario mixing sizing modes or fee settings across positions reopens with a note instead of being rewritten.
+- The public demo needs `npm run demo:provision` once per deployment (not run against the deployed demo in this change).
+- Per-component single-asset payoffs are still returned by the backend alongside the consolidated ones; the UI reads
+  only the consolidated `reporting.payoffs`.
+- Fixture screenshots were not retaken.
 
-## Checks run for this change
+## Checks run for this change (Dec 9, 2026)
 
-- `web`: `npm run check` (lint, design checks, 394 unit tests, build) and `npm run test:e2e` (160 passed, incl. live contracts).
-- `node design-system/lint/design-lint.mjs web/src/pages/live web/src/styles/lab.css`: 0 errors.
-- `backend`: `npm test`, 259 passed.
+- `web`: `npm run check` (lint, design checks, 396 unit tests in 29 files, build): passed.
+- `web`: `npm run test:e2e`: 164 passed.
+- `node design-system/lint/design-lint.mjs web/src/pages/live web/src/styles web/src/lib/readOnlyDemo.ts`: 0 errors, 1 pre-existing warning (`app.css:87`).
+- `backend`: `npm test`: 271 passed (25 files).

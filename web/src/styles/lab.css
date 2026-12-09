@@ -383,3 +383,4 @@ a.menu-i { text-decoration: none; }
 /* A long portfolio name never pushes the top bar past the viewport; the full name is in the label and the menu. */
 @media (min-width: 1101px) { .chip-long { display: inline-flex; align-items: baseline; min-width: 0; } }
 .chip-name { display: inline-block; max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.updating { margin: 0 0 var(--space-3); }
