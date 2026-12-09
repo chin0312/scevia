@@ -28,6 +28,20 @@ Hosted profiles require DATABASE_URL, DB_SSL=true, explicit CORS_ORIGINS, EXTERN
 
 Use only approved owner-scoped Sample configuration and shared market, lifecycle and FX evidence. Export those separately from private wallets and unrelated development records. The 16-market capture stays outside Git. See [Sample readiness](SAMPLE_LIVE_READINESS.md).
 
+## Public read-only demo
+
+`AUTH_MODE=public_demo` (only with `DEPLOYMENT_PROFILE=hosted_demo` and production runtime) serves an unauthenticated, read-only demo:
+
+- Every visitor reads as the pre-provisioned owner `PUBLIC_DEMO_PRINCIPAL_ID`. No external issuer is required, and `DEV_AUTH_TOKEN` is still rejected.
+- Reads are allowed. So are the non-GET routes that compute without storing anything (`PUBLIC_DEMO_COMPUTATIONS` in `src/http/app.ts`):
+  - scenario baseline, evaluation and comparison;
+  - overlap, underlying stress and conditional settlement;
+  - aligned references;
+  - the Sample's own capture refresh.
+- Every other write answers `403 read_only_demo`. The frontend shows "This public demo is read-only."
+- Set `REQUESTS_PER_MINUTE` (for example 600) so the Scenario Lab's parallel previews fit.
+- The hosted database must already hold the owner, the Sample portfolio (its capture is stored with it) and the shared market, lifecycle, FX and review evidence. Copy those from an approved environment; never copy private wallets or unrelated workspaces.
+
 ## Recovery and rollout
 
 Take and rehearse a database backup before migration. Retain the previous artifact and its schema compatibility requirements. Roll back the application only while the schema remains compatible. If rollback requires a schema restore, restore the backup to a separate PostgreSQL instance and verify ownership and evidence before switching. Record the backup cutoff and account for later writes. Verify graceful SIGTERM and lease recovery.

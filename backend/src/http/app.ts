@@ -360,9 +360,19 @@ function errorBody(requestId: string, code: string, message: string) {
   return { error: { code, message, requestId } }
 }
 
+/** Non-GET routes a public read-only demo may call: they compute and return results without storing anything
+ *  (the Sample's capture refresh only re-applies its approved capture). */
+export const PUBLIC_DEMO_COMPUTATIONS = [
+  /\/scenarios\/(baseline|baseline\/instruments|evaluate|evaluate-denominations|compare)$/,
+  /\/denomination-scenarios\/compare$/,
+  /\/analytics\/(overlap|underlying-stress|conditional-settlement)$/,
+  /\/market-references\/aligned$/,
+  /\/demo\/refresh$/,
+]
+
 export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const kalshiLive = createKalshiLive(options.config, options.database, options.kalshiTransport)
-  const hosted = options.config.nodeEnv === 'production' && options.config.authMode === 'external'
+  const hosted = options.config.nodeEnv === 'production' && options.config.authMode !== 'development'
   const localMarketRuntime = options.config.nodeEnv === 'development' && ['127.0.0.1', '::1'].includes(options.config.host)
   const polygonRpc = (hosted || localMarketRuntime) && options.config.polymarketLiveEnabled ? options.config.polymarketPolygonRpc : undefined
   const hyperliquid = options.config.hyperliquidEvaluationAuthorized ? new HyperliquidOutcomes() : undefined
@@ -907,6 +917,15 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const externalVerificationKey = externalAuth ? await importSPKI(await readFile(externalAuth.publicKeyFile, 'utf8'), 'RS256') : null
   await app.register(async (privateApi) => {
     privateApi.addHook('preHandler', async (request, reply) => {
+      if (options.config.authMode === 'public_demo') {
+        // Read-only public demo: reads, plus computations that persist nothing (scenario previews and evaluations,
+        // aligned references, analytical what-ifs) and the Sample's own capture refresh. Every other write is refused.
+        if (!['GET', 'HEAD'].includes(request.method) && !PUBLIC_DEMO_COMPUTATIONS.some((pattern) => pattern.test(request.routeOptions.url ?? ''))) {
+          return reply.code(403).send(errorBody(request.id, 'read_only_demo', 'This public demo is read-only.'))
+        }
+        request.principalId = options.config.publicDemoPrincipalId!
+        return
+      }
       if (externalAuth && externalVerificationKey) {
         const token = /^Bearer ([A-Za-z0-9._-]{1,8192})$/i.exec(request.headers.authorization ?? '')?.[1]
         const claims = token ? await jwtVerify(token, externalVerificationKey, { algorithms: ['RS256'],

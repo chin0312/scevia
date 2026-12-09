@@ -11,8 +11,9 @@ export const liveEnabled = import.meta.env.PROD || (import.meta.env.DEV && impor
 const apiPrefix = import.meta.env.PROD ? '/v1/' : '/scevia-local/v1/'
 
 /** Why a backend result isn't shown. `not_eligible` is not a failure: the evidence doesn't support the view. */
-export type FailureKind = 'authorization' | 'not_found' | 'unavailable_evidence' | 'provider' | 'rate_limited' | 'backend' | 'invalid_response' | 'network' | 'not_eligible'
+export type FailureKind = 'read_only' | 'authorization' | 'not_found' | 'unavailable_evidence' | 'provider' | 'rate_limited' | 'backend' | 'invalid_response' | 'network' | 'not_eligible'
 export const FAILURE_TEXT: Record<FailureKind, string> = {
+  read_only: 'This public demo is read-only. Changes can’t be saved here.',
   authorization: 'Not authorized to read this portfolio.',
   not_found: 'The backend has no such portfolio.',
   unavailable_evidence: 'The evidence for this view isn’t available.',
@@ -32,6 +33,7 @@ export class BackendError extends Error {
   constructor(kind: FailureKind, code: string, status: number | null = null, body: unknown = null) { super(code); this.kind = kind; this.code = code; this.status = status; this.body = body }
 }
 export function classify(status: number, code: string): FailureKind {
+  if (status === 403 && code === 'read_only_demo') return 'read_only'
   if (status === 401 || status === 403) return 'authorization'
   if (status === 404) return 'not_found'
   if (status === 429) return 'rate_limited'

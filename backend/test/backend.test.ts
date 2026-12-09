@@ -5117,6 +5117,30 @@ it('serves the built SPA without swallowing API errors and keeps hosted owners i
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
 
+it('serves an unauthenticated public demo read-only: reads and stateless computations, never persisting writes', async () => {
+  const hosted = { NODE_ENV: 'production', DEPLOYMENT_PROFILE: 'hosted_demo', DATABASE_URL: 'postgresql://fixture@localhost/fixture',
+    DB_SSL: 'true', HOST: '0.0.0.0', CORS_ORIGINS: 'https://scevia.example.test' }
+  expect(() => loadConfig({ ...hosted, AUTH_MODE: 'public_demo' })).toThrow('PUBLIC_DEMO_PRINCIPAL_ID')
+  expect(() => loadConfig({ ...hosted, DEPLOYMENT_PROFILE: 'production', AUTH_MODE: 'public_demo', PUBLIC_DEMO_PRINCIPAL_ID: OWNER_ID })).toThrow('hosted_demo')
+  expect(() => loadConfig({ ...hosted, NODE_ENV: 'development', DEPLOYMENT_PROFILE: 'local', AUTH_MODE: 'public_demo', PUBLIC_DEMO_PRINCIPAL_ID: OWNER_ID,
+    DEV_AUTH_TOKEN: TOKEN, HOST: '127.0.0.1' })).toThrow('Hosted deployment requires production runtime')
+  expect(loadConfig({ ...hosted, AUTH_MODE: 'public_demo', PUBLIC_DEMO_PRINCIPAL_ID: OWNER_ID })).toMatchObject({ authMode: 'public_demo', publicDemoPrincipalId: OWNER_ID })
+  const app = await buildApp({ database, config: { ...testConfig(), nodeEnv: 'production', authMode: 'public_demo', deploymentProfile: 'hosted_demo',
+    publicDemoPrincipalId: OWNER_ID, devAuthToken: undefined } })
+  openApps.push(app)
+  const listed = await app.inject({ url: '/v1/portfolios' })
+  expect(listed.statusCode, listed.body).toBe(200)
+  for (const [method, url, body] of [['POST', '/v1/portfolios', { name: 'Visitor' }], ['PUT', '/v1/preferences/reporting', { currency: 'EUR' }],
+    ['POST', `/v1/portfolios/${PORTFOLIO_ID}/scenarios`, {}], ['POST', '/v1/notifications/read-all', {}]] as const) {
+    const refused = await app.inject({ method, url, payload: body })
+    expect(refused.statusCode, url).toBe(403)
+    expect(refused.json().error.code).toBe('read_only_demo')
+  }
+  // A stateless computation reaches its own validation instead of the read-only gate.
+  const preview = await app.inject({ method: 'POST', url: `/v1/portfolios/${PORTFOLIO_ID}/scenarios/baseline`, payload: {} })
+  expect(preview.statusCode).not.toBe(403)
+})
+
 it('runs explicitly authorized hosted public acquisition and tracking without enabling account acquisition', async () => {
   const { fxReferences, marketWatches } = await import('../src/db/schema.js')
   const directory = await mkdtemp(join(tmpdir(), 'scevia-hosted-acquisition-'))

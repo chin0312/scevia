@@ -20,7 +20,9 @@ const serverEnvironmentSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   HOST: z.string().default('127.0.0.1'),
   PORT: z.coerce.number().int().min(1).max(65_535).default(3001),
-  AUTH_MODE: z.enum(['development', 'external']).default('development'),
+  AUTH_MODE: z.enum(['development', 'external', 'public_demo']).default('development'),
+  // public_demo: an unauthenticated, read-only hosted demo. Every visitor reads one pre-provisioned owner's Sample.
+  PUBLIC_DEMO_PRINCIPAL_ID: z.uuid().optional(),
   DEPLOYMENT_PROFILE: z.enum(['local', 'hosted_demo', 'production']).default('local'),
   DEV_AUTH_TOKEN: z.string().optional(),
   DEV_PRINCIPAL_ID: z.string().uuid().default('00000000-0000-4000-8000-000000000001'),
@@ -76,7 +78,9 @@ export interface ServerConfig extends DatabaseConfig {
   nodeEnv: 'development' | 'test' | 'production'
   host: string
   port: number
-  authMode: 'development' | 'external'
+  authMode: 'development' | 'external' | 'public_demo'
+  /** The owner every public-demo visitor reads as (read-only). */
+  publicDemoPrincipalId?: string
   deploymentProfile?: 'local' | 'hosted_demo' | 'production'
   externalAuth?: { issuer: string; audience: string; publicKeyFile: string }
   devAuthToken?: string
@@ -111,14 +115,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
 
   if (parsed.NODE_ENV === 'production' && parsed.AUTH_MODE === 'development') throw new Error('Development authentication is disabled in production')
   const hosted = parsed.DEPLOYMENT_PROFILE !== 'local'
-  if (hosted !== (parsed.NODE_ENV === 'production') || hosted !== (parsed.AUTH_MODE === 'external')) {
+  if (hosted !== (parsed.NODE_ENV === 'production') || hosted !== (parsed.AUTH_MODE !== 'development')) {
     throw new Error('Hosted deployment requires production runtime and external authentication')
+  }
+  const publicDemo = parsed.AUTH_MODE === 'public_demo'
+  if (publicDemo && (parsed.DEPLOYMENT_PROFILE !== 'hosted_demo' || !parsed.PUBLIC_DEMO_PRINCIPAL_ID)) {
+    throw new Error('The public read-only demo requires DEPLOYMENT_PROFILE=hosted_demo and PUBLIC_DEMO_PRINCIPAL_ID')
   }
   if (hosted && parsed.DEV_AUTH_TOKEN !== undefined) throw new Error('Remove development credentials from hosted deployment')
   if (!hosted && (parsed.DEV_AUTH_TOKEN === undefined || Buffer.byteLength(parsed.DEV_AUTH_TOKEN, 'utf8') < 32)) {
     throw new Error('DEV_AUTH_TOKEN must contain at least 32 bytes')
   }
-  const externalAuth = hosted ? z.object({
+  const externalAuth = hosted && !publicDemo ? z.object({
     EXTERNAL_AUTH_ISSUER: z.url({ protocol: /^https$/ }).max(512),
     EXTERNAL_AUTH_AUDIENCE: z.string().min(1).max(200),
     EXTERNAL_AUTH_PUBLIC_KEY_FILE: z.string().refine(isAbsolute),
@@ -237,6 +245,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     host: parsed.HOST,
     port: parsed.PORT,
     authMode: parsed.AUTH_MODE,
+    ...(publicDemo ? { publicDemoPrincipalId: parsed.PUBLIC_DEMO_PRINCIPAL_ID! } : {}),
     deploymentProfile: parsed.DEPLOYMENT_PROFILE,
     ...(parsed.DEV_AUTH_TOKEN ? { devAuthToken: parsed.DEV_AUTH_TOKEN } : {}),
     ...(externalAuth ? { externalAuth: { issuer: externalAuth.EXTERNAL_AUTH_ISSUER, audience: externalAuth.EXTERNAL_AUTH_AUDIENCE,
