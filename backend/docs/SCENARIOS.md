@@ -70,6 +70,17 @@ Capture one baseline token per denomination at the same financial cutoff, then c
 
 Under `/denomination-scenarios`, list or resume with GET, evaluate the current saved revision in the resume response, and use `PATCH /{id}` for per-asset inputs. Use `POST /compare` with scenario IDs for component compatibility and reporting-rate agreement. `/{id}/duplicate`, `/{id}/delete`, and `/{id}/instruments` support duplication, revision-checked deletion, and extension of one selected asset. An actual-baseline rebase first posts `revision`, `asOf` and optional reviewed `inputs` to `/{id}/rebase`. Confirm with the returned preview token and unchanged revision. A conflict response requires a fresh preview with explicit operation changes.
 
+`POST /denomination-scenarios/{id}/draft` (empty body) reopens a saved scenario for editing: it pins each component's saved frozen baseline as a draft baseline token (no new capture, no newer prices) and returns it with the saved input and revision. Edits evaluate through `/evaluate-denominations` and save back with `PATCH /{id}` at that revision. The public read-only demo allows it because nothing is persisted.
+
+### Settlement payoffs by market and event
+
+Each settlement view (`before`, `verified`, `conditional`) carries `payoffs`, derived from the same reviewed rules, constraints and quantities as its range:
+- `markets[]`: each reviewed binary market's cost basis and, for each winner, its payout, settlement P&L (payout minus basis) and whether that winner is possible with every constraint of the view (`feasible`, `null` when unavailable);
+- `events[]`: each canonical event's markets together, with the worst and best feasible payout and P&L;
+- `exclusions[]`: joint outcomes of two constrained markets that the constraints exclude, with the `constraints` they come from.
+
+Feasibility is exact enumeration per constraint component of at most 12 markets. A larger component, or one connected to a market without a reviewed rule, leaves its markets' feasibility and events unavailable (`status: partial`). No outcome is weighted by likelihood, and markets without a constraint are not assumed independent: their pairs simply have no excluded combination.
+
 Denomination scenario PATCH accepts an explicit `assumedUsdPerUnit` revision. Omission preserves the frozen assumptions and `null` clears them. Saved evaluation and rebase keep each account's native funding and settlement separate. A demo public outcome that exactly matches a held provider-native instrument resolves to the existing simulated canonical ID. A PUSD alias uses only an owned capture that independently identifies the same instrument and denomination. USDC-coded public prices and fees do not become PUSD evidence.
 
 ## Independent virtual funding

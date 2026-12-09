@@ -3,6 +3,7 @@ import { connectedMarkets } from '../analytics/exposure.js'
 import { Decimal } from 'decimal.js'
 import { concentration } from '../analytics/performance.js'
 import { settlementRisk, type BinaryGroup, type SettlementConstraint } from '../analytics/settlement.js'
+import { scenarioPayoffs, type ScenarioPayoffs } from './payoffs.js'
 
 const D = Decimal.clone({ precision: 70, rounding: Decimal.ROUND_HALF_EVEN })
 const zero = () => new D(0)
@@ -374,7 +375,8 @@ function evaluateInternal(baseline: ScenarioBaseline, changes: ScenarioInput, op
     const outcomes = new Map(input.outcomes.map(({ group, winner }) => [group, winner]))
     if (hypothetical && baseline.rules.some((rule) => rule.fixed !== undefined && outcomes.has(rule.id) && outcomes.get(rule.id) !== rule.fixed)) {
       return withJoint({ authority: 'scenario_assumptions', declaredPayouts: conditionalRules, unsupported: [], result: { status: 'unavailable' as const, reason: 'no_feasible_outcomes' },
-        cashInclusive: null, basisRelative: null, coverage: 'unavailable_or_supported_subset' },
+        cashInclusive: null, basisRelative: null, coverage: 'unavailable_or_supported_subset',
+        payoffs: { status: 'unavailable', reason: 'no_feasible_outcomes', markets: [], events: [], exclusions: [], constraints: [] } as ScenarioPayoffs },
         { groups: [], constraints: [], missing: [], graphLimit: false, cash: null, unavailable: 'no_feasible_outcomes' })
     }
     if (hypothetical && (outcomes.size !== input.outcomes.length || [...outcomes.keys()].some((id) => !rules.some((rule) => rule.id === id)))) {
@@ -392,7 +394,8 @@ function evaluateInternal(baseline: ScenarioBaseline, changes: ScenarioInput, op
       const value = cashRangeEligible ? financialCash.plus(pending).toFixed() : null
       return withJoint({ authority, declaredPayouts, unsupported: [], coverage: 'confirmed_no_open_exposure',
         result: { status: 'no_open_exposure' as const, grossPayout: '0' },
-        cashInclusive: value === null ? null : { best: value, worst: value }, basisRelative: { best: '0', worst: '0' } },
+        cashInclusive: value === null ? null : { best: value, worst: value }, basisRelative: { best: '0', worst: '0' },
+        payoffs: { status: 'available', reason: null, markets: [], events: [], exclusions: [], constraints: [] } as ScenarioPayoffs },
         { groups: [], constraints: [], missing: [], graphLimit: false, cash: value, unavailable: value === null ? 'cash_unavailable' : null })
     }
     const allGroups = rules.map((rule) => ({
@@ -417,13 +420,17 @@ function evaluateInternal(baseline: ScenarioBaseline, changes: ScenarioInput, op
       : settlementRisk(allGroups.filter((group) => included.has(group.id)),
       constraints.filter((edge) => included.has(edge.left) && included.has(edge.right)),
       baseline.missingRules?.filter((id) => included.has(id)))
+    const payoffs = scenarioPayoffs(allGroups.filter((group) => included.has(group.id)),
+      constraints.filter((edge) => included.has(edge.left) && included.has(edge.right)),
+      (baseline.missingRules ?? []).filter((id) => constraints.some((edge) => (edge.left === id && included.has(edge.right)) || (edge.right === id && included.has(edge.left)))),
+      rows, (group) => instruments.get(group.yes)?.event ?? instruments.get(group.no)?.event ?? group.id, !!baseline.settlementGraphLimited)
     const unsupported = rows.filter((row) => !row.quantity.isZero() && (row.quantityKnown === false
       || !rules.some((rule) => [rule.yes, rule.no].includes(row.instrument)))).map((row) => key(row.bucket, row.instrument))
     const cash = after ? endingCash : openingCash
     const allBasis = rows.reduce((known, row) => add(known, row.basis), zero() as Decimal | null)
     const rangeCash = inventoryComplete && !unsupported.length && cash !== null && pending !== null && !cash.lt(0)
       && (after ? shortfall?.isZero() : openingCashNonnegative) ? cash.plus(pending).toFixed() : null
-    return withJoint({ authority, declaredPayouts, unsupported, result,
+    return withJoint({ authority, declaredPayouts, unsupported, result, payoffs,
       coverage: result.status !== 'exact' ? 'unavailable_or_supported_subset' : inventoryComplete && !unsupported.length ? 'complete_selected_model' : 'supported_subset',
       cashInclusive: result.status === 'exact' && inventoryComplete && !unsupported.length && cash !== null && pending !== null && !cash.lt(0)
         && (after ? shortfall?.isZero() : openingCashNonnegative) ? { best: cash.plus(pending).plus(result.best.payout).toFixed(),

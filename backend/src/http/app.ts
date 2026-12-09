@@ -363,7 +363,7 @@ function errorBody(requestId: string, code: string, message: string) {
 /** Non-GET routes a public read-only demo may call: they compute and return results without storing anything. */
 export const PUBLIC_DEMO_COMPUTATIONS = [
   /\/scenarios\/(baseline|baseline\/instruments|evaluate|evaluate-denominations|compare)$/,
-  /\/denomination-scenarios\/compare$/,
+  /\/denomination-scenarios\/(compare|:scenarioId\/draft)$/,
   /\/analytics\/(overlap|underlying-stress|conditional-settlement)$/,
   /\/market-references\/aligned$/,
   /^\/v1\/simulations\/:collectionId\/replays\/evaluate$/,

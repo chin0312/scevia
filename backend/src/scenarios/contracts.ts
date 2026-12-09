@@ -12,7 +12,13 @@ const mode = { type: 'string', enum: ['actual', 'scratch'] }
 const range = { anyOf: [model({ best: text, worst: text }), { type: 'null' }] }
 const modeled = model({ authority: text, coverage: text, unsupported: list(text), result: { anyOf: [...settlementResult.anyOf, model({ status: { const: 'no_open_exposure' }, grossPayout: { const: '0' } })] },
   declaredPayouts: list(model({ id: text, yes: text, no: text, unitPayout: text, asset: text,
-    authority: { enum: ['conditional_established_unit', 'conditional_abstract_unit'] } })), cashInclusive: range, basisRelative: range })
+    authority: { enum: ['conditional_established_unit', 'conditional_abstract_unit'] } })), cashInclusive: range, basisRelative: range,
+  payoffs: model({ status: { type: 'string', enum: ['available', 'partial', 'unavailable'] }, reason: numberText,
+    markets: list(model({ id: text, event: text, yes: text, no: text, basis: numberText,
+      outcomes: list(model({ winner: { type: 'string', enum: ['yes', 'no'] }, payout: text, pnl: numberText, feasible: { type: ['boolean', 'null'] } })) })),
+    events: list(model({ id: text, markets: list(text), basis: numberText, worstPayout: numberText, bestPayout: numberText, worstPnl: numberText, bestPnl: numberText })),
+    exclusions: list(model({ left: text, right: text, combinations: list(list(text)) })),
+    constraints: list(model({ left: text, right: text, kind: text })) }) })
 const concentration = { anyOf: [model({ denominator: text, hhi: text, weights: list(text) }), { type: 'null' }] }
 const dimension = model({ metrics: concentration, unmapped: text, availability: { type: 'string', enum: ['unavailable', 'known_subset', 'known_marked_scope'] },
   identifiedHoldings: { type: 'integer' }, unmappedHoldings: { type: 'integer' }, rows: list(model({ id: text, value: text, weight: numberText })) })

@@ -465,6 +465,16 @@ describe('migrations and canonical persistence', () => {
     expect(savedSingle.json()).toMatchObject({ baseline: { reportingBasis: { currency: 'SGD', reference: { rate: '1.176' } } } })
     const read = await app.inject({ method: 'GET', url: root + '/denomination-scenarios/' + stored.json().id, headers })
     expect(read.json()).toMatchObject({ result: { reporting: { currency: 'SGD', endingValue: '237.6' } } })
+    // Reopening for editing pins each saved frozen baseline as a draft (no recapture) and keeps the saved input.
+    const draft = await app.inject({ method: 'POST', url: root + '/denomination-scenarios/' + stored.json().id + '/draft', headers, payload: {} })
+    expect(draft.statusCode, draft.body).toBe(200)
+    expect(draft.json()).toMatchObject({ id: stored.json().id, revision: stored.json().revision, components: [
+      { asset: 'USD', baseline: { asOf: usd.json().asOf, baselineToken: expect.any(String) } },
+      { asset: 'USDC', baseline: { asOf: preview.json().asOf, reportingBasis: { currency: 'SGD' } } }] })
+    const reopened = await app.inject({ method: 'POST', url: root + '/evaluate-denominations', headers, payload: { reportingCurrency: 'SGD',
+      components: draft.json().components.map((c: { baseline: { baselineToken: string }; input: unknown }) => ({ baselineToken: c.baseline.baselineToken, input: c.input })) } })
+    expect(reopened.json()).toMatchObject({ reporting: { currency: 'SGD', endingValue: '237.6' } })
+    expect((await app.inject({ method: 'POST', url: root + '/denomination-scenarios/' + crypto.randomUUID() + '/draft', headers, payload: {} })).statusCode).toBe(404)
 
   })
 
@@ -5142,6 +5152,11 @@ it('serves an unauthenticated public demo read-only: reads and stateless computa
   const replay = await app.inject({ method: 'POST', url: `/v1/simulations/${PORTFOLIO_ID}/replays/evaluate`, payload: {} })
   expect(replay.statusCode).toBe(404) // Existing portfolio is not an independent simulation collection.
   expect(preview.statusCode).not.toBe(403)
+  // Reopening a saved scenario as a draft pins its frozen baseline in memory only: allowed, while saving it back isn't.
+  const draft = await app.inject({ method: 'POST', url: `/v1/portfolios/${PORTFOLIO_ID}/scenarios/denomination-scenarios/${crypto.randomUUID()}/draft`, payload: {} })
+  expect(draft.statusCode).toBe(404)
+  const update = await app.inject({ method: 'PATCH', url: `/v1/portfolios/${PORTFOLIO_ID}/scenarios/denomination-scenarios/${crypto.randomUUID()}`, payload: { revision: 1 } })
+  expect(update.statusCode).toBe(403)
 })
 
 it('runs explicitly authorized hosted public acquisition and tracking without enabling account acquisition', async () => {

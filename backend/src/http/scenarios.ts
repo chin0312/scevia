@@ -583,6 +583,15 @@ export function registerScenarioRoutes(app: FastifyInstance, db: Database,
     const current = await getBundle(portfolioId, scenarioId!)
     return current ? { ...current, result: evaluateDenominations(current.frozen) } : notFound(reply)
   })
+  // Reopen a saved scenario for editing: each component's saved frozen baseline is pinned as a draft baseline (no new
+  // capture, no newer prices). Edits are evaluated as drafts and saved back with PATCH at this revision.
+  route('POST', bundlePath + '/:scenarioId/draft', z.object({}).strict(), async ({ portfolioId, scenarioId }, _, reply) => {
+    const current = await getBundle(portfolioId, scenarioId!)
+    if (!current) return notFound(reply)
+    return { id: current.id, name: current.name, revision: current.revision,
+      components: current.frozen.components.map((row) => ({ asset: row.baseline.asset, input: row.input,
+        baseline: pinPreview(portfolioId, row.source, row.baseline) })) }
+  })
   route('POST', bundlePath + '/:scenarioId/duplicate', z.object({ name }).strict(), async ({ portfolioId, scenarioId }, value, reply) => {
     const current = await getBundle(portfolioId, scenarioId!)
     return current ? reply.code(201).send(await saveBundle(portfolioId, value.name, current.frozen)) : notFound(reply)
