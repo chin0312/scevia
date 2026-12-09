@@ -36,7 +36,8 @@ export function classify(status: number, code: string): FailureKind {
   if (status === 403 && code === 'read_only_demo') return 'read_only'
   if (status === 401 || status === 403) return 'authorization'
   if (status === 404) return 'not_found'
-  if (status === 429) return 'rate_limited'
+  // A busy refusal (the backend's computation queue is full) is transient like a rate limit: try again shortly.
+  if (status === 429 || (status === 503 && code === 'service_busy')) return 'rate_limited'
   if (/^provider_|_provider_|upstream/.test(code) || status === 502 || status === 504) return 'provider'
   if (status === 422 || status === 409) return 'unavailable_evidence'
   return 'backend'
@@ -50,10 +51,13 @@ export const failureKind = (e: unknown) => toFailure(e).kind
 async function settle<T>(p: Promise<T>): Promise<Outcome<T>> { try { return { ok: true, value: await p } } catch (e) { return toFailure(e) } }
 
 /** A backend read (no body) or write (POST, or PATCH for the few reviewed update routes). */
-/* Reads are shared while in flight and reused afterwards under a revision-aware policy:
-   - a result pinned to an explicit cutoff (`asOf=`) is reused for READ_PINNED_MS: it is determined by that cutoff and
-     the stored evidence, and a refresh that can change it asks with a new cutoff or follows a mutation;
-   - any other read (valuation at request time, lists, status) is reused for READ_WINDOW_MS after it completes.
+/* Reads are shared while in flight and reused afterwards:
+   - reads of a portfolio registered as stable (`pinBackendReads`: the hosted read-only Sample valued at its authorized
+     capture, under that capture's revision) are reused for READ_PINNED_MS. A cutoff (`asOf=`) alone is not enough:
+     Actual, Paper and a local Sample can gain evidence at a past cutoff (imports, corrections, tracking);
+   - any other read (Actual, Paper, local Sample, lists, status, market data) is reused for READ_WINDOW_MS after it
+     completes, which only coalesces a page's simultaneous requests.
+   An explicit refresh forgets the portfolio's reads (`forgetBackendReads`); an identity change forgets all of them.
    Every mutation advances the transport's generation when it starts and when it settles; a read is only reused, and
    only stored, within the generation it started in, and reads issued while a mutation is pending are never shared.
    The cache is bounded by entry count and response size, and outstanding reads by READ_CONCURRENCY. */
@@ -65,11 +69,13 @@ const READ_CONCURRENCY = 6
 /** The backend allows a bounded number of Sample refresh pages a minute. */
 export const refreshPacing = { windowMs: 61_000, wait: (ms: number) => new Promise<void>((res) => setTimeout(res, ms)) }
 type ReadEntry = { completedAt: number | null; p: Promise<unknown>; generation: number; ttl: number; bytes: number }
-type TransportState = { reads: Map<string, ReadEntry>; generation: number; writes: number; bytes: number; active: number; queue: (() => void)[] }
+type TransportState = { reads: Map<string, ReadEntry>; generation: number; writes: number; bytes: number; active: number; queue: (() => void)[]
+  /** Path prefix (`portfolios/<id>`) of each portfolio whose reads are stable, with the revision they are stable under. */
+  stable: Map<string, string> }
 const states = new WeakMap<typeof fetch, TransportState>()
 const stateOf = (transport: typeof fetch) => {
   let st = states.get(transport)
-  if (!st) { st = { reads: new Map(), generation: 0, writes: 0, bytes: 0, active: 0, queue: [] }; states.set(transport, st) }
+  if (!st) { st = { reads: new Map(), generation: 0, writes: 0, bytes: 0, active: 0, queue: [], stable: new Map() }; states.set(transport, st) }
   return st
 }
 /** Forgets every reusable read of a transport (an identity or authorization change). In-flight reads finish for their
@@ -78,7 +84,31 @@ export function resetBackendReads(transport: typeof fetch = fetch) {
   const st = stateOf(transport)
   st.generation++
   st.reads.clear()
+  st.stable.clear()
   st.bytes = 0
+}
+const under = (key: string, prefix: string) => key.startsWith(prefix + '/') || key.startsWith(prefix + '?') || key === prefix
+/** Forgets the reusable reads of one portfolio (an explicit refresh) and its stable registration. */
+export function forgetBackendReads(prefix: string, transport: typeof fetch = fetch) {
+  const st = stateOf(transport)
+  st.stable.delete(prefix)
+  for (const [key, entry] of st.reads) if (under(key, prefix)) forget(st, key, entry)
+}
+/** Registers a portfolio whose stored evidence can't change under `revision` (the hosted read-only Sample at its
+ *  authorized capture): its reads are kept for READ_PINNED_MS. Another revision forgets what was kept under the earlier
+ *  one. */
+export function pinBackendReads(prefix: string, revision: string, transport: typeof fetch = fetch) {
+  const st = stateOf(transport)
+  const known = st.stable.get(prefix)
+  if (known === revision) return
+  if (known !== undefined) forgetBackendReads(prefix, transport)
+  st.stable.set(prefix, revision)
+  // Reads of this load (same generation) already describe this revision.
+  for (const [key, entry] of st.reads) if (under(key, prefix) && entry.generation === st.generation) entry.ttl = READ_PINNED_MS
+}
+const ttlOf = (st: TransportState, key: string) => {
+  for (const prefix of st.stable.keys()) if (under(key, prefix)) return READ_PINNED_MS
+  return READ_WINDOW_MS
 }
 /** For tests and diagnostics: the reusable reads currently held for a transport. */
 export const backendReadStats = (transport: typeof fetch = fetch) => { const st = stateOf(transport); return { entries: st.reads.size, bytes: st.bytes, active: st.active, queued: st.queue.length, generation: st.generation } }
@@ -91,7 +121,6 @@ function readKey(path: string) {
   const normalized = query.toString()
   return normalized ? path.slice(0, index) + '?' + normalized : path.slice(0, index)
 }
-const pinned = (key: string) => /[?&]asOf=/.test(key)
 
 function isComputation(path: string) {
   const route = path.split('?')[0]
@@ -140,7 +169,7 @@ export function backendRequest(path: string, body?: object, transport: typeof fe
   const generation = st.generation
   let size = 0
   const p = limited(st, () => send(path, undefined, transport, undefined, (n) => { size = n }))
-  const entry: ReadEntry = { completedAt: null, p, generation, ttl: pinned(key) ? READ_PINNED_MS : READ_WINDOW_MS, bytes: 0 }
+  const entry: ReadEntry = { completedAt: null, p, generation, ttl: ttlOf(st, key), bytes: 0 }
   st.reads.set(key, entry)
   void p.then(() => {
     // Completed after a mutation started or settled: the result may be stale, so it is not kept.
@@ -332,6 +361,7 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
     const checkedAt = new Date().toISOString()
     let portfolioId = id
     let hostedReadOnly = false
+    let captureRevision: string | null = null
     let refreshIssue: string | null = null
     let refreshed: LivePortfolio['refresh'] = null
     if (id === DEMO_ID) {
@@ -349,15 +379,20 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
       }
       portfolioId = demo.portfolioId
       sampleId = demo.portfolioId
+      captureRevision = demo.revision
       if (refresh && !hostedReadOnly) refreshed = await sweep(portfolioId, demo.revision)
       if (refreshed && (!refreshed.complete || Object.keys(refreshed.statuses).some((st) => st !== 'observed'))) refreshIssue = 'partial_market_refresh'
     }
     const prefix = 'portfolios/' + encodeURIComponent(portfolioId)
+    // An explicit refresh reads everything again (a Sample refresh sweep has already cleared reads as a mutation).
+    if (refresh) forgetBackendReads(prefix, transport)
     // The valuation fixes the cutoff; every other result is requested at that same cutoff. Scope discovery doesn't
     // depend on it, so both are read together; denominations follow and never hold the first paint.
     const scopeRead = settle(request(prefix + '/analytics/scope').then(readScope))
     const valuation = readValuation(await request(prefix + '/tracking/valuation'))
     const asOf = valuation.asOf
+    // The hosted Sample is read-only and valued at its authorized capture: its reads are stable for that capture.
+    if (hostedReadOnly && captureRevision && valuation.valuationClock === 'authorized_capture') pinBackendReads(prefix, captureRevision, transport)
     const denominationRead = settle(request(prefix + '/analytics/denominations?' + new URLSearchParams({ asOf })).then(readDenominations))
     const scopeRes = await scopeRead
     const assets = scopeRes.ok ? scopeAssets(scopeRes.value) : [...new Set(valuation.cash.map((c) => c.asset))].sort()

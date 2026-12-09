@@ -3,10 +3,14 @@
      GET /markets/:id[?asOf]     identity, outcomes, lifecycle by cutoff, trading window, verified resolution, reviewed
                                  relationships and `navigation` (the official page, or the venue's home page)
      GET /market-events/:id      event, constituent markets (paged), reviewed relationships and `navigation`
+     GET /markets/details?ids=, GET /market-events/details?ids=   (≤ 50) the same details for several ids at once
+
+   Details requested together (a list's rows rendering at once) are read in one batch per 50 ids; a single id uses its
+   own route. An id the backend lists as not found fails like its own route's 404.
 
    Ids are registered catalog UUIDs (a Sample capture's ids are owner-scoped aliases, `identity.kind=sample_capture`).
    Values the backend doesn't establish stay null. Results are cached briefly per id. */
-import { backendRequest } from '../liveWorkspace'
+import { backendRequest, BackendError } from '../liveWorkspace'
 import { officialLink, upstreamNavigation, type OfficialLinkState, type UpstreamNavigation } from '../../lib/officialLink'
 import { ContractError } from './contracts'
 
@@ -104,13 +108,53 @@ function cached<T>(key: string, load: () => Promise<T>): Promise<T> {
   return p
 }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+/* Detail reads issued in the same task are collected and read together. */
+type Kind = 'markets' | 'market-events'
+type Waiter = { resolve: (raw: unknown) => void; reject: (e: unknown) => void }
+const batches = new Map<typeof fetch, Map<Kind, Map<string, Waiter[]>>>()
+const BATCH = 50
+function batched(kind: Kind, id: string, t: typeof fetch): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    let byKind = batches.get(t)
+    if (!byKind) { byKind = new Map(); batches.set(t, byKind) }
+    let queue = byKind.get(kind)
+    if (!queue) {
+      queue = new Map()
+      byKind.set(kind, queue)
+      setTimeout(() => { byKind!.delete(kind); if (!byKind!.size) batches.delete(t); flush(kind, queue!, t) }, 0)
+    }
+    const waiting = queue.get(id) ?? []
+    waiting.push({ resolve, reject })
+    queue.set(id, waiting)
+  })
+}
+function flush(kind: Kind, queue: Map<string, Waiter[]>, t: typeof fetch) {
+  const ids = [...queue.keys()]
+  for (let i = 0; i < ids.length; i += BATCH) {
+    const chunk = ids.slice(i, i + BATCH)
+    const settle = (id: string, ok: boolean, value: unknown) => { for (const w of queue.get(id) ?? []) (ok ? w.resolve : w.reject)(value) }
+    if (chunk.length === 1) {
+      backendRequest(kind + '/' + chunk[0], undefined, t).then((raw) => settle(chunk[0]!, true, raw), (e: unknown) => settle(chunk[0]!, false, e))
+      continue
+    }
+    backendRequest(kind + '/details?' + new URLSearchParams({ ids: chunk.join(',') }), undefined, t).then((raw) => {
+      const items = new Map((isObj(raw) && Array.isArray(raw.items) ? raw.items : []).filter(isObj).flatMap((r) => (s(r.id) ? [[s(r.id)!, r] as const] : [])))
+      for (const id of chunk) {
+        const item = items.get(id)
+        if (item?.status === 'available' && isObj(item.detail)) settle(id, true, item.detail)
+        else if (item?.status === 'not_found') settle(id, false, new BackendError('not_found', 'not_found', 404))
+        else settle(id, false, new ContractError(kind + '.details'))
+      }
+    }, (e: unknown) => { for (const id of chunk) settle(id, false, e) })
+  }
+}
 export function readLiveMarket(id: string, t: typeof fetch = fetch): Promise<MarketDetail> {
   if (!UUID.test(id)) return Promise.reject(new ContractError('market_id'))
-  return cached('m:' + id, () => backendRequest('markets/' + id, undefined, t).then(readMarketDetail))
+  return cached('m:' + id, () => batched('markets', id, t).then(readMarketDetail))
 }
 export function readLiveEvent(id: string, t: typeof fetch = fetch): Promise<EventDetail> {
   if (!UUID.test(id)) return Promise.reject(new ContractError('event_id'))
-  return cached('e:' + id, () => backendRequest('market-events/' + id, undefined, t).then(readEventDetail))
+  return cached('e:' + id, () => batched('market-events', id, t).then(readEventDetail))
 }
 /** Event names for lists, up to 100 per backend read (GET /market-events/names): the name and how many markets the event
  *  lists. Cached per tab like the details; events the owner can't read are absent, never guessed. */

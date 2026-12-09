@@ -1,5 +1,5 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
-import { backendReadStats, backendRequest, BackendError, eligiblePeriod, failureKind, liveWorkspaceService, refreshPacing, reportingValuation, resetBackendReads } from './liveWorkspace'
+import { backendReadStats, backendRequest, BackendError, eligiblePeriod, failureKind, liveWorkspaceService, refreshPacing, reportingValuation, resetBackendReads, pinBackendReads, forgetBackendReads, classify } from './liveWorkspace'
 import { readValuation } from './live/contracts'
 import * as fx from './live/fixtures'
 
@@ -229,22 +229,60 @@ describe('request coalescing', () => {
     }
   })
 
-  it('keeps a result pinned to an explicit cutoff across navigation, until a mutation', async () => {
+  it('keeps a stable portfolio\'s reads across navigation until a mutation, a new revision, a refresh or expiry', async () => {
     vi.useFakeTimers()
     try {
       const transport = vi.fn<typeof fetch>(async () => Response.json({ available: true }))
+      pinBackendReads('portfolios/p', 'capture-1', transport)
       const path = 'portfolios/p/analytics/performance?asset=USD&asOf=2026-12-08T18%3A52%3A12.112Z&from=x'
       const first = backendRequest(path, undefined, transport)
       await first
       vi.advanceTimersByTime(5 * 60_000)
       expect(backendRequest(path, undefined, transport)).toBe(first)
       expect(transport).toHaveBeenCalledTimes(1)
-      await backendRequest('portfolios/p/scenarios', {}, transport)
+      await backendRequest('portfolios/p/scenarios', {}, transport) // a mutation
       await backendRequest(path, undefined, transport)
       expect(transport).toHaveBeenCalledTimes(3)
-      vi.advanceTimersByTime(10 * 60_000 + 1)
+      vi.advanceTimersByTime(10 * 60_000 + 1) // expiry
       await backendRequest(path, undefined, transport)
       expect(transport).toHaveBeenCalledTimes(4)
+      pinBackendReads('portfolios/p', 'capture-1', transport) // the same revision keeps what was read
+      await backendRequest(path, undefined, transport)
+      expect(transport).toHaveBeenCalledTimes(4)
+      pinBackendReads('portfolios/p', 'capture-2', transport) // another capture
+      await backendRequest(path, undefined, transport)
+      expect(transport).toHaveBeenCalledTimes(5)
+      forgetBackendReads('portfolios/p', transport) // an explicit refresh
+      await backendRequest(path, undefined, transport)
+      expect(transport).toHaveBeenCalledTimes(6)
+      vi.advanceTimersByTime(1501) // no longer stable: only coalesced
+      await backendRequest(path, undefined, transport)
+      expect(transport).toHaveBeenCalledTimes(7)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('an explicit cutoff alone is not proof of immutability: other portfolios and market reads are only coalesced', async () => {
+    vi.useFakeTimers()
+    try {
+      const transport = vi.fn<typeof fetch>(async () => Response.json({ ok: true }))
+      pinBackendReads('portfolios/sample', 'capture-1', transport)
+      const paths = ['portfolios/actual/analytics/exposure?asset=USD&asOf=2026-11-01T00%3A00%3A00.000Z', 'portfolios/sample2/accounting?asOf=t',
+        'market-events/e1', 'portfolios']
+      for (const path of paths) await backendRequest(path, undefined, transport)
+      await Promise.all(paths.map((path) => backendRequest(path, undefined, transport))) // within the window: shared
+      expect(transport).toHaveBeenCalledTimes(4)
+      vi.advanceTimersByTime(1501)
+      for (const path of paths) await backendRequest(path, undefined, transport)
+      expect(transport).toHaveBeenCalledTimes(8)
+      // An identity change forgets the stable registration too.
+      await backendRequest('portfolios/sample/analytics/exposure?asset=USD&asOf=t', undefined, transport)
+      resetBackendReads(transport)
+      await backendRequest('portfolios/sample/analytics/exposure?asset=USD&asOf=t', undefined, transport)
+      vi.advanceTimersByTime(1501)
+      await backendRequest('portfolios/sample/analytics/exposure?asset=USD&asOf=t', undefined, transport)
+      expect(transport).toHaveBeenCalledTimes(11)
     } finally {
       vi.useRealTimers()
     }
@@ -307,6 +345,10 @@ it('publishes valuation before exposure settles and acquires platform history on
 })
 
 describe('request cache correctness', () => {
+  it('reads a busy refusal as a transient limit, not a calculation failure', () => {
+    expect(classify(503, 'service_busy')).toBe('rate_limited')
+    expect(classify(503, 'temporarily_unavailable')).toBe('backend')
+  })
   const pinnedPath = 'portfolios/p/analytics/exposure?asset=USD&asOf=2026-12-08T18%3A52%3A12.112Z'
   it('never keeps a read that started before a mutation and completed after it committed', async () => {
     let answer!: (response: Response) => void

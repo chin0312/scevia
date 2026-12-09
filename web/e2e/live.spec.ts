@@ -196,9 +196,11 @@ test('Risk: backend event concentration on committed capital and market value; v
 })
 
 test('Overlap: compare portfolios reads the backend weighted overlap; relationships come from reviewed event detail', async ({ page }) => {
-  const calls = await backend(page, (path, _q, method) => path === `market-events/${fx.BTC.event}`
-    ? { body: { event: { id: fx.BTC.event, providerCode: 'hyperliquid', name: fx.BTC.title }, identity: { kind: 'canonical', nativeId: 'btc' }, navigation: { kind: 'venue', url: 'https://app.hyperliquid.xyz/' }, markets: [],
-      relationships: [{ eventAId: fx.BTC.event, eventBId: fx.HYPE.event, relationshipClass: 'mutually_exclusive', review: 'confirmed' }] } }
+  const btcEvent = { event: { id: fx.BTC.event, providerCode: 'hyperliquid', name: fx.BTC.title }, identity: { kind: 'canonical', nativeId: 'btc' }, navigation: { kind: 'venue', url: 'https://app.hyperliquid.xyz/' }, markets: [],
+    relationships: [{ eventAId: fx.BTC.event, eventBId: fx.HYPE.event, relationshipClass: 'mutually_exclusive', review: 'confirmed' }] }
+  // Held events' details are read together (one batch); only the BTC event is readable.
+  const calls = await backend(page, (path, q, method) => path === `market-events/${fx.BTC.event}` ? { body: btcEvent }
+    : path === 'market-events/details' ? { body: { items: (q.get('ids') ?? '').split(',').map((id) => (id === fx.BTC.event ? { id, status: 'available', detail: btcEvent } : { id, status: 'not_found' })) } }
     : (method === 'POST' && path.endsWith('/analytics/overlap')
     ? { body: { asOf: '2026-12-01T00:00:00Z', asset: 'USDC', dimension: 'byEvent', basis: 'selected_tracked_open_positions_native_marked_value_excluding_cash', ratio: '0.42', methodology: 'sum_minimum_weights_on_selected_marked_positions', coverage: 'comparable_known_subset',
       left: { markedDenominator: '10', unmarkedHoldings: 1, unmappedHoldings: 0, unmappedKnownValue: '0', unmatchedMappedWeight: '0.58' }, right: { markedDenominator: '20', unmarkedHoldings: 0, unmappedHoldings: 1, unmappedKnownValue: '2', unmatchedMappedWeight: '0.48' },
@@ -217,7 +219,7 @@ test('Overlap: compare portfolios reads the backend weighted overlap; relationsh
   await card.getByRole('tab', { name: 'Relationships' }).click()
   await expect(card).toContainText('isn’t independence')
   // One event's detail was answered with a reviewed relationship; the other couldn't be read and stays unknown.
-  expect(calls.some((c) => c === `GET market-events/${fx.BTC.event}`)).toBe(true)
+  expect(calls.some((c) => c === `GET market-events/${fx.BTC.event}` || (c.startsWith('GET market-events/details') && c.includes(fx.BTC.event)))).toBe(true)
   await expect(card).toContainText('couldn’t be checked for reviewed relationships')
   await card.getByRole('button', { name: /Mutually exclusive|exclusive/i }).first().click()
   await expect(card).toContainText('Maintainer-reviewed by the backend')
