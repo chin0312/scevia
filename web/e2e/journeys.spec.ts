@@ -611,6 +611,9 @@ test('constraints and fee settings are per scenario; a scratch scenario shows no
 
 test('unavailable values stay unavailable: beyond the event limit and without a reference price', async ({ page }) => {
   await page.goto('/scenario-lab')
+  // The Lab is loaded lazily and writes its own state when it mounts; seed the legacy keys only after that, or its
+  // current active key ('base') would take precedence over the legacy one on reload.
+  await expect(page.getByRole('heading', { name: 'Scenario Lab', level: 1 })).toBeVisible()
   await page.evaluate(() => sessionStorage.clear())
   const markets = ['pm-eth-5k', 'ks-fedjan-cut', 'ks-fedjan-hold', 'pm-gdp-q4', 'ks-nyc-jan-warm', 'pm-lakers-2027', 'pm-sol-500', 'ks-unemp-45']
   await page.evaluate((ids) => {
@@ -961,6 +964,9 @@ test('holdings: the row menu records against the holding, filters its transactio
   await row.hover()
   await row.getByRole('button', { name: `Actions for ${name}` }).click()
   const menu = page.getByRole('menu', { name: `Actions for ${name}` })
+  // An open menu stays visible when the pointer leaves its row.
+  await page.mouse.move(4, 4)
+  await expect(menu).toBeVisible()
   for (const item of ['View position details', 'View related transactions', 'Explore in Scenario Lab']) await expect(menu.getByRole('menuitem', { name: item })).toBeVisible()
   // A connected account's quantities come from its source: it offers review, not an edit.
   await expect(menu.getByRole('menuitem', { name: 'Review records' })).toBeVisible()

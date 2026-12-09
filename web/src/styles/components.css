@@ -195,7 +195,9 @@ table.dt { width: 100%; border-collapse: collapse; }
 .mk b { display: block; font-weight: var(--font-weight-medium); }
 .mk small { font-size: var(--font-size-xs); color: var(--color-text-tertiary); }
 .row-act { visibility: hidden; }
-.dt tr:hover .row-act, .dt tr.hover .row-act { visibility: visible; }
+/* Also while focus is in the row (keyboard reach) and while its menu is open: an open menu never disappears because
+   the pointer left the row. */
+.dt tr:hover .row-act, .dt tr.hover .row-act, .dt tr:focus-within .row-act, .row-act:has(.menu) { visibility: visible; }
 .foot { padding: var(--space-3) var(--space-6); border-top: 1px solid var(--color-border-subtle); display: flex; justify-content: space-between; font-size: var(--font-size-xs); color: var(--color-text-tertiary); }
 
 /* ── Payoff bar ──────────────────────────── */

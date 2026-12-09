@@ -88,7 +88,7 @@ export interface RefreshResult { snapshot: WorkspaceSnapshot; changed: boolean }
 
 export interface WorkspaceService {
   list(): Promise<WorkspaceSummary[]>
-  load(id: string): Promise<WorkspaceSnapshot>
+  load(id: string, publish?: (snapshot: WorkspaceSnapshot) => void): Promise<WorkspaceSnapshot>
   /** Ask the source for newer data. `changed` is true only when a revision moved. */
   refresh(current: WorkspaceSnapshot): Promise<RefreshResult>
   /** Create an actual portfolio, when the service can (a backend owner's own portfolio). */
