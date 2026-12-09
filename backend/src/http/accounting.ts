@@ -83,7 +83,8 @@ function concurrentWrite(error: unknown): boolean {
 
 
 export function registerAccountingRoutes(app: FastifyInstance, database: Database, resolvePublic?: (url: string, type: import('../scenarios/public-market.js').PublicSelection['assetIdType'], assetId?: string) => Promise<unknown>,
-  stress?: { coingecko: CoinGeckoAccess; budget?: { reserve(provider: string, units?: number): Promise<void> } }, refreshPaperMarket?: RefreshPaperMarket) {
+  stress?: { coingecko: CoinGeckoAccess; budget?: { reserve(provider: string, units?: number): Promise<void> } }, refreshPaperMarket?: RefreshPaperMarket, publicDemoCapturedValuation = false) {
+  const allocationProjections = new Map<string, { expires: number; project: ReturnType<typeof prepareHistoricalProjection> }>()
   async function owned(portfolioId: string, ownerId: string) {
     const [row] = await database.select({ id: portfolios.id }).from(portfolios)
       .where(and(eq(portfolios.id, portfolioId), eq(portfolios.ownerId, ownerId), eq(portfolios.simulationOnly, false))).limit(1)
@@ -2002,7 +2003,17 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         .from(users).where(eq(users.id, request.principalId!)).limit(1) : []
       const rates = scope.currency && monetary ? await loadFx(tx, selectedCutoffs[0] ?? from, selectedCutoffs.at(-1) ?? asOf,
         { assets: nativeAssets, currency: scope.currency, mode: scope.evidenceMode, cutoffs: fxAnchors(selectedCutoffs) }) : []
-      const project = from === asOf ? (cutoff: string) => replayAccounting(evidence, cutoff) : prepareHistoricalProjection(evidence)
+      const projectionKey = from !== asOf && evidence.length <= 6000
+        ? digest([request.principalId, portfolioId, from, asOf, selectedCutoffs, scope.evidenceMode, evidence])
+        : null
+      const previous = projectionKey ? allocationProjections.get(projectionKey) : undefined
+      const project = from === asOf ? (cutoff: string) => replayAccounting(evidence, cutoff)
+        : previous && previous.expires > Date.now() ? previous.project : prepareHistoricalProjection(evidence)
+      if (projectionKey && (!previous || previous.project !== project)) {
+        allocationProjections.delete(projectionKey)
+        allocationProjections.set(projectionKey, { expires: Date.now() + 30_000, project })
+        if (allocationProjections.size > 4) allocationProjections.delete(allocationProjections.keys().next().value!)
+      }
       const markedBasis = scope.basis === 'marked_value' || scope.basis === 'cash_inclusive'
       const items = selectedCutoffs.map((at) => {
         const state = project(at)
@@ -2681,7 +2692,12 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     const query = z.object({ asset: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/).optional(), currency: reportingCurrency.optional() }).strict().safeParse(request.query)
     if (!query.success) return reply.code(422).send({ error: { code: 'invalid_tracking_scope' } })
     return database.transaction(async (tx) => {
-      const asOf = new Date().toISOString()
+      const now = new Date().toISOString()
+      const [sample] = publicDemoCapturedValuation ? await tx.select({ demo: portfolios.demo }).from(portfolios)
+        .where(and(eq(portfolios.id, portfolioId), eq(portfolios.ownerId, request.principalId!))).limit(1) : []
+      const approved = sample?.demo?.dataset
+      const capturedAt = approved?.evidenceKind === 'authorized_capture' && approved.capturedAt <= now ? approved.capturedAt : null
+      const asOf = capturedAt ?? now
       const input = await loadEvidence(portfolioId, asOf, undefined, tx)
       if (input.truncated || input.tracking.truncated) return reply.code(422).send({ error: { code: 'valuation_work_limit' } })
       const financial = input.evidence.filter((row) => (!row.marketReference || row.observation.terminalMarketReference || row.marketReference.method === 'catalog_presence_unverified') && row.observation.timestamp <= asOf)
@@ -2734,7 +2750,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         qualified, known.revision, known.knownSubtotal, trackedHoldingsReporting, trackedGains, independentlyObserved, exposureDigest, exposure ? input.coverage : null, exposure ? input.demoCapture?.trackingCoverage : null])
       reply.header('etag', '"' + revision + '"').header('cache-control', 'private, no-cache')
       if (request.headers['if-none-match'] === '"' + revision + '"') return reply.code(304).send()
-      return { asOf, financialRevision, marketRevision, revision, ...result }
+      return { asOf, valuationClock: capturedAt ? 'authorized_capture' : 'request_time', financialRevision, marketRevision, revision, ...result }
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
   })
 

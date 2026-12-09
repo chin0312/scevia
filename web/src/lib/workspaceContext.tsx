@@ -56,11 +56,12 @@ export function WorkspaceProvider({ children, service: given, autoRefreshMin = 0
 
   const load = useCallback((id: string) => {
     const n = ++req.current
-    service.load(id).then((s) => {
+    const accept = (s: WorkspaceSnapshot) => {
       if (req.current !== n) return
       setSnapshot(s)
       if (hasData(s)) setList((items) => items.some((item) => item.id === s.summary.id) ? items : [...items, s.summary])
-    }).catch((e: unknown) => {
+    }
+    service.load(id, accept).then(accept).catch((e: unknown) => {
       // Keep the kind of failure (authorization, backend, invalid response…) so it isn't presented as empty data.
       const kind = e && typeof e === 'object' && 'kind' in e && typeof e.kind === 'string' ? e.kind : 'load_failed'
       if (req.current === n) setSnapshot((cur) => ({ ...cur, status: 'error', reason: kind }))

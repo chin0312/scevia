@@ -334,7 +334,7 @@ export default function LiveScenarioLab() {
           <div className="actions">
             <Button variant="ghost" icon="plus" onClick={() => setStage('home')}>New scenario</Button>
             <Button variant="ghost" icon="reset" disabled={!changes.length && !input.funding.length} onClick={() => { setChanges([]); setFunding({}); setOutcomes({}) }}>Reset</Button>
-            <Button variant="primary" icon="save" disabled={!dirty || blocked || !result?.v || saving === 'saving'} title={blocked ? 'Fix the highlighted inputs first' : undefined} onClick={() => void save()}>{saving === 'saving' ? 'Saving…' : !dirty ? 'Saved' : 'Save scenario'}</Button>
+            <Button variant="primary" icon="save" disabled={live.readOnlyDemo || !dirty || blocked || !result?.v || saving === 'saving'} title={blocked ? 'Fix the highlighted inputs first' : undefined} onClick={() => void save()}>{saving === 'saving' ? 'Saving…' : !dirty ? 'Saved' : 'Save scenario'}</Button>
           </div>
         </section>
         {saving && saving !== 'saving' && <Callout tone="warn" icon="alert">Not saved. {saving}</Callout>}
@@ -398,7 +398,7 @@ export default function LiveScenarioLab() {
         {stage === 'Analyze' && (!shown?.v ? <Card><div className="card-b">{shown?.error ? <Callout tone="warn" icon="alert">Not calculated. {shown.error}</Callout> : blocked ? <Callout icon="info">Fix the highlighted inputs in Build to see the analysis. <button type="button" className="link" onClick={() => setStage('Build')}>Back to Build</button></Callout> : <div className="skeleton" style={{ height: 320 }} aria-busy="true" aria-label="Calculating" />}</div></Card>
           : <AnalyzeView r={shown.v} start={start0} asset={currency} info={info} venueOf={bucketVenue} outcomes={input.outcomes.length} onEdit={() => setStage('Build')}
             extra={<>
-              {!scratch && <StressCard portfolioId={live.portfolioId} />}
+              {!scratch && !live.readOnlyDemo && <StressCard portfolioId={live.portfolioId} />}
             </>} />)}
 
         {stage === 'Compare' && (root ? <SavedScenarios root={root} scratch={scratch} tick={savedTick} name={name} onChanged={() => undefined} /> : <div className="skeleton" style={{ height: 160 }} aria-busy="true" aria-label="Loading scenarios" />)}

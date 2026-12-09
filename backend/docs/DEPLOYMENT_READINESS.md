@@ -35,9 +35,9 @@ Use only approved owner-scoped Sample configuration and shared market, lifecycle
 - Every visitor reads as the pre-provisioned owner `PUBLIC_DEMO_PRINCIPAL_ID`. No external issuer is required, and `DEV_AUTH_TOKEN` is still rejected.
 - Reads are allowed. So are the non-GET routes that compute without storing anything (`PUBLIC_DEMO_COMPUTATIONS` in `src/http/app.ts`):
   - scenario baseline, evaluation and comparison;
-  - overlap, underlying stress and conditional settlement;
-  - aligned references;
-  - the Sample's own capture refresh.
+  - overlap and conditional settlement;
+  - aligned references and Historical Replay evaluation.
+- To use the persisted authorized capture time for hosted Sample valuation, set `PUBLIC_DEMO_CAPTURED_VALUATION=YES`. Validate coverage on the sanitized staging database before enabling it. Valuation returns `valuationClock: authorized_capture` and its `asOf`; analytical clients use that cutoff. The default remains request time. Actual, Paper and independent Replay clocks are unchanged.
 - Every other write answers `403 read_only_demo`. The frontend shows "This public demo is read-only."
 - Set `REQUESTS_PER_MINUTE` (for example 600) so the Scenario Lab's parallel previews fit.
 - The hosted database must already hold the owner, the Sample portfolio (its capture is stored with it) and the shared market, lifecycle, FX and review evidence. Copy those from an approved environment; never copy private wallets or unrelated workspaces.

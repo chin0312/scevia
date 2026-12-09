@@ -56,6 +56,7 @@ export const QualityChip = ({ q }: { q: Quality | null }) => (q === 'carry_forwa
 /** Why one result isn't shown: its own failure, named, while the rest of the page stays usable. */
 export function Unavailable<T>({ r, what }: { r: Outcome<T>; what: string }) {
   if (r.ok) return null
+  if (r.code === 'loading_scope') return <p className="unavailable" role="status">Loading {what.toLowerCase()}…</p>
   return <p className="unavailable" role="status">{what} unavailable. {r.kind === 'not_eligible' ? reasonText(r.code) : FAILURE_TEXT[r.kind]} <span className="mono">{r.kind === 'not_eligible' ? '' : r.code}</span></p>
 }
 
@@ -89,11 +90,23 @@ const subscribeScope = (f: () => void) => { scopeSubs.add(f); return () => { sco
 export function setScopeChoice(portfolioId: string, v: string) { scopeChoice.set(portfolioId, v); scopeSubs.forEach((f) => f()) }
 const openCount = (s: LiveScope) => (s.exposure.ok ? s.exposure.value.instruments.filter((i) => i.lifecycle === 'open').length : undefined)
 const sumCounts = (xs: LiveScope[]) => xs.reduce<number | undefined>((n, s) => (n == null || openCount(s) == null ? undefined : n + openCount(s)!), 0)
-export function useScope(live: LivePortfolio) {
+export function useScope(live: LivePortfolio, history = true) {
   const venues = live.venues.map((v) => v.venue).sort((a, b) => VENUE_ORDER.indexOf(a) - VENUE_ORDER.indexOf(b) || a.localeCompare(b))
   const chosen = useSyncExternalStore(subscribeScope, () => scopeChoice.get(live.portfolioId) ?? ALL_ASSETS)
   const venue = venues.includes(chosen) && venues.length > 1 ? chosen : null
-  const own = venue ? live.venues.find((v) => v.venue === venue)!.scopes : live.scopes
+  const [loaded, setLoaded] = useState<{ loader: LivePortfolio['loadVenue']; venue: string; scopes: LiveScope[] }>()
+  const loader = live.loadVenue
+  useEffect(() => {
+    if (!loader || !venue) return
+    let active = true
+    void loader(venue, history).then((scopes) => {
+      if (active) setLoaded({ loader, venue, scopes })
+    }, () => undefined)
+    return () => { active = false }
+  }, [loader, venue, history])
+  const own = venue
+    ? loaded && loaded.loader === loader && loaded.venue === venue ? loaded.scopes : live.venues.find((v) => v.venue === venue)!.scopes
+    : live.scopes
   // One platform: its busiest asset (a platform normally settles in one asset). All: every asset, or the only one.
   const busiest = [...own].sort((a, b) => (openCount(b) ?? 0) - (openCount(a) ?? 0))[0]
   const all = !venue && live.scopes.length > 1

@@ -238,7 +238,7 @@ export default function LiveOverview() {
         <TransactionHistory />
       </SectionRail>
       <main>
-        <PageHead anchor={false} title="Portfolio overview" caption={[paper && snapshot.summary.paper ? `Paper portfolio, tracked since ${day(snapshot.summary.paper.inceptionAt)}` : null, venue ? `${venueName(venue)}${scopes.length > 1 ? `, ${asset}` : ''}` : null].filter(Boolean).join(' · ') || undefined} actions={control} />
+        <PageHead anchor={false} title="Portfolio overview" caption={[v.valuationClock === 'authorized_capture' ? `Captured valuation · ${day(v.asOf)}` : null, paper && snapshot.summary.paper ? `Paper portfolio, tracked since ${day(snapshot.summary.paper.inceptionAt)}` : null, venue ? `${venueName(venue)}${scopes.length > 1 ? `, ${asset}` : ''}` : null].filter(Boolean).join(' · ') || undefined} actions={control} />
         <LiveNotices live={live} scope={scope} />
 
         <div className="grid g-21 ov-hero anchor" id="summary">

@@ -246,3 +246,41 @@ describe('request coalescing', () => {
     expect(transport).toHaveBeenCalledTimes(5)
   })
 })
+
+it('does not reuse reads observed while a mutation was pending', async () => {
+  let commit!: (response: Response) => void
+  const transport = vi.fn<typeof fetch>()
+    .mockImplementationOnce(() => new Promise((resolve) => { commit = resolve }))
+    .mockResolvedValueOnce(Response.json({ revision: 'before' }))
+    .mockResolvedValueOnce(Response.json({ revision: 'after' }))
+  const write = backendRequest('portfolios/p/scenarios', {}, transport)
+  await expect(backendRequest('portfolios', undefined, transport)).resolves.toEqual({ revision: 'before' })
+  commit(Response.json({ saved: true }))
+  await write
+  await expect(backendRequest('portfolios', undefined, transport)).resolves.toEqual({ revision: 'after' })
+})
+
+it('publishes valuation before exposure settles and acquires platform history on selection', async () => {
+  const paths: string[] = []
+  let release!: () => void
+  const hold = new Promise<void>((resolve) => { release = resolve })
+  const base = backend(undefined, paths)
+  const transport: typeof fetch = async (input, options) => {
+    if (String(input).includes('/analytics/exposure')) await hold
+    return base(input, options)
+  }
+  const service = liveWorkspaceService(transport)
+  let published!: (snapshot: Awaited<ReturnType<typeof service.load>>) => void
+  const initial = new Promise<Awaited<ReturnType<typeof service.load>>>((resolve) => { published = resolve })
+  const full = service.load('demo', published)
+  const first = await initial
+  expect(first.live?.valuation.holdings).toBeDefined()
+  expect(first.live?.scopes[0]?.exposure).toMatchObject({ code: 'loading_scope' })
+  expect(paths.some((path) => path.includes('/analytics/performance'))).toBe(false)
+  release()
+  const later = await full
+  expect(later.live?.scopes[0]?.exposure.ok).toBe(true)
+  expect(paths.some((path) => path.includes('/analytics/performance'))).toBe(false)
+  await later.live?.loadVenue?.(later.live.venues[0]!.venue)
+  expect(paths.some((path) => path.includes('/analytics/performance'))).toBe(true)
+})
