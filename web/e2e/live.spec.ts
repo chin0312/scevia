@@ -606,10 +606,11 @@ test('Scenario Lab: a frozen backend baseline, an explicit change with an unknow
   await expect(pick.getByText(/^Start, /).first()).toBeVisible()
   await expect(page.getByLabel('Value at reference marks, absolute')).toContainText(/Trim HYPE\s*100 USD/)
   await expect(page.getByRole('heading', { name: 'Capital deployment' })).toBeVisible()
-  await expect(page.getByRole('heading', { name: 'Allocation by category' })).toBeVisible()
+  // The frozen fixture has no category evidence for every held instrument.
+  await expect(page.getByRole('heading', { name: 'Allocation by category' })).toHaveCount(0)
   await expect(page.getByRole('heading', { name: /Detailed comparison/ })).toBeVisible()
   await page.getByRole('radio', { name: '% of own start' }).check()
-  await expect(page.getByLabel('Value at reference marks, % of own start')).toBeVisible()
+  await expect(page.getByLabel('Value at reference marks, % of own start')).toContainText('−0.3%')
 })
 
 test('Historical Replay has its own page, entered from the Lab’s home; nothing is evaluated until built', async ({ page }) => {
