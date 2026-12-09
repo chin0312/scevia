@@ -81,7 +81,7 @@ Each settlement view (`before`, `verified`, `conditional`) carries `payoffs`, de
 
 Feasibility is exact enumeration per constraint component of at most 12 markets. A larger component, or one connected to a market without a reviewed rule, leaves its markets' feasibility and events unavailable (`status: partial`). No outcome is weighted by likelihood, and markets without a constraint are not assumed independent: their pairs simply have no excluded combination.
 
-Denomination scenario PATCH accepts an explicit `assumedUsdPerUnit` revision. Omission preserves the frozen assumptions and `null` clears them. Saved evaluation and rebase keep each account's native funding and settlement separate. A demo public outcome that exactly matches a held provider-native instrument resolves to the existing simulated canonical ID. A PUSD alias uses only an owned capture that independently identifies the same instrument and denomination. USDC-coded public prices and fees do not become PUSD evidence.
+Denomination scenario PATCH accepts an optional `name`; a name alone renames the saved scenario without re-evaluating or changing its frozen components. It also accepts an explicit `assumedUsdPerUnit` revision. Omission preserves the frozen assumptions and `null` clears them. Saved evaluation and rebase keep each account's native funding and settlement separate. A demo public outcome that exactly matches a held provider-native instrument resolves to the existing simulated canonical ID. A PUSD alias uses only an owned capture that independently identifies the same instrument and denomination. USDC-coded public prices and fees do not become PUSD evidence.
 
 ## Independent virtual funding
 

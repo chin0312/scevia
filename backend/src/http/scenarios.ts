@@ -610,14 +610,21 @@ export function registerScenarioRoutes(app: FastifyInstance, db: Database,
     }
     return { ...frozen, components: frozen.components.map((row) => ({ ...row, input: edits[row.baseline.asset] ?? row.input })) }
   }
-  route('PATCH', bundlePath + '/:scenarioId', z.object({ revision, inputs: componentInputs, assumedUsdPerUnit: denominationEvaluation.shape.assumedUsdPerUnit.unwrap().nullable().optional() }).strict(),
+  route('PATCH', bundlePath + '/:scenarioId', z.object({ revision, name: name.optional(), inputs: componentInputs, assumedUsdPerUnit: denominationEvaluation.shape.assumedUsdPerUnit.unwrap().nullable().optional() }).strict(),
     async ({ portfolioId, scenarioId }, value, reply) => {
       const current = await getBundle(portfolioId, scenarioId!)
       if (!current) return notFound(reply)
       if (current.revision !== value.revision) return stale(reply)
+      if (value.name !== undefined && value.inputs === undefined && value.assumedUsdPerUnit === undefined) {
+        // A rename keeps the frozen scenario and its result exactly as saved.
+        return (await db.update(bundles).set({ name: value.name, revision: value.revision + 1, updatedAt: new Date() })
+          .where(and(eq(bundles.portfolioId, portfolioId), eq(bundles.id, scenarioId!), eq(bundles.revision, value.revision))).returning())[0] ?? stale(reply)
+      }
       const edited = applyComponentInputs(current.frozen, value.inputs)
       const frozen = value.assumedUsdPerUnit === undefined ? edited : { ...edited, assumedUsdPerUnit: value.assumedUsdPerUnit ?? undefined }
-      return await bundleUpdate(portfolioId, scenarioId!, value.revision, frozen) ?? stale(reply)
+      const updated = await bundleUpdate(portfolioId, scenarioId!, value.revision, frozen)
+      if (!updated || value.name === undefined) return updated ?? stale(reply)
+      return (await db.update(bundles).set({ name: value.name }).where(and(eq(bundles.id, updated.id), eq(bundles.revision, updated.revision))).returning())[0] ?? stale(reply)
     })
   route('POST', bundlePath + '/:scenarioId/instruments', extend.extend({ asset: sourceCommon.asset }),
     async ({ portfolioId, scenarioId }, value, reply) => {

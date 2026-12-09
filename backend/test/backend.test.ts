@@ -475,6 +475,12 @@ describe('migrations and canonical persistence', () => {
       components: draft.json().components.map((c: { baseline: { baselineToken: string }; input: unknown }) => ({ baselineToken: c.baseline.baselineToken, input: c.input })) } })
     expect(reopened.json()).toMatchObject({ reporting: { currency: 'SGD', endingValue: '237.6' } })
     expect((await app.inject({ method: 'POST', url: root + '/denomination-scenarios/' + crypto.randomUUID() + '/draft', headers, payload: {} })).statusCode).toBe(404)
+    const renamed = await app.inject({ method: 'PATCH', url: root + '/denomination-scenarios/' + stored.json().id, headers, payload: { revision: stored.json().revision, name: 'Renamed mixed' } })
+    expect(renamed.json()).toMatchObject({ name: 'Renamed mixed', revision: stored.json().revision + 1 })
+    expect((await app.inject({ method: 'GET', url: root + '/denomination-scenarios/' + stored.json().id, headers })).json())
+      .toMatchObject({ name: 'Renamed mixed', result: { reporting: { endingValue: '237.6' } } })
+    const staleRename = await app.inject({ method: 'PATCH', url: root + '/denomination-scenarios/' + stored.json().id, headers, payload: { revision: stored.json().revision, name: 'Again' } })
+    expect(staleRename.statusCode).toBe(409)
 
   })
 
