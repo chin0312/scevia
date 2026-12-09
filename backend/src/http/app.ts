@@ -441,10 +441,14 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       ...['/tracking/valuation', '/accounting/position-detail', '/accounting/instrument-catalog', '/accounting'].map((path) => [v1(path), 'opt_in'] as const),
     ]),
     clock: () => snapshotClock(options.database, false),
-    // The pool has 10 connections; leave room for cheap reads (ownership, clocks, catalog) while analytics run.
+    // The pool has 10 connections; leave room for cheap reads (ownership, clocks, catalog) while analytics run. Beyond
+    // 64 waiting computations a request is refused as busy (503, Retry-After) instead of queueing without bound.
     concurrency: 4,
+    maxWaiting: 64,
   })
-  app.decorate('readCacheStats', () => ({ ...reads.stats, entries: reads.responses.size, bytes: reads.responses.bytes }))
+  app.decorate('readCacheStats', () => ({ ...reads.stats, entries: reads.responses.size, bytes: reads.responses.bytes,
+    running: reads.gate.active, waiting: reads.gate.waiting, flights: reads.flights.size }))
+  app.decorate('readCacheSettled', reads.settled)
   if (process.env.SCEVIA_READ_CACHE !== 'off') app.addHook('onSend', reads.store)
   app.addHook('onSend', compressResponse)
 

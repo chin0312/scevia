@@ -62,27 +62,63 @@ export class BoundedCache<V> {
   clear() { this.rows.clear(); this.total = 0 }
 }
 
-/** Bounds concurrently running expensive work; waiting callers hold no database connection. */
+/** A place in a `Gate`: queued until `admitted` resolves, then running until released. */
+export interface Slot {
+  readonly admitted: Promise<void>
+  /** Leaves the queue if still waiting (returns true); a running slot is only freed by `release`. */
+  cancel(): boolean
+  /** Frees the slot (or leaves the queue). Idempotent: a slot is released exactly once. */
+  release(): void
+}
+export class GateFull extends Error { constructor() { super('gate_full') } }
+
+/**
+ * Bounds concurrently running expensive work and the number of callers waiting for it. Waiting callers hold no database
+ * connection; a caller that goes away while queued leaves the queue; a full queue refuses instead of growing.
+ */
 export class Gate {
   private running = 0
-  private readonly queue: (() => void)[] = []
-  constructor(private readonly limit: number) {}
-  async run<T>(work: () => Promise<T>): Promise<T> {
-    if (this.running >= this.limit) await new Promise<void>((resolve) => this.queue.push(resolve))
-    else this.running++
-    try { return await work() } finally {
-      const next = this.queue.shift()
-      if (next) next()
-      else this.running--
+  private readonly queue = new Set<() => void>()
+  constructor(private readonly limit: number, private readonly maxWaiting = Number.POSITIVE_INFINITY) {}
+  /** A slot, or null when `maxWaiting` callers are already queued. */
+  acquire(): Slot | null {
+    let phase: 'queued' | 'running' | 'released' = 'queued'
+    let admit!: () => void
+    const admitted = new Promise<void>((resolve) => { admit = resolve })
+    const start = () => { phase = 'running'; admit() }
+    if (this.running < this.limit) { this.running++; start() }
+    else if (this.queue.size >= this.maxWaiting) return null
+    else this.queue.add(start)
+    const leave = () => { this.queue.delete(start); phase = 'released' }
+    return {
+      admitted,
+      cancel: () => { if (phase !== 'queued') return false; leave(); return true },
+      release: () => {
+        if (phase === 'released') return
+        if (phase === 'queued') { leave(); return }
+        phase = 'released'
+        const next = this.queue.values().next()
+        if (next.done) this.running--
+        else { this.queue.delete(next.value); next.value() }
+      },
     }
   }
-  get waiting() { return this.queue.length }
+  async run<T>(work: () => Promise<T>): Promise<T> {
+    const slot = this.acquire()
+    if (!slot) throw new GateFull()
+    await slot.admitted
+    try { return await work() } finally { slot.release() }
+  }
+  get waiting() { return this.queue.size }
+  get active() { return this.running }
 }
 
 /**
  * Single-flight, bounded and revision-keyed memo for deterministic computations. A concurrent caller with the same key
- * shares the in-flight promise; a failure is never stored. Values are frozen in tests so a consumer that mutates shared
- * evidence fails loudly instead of corrupting another request.
+ * shares the in-flight promise; a failure is never stored. When a shared computation fails, its followers start one new
+ * shared computation (the first follower leads it, with its own `work`) instead of each computing independently; if
+ * that one fails too, they receive its failure. Values are frozen in tests so a consumer that mutates shared evidence
+ * fails loudly instead of corrupting another request.
  */
 export class SingleFlight<V> {
   private readonly pending = new Map<string, Promise<V>>()
@@ -92,21 +128,24 @@ export class SingleFlight<V> {
   constructor(maxEntries: number, maxBytes: number, ttlMs: number, private readonly size: (value: V) => number = () => 1) {
     this.done = new BoundedCache(maxEntries, maxBytes, ttlMs)
   }
-  run(key: string, work: () => Promise<V>): Promise<V> {
+  run(key: string, work: () => Promise<V>, retries = 1): Promise<V> {
     const hit = this.done.get(key)
     if (hit !== undefined) { this.hits++; return Promise.resolve(hit) }
     const flight = this.pending.get(key)
-    // A follower whose leader failed computes its own result instead of inheriting the failure.
-    if (flight) { this.hits++; return flight.catch(() => work()) }
+    if (flight) {
+      this.hits++
+      return retries > 0 ? flight.catch(() => this.run(key, work, retries - 1)) : flight
+    }
     this.misses++
     const promise = work().then((value) => {
       if (process.env.SCEVIA_FREEZE_SHARED === '1') deepFreeze(value)
       this.done.set(key, value, this.size(value))
       return value
-    }).finally(() => { this.pending.delete(key) })
+    }).finally(() => { if (this.pending.get(key) === promise) this.pending.delete(key) })
     this.pending.set(key, promise)
     return promise
   }
+  get inFlight() { return this.pending.size }
   clear() { this.done.clear() }
 }
 
@@ -122,8 +161,9 @@ function deepFreeze(value: unknown, seen = new Set<unknown>()) {
 
 export const keyOf = (parts: unknown[]) => digest(parts)
 
-type Stored = { body: string; type: string; headers: Record<string, string>; encoded: Map<string, Promise<Buffer>> }
-type CacheState = { key: string; leader?: { resolve: (row: Stored | null) => void }; cacheable?: boolean; hit?: boolean }
+type Stored = { status: number; body: string; type: string; headers: Record<string, string>; encoded: Map<string, Promise<Buffer>> }
+type Leader = { resolve: (row: Stored | null) => void }
+type CacheState = { key: string; clock: Clock; leader?: Leader; cacheable?: boolean; served?: boolean; slot?: Slot }
 const STATE = Symbol('readCache')
 type WithState = FastifyRequest & { [STATE]?: CacheState }
 
@@ -136,37 +176,74 @@ export function markReusable(request: FastifyRequest) {
 export interface ReadCacheOptions {
   /** Route URLs whose responses may be reused, with whether they are always reusable or opt in per response. */
   routes: Map<string, 'always' | 'opt_in'>
+  /** The current database snapshot (an autocommit statement), or null when none can be established. */
   clock: () => Promise<Clock | null>
   maxEntries?: number
   maxBytes?: number
   ttlMs?: number
   /** Concurrent computations of reusable routes; additional callers wait without holding a connection. */
   concurrency?: number
+  /** Callers that may wait for a computation slot; beyond it a request is refused as busy (503, retry later). */
+  maxWaiting?: number
 }
+
+/** Computations a waiting request follows before it is refused as busy: at most this many run per key, however many
+ *  requests wait for it. */
+const FOLLOW_ATTEMPTS = 3
+/** Validated client errors that follow from the snapshot and the request (not 408/429, which depend on the caller). */
+const shareable = (status: number) => status === 200 || (status >= 400 && status < 500 && status !== 408 && status !== 429)
 
 /**
  * Registers the lookup (after authorization, inside the private API) and returns the root-level store hook.
- * `storeHook` must be added at the root before compression so it receives the serialized JSON.
+ * `store` must be added at the root before compression so it receives the serialized JSON.
+ *
+ * A response is stored, and shared with waiting requests, only when the snapshot read after the handler finished equals
+ * the snapshot of its key: no transaction committed (or was even assigned an id) in between, so every statement the
+ * handler ran, in whatever transaction, observed exactly that snapshot. Otherwise the response is returned to its own
+ * caller only, and the requests that waited for it look again under a fresh snapshot, where one of them leads.
  */
 export function readCache(options: ReadCacheOptions) {
   const responses = new BoundedCache<Stored>(options.maxEntries ?? 400, options.maxBytes ?? 96 * 1024 * 1024, options.ttlMs ?? 15 * 60_000)
   const flights = new Map<string, Promise<Stored | null>>()
-  const gate = new Gate(options.concurrency ?? 4)
-  const stats = { hits: 0, shared: 0, misses: 0, stored: 0 }
+  const gate = new Gate(options.concurrency ?? 4, options.maxWaiting ?? 64)
+  const stats = { hits: 0, shared: 0, misses: 0, stored: 0, invalidated: 0, busy: 0, abandoned: 0 }
 
   async function send(request: FastifyRequest, reply: FastifyReply, row: Stored) {
+    if (row.status !== 200) return reply.code(row.status).type(row.type).send(withRequestId(row.body, request.id))
     for (const [name, value] of Object.entries(row.headers)) reply.header(name, value)
     if (row.headers.etag && request.headers['if-none-match'] === row.headers.etag) return reply.code(304).send()
-    ;(request as WithState)[STATE]!.hit = true
     const encoding = preferredEncoding(request)
     if (encoding && row.body.length >= COMPRESS_MIN) {
       let encoded = row.encoded.get(encoding)
       if (!encoded) { encoded = encode(row.body, encoding); row.encoded.set(encoding, encoded) }
       const bytes = await encoded
-      reply.header('content-encoding', encoding).header('vary', 'accept-encoding')
+      varyOnEncoding(reply.header('content-encoding', encoding))
       return reply.type(row.type).send(bytes)
     }
     return reply.type(row.type).send(row.body)
+  }
+
+  /** Resolves `work`, or 'gone' as soon as the client has disconnected (checked first, so a missed event can't hang). */
+  function unlessGone<T>(reply: FastifyReply, work: Promise<T>): Promise<T | 'gone'> {
+    if (reply.raw.destroyed) return Promise.resolve('gone')
+    let onClose!: () => void
+    const gone = new Promise<'gone'>((resolve) => { onClose = () => resolve('gone'); reply.raw.once('close', onClose) })
+    return Promise.race([work, gone]).finally(() => reply.raw.removeListener('close', onClose))
+  }
+  /** Ends a request whose client is gone without running its handler (the status only reaches the log). */
+  function abandon(request: FastifyRequest, reply: FastifyReply) {
+    stats.abandoned++
+    const state = (request as WithState)[STATE]
+    if (state) { state.served = true; finish(state, null) }
+    return reply.code(499).send(errorBody(request.id, 'client_closed_request', 'The client closed the request.'))
+  }
+
+  /** Refuses a request the service can't take now; anyone waiting for its computation looks again. */
+  function busy(request: FastifyRequest, reply: FastifyReply) {
+    stats.busy++
+    const state = (request as WithState)[STATE]
+    if (state) { state.served = true; finish(state, null) }
+    return reply.code(503).header('retry-after', '2').send(errorBody(request.id, 'service_busy', 'The service is busy. Try again shortly.'))
   }
 
   function register(api: FastifyInstance) {
@@ -174,68 +251,102 @@ export function readCache(options: ReadCacheOptions) {
       if (request.method !== 'GET' || reply.sent) return
       const url = request.routeOptions.url ?? ''
       if (!options.routes.has(url) || !request.principalId) return
-      const started = performance.now()
-      const clock = await options.clock().catch(() => null)
-      if (profiling) mark('cache_clock', performance.now() - started)
-      if (!clock) return
-      const key = keyOf([url, request.principalId, request.params, normalizedQuery(request.query), clock])
-      const state: CacheState = { key }
-      ;(request as WithState)[STATE] = state
-      const stored = responses.get(key)
-      if (stored) { stats.hits++; if (profiling) mark('cache_hit', 0); return send(request, reply, stored) }
-      const flight = flights.get(key)
-      if (flight) {
-        const shared = await flight
-        if (shared) { stats.shared++; if (profiling) mark('cache_shared', 0); return send(request, reply, shared) }
-      } else {
-        let resolve!: (row: Stored | null) => void
-        const promise = new Promise<Stored | null>((r) => { resolve = r })
-        flights.set(key, promise)
-        let settled = false
-        state.leader = { resolve: (row) => {
-          if (settled) return
-          settled = true
-          if (flights.get(key) === promise) flights.delete(key)
-          resolve(row)
-        } }
+      let state: CacheState | undefined
+      for (let attempt = 0; ; attempt++) {
+        if (attempt === FOLLOW_ATTEMPTS) return busy(request, reply)
+        const started = performance.now()
+        const clock = await options.clock().catch(() => null)
+        if (profiling) mark('cache_clock', performance.now() - started)
+        if (!clock) return
+        const key = keyOf([url, request.principalId, request.params, normalizedQuery(request.query), clock])
+        state = { key, clock }
+        ;(request as WithState)[STATE] = state
+        const stored = responses.get(key)
+        if (stored) { stats.hits++; state.served = true; if (profiling) mark('cache_hit', 0); return send(request, reply, stored) }
+        const flight = flights.get(key)
+        if (!flight) {
+          let resolve!: (row: Stored | null) => void
+          const promise = new Promise<Stored | null>((r) => { resolve = r })
+          flights.set(key, promise)
+          let settled = false
+          state.leader = { resolve: (row) => {
+            if (settled) return
+            settled = true
+            if (flights.get(key) === promise) flights.delete(key)
+            resolve(row)
+          } }
+          break
+        }
+        const shared = await unlessGone(reply, flight)
+        if (shared === 'gone') return abandon(request, reply)
+        if (shared) { stats.shared++; state.served = true; if (profiling) mark('cache_shared', 0); return send(request, reply, shared) }
+        // The computation it waited for failed, was refused, or wasn't valid for its snapshot: look again under a fresh
+        // snapshot, where the first to look leads the next computation and the others wait for it.
       }
       stats.misses++
       if (options.routes.get(url) === 'always') state.cacheable = true
       // Bound the expensive work that can run at once; the handler starts when a slot frees.
-      await new Promise<void>((admitted) => {
-        void gate.run(() => new Promise<void>((finished) => {
-          admitted()
-          reply.raw.once('close', finished)
-          ;(request as WithState & { releaseGate?: () => void }).releaseGate = finished
-        }))
-      })
+      const slot = gate.acquire()
+      if (!slot) return busy(request, reply)
+      state.slot = slot
+      const admitted = await unlessGone(reply, slot.admitted)
+      if (admitted === 'gone' && slot.cancel()) return abandon(request, reply)
+      // Admitted (also when the client left at the moment of admission): the slot is held until this request responds.
     })
-    api.addHook('onResponse', async (request) => {
-      const state = (request as WithState)[STATE]
-      ;(request as WithState & { releaseGate?: () => void }).releaseGate?.()
-      state?.leader?.resolve(null)
-    })
+    // Every response goes through `store`; this only frees a slot if a response somehow bypassed it.
+    api.addHook('onResponse', async (request) => { const state = (request as WithState)[STATE]; if (state && !state.served) finish(state, null) })
   }
 
-  /** Root onSend hook: stores reusable 200 JSON bodies and wakes requests that waited for them. */
+  function finish(state: CacheState | undefined, row: Stored | null) {
+    state?.slot?.release()
+    state?.leader?.resolve(row)
+  }
+
+  /**
+   * Root onSend hook: frees the computation slot and returns the payload at once. A reusable result is validated
+   * against its snapshot afterwards, off the response path: a handler may send from inside its own transaction, so
+   * waiting here for another connection could hold the response (and that connection) while the pool is exhausted.
+   * The result is then stored if 200, and shared with the requests waiting for it.
+   */
   async function store(request: FastifyRequest, reply: FastifyReply, payload: unknown) {
     const state = (request as WithState)[STATE]
-    if (!state || state.hit) return payload
-    ;(request as WithState & { releaseGate?: () => void }).releaseGate?.()
-    if (!state.cacheable || reply.statusCode !== 200 || typeof payload !== 'string') { state.leader?.resolve(null); return payload }
+    if (!state || state.served) return payload
+    state.served = true
+    state.slot?.release()
+    if (!state.cacheable || !shareable(reply.statusCode) || typeof payload !== 'string') { finish(state, null); return payload }
     const headers: Record<string, string> = {}
     for (const name of ['etag', 'cache-control']) {
       const value = reply.getHeader(name)
       if (typeof value === 'string') headers[name] = value
     }
-    const row: Stored = { body: payload, type: String(reply.getHeader('content-type') ?? 'application/json; charset=utf-8'), headers, encoded: new Map() }
-    responses.set(state.key, row, payload.length * 2 + 512)
-    stats.stored++
-    state.leader?.resolve(row)
+    const row: Stored = { status: reply.statusCode, body: payload, type: String(reply.getHeader('content-type') ?? 'application/json; charset=utf-8'), headers, encoded: new Map() }
+    void options.clock().catch(() => null).then((after) => {
+      if (after !== state.clock) { stats.invalidated++; finish(state, null); return }
+      if (row.status === 200) { responses.set(state.key, row, row.body.length * 2 + 512); stats.stored++ }
+      finish(state, row)
+    })
     return payload
   }
 
-  return { register, store, stats, responses, gate, clear: () => responses.clear() }
+  /** Resolves once no computation is waiting to be validated or shared (tests and diagnostics). */
+  async function settled() {
+    while (flights.size) await Promise.allSettled(flights.values())
+  }
+
+  return { register, store, stats, responses, gate, flights, settled, clear: () => responses.clear() }
+}
+
+/** A shared error body names the request it is returned to. */
+function withRequestId(body: string, requestId: string) {
+  try {
+    const parsed = JSON.parse(body) as { error?: { requestId?: unknown } }
+    if (parsed?.error && typeof parsed.error === 'object' && 'requestId' in parsed.error) { parsed.error.requestId = requestId; return JSON.stringify(parsed) }
+  } catch { /* not JSON: returned as is */ }
+  return body
+}
+
+function errorBody(requestId: string, code: string, message: string) {
+  return { error: { code, message, requestId } }
 }
 
 function normalizedQuery(query: unknown) {
@@ -263,10 +374,20 @@ function encode(body: string | Buffer, encoding: 'br' | 'gzip') {
   return encoding === 'br' ? brotli(body, BROTLI_PARAMS) : gz(body, { level: 6 })
 }
 
+/** Adds Accept-Encoding to Vary, keeping what is already there (CORS varies on Origin). */
+function varyOnEncoding(reply: FastifyReply) {
+  const current = reply.getHeader('vary')
+  const values = (Array.isArray(current) ? current.join(',') : String(current ?? '')).split(',').map((v) => v.trim()).filter(Boolean)
+  if (values.includes('*') || values.some((v) => v.toLowerCase() === 'accept-encoding')) return reply
+  return reply.header('vary', [...values, 'Accept-Encoding'].join(', '))
+}
+
 export async function compressResponse(request: FastifyRequest, reply: FastifyReply, payload: unknown) {
   if (request.method === 'HEAD' || reply.statusCode === 204 || reply.statusCode === 304 || reply.getHeader('content-encoding')) return payload
   const type = String(reply.getHeader('content-type') ?? '')
   if (!COMPRESSIBLE.test(type)) return payload
+  // The representation depends on Accept-Encoding whether or not this one is compressed.
+  varyOnEncoding(reply)
   const encoding = preferredEncoding(request)
   if (!encoding) return payload
   if (typeof payload === 'string' || Buffer.isBuffer(payload)) {
@@ -274,13 +395,13 @@ export async function compressResponse(request: FastifyRequest, reply: FastifyRe
     const started = performance.now()
     const bytes = await encode(payload, encoding)
     if (profiling) mark('compress', performance.now() - started)
-    reply.header('content-encoding', encoding).header('vary', 'accept-encoding').removeHeader('content-length')
+    reply.header('content-encoding', encoding).removeHeader('content-length')
     return bytes
   }
   if (payload instanceof Readable) {
     const length = Number(reply.getHeader('content-length') ?? 0)
     if (length && length < COMPRESS_MIN) return payload
-    reply.header('content-encoding', encoding).header('vary', 'accept-encoding').removeHeader('content-length')
+    reply.header('content-encoding', encoding).removeHeader('content-length')
     return payload.pipe(encoding === 'br' ? createBrotliCompress(BROTLI_PARAMS) : createGzip({ level: 6 }))
   }
   return payload

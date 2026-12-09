@@ -16,8 +16,31 @@ describe('bounded revision-keyed reuse', () => {
     const follower = memo.run('f', async () => 3)
     await expect(failing).rejects.toThrow('boom')
     expect(await follower).toBe(3)
-    // A follower's own result is returned to it but not stored; the next caller computes again.
-    expect(await memo.run('f', async () => 4)).toBe(4)
+    // The follower's retry is a shared computation like any other: its result is kept.
+    expect(await memo.run('f', async () => 4)).toBe(3)
+  })
+
+  it('after a failed computation its followers share one retry instead of each computing', async () => {
+    const memo = new SingleFlight<number>(4, 100, 60_000)
+    let runs = 0
+    let fail!: () => void
+    const leader = memo.run('k', () => { runs++; return new Promise<number>((_, reject) => { fail = () => reject(new Error('boom')) }) })
+    const followers = Array.from({ length: 8 }, (_, i) => memo.run('k', async () => { runs++; await new Promise((r) => setTimeout(r, 5)); return 10 + i }))
+    fail()
+    await expect(leader).rejects.toThrow('boom')
+    const values = await Promise.all(followers)
+    expect(runs).toBe(2)
+    expect(new Set(values).size).toBe(1)
+    // When the retry fails too, the followers receive its failure; nothing runs a third time.
+    runs = 0
+    let failAgain!: () => void
+    const second = memo.run('j', () => { runs++; return new Promise<number>((_, reject) => { failAgain = () => reject(new Error('first')) }) })
+    const waiting = Array.from({ length: 5 }, () => memo.run('j', async () => { runs++; throw new Error('retry') }))
+    failAgain()
+    await expect(second).rejects.toThrow('first')
+    for (const w of waiting) await expect(w).rejects.toThrow('retry')
+    expect(runs).toBe(2)
+    expect(memo.inFlight).toBe(0)
   })
 
   it('evicts by entry count, byte size and age', () => {
@@ -45,5 +68,32 @@ describe('bounded revision-keyed reuse', () => {
     })))
     expect(peak).toBe(2)
     expect(order).toEqual([0, 1, 2, 3, 4, 5])
+  })
+
+  it('bounds its queue, lets queued callers leave, and releases each slot exactly once', async () => {
+    const gate = new Gate(1, 2)
+    const a = gate.acquire()!, b = gate.acquire()!, c = gate.acquire()!
+    expect([gate.active, gate.waiting]).toEqual([1, 2])
+    expect(gate.acquire()).toBeNull() // full
+    await a.admitted
+    expect(b.cancel()).toBe(true) // leaves the queue
+    expect(b.cancel()).toBe(false)
+    expect(gate.waiting).toBe(1)
+    expect(a.cancel()).toBe(false) // a running slot isn't cancelled, only released
+    a.release(); a.release(); b.release() // repeated and cancelled releases change nothing
+    await c.admitted
+    expect([gate.active, gate.waiting]).toEqual([1, 0])
+    const d = gate.acquire()!
+    expect(gate.waiting).toBe(1)
+    c.release()
+    await d.admitted
+    d.release(); d.release()
+    expect([gate.active, gate.waiting]).toEqual([0, 0])
+    // Recovered: work runs again, and a full queue refuses through run() too.
+    const full = new Gate(1, 0)
+    const hold = full.acquire()!
+    await expect(full.run(async () => 1)).rejects.toThrow('gate_full')
+    hold.release()
+    expect(await full.run(async () => 2)).toBe(2)
   })
 })

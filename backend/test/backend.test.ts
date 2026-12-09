@@ -15,7 +15,9 @@ import { join } from 'node:path'
 import { KalshiAdapter } from '../src/providers/kalshi/adapter.js'
 import { KalshiClient } from '../src/providers/kalshi/client.js'
 import { KalshiMarketDataService } from '../src/providers/kalshi/market-data.js'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { snapshotClock } from '../src/http/read-cache.js'
+import { harness as readCacheHarness, json } from './read-cache-harness.js'
 import { and, eq, sql } from 'drizzle-orm'
 import { Pool } from 'pg'
 import { createDatabase, type Database } from '../src/db/client.js'
@@ -980,6 +982,28 @@ describe('migrations and canonical persistence', () => {
       expect(names.json().items).toEqual([expect.objectContaining({ id: originalMarket!.eventId, name: eventDetail.json().event.name,
         marketCount: eventDetail.json().markets.length })])
       expect((await refreshApp.inject({ method: 'GET', url: '/v1/market-events/names?ids=not-a-uuid', headers })).statusCode).toBe(422)
+      // Batched details are each exactly the per-item detail (same snapshot, same cutoff, same owner checks).
+      const missingId = '00000000-0000-4000-8000-0000000000fe'
+      const marketsAt = await refreshApp.inject({ method: 'GET', url: '/v1/markets/details?' + new URLSearchParams({ ids: [originalMarket!.id, missingId].join(','), asOf: refreshedAt }), headers })
+      expect(marketsAt.statusCode, marketsAt.body).toBe(200)
+      expect(marketsAt.json().items).toEqual([
+        { id: originalMarket!.id, status: 'available', detail: (await refreshApp.inject({ method: 'GET', url: '/v1/markets/' + originalMarket!.id + '?asOf=' + refreshedAt, headers })).json() },
+        { id: missingId, status: 'not_found' }])
+      const eventsAt = await refreshApp.inject({ method: 'GET', url: '/v1/market-events/details?ids=' + [originalMarket!.eventId, missingId].join(','), headers })
+      expect(eventsAt.statusCode, eventsAt.body).toBe(200)
+      expect(eventsAt.json().items).toEqual([{ id: originalMarket!.eventId, status: 'available', detail: eventDetail.json() }, { id: missingId, status: 'not_found' }])
+      for (const owner of [other]) {
+        const single = await owner.inject({ method: 'GET', url: '/v1/market-events/' + originalMarket!.eventId, headers })
+        const batch = (await owner.inject({ method: 'GET', url: '/v1/market-events/details?ids=' + originalMarket!.eventId, headers })).json().items[0]
+        expect(batch.status).toBe(single.statusCode === 200 ? 'available' : 'not_found')
+        const market = await owner.inject({ method: 'GET', url: '/v1/markets/' + originalMarket!.id, headers })
+        expect((await owner.inject({ method: 'GET', url: '/v1/markets/details?ids=' + originalMarket!.id, headers })).json().items[0].status)
+          .toBe(market.statusCode === 200 ? 'available' : 'not_found')
+      }
+      for (const bad of ['ids=not-a-uuid', 'ids=' + Array.from({ length: 51 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`).join(','), 'ids=' + missingId + '&extra=1']) {
+        expect((await refreshApp.inject({ method: 'GET', url: '/v1/markets/details?' + bad, headers })).statusCode).toBe(422)
+        expect((await refreshApp.inject({ method: 'GET', url: '/v1/market-events/details?' + bad, headers })).statusCode).toBe(422)
+      }
 
 
       const updated = (await get('/accounting?view=detail&asOf=' + refreshedAt)).json()
@@ -1910,9 +1934,50 @@ describe('migrations and canonical persistence', () => {
     expect(unauthorized.statusCode).toBe(404)
   })
 
+  it('a commit between the cache key and the computation never stores a result under the earlier snapshot', async () => {
+    const table = sql.raw('read_cache_probe_' + process.pid)
+    await database.execute(sql`create table if not exists ${table} (v integer not null)`)
+    onTestFinished(async () => { await database.execute(sql`drop table if exists ${table}`) })
+    await database.execute(sql`delete from ${table}`)
+    await database.execute(sql`insert into ${table} (v) values (1)`)
+    let writeFirst = false, writeDuring = false
+    const read = async () => {
+      if (writeFirst) { writeFirst = false; await database.execute(sql`update ${table} set v = v + 1`) }
+      const value = await database.transaction(async (tx) => {
+        const rows = await tx.execute(sql`select v from ${table}`) as unknown as { rows: { v: number }[] }
+        return rows.rows[0].v
+      }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+      if (writeDuring) { writeDuring = false; await database.execute(sql`update ${table} set v = v + 10`) }
+      return { v: value }
+    }
+    const h = await readCacheHarness(read, { clock: () => snapshotClock(database, false) })
+    expect(json(await h.get('/r/1').done)).toEqual({ v: 1 })
+    expect(json(await h.get('/r/1').done)).toEqual({ v: 1 })
+    await h.cache.settled()
+    expect(h.cache.stats).toMatchObject({ stored: 1, hits: 1 })
+    // A commit after the key was taken and before the handler read: the response (v = 2) is returned but not stored.
+    await database.execute(sql`update ${table} set v = v`)
+    writeFirst = true
+    expect(json(await h.get('/r/1').done)).toEqual({ v: 2 })
+    await h.cache.settled()
+    expect(h.cache.stats).toMatchObject({ stored: 1, invalidated: 1 })
+    // A commit after the handler read and before it finished: the stale response (v = 2) is not stored either.
+    writeDuring = true
+    expect(json(await h.get('/r/1').done)).toEqual({ v: 2 })
+    await h.cache.settled()
+    expect(h.cache.stats).toMatchObject({ stored: 1, invalidated: 2 })
+    // The next read observes the committed value, and only that one is reused.
+    expect(json(await h.get('/r/1').done)).toEqual({ v: 12 })
+    expect(json(await h.get('/r/1').done)).toEqual({ v: 12 })
+    await h.cache.settled()
+    expect(h.cache.stats).toMatchObject({ stored: 2, hits: 2 })
+  })
+
   it('reuses explicit-cutoff reads under the database snapshot and never after a committed write', async () => {
     const app = await createTestApp()
     const stats = () => (app as unknown as { readCacheStats: () => { hits: number; misses: number; stored: number } }).readCacheStats()
+    // Results are validated against their snapshot after the response; wait for that before reading the counters.
+    const settle = () => (app as unknown as { readCacheSettled: () => Promise<void> }).readCacheSettled()
     const headers = { authorization: `Bearer ${TOKEN}` }
     const prefix = `/v1/portfolios/${PORTFOLIO_ID}`
     const header = 'venue,account,id,timestamp,sequence,type,instrument,asset,quantity,price,amount,fee,fee_asset'
@@ -1920,12 +1985,14 @@ describe('migrations and canonical persistence', () => {
     const read = (asOf = '2026-11-25T02:00:00Z') => app.inject({ method: 'GET', url: prefix + '/accounting?asOf=' + asOf, headers })
     const first = await read()
     expect(first.statusCode).toBe(200)
+    await settle()
     const before = stats()
     const again = await read()
     expect(again.body).toBe(first.body)
     expect(stats().hits).toBe(before.hits + 1)
     // Another cutoff or another owner is never served this result.
     expect((await read('2026-11-25T03:00:00Z')).statusCode).toBe(200)
+    await settle()
     expect(stats().hits).toBe(before.hits + 1)
     expect((await app.inject({ method: 'GET', url: `/v1/portfolios/${OTHER_PORTFOLIO_ID}/accounting?asOf=2026-11-25T02:00:00Z`, headers })).statusCode).toBe(404)
     // A committed write produces a new snapshot: the next read is recomputed and shows it.
@@ -1941,8 +2008,10 @@ describe('migrations and canonical persistence', () => {
     expect(new Set(shared.map((r) => r.body)).size).toBe(1)
     expect(stats().misses).toBe(misses + 1)
     // Request-time reads (no explicit cutoff) are never stored.
+    await settle()
     const stored = stats().stored
     await app.inject({ method: 'GET', url: prefix + '/accounting', headers })
+    await settle()
     expect(stats().stored).toBe(stored)
   })
 

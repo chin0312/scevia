@@ -6,9 +6,8 @@ without changing a figure. No Redis, queue or other paid service is involved; ev
 ## Reuse keyed by the database snapshot
 
 `src/http/read-cache.ts` keys reusable work by the PostgreSQL MVCC snapshot (`pg_current_snapshot()`). Two
-statements that observe the same snapshot see exactly the same committed rows, and any committed write produces a
-different snapshot. A result computed from database state and explicit request parameters is therefore valid for
-every later request with the same parameters and the same snapshot, and can never be served after a write commits.
+statements that observe the same snapshot see exactly the same committed rows. A snapshot also changes when any
+transaction is assigned an id or commits, so equal snapshot text at two moments means nothing committed in between.
 
 - **Responses.** GET analytics whose result is fixed by an explicit cutoff are reused per owner, portfolio, route
   parameters, normalized query (cutoff, accounts, venue, asset, currency, dimension, basis, sampling, period, paging)
@@ -17,17 +16,39 @@ every later request with the same parameters and the same snapshot, and can neve
   `tracking/valuation` (only when valued at the Sample's authorized capture), `accounting` and
   `accounting/{position-detail, instrument-catalog}` (only with an explicit past `asOf`). Request-time valuation of
   Actual and Paper portfolios is never stored.
+- **The key is the snapshot the response was computed under.** The lookup reads the snapshot before the handler (an
+  autocommit statement, not the handler's transaction). After the handler has responded, the snapshot is read again.
+  The response is stored, and shared with waiting requests, only when both are equal. That way no commit happened
+  between the key and the end of the computation, so every statement the handler ran, in whatever transaction,
+  observed the keyed snapshot. Otherwise it is returned to its own caller only, and requests that waited for it look
+  again under the new snapshot. This second read runs after the response is returned: a handler may send from inside
+  its own transaction, and holding the response for another connection could deadlock an exhausted pool.
 - **Prepared evidence.** `loadEvidence` shares the prepared evidence of one portfolio, cutoff, account scope, tracking
-  window and evidence mode between requests on the same snapshot. Changing a grouping, currency or sampling never
+  window and evidence mode between requests whose own transactions observe the same snapshot (read with
+  `snapshotClock(tx)` inside the route's repeatable-read transaction). Changing a grouping, currency or sampling never
   reloads it. A transaction that has written anything (`pg_current_xact_id_if_assigned()`), an import preview or a
   non-snapshot isolation level reads its own evidence. Shared evidence is never mutated: the backend suite runs with
   `SCEVIA_FREEZE_SHARED=1` deep-freezing it.
-- **Single flight.** Concurrent identical requests share one computation; a failed computation is never stored and its
-  followers compute their own result.
-- **Bounds.** Responses: 400 entries, 96 MB of JSON, 15 minutes. Evidence: 16 entries, 10 minutes. At most four
-  reusable computations run at once; further callers wait without holding a database connection (the pool has ten).
+- **Single flight and failures.** Concurrent identical requests share one computation. A failed, refused or
+  invalidated computation is never stored. Its followers don't each compute: the first to look again leads one new
+  computation and the others wait for it. A request follows at most three computations of its key, so at most three run
+  however many requests wait, and is then refused as busy. A validated client error (4xx other than 408/429) is shared
+  with the requests waiting for it, under their own request id, and never stored. Evidence follows the same rule: one
+  shared retry, then the retry's failure.
+- **Bounds and overload.** At most four reusable computations run at once (the pool has ten connections). At most 64
+  wait, holding no connection; beyond that a request is refused with `503 service_busy` and `Retry-After: 2`, which
+  the web client shows as a transient limit ("Try again"), not as a calculation failure. Responses: 400 entries,
+  96 MB of JSON, 15 minutes. Evidence: 16 entries, 10 minutes.
+- **Disconnects.** A request whose client goes away while queued leaves the queue without running, and a request that
+  waited for it takes its place. One that goes away while waiting for a shared result stops waiting at once. One
+  whose handler is running keeps its slot until the handler ends, since the work still runs and freeing the slot early
+  would let more computations run than the bound; its validated result is kept for the next reader. A body cut off
+  while sending changes nothing. Every slot is released exactly once (a slot's release is idempotent). The lifecycle
+  is tested over real sockets in `test/read-cache-lifecycle.test.ts`. A commit between the key and the computation,
+  and one during the computation, are tested against PostgreSQL in `test/backend.test.ts`.
 - **Compression.** JSON and static text over 1 KB are compressed with Brotli (quality 5) or gzip off the main thread,
-  per `Accept-Encoding`. A reused response keeps its encoded bytes.
+  per `Accept-Encoding`. A reused response keeps its encoded bytes. `Vary` lists `Origin` and `Accept-Encoding` on
+  compressed, identity, cached and uncached responses alike, and their decoded bodies are byte-identical.
 
 `SCEVIA_READ_CACHE=off` disables response reuse (for comparisons). `SCEVIA_PROFILE=1` adds a `Server-Timing` header
 per request (evidence, database query and pool wait, projection, FX, performance, classification, serialization,
@@ -45,6 +66,11 @@ differ from the per-cutoff replay.
 
 - `GET /v1/market-events/names?ids=` (≤ 100): event names and market counts for list labels, with the same owner
   checks as the event detail.
+- `GET /v1/market-events/details?ids=` and `GET /v1/markets/details?ids=[&asOf=]` (≤ 50): each item is exactly what the
+  per-item route returns (the same function, in one repeatable-read transaction), or `not_found` where the per-item
+  route answers 404. Risk's 24 held-event details and Overview's 18 closed-market details are one request each
+  instead of 42. They were 52% of a cold journey's requests but only ~40 KB of ~500 KB, so the gain is fewer requests
+  against the per-client limit and the browser's connections, not bytes.
 - `GET /v1/portfolios/:id/accounting/instrument-catalog?instruments=&asOf=` (≤ 50): the catalog market of held or
   traded instruments, verified like the position detail's `catalog`.
 
@@ -52,15 +78,52 @@ differ from the per-cutoff replay.
 
 `web/src/data/liveWorkspace.ts` `backendRequest`:
 
-- In-flight reads are shared by normalized query. A result pinned to an explicit cutoff (`asOf=`) is reused for ten
-  minutes; any other read for 1.5 s after it completes.
+- In-flight reads are shared by normalized query, and any completed read is reused for 1.5 s, which only coalesces a
+  page's simultaneous requests. An explicit cutoff alone is not treated as immutable: Actual, Paper and a local
+  Sample can gain evidence at a past cutoff (imports, corrections, tracking).
+- Only a portfolio registered with `pinBackendReads` keeps its reads for ten minutes: the hosted read-only Sample
+  once its valuation is at the authorized capture, under that capture's revision. Another revision forgets them, and
+  an explicit refresh does too (`forgetBackendReads`).
 - Every mutation advances a generation when it starts and when it settles. A read is only reused, or stored, within
   the generation it started in, and reads issued while a mutation is pending are never shared.
-- At most six reads are outstanding per transport (the rest queue), and kept results are bounded to 300 entries and
-  24 MB. `resetBackendReads()` forgets every result on an identity change.
+  `resetBackendReads()` forgets everything, registrations included. Sign-in and sign-out reload the page, which
+  starts empty.
+- At most six reads are outstanding per transport (the rest queue, and a duplicate read never queues twice). Kept
+  results are bounded to 300 entries and 24 MB.
+- Market and event details requested in the same task are read in batches of 50 (`data/live/marketDetail.ts`); a
+  single one uses its own route.
 
 The workspace load reads scope discovery together with the valuation, publishes the workspace as soon as both are
 there, and lets denominations and exposure follow. Platform history is read only when that platform is selected.
+
+## Warm-up (evaluated, not enabled)
+
+Precomputing the hosted Sample's cold analytics after start would not delay readiness. But its results expire after
+15 minutes (responses) and 10 minutes (evidence), so only the first visitor within that window after a restart
+would benefit. Meanwhile the warm-up would compete with that visitor for the four computation slots and the pool.
+It is not enabled.
+
+## The captured Sample at both cutoffs
+
+Request time and the authorized capture (`2026-12-08T18:52:12.112Z`) read the same ledger: the same financial revision,
+46 account × instrument rows, 33 open at both (Kalshi 11, Jupiter 9, Hyperliquid 8, Polymarket 5) with identical
+quantities and basis, and identical cash (Hyperliquid 920.76044 USDC, Jupiter 899.161698 JUPUSD, Kalshi 925.385 USD,
+Polymarket 939.853 USDC). The "34" seen at the capture counts holdings whose valuation qualification is
+`fresh_reference`: the 33 open ones and one closed Polymarket holding (quantity 0; its market had a mark at 18:50:41)
+that contributes nothing. It is not an open-holding count. What differs is time:
+
+- At the capture every open holding has a fresh mark, and the complete value is $4,045.6756292143. That is the sum of
+  the four reporting components (994.325380143 + 997.9071364713 + 1,054.206 + 999.2371126), with USDC at 0.9998 and
+  JUPUSD at 0.99935 observed before the capture.
+- At request time 25 of the 33 marks are past their freshness window (`last_known_reference`), the cutoff lies outside
+  the Sample's declared ledger interval (`outside_declared_interval`), and later FX references apply (a different
+  `fxRevision`). So the complete value is unavailable, as it should be, rather than a stale figure.
+
+In the hosted configuration every analytical read uses the captured cutoff: performance, reporting performance,
+allocation history, exposure, denominations, settlement, resolved positions, trade research and the instrument
+catalog. Portfolio-based scenarios freeze their baseline at the valuation's cutoff. Reads without a cutoff (scope,
+records, sources, catalog names, market and event detail, market references) describe identity and never feed a
+portfolio figure. Build from scratch (virtual funds) and Historical Replay (user-chosen dates) keep their own clocks.
 
 ## Measurements (2026-12-09)
 
@@ -101,6 +164,3 @@ Parity: 111 responses (every GET of a cold journey plus performance, reporting, 
 variants across assets, currencies, dimensions, bases and comparison periods) compared between `A` and this branch
 at the captured cutoff are identical, except the diagnostic `work.replays` / `work.inputRowsReplayed` counters
 (fewer replays) and wall-clock `asOf` of request-time reads.
-
-Remaining per-item reads: Risk reads each held event's detail (24 for the Sample; relationships and canonical
-identity) and Overview each closed market's detail (18); both run in parallel and are cached per tab.
