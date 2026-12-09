@@ -127,11 +127,11 @@ export function CompareView({ root, draft, actual, info, onOpen, onEditDraft }: 
       <div className="cmp-pick">
         {actual && <label className={cx('pick-chip', withActual && 'on')}><input type="checkbox" checked={withActual} onChange={(e) => setWithActual(e.target.checked)} /><i style={{ background: 'var(--color-text-tertiary)' }} />Current portfolio <small>actual</small></label>}
         {draft && <label className={cx('pick-chip', pickedKeys.includes(DRAFT) && 'on')}>
-          <input type="checkbox" checked={pickedKeys.includes(DRAFT)} disabled={!pickedKeys.includes(DRAFT) && pickedKeys.length >= MAX_PICK} onChange={() => toggle(DRAFT)} aria-label={`Compare ${draft.name}`} />
+          <input type="checkbox" checked={pickedKeys.includes(DRAFT)} disabled={!pickedKeys.includes(DRAFT) && pickedKeys.length >= MAX_PICK} onChange={() => toggle(DRAFT)} aria-label={`Include ${draft.name} in the comparison`} />
           <i style={{ background: COLORS[0] }} />{draft.name}<small>{draft.ev ? `${count(draft.changes, 'change')}, ${draft.savedId ? 'open in Build' : 'not saved'}` : 'calculating or incomplete'}</small></label>}
         {saved.map((s) => { const on = pickedKeys.includes(s.id), l = loads[s.id]
           return <label key={s.id} className={cx('pick-chip', on && 'on')} title={!on && pickedKeys.length >= MAX_PICK ? `Up to ${MAX_PICK} at a time` : undefined}>
-            <input type="checkbox" checked={on} disabled={!on && pickedKeys.length >= MAX_PICK} onChange={() => toggle(s.id)} aria-label={`Compare ${s.name}`} />
+            <input type="checkbox" checked={on} disabled={!on && pickedKeys.length >= MAX_PICK} onChange={() => toggle(s.id)} aria-label={`Include ${s.name} in the comparison`} />
             <i style={{ background: colorOf(s.id) }} />{s.name}<small>{l?.error ? 'couldn’t be loaded' : l?.v ? `${count(l.changes, 'change')}, saved ${s.updatedAt ? day(s.updatedAt) : ''}` : on ? 'loading…' : 'saved'}</small></label> })}
       </div>
       {list?.error && <Callout tone="warn" icon="alert">Saved scenarios couldn’t be loaded. {list.error} <button type="button" className="link" onClick={() => setAgain((n) => n + 1)}>Try again</button></Callout>}
@@ -212,7 +212,7 @@ export function CompareView({ root, draft, actual, info, onOpen, onEditDraft }: 
           </tbody>
         </table>
       </div>
-      <div className="foot"><span>{draft && <Button size="sm" variant="ghost" icon="edit" onClick={onEditDraft}>Edit {draft.name}</Button>}</span><span>{entries.length} of {count(saved.length + (draft ? 1 : 0), 'scenario')}</span></div>
+      <div className="foot"><span>{draft && <Button size="sm" variant="ghost" icon="edit" onClick={onEditDraft}>Edit {draft.name}</Button>}</span><span>{count(cols.length, 'column')} shown</span></div>
     </section>
     </>}
     </div>
@@ -233,22 +233,32 @@ function show(key: string, v: number | null, asset: string) {
 
 /** Category allocation per scenario: open-position value at reference marks grouped by each instrument's category. */
 function CategoryBars({ cols, info }: { cols: { key: string; name: string; color: string; ev: Evaluation }[]; info: (id: string) => Info | undefined }) {
-  const cats = new Map<string, string>()
-  const rows = cols.map((x) => {
+  // Value by category per scenario; a scenario with any unpriced open position has no bar (unavailable, not partial).
+  const groups = cols.map((x) => {
     const g = new Map<string, number>()
-    let ok = true
     for (const p of x.ev.positions) {
       if (!p.quantity || Number(p.quantity) === 0) continue
-      if (p.value == null) { ok = false; break }
+      if (p.value == null) return null
       const c = info(p.instrument)?.category ?? 'Unclassified'
-      if (!cats.has(c)) cats.set(c, DATA[cats.size % DATA.length])
       g.set(c, (g.get(c) ?? 0) + Number(p.value))
     }
-    const segs: StackSeg[] | null = ok ? [...g].map(([k, v]) => ({ key: k, label: k, value: v, color: cats.get(k)! })) : null
+    return g
+  })
+  // The palette has six distinct colors: the five largest categories across scenarios keep their own, the rest are "Other".
+  const totals = new Map<string, number>()
+  for (const g of groups) for (const [k, v] of g ?? []) totals.set(k, (totals.get(k) ?? 0) + v)
+  const ranked = [...totals].sort((a, b) => b[1] - a[1]).map(([k]) => k)
+  const own = ranked.length > DATA.length ? ranked.slice(0, DATA.length - 1) : ranked
+  const cats = new Map(own.map((k, i) => [k, DATA[i]] as const))
+  if (ranked.length > own.length) cats.set('Other', DATA[DATA.length - 1])
+  const rows = cols.map((x, i) => {
+    const g = groups[i], m = new Map<string, number>()
+    for (const [k, v] of g ?? []) { const c = cats.has(k) && k !== 'Other' ? k : 'Other'; m.set(c, (m.get(c) ?? 0) + v) }
+    const segs: StackSeg[] | null = g ? [...cats.keys()].flatMap((k) => (m.get(k) ? [{ key: k, label: k, value: m.get(k)!, color: cats.get(k)! }] : [])) : null
     return { key: x.key, label: <span className="row"><i className="sw" style={{ background: x.color }} />{x.name}</span>, segs, total: segs ? segs.reduce((t, s) => t + s.value, 0) : null }
   })
   return <>
     <StackBars label="Category allocation by scenario" rows={rows} />
-    <div className="legend chart-note">{[...cats].map(([c, color]) => <span key={c}><i style={{ background: color }} />{c}</span>)}</div>
+    <div className="legend chart-note">{[...cats].map(([c, color]) => <span key={c}><i style={{ background: color }} />{c === 'Other' ? `Other (${ranked.length - own.length})` : c}</span>)}</div>
   </>
 }

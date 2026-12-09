@@ -160,7 +160,8 @@ function Allocation({ c, focus, onFocus }: { c: Ctx; focus: Focus; onFocus: (f: 
   const withCash = basis === 'Incl. cash', { B, A } = sides(c)
   const cashB = c.M.B.cash, cashA = c.M.A.cash, negCash = withCash && ((cashA ?? 0) < -0.005 || (cashB ?? 0) < -0.005)
   const gb = groups(c, B, by), ga = groups(c, A, by)
-  const keys = [...new Set([...(gb?.keys() ?? []), ...(ga?.keys() ?? [])])]
+  // Largest groups first, so the palette's distinct colors go to the groups that matter most.
+  const keys = [...new Set([...(gb?.keys() ?? []), ...(ga?.keys() ?? [])])].sort((p, q) => ((ga?.get(q)?.value ?? 0) + (gb?.get(q)?.value ?? 0)) - ((ga?.get(p)?.value ?? 0) + (gb?.get(p)?.value ?? 0)))
   const color = (k: string, i: number) => (by === 'Venue' ? venueColor(k) : DATA[i % DATA.length])
   const segs = (g: ReturnType<typeof groups>, cash: number | null): { segs: StackSeg[] | null; total: number | null } => {
     if (!g || (withCash && cash == null)) return { segs: null, total: null }

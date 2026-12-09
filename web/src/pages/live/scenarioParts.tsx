@@ -97,8 +97,9 @@ type View = { kind: 'one'; id: string; v: Evaluation | null; error: string | nul
   | { kind: 'compare'; v: Comparison | null; error: string | null } | { kind: 'bundles'; v: BundleComparison | null; error: string | null }
 type Dialog = { kind: 'rename' | 'duplicate' | 'delete' | 'paper' | 'rebase'; s: SavedScenario; bundle: boolean }
 
-export function SavedScenarios({ root, scratch, tick, name, onChanged, onOpen, activeId }: { root: ScenarioRoot; scratch: boolean; tick: number; name: (id: string) => string; onChanged: () => void
-  /** Reopens a saved multi-asset scenario in Build (its own frozen baseline). */ onOpen?: (s: SavedScenario) => void; activeId?: string | null }) {
+export function SavedScenarios({ root, scratch, tick, name, onChanged, onOpen, activeId, comparedElsewhere = false }: { root: ScenarioRoot; scratch: boolean; tick: number; name: (id: string) => string; onChanged: () => void
+  /** Reopens a saved multi-asset scenario in Build (its own frozen baseline). */ onOpen?: (s: SavedScenario) => void; activeId?: string | null
+  /** Multi-asset scenarios are compared in the Lab's own Compare view; this list then only manages them. */ comparedElsewhere?: boolean }) {
   const [tab, setTab] = useState<Kind>('Multi-asset')
   const bundle = tab === 'Multi-asset'
   const [list, setList] = useState<{ key: string; v: SavedScenario[] | null; error: string | null } | null>(null)
@@ -141,20 +142,21 @@ export function SavedScenarios({ root, scratch, tick, name, onChanged, onOpen, a
   }
   const switchTab = (t: Kind) => { setTab(t); setPicked([]); setView(null) }
   const max = bundle ? 4 : 8
+  const pick = !(bundle && comparedElsewhere), cols = pick ? 4 : 3
   return (
     <Card id="saved" flush>
       <CardHeader title="Saved scenarios" sub="Each keeps its own frozen baseline; reopening it doesn’t use newer prices."
         right={<span className="row"><Seg label="Saved kind" options={['Scenarios', 'Multi-asset'] as const} value={tab} onChange={switchTab} />
-          <Button size="sm" variant="ghost" disabled={picked.length < 2 || picked.length > max} onClick={() => void compare()}>Compare{picked.length >= 2 ? ` ${picked.length}` : ''}</Button></span>} />
+          {pick && <Button size="sm" variant="ghost" disabled={picked.length < 2 || picked.length > max} onClick={() => void compare()}>Compare{picked.length >= 2 ? ` ${picked.length}` : ''}</Button>}</span>} />
       <div className="dt-wrap">
         <table className="dt">
-          <thead><tr><th scope="col"><span className="sr-only">Compare</span></th><th scope="col">Name</th><th scope="col">Updated</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
+          <thead><tr>{pick && <th scope="col"><span className="sr-only">Compare</span></th>}<th scope="col">Name</th><th scope="col">Updated</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
           <tbody>
-            {!cur && <tr><td colSpan={4}><div className="skeleton tx-skel" /></td></tr>}
-            {cur?.error && <tr><td colSpan={4}><div className="empty" role="status"><p>Saved scenarios couldn’t be loaded. {cur.error}</p><button type="button" className="link" onClick={() => setReload((r) => r + 1)}>Try again</button></div></td></tr>}
-            {cur?.v?.length === 0 && <tr><td colSpan={4}><div className="empty"><p>{bundle ? 'No saved multi-asset scenarios yet.' : 'No saved scenarios yet.'}</p></div></td></tr>}
+            {!cur && <tr><td colSpan={cols}><div className="skeleton tx-skel" /></td></tr>}
+            {cur?.error && <tr><td colSpan={cols}><div className="empty" role="status"><p>Saved scenarios couldn’t be loaded. {cur.error}</p><button type="button" className="link" onClick={() => setReload((r) => r + 1)}>Try again</button></div></td></tr>}
+            {cur?.v?.length === 0 && <tr><td colSpan={cols}><div className="empty"><p>{bundle ? 'No saved multi-asset scenarios yet.' : 'No saved scenarios yet.'}</p></div></td></tr>}
             {cur?.v?.map((s) => <tr key={s.id} className={cx(view && 'id' in view && view.id === s.id && 'on')}>
-              <td><input type="checkbox" aria-label={`Compare ${s.name}`} checked={picked.includes(s.id)} onChange={(e) => setPicked((p) => (e.target.checked ? [...p, s.id] : p.filter((x) => x !== s.id)))} /></td>
+              {pick && <td><input type="checkbox" aria-label={`Compare ${s.name}`} checked={picked.includes(s.id)} onChange={(e) => setPicked((p) => (e.target.checked ? [...p, s.id] : p.filter((x) => x !== s.id)))} /></td>}
               <td>{s.name}</td><td className="t2">{s.updatedAt ? instant(s.updatedAt) : '—'}</td>
               <td className="r"><span className="row" style={{ justifyContent: 'flex-end', flexWrap: 'wrap' }}>
                 <Button size="sm" variant="ghost" disabled={bundle && !!onOpen && activeId === s.id} onClick={() => void open(s)}>{bundle && onOpen ? (activeId === s.id ? 'Open now' : 'Open in Build') : 'Open'}</Button>

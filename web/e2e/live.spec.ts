@@ -477,6 +477,8 @@ test('Scenario Lab: a frozen backend baseline, an explicit change with an unknow
     if (path.endsWith('/denomination-scenarios/compare')) return { body: { compatibleAssets: true, sameReportingAssumptions: true, items: saved.map((s, i) => ({ ...s, result: bundle(i ? '98.9' : '100.1') })) } }
     if (path.endsWith('/denomination-scenarios') && method === 'POST') { const s = { id: '99999999-2222-4333-8444-555555555555', name: 'Exit BTC', revision: 1, updatedAt: '2026-12-07T12:00:00Z' }; saved = [...saved, s]; return { status: 201, body: s } }
     if (path.endsWith('/denomination-scenarios')) return { body: { items: saved } }
+    const one = saved.find((s) => path.endsWith(`/denomination-scenarios/${s.id}`))
+    if (one && method === 'GET') return { body: { ...one, frozen: { components: [] }, result: bundle(one.name === 'Trim HYPE' ? '100.1' : '98.9') } }
     if (path.endsWith('/scenarios')) return { body: { items: [] } }
     return undefined
   })
@@ -508,16 +510,17 @@ test('Scenario Lab: a frozen backend baseline, an explicit change with an unknow
   await page.getByRole('tablist', { name: 'Scenario views' }).getByRole('tab', { name: 'Compare' }).click()
   await expect(page.getByRole('radio', { name: 'Multi-asset' })).toBeChecked()
   await expect(page.locator('#saved')).toContainText('Exit BTC')
-  await page.getByLabel('Compare Trim HYPE').check()
-  await page.getByLabel('Compare Exit BTC').check()
-  await page.getByRole('button', { name: /^Compare/ }).click()
-  await expect(page.locator('#saved')).toContainText('98.90')
-  await expect(page.locator('#saved')).toContainText('100.10')
+  // The Lab's Compare view: the scenario being edited (saved as Exit BTC) next to the other saved scenario and the start.
+  const pick = page.getByRole('region', { name: 'Scenarios to compare' })
+  await expect(pick.getByLabel('Include Exit BTC in the comparison')).toBeChecked()
+  await expect(pick.getByLabel('Include Trim HYPE in the comparison')).toBeChecked()
+  await expect(page.locator('#saved').getByLabel('Compare Trim HYPE')).toHaveCount(0)
+  await expect(page.getByLabel('Value at reference marks, absolute')).toContainText(/Trim HYPE\s*100 USD/)
   await expect(page.getByRole('heading', { name: 'Capital deployment' })).toBeVisible()
-  await expect(page.getByRole('heading', { name: 'Allocation by settlement asset' })).toBeVisible()
-  await expect(page.getByRole('rowheader', { name: 'Investment gain' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Allocation by category' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: /Detailed comparison/ })).toBeVisible()
   await page.getByRole('radio', { name: '% of own start' }).check()
-  await expect(page.getByRole('region', { name: 'Comparison summary' })).toContainText('%')
+  await expect(page.getByLabel('Value at reference marks, % of own start')).toBeVisible()
 })
 
 test('Historical Replay has its own page, entered from the Lab’s home; nothing is evaluated until built', async ({ page }) => {

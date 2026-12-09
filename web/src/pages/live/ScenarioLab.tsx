@@ -366,7 +366,8 @@ export default function LiveScenarioLab() {
           vb={vb} setVb={setVb} vbOk={vbOk}
           onCurrent={() => { switchStart('This portfolio'); setStage('Build') }}
           onScratch={() => { switchStart('Build from scratch'); setStage('Build'); setAutoStart(true) }}
-          examples={examples} onExample={startExample} />
+          examples={examples} onExample={startExample}
+          resume={changes.length || savedRef ? { title: `Resume “${title.trim() || 'Untitled scenario'}”`, detail: `${savedRef ? 'Saved scenario' : 'Not saved yet'}, ${count(changes.length, 'position change')}${scratch ? ', built from scratch' : ''}`, onResume: () => setStage('Build') } : null} />
         <SavedScenarios root={{ kind: 'portfolio', id: live.portfolioId }} scratch={false} tick={savedTick} name={name} onChanged={() => setSavedTick((t) => t + 1)}
           onOpen={(sv) => void openSaved(sv, { kind: 'portfolio', id: live.portfolioId })} activeId={savedRef?.id ?? null} />
       </main>
@@ -461,7 +462,7 @@ export default function LiveScenarioLab() {
         {stage === 'Compare' && <>
           <CompareView key={`${root?.kind}:${root?.id}:${savedTick}`} root={root} actual={scratch ? null : start0} info={info} onOpen={(sv) => void openSaved(sv)} onEditDraft={() => setStage('Build')}
             draft={{ name: title, ev: blocked ? null : result?.v ?? null, savedId: savedRef?.id ?? null, changes: input.operations.length, scratch }} />
-          {root && <SavedScenarios root={root} scratch={scratch} tick={savedTick} name={name} onChanged={() => setSavedTick((t) => t + 1)} onOpen={(sv) => void openSaved(sv)} activeId={savedRef?.id ?? null} />}
+          {root && <SavedScenarios root={root} scratch={scratch} tick={savedTick} name={name} onChanged={() => setSavedTick((t) => t + 1)} onOpen={(sv) => void openSaved(sv)} activeId={savedRef?.id ?? null} comparedElsewhere />}
         </>}
       </main>
       {search && baseline && <AddMarkets holdings={heldRows} info={info} scratch={scratch} present={new Set([...changes.map((c) => c.key), ...changes.map((c) => c.instrument)])}

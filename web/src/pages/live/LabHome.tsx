@@ -10,12 +10,15 @@ import type { LiveExample } from './labExamples'
 
 import { defaultFundingAsset, type VirtualBucket } from './labMulti'
 
-export function LabHome({ value, cash, positions, events, loading, vb, setVb, vbOk, onCurrent, onScratch, examples = [], onExample }: {
+export function LabHome({ value, cash, positions, events, loading, vb, setVb, vbOk, onCurrent, onScratch, examples = [], onExample, resume }: {
   value: string | null; cash: string | null; positions: number; events: number; loading: boolean
   vb: VirtualBucket[]; setVb: (f: (v: VirtualBucket[]) => VirtualBucket[]) => void; vbOk: boolean
   onCurrent: () => void; onScratch: () => void
   examples?: LiveExample[]; onExample?: (ex: LiveExample) => void
+  /** The draft still open in this tab, if it has anything to return to. */
+  resume?: { title: string; detail: string; onResume: () => void } | null
 }) {
+  const empty = !loading && positions === 0
   const nav = useNavigate()
   // Every platform; each one's capital settles in its own asset (no asset choice).
   const venues = ['polymarket', 'kalshi', 'jupiter', 'hyperliquid']
@@ -27,17 +30,21 @@ export function LabHome({ value, cash, positions, events, loading, vb, setVb, vb
       <section className="page-head anchor" id="summary">
         <div><div className="head-row"><h1>Scenario Lab</h1></div><p className="t2 lab-intro">Build, analyze and compare hypothetical portfolios.</p></div>
       </section>
+      {resume && <section className="home-resume" aria-labelledby="resume-h">
+        <div><h3 id="resume-h">{resume.title}</h3><small className="t3">{resume.detail}</small></div>
+        <Button variant="primary" icon="arrowRight" onClick={resume.onResume}>Resume</Button>
+      </section>}
       <div className="start-grid three">
         <section className="start-card" aria-labelledby="start-current">
           <div className="start-ic"><Icon name="layers" size={18} /></div>
           <h2 id="start-current">Modify your current portfolio</h2>
           <p className="t2">Adjust existing positions and see how the changes affect your portfolio.</p>
-          <dl className="start-facts">
+          {empty ? <p className="unavailable" role="status">This portfolio has no open positions right now. Build from scratch and Historical Replay don’t need one.</p> : <dl className="start-facts">
             <div><dt>Portfolio value</dt><dd>{loading ? '…' : value ?? 'Unavailable'}</dd></div>
             <div><dt>Cash</dt><dd>{loading ? '…' : cash ?? 'Unavailable'}</dd></div>
             <div><dt>Positions</dt><dd>{positions}{' '}<small className="t3">in {count(events, 'event')}</small></dd></div>
-          </dl>
-          <Button variant="primary" icon="layers" onClick={onCurrent}>Modify current portfolio</Button>
+          </dl>}
+          <Button variant="primary" icon="layers" disabled={empty} onClick={onCurrent}>Modify current portfolio</Button>
         </section>
         <section className="start-card" aria-labelledby="start-scratch">
           <div className="start-ic"><Icon name="plus" size={18} /></div>
