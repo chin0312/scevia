@@ -10,7 +10,7 @@ import { fmtContractPrice, fmtNative, fmtReporting, pricePlaces } from '../../li
 import { useActiveWorkspace } from '../../lib/workspaceContext'
 import { useReporting } from '../../lib/reporting'
 import { Callout, Chip, PlatformBadge, Pills, Seg } from '../../components/ui'
-import { readLiveEvent } from '../../data/live/marketDetail'
+import { readEventNames } from '../../data/live/marketDetail'
 
 export const num = (d: string | null | undefined) => (d == null ? null : readDecimal(d))
 /** A backend amount in its own asset ("99.22 USDC"); missing is unavailable, never zero. */
@@ -90,6 +90,22 @@ const subscribeScope = (f: () => void) => { scopeSubs.add(f); return () => { sco
 export function setScopeChoice(portfolioId: string, v: string) { scopeChoice.set(portfolioId, v); scopeSubs.forEach((f) => f()) }
 const openCount = (s: LiveScope) => (s.exposure.ok ? s.exposure.value.instruments.filter((i) => i.lifecycle === 'open').length : undefined)
 const sumCounts = (xs: LiveScope[]) => xs.reduce<number | undefined>((n, s) => (n == null || openCount(s) == null ? undefined : n + openCount(s)!), 0)
+/** The whole-portfolio scopes, with each asset's history read on demand when `history` is set (the workspace load
+ *  reads their exposure only). Until it arrives, and when not requested, the workspace's scopes are returned. */
+export function useWholeScopes(live: LivePortfolio, history: boolean): LiveScope[] {
+  const [loaded, setLoaded] = useState<{ loader: LivePortfolio['loadWhole']; scopes: LiveScope[] }>()
+  const loader = live.loadWhole
+  useEffect(() => {
+    if (!loader || !history) return
+    let active = true
+    void loader().then((scopes) => { if (active) setLoaded({ loader, scopes }) }, () => undefined)
+    return () => { active = false }
+  }, [loader, history])
+  if (!history || !loader) return live.scopes
+  if (loaded && loaded.loader === loader) return loaded.scopes
+  return live.scopes.map((sc) => (sc.performance.ok || sc.performance.code !== 'load_on_platform_selection' ? sc
+    : { ...sc, performance: { ok: false, kind: 'not_eligible', code: 'loading_scope' } }))
+}
 export function useScope(live: LivePortfolio, history = true) {
   const venues = live.venues.map((v) => v.venue).sort((a, b) => VENUE_ORDER.indexOf(a) - VENUE_ORDER.indexOf(b) || a.localeCompare(b))
   const chosen = useSyncExternalStore(subscribeScope, () => scopeChoice.get(live.portfolioId) ?? ALL_ASSETS)
@@ -205,8 +221,10 @@ export function useBareEventNames(rows: { title: string | null; event: string | 
   useEffect(() => {
     if (!ids.length) return
     let on = true
-    Promise.all(ids.map((id) => readLiveEvent(id).then((e) => [id, e.name && (bare.has(id) || e.markets.length > 1) ? e.name : null] as const, () => [id, null] as const)))
-      .then((xs) => on && setSt({ key, m: new Map(xs.flatMap(([id, n]) => (n ? [[id, n] as const] : []))) }))
+    readEventNames(ids).then((names) => on && setSt({ key, m: new Map(ids.flatMap((id) => {
+      const e = names.get(id)
+      return e?.name && (bare.has(id) || e.marketCount > 1) ? [[id, e.name] as const] : []
+    })) }), () => on && setSt({ key, m: new Map() }))
     return () => { on = false }
   }, [key]) // eslint-disable-line react-hooks/exhaustive-deps
   return st.key === key ? st.m : EMPTY_NAMES

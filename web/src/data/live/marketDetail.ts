@@ -112,4 +112,25 @@ export function readLiveEvent(id: string, t: typeof fetch = fetch): Promise<Even
   if (!UUID.test(id)) return Promise.reject(new ContractError('event_id'))
   return cached('e:' + id, () => backendRequest('market-events/' + id, undefined, t).then(readEventDetail))
 }
+/** Event names for lists, up to 100 per backend read (GET /market-events/names): the name and how many markets the event
+ *  lists. Cached per tab like the details; events the owner can't read are absent, never guessed. */
+export interface EventName { id: string; name: string | null; marketCount: number }
+export async function readEventNames(ids: string[], t: typeof fetch = fetch): Promise<Map<string, EventName>> {
+  const want = [...new Set(ids.filter((id) => UUID.test(id)))].sort()
+  const out = new Map<string, EventName>()
+  const missing = want.filter((id) => !cache.has('n:' + id))
+  for (let i = 0; i < missing.length; i += 100) {
+    const batch = missing.slice(i, i + 100)
+    const read = backendRequest('market-events/names?' + new URLSearchParams({ ids: batch.join(',') }), undefined, t).then((raw) => {
+      const v = obj(raw, 'event_names')
+      return new Map((Array.isArray(v.items) ? v.items : []).filter(isObj).flatMap((e) => (s(e.id) ? [[s(e.id)!, { id: s(e.id)!, name: s(e.name), marketCount: typeof e.marketCount === 'number' ? e.marketCount : 0 }] as const] : [])))
+    })
+    for (const id of batch) cached('n:' + id, () => read.then((m) => m.get(id) ?? null))
+  }
+  for (const id of want) {
+    const e = await (cache.get('n:' + id)?.p as Promise<EventName | null> | undefined)?.catch(() => null)
+    if (e) out.set(id, e)
+  }
+  return out
+}
 export const clearMarketDetailCache = () => cache.clear()

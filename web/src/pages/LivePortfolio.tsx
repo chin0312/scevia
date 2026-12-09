@@ -4,7 +4,7 @@ import { useActiveWorkspace } from '../lib/workspaceContext'
 import { fmtRatio } from '../lib/format'
 import { Card, CardHeader, PageHead, Tile } from '../components/ui'
 import { MarketDiscovery } from './live/MarketDiscovery'
-import { LiveNotices, Unavailable, contract, instant, native, pricePlaces } from './live/common'
+import { LiveNotices, Unavailable, contract, instant, native, pricePlaces, useWholeScopes } from './live/common'
 
 function DataTable({ headings, values }: { headings: string[]; values: string[][] }) {
   if (!values.length) return <p className="t3">No eligible evidence for this view.</p>
@@ -15,10 +15,15 @@ function DataTable({ headings, values }: { headings: string[]; values: string[][
 export default function LivePortfolio({ section }: { section: 'Overview' | 'Analytics' | 'Risk' }) {
   const { snapshot } = useActiveWorkspace()
   if (!snapshot.live) return null
-  const live = snapshot.live
-  const { valuation, scopes } = live
+  return <Evidence section={section} live={snapshot.live} name={snapshot.summary.name} />
+}
+
+function Evidence({ section, live, name }: { section: 'Overview' | 'Analytics' | 'Risk'; live: NonNullable<ReturnType<typeof useActiveWorkspace>['snapshot']['live']>; name: string }) {
+  // Per-asset history is shown only here and in Analytics; it is read when this section needs it.
+  const scopes = useWholeScopes(live, section === 'Analytics')
+  const { valuation } = live
   return <main>
-    <PageHead title={`${section} evidence`} caption={snapshot.summary.name} />
+    <PageHead title={`${section} evidence`} caption={name} />
     <LiveNotices live={live} />
     {section === 'Overview' && <>
       <div className="tiles">

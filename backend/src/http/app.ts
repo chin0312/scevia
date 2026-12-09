@@ -1,3 +1,6 @@
+import { performance } from 'node:perf_hooks'
+import { enterProfile, mark, profiling, serverTiming } from '../observability/profile.js'
+import { compressResponse, readCache, snapshotClock } from './read-cache.js'
 import { allocationBases, allocationDimensions, eventRegions } from '../tracking/classification.js'
 import fastifyStatic from '@fastify/static'
 import { readFile, stat } from 'node:fs/promises'
@@ -415,6 +418,35 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     trustProxy: false,
   })
   app.decorateRequest('principalId', null)
+  if (profiling) {
+    // Callback style, so the store entered here is the context Fastify continues the request in.
+    app.addHook('onRequest', (_request, _reply, done) => { enterProfile(); done() })
+    app.addHook('preSerialization', async (request, _reply, payload) => { (request as { serializeStarted?: number }).serializeStarted = performance.now(); return payload })
+    app.addHook('onSend', async (request, reply, payload) => {
+      const started = (request as { serializeStarted?: number }).serializeStarted
+      if (started !== undefined) mark('serialize', performance.now() - started)
+      const timing = serverTiming()
+      if (timing) reply.header('server-timing', timing)
+      return payload
+    })
+  }
+  // Deterministic analytical reads are reused under the database snapshot they observed (see read-cache.ts).
+  const v1 = (path: string) => '/v1/portfolios/:portfolioId' + path
+  const reads = readCache({
+    routes: new Map([
+      ...['/analytics/performance', '/analytics/reporting-performance', '/analytics/allocation-history', '/analytics/exposure',
+        '/analytics/denominations', '/analytics/settlement', '/analytics/resolved-positions', '/analytics/trade-research']
+        .map((path) => [v1(path), 'always'] as const),
+      // Reusable only when the response is fixed by its own cutoff (an authorized capture, or an explicit asOf).
+      ...['/tracking/valuation', '/accounting/position-detail', '/accounting/instrument-catalog', '/accounting'].map((path) => [v1(path), 'opt_in'] as const),
+    ]),
+    clock: () => snapshotClock(options.database, false),
+    // The pool has 10 connections; leave room for cheap reads (ownership, clocks, catalog) while analytics run.
+    concurrency: 4,
+  })
+  app.decorate('readCacheStats', () => ({ ...reads.stats, entries: reads.responses.size, bytes: reads.responses.bytes }))
+  if (process.env.SCEVIA_READ_CACHE !== 'off') app.addHook('onSend', reads.store)
+  app.addHook('onSend', compressResponse)
 
   await app.register(cors, {
     credentials: false,
@@ -474,7 +506,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     if (error.statusCode === 429) {
       return reply.code(429).send(errorBody(request.id, 'rate_limited', 'Too many requests.'))
     }
-    request.log.error({ requestId: request.id, errorName: error.name }, 'request failed')
+    request.log.error({ requestId: request.id, errorName: error.name, ...(profiling ? { errorMessage: error.message } : {}) }, 'request failed')
     return reply.code(500).send(errorBody(request.id, 'internal_error', 'The request could not be completed.'))
   })
 
@@ -950,6 +982,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       request.principalId = options.config.devPrincipalId
     })
 
+    if (process.env.SCEVIA_READ_CACHE !== 'off') reads.register(privateApi)
     registerOwnerPreferences(privateApi, options.database)
     registerNotifications(privateApi, options.database)
     registerDFlowRoutes(privateApi, { database: options.database, access: options.config.dflowMetadata, verifier: dflowHelius })

@@ -1,5 +1,5 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
-import { backendRequest, BackendError, eligiblePeriod, failureKind, liveWorkspaceService, refreshPacing, reportingValuation } from './liveWorkspace'
+import { backendReadStats, backendRequest, BackendError, eligiblePeriod, failureKind, liveWorkspaceService, refreshPacing, reportingValuation, resetBackendReads } from './liveWorkspace'
 import { readValuation } from './live/contracts'
 import * as fx from './live/fixtures'
 
@@ -211,19 +211,40 @@ describe('request coalescing', () => {
     try {
       let finish!: (response: Response) => void
       const transport = vi.fn<typeof fetch>(() => new Promise((resolve) => { finish = resolve }))
-      const first = backendRequest('portfolios/p/analytics/performance?asset=USD&asOf=stamp', undefined, transport)
+      const first = backendRequest('portfolios/p/tracking/valuation?currency=USD&asset=USDC', undefined, transport)
       vi.advanceTimersByTime(5000)
-      const second = backendRequest('portfolios/p/analytics/performance?asOf=stamp&asset=USD', undefined, transport)
+      const second = backendRequest('portfolios/p/tracking/valuation?asset=USDC&currency=USD', undefined, transport)
       expect(second).toBe(first)
       expect(transport).toHaveBeenCalledTimes(1)
       finish(Response.json({ available: true }))
       await first
-      expect(backendRequest('portfolios/p/analytics/performance?asset=USD&asOf=stamp', undefined, transport)).toBe(first)
+      expect(backendRequest('portfolios/p/tracking/valuation?currency=USD&asset=USDC', undefined, transport)).toBe(first)
       vi.advanceTimersByTime(1501)
-      const next = backendRequest('portfolios/p/analytics/performance?asset=USD&asOf=stamp', undefined, transport)
+      const next = backendRequest('portfolios/p/tracking/valuation?currency=USD&asset=USDC', undefined, transport)
       expect(transport).toHaveBeenCalledTimes(2)
       finish(Response.json({ available: true }))
       await next
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a result pinned to an explicit cutoff across navigation, until a mutation', async () => {
+    vi.useFakeTimers()
+    try {
+      const transport = vi.fn<typeof fetch>(async () => Response.json({ available: true }))
+      const path = 'portfolios/p/analytics/performance?asset=USD&asOf=2026-12-08T18%3A52%3A12.112Z&from=x'
+      const first = backendRequest(path, undefined, transport)
+      await first
+      vi.advanceTimersByTime(5 * 60_000)
+      expect(backendRequest(path, undefined, transport)).toBe(first)
+      expect(transport).toHaveBeenCalledTimes(1)
+      await backendRequest('portfolios/p/scenarios', {}, transport)
+      await backendRequest(path, undefined, transport)
+      expect(transport).toHaveBeenCalledTimes(3)
+      vi.advanceTimersByTime(10 * 60_000 + 1)
+      await backendRequest(path, undefined, transport)
+      expect(transport).toHaveBeenCalledTimes(4)
     } finally {
       vi.useRealTimers()
     }
@@ -283,4 +304,104 @@ it('publishes valuation before exposure settles and acquires platform history on
   expect(paths.some((path) => path.includes('/analytics/performance'))).toBe(false)
   await later.live?.loadVenue?.(later.live.venues[0]!.venue)
   expect(paths.some((path) => path.includes('/analytics/performance'))).toBe(true)
+})
+
+describe('request cache correctness', () => {
+  const pinnedPath = 'portfolios/p/analytics/exposure?asset=USD&asOf=2026-12-08T18%3A52%3A12.112Z'
+  it('never keeps a read that started before a mutation and completed after it committed', async () => {
+    let answer!: (response: Response) => void
+    const transport = vi.fn<typeof fetch>()
+      .mockImplementationOnce(() => new Promise((resolve) => { answer = resolve }))
+      .mockResolvedValueOnce(Response.json({ saved: true }))
+      .mockResolvedValueOnce(Response.json({ revision: 'after' }))
+    const stale = backendRequest(pinnedPath, undefined, transport)
+    await backendRequest('portfolios/p/scenarios', {}, transport)
+    answer(Response.json({ revision: 'before' }))
+    await expect(stale).resolves.toEqual({ revision: 'before' })
+    await expect(backendRequest(pinnedPath, undefined, transport)).resolves.toEqual({ revision: 'after' })
+    expect(transport).toHaveBeenCalledTimes(3)
+  })
+
+  it('does not keep a read issued while a mutation is pending, even after the mutation fails', async () => {
+    let reject!: (response: Response) => void
+    const transport = vi.fn<typeof fetch>()
+      .mockImplementationOnce(() => new Promise((resolve) => { reject = resolve }))
+      .mockResolvedValueOnce(Response.json({ revision: 'during' }))
+      .mockResolvedValueOnce(Response.json({ revision: 'later' }))
+    const write = backendRequest('portfolios/p/scenarios', {}, transport)
+    await expect(backendRequest(pinnedPath, undefined, transport)).resolves.toEqual({ revision: 'during' })
+    reject(Response.json({ error: { code: 'conflict' } }, { status: 409 }))
+    await expect(write).rejects.toMatchObject({ status: 409 })
+    await expect(backendRequest(pinnedPath, undefined, transport)).resolves.toEqual({ revision: 'later' })
+  })
+
+  it('retries a failed read instead of sharing its failure', async () => {
+    const transport = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ error: { code: 'busy' } }, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ ok: 1 }))
+    await expect(backendRequest(pinnedPath, undefined, transport)).rejects.toMatchObject({ status: 503 })
+    await expect(backendRequest(pinnedPath, undefined, transport)).resolves.toEqual({ ok: 1 })
+  })
+
+  it('keeps results of different scopes and cutoffs apart (rapid navigation and scope changes)', async () => {
+    const transport = vi.fn<typeof fetch>(async (input) => Response.json({ url: String(input) }))
+    const a = 'portfolios/p/analytics/exposure?asset=USD&asOf=t1'
+    const b = 'portfolios/p/analytics/exposure?asset=USD&asOf=t1&accounts=x'
+    const c = 'portfolios/q/analytics/exposure?asset=USD&asOf=t1'
+    const d = 'portfolios/p/analytics/exposure?asset=USD&asOf=t2'
+    const results = await Promise.all([a, b, c, d, a, b].map((path) => backendRequest(path, undefined, transport)))
+    expect(transport).toHaveBeenCalledTimes(4)
+    expect(new Set(results.map((r) => (r as { url: string }).url)).size).toBe(4)
+    expect(results[4]).toBe(results[0])
+  })
+
+  it('bounds outstanding reads and starts queued reads as earlier ones finish', async () => {
+    const pending: ((r: Response) => void)[] = []
+    const transport = vi.fn<typeof fetch>(() => new Promise((resolve) => { pending.push(resolve) }))
+    const reads = Array.from({ length: 9 }, (_, i) => backendRequest('portfolios/p/x' + i, undefined, transport))
+    await Promise.resolve()
+    expect(transport).toHaveBeenCalledTimes(6)
+    expect(backendReadStats(transport).queued).toBe(3)
+    pending.shift()!(Response.json({ i: 0 }))
+    await reads[0]
+    await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(7))
+    const all = Promise.all(reads)
+    await vi.waitFor(() => {
+      while (pending.length) pending.shift()!(Response.json({}))
+      expect(transport).toHaveBeenCalledTimes(9)
+    })
+    while (pending.length) pending.shift()!(Response.json({}))
+    await all
+    expect(backendReadStats(transport).active).toBe(0)
+  })
+
+  it('forgets every reusable read on an identity reset, without reusing reads already in flight', async () => {
+    let answer!: (r: Response) => void
+    const transport = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ owner: 'a' }))
+      .mockImplementationOnce(() => new Promise((resolve) => { answer = resolve }))
+      .mockResolvedValueOnce(Response.json({ owner: 'b' }))
+    await backendRequest(pinnedPath, undefined, transport)
+    resetBackendReads(transport)
+    expect(backendReadStats(transport).entries).toBe(0)
+    const inflight = backendRequest('portfolios', undefined, transport)
+    resetBackendReads(transport)
+    answer(Response.json({ owner: 'a' }))
+    await inflight
+    await expect(backendRequest('portfolios', undefined, transport)).resolves.toEqual({ owner: 'b' })
+  })
+
+  it('bounds the bytes of kept results', async () => {
+    const big = 'x'.repeat(2 * 1024 * 1024)
+    const transport = vi.fn<typeof fetch>(async () => Response.json({ big }))
+    for (let i = 0; i < 12; i++) await backendRequest(`portfolios/p/analytics/exposure?asOf=t&asset=A${i}`, undefined, transport)
+    const stats = backendReadStats(transport)
+    expect(stats.bytes).toBeLessThanOrEqual(24 * 1024 * 1024)
+    expect(stats.entries).toBeLessThan(12)
+    // The oldest result was evicted and is read again; the newest is still reused.
+    await backendRequest('portfolios/p/analytics/exposure?asOf=t&asset=A11', undefined, transport)
+    expect(transport).toHaveBeenCalledTimes(12)
+    await backendRequest('portfolios/p/analytics/exposure?asOf=t&asset=A0', undefined, transport)
+    expect(transport).toHaveBeenCalledTimes(13)
+  })
 })

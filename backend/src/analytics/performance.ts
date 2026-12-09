@@ -237,12 +237,17 @@ export function analyzePerformance(evidence: Evidence[], accounts: string[], ass
   cache.set(from, opening)
   cache.set(through, ending)
   const partitions = new Map<string, Evidence[]>()
+  const touched = new Set<string>()
   for (const row of projectAt ? [] : evidence) {
     const key = JSON.stringify([row.observation.venue, row.observation.account])
     const partition = partitions.get(key) ?? []
     partition.push(row)
     partitions.set(key, partition)
+    if (row.observation.asset === asset || row.observation.feeAsset === asset) touched.add(key)
   }
+  // A venue/account scope with no row in the selected asset (as the asset or as its fee asset) holds no cash or
+  // inventory in it, so its projection is empty for this asset and replaying it would only repeat work.
+  for (const key of [...partitions.keys()]) if (!touched.has(key)) partitions.delete(key)
   // Account/venue scopes have no shared inventory or cash. Reuse their projections until
   // another source row arrives or a declaration window ends.
   const prepared = [...partitions.values()].map((partition) => {

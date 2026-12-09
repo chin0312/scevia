@@ -19,6 +19,25 @@ const detailPage = z.object({
 }).strict()
 
 export function registerMarketDetail(app: FastifyInstance, db: Database) {
+  // Names of several events at once (lists that label outcomes by their event), with the same owner checks as the
+  // event detail. Events the owner can't read are omitted, never guessed.
+  app.get('/market-events/names', async (request, reply) => {
+    const query = z.object({ ids: z.string().max(4000).transform((value) => [...new Set(value.split(','))]).pipe(z.array(z.uuid()).min(1).max(100)) })
+      .strict().safeParse(request.query)
+    if (!query.success) return reply.code(422).send({ error: { code: 'invalid_market_detail_request' } })
+    return db.transaction(async (tx) => {
+      const rows = await tx.select().from(events).where(inArray(events.id, query.data.ids))
+      const counts = new Map((await tx.select({ event: markets.eventId, count: sql<number>`count(*)::int` }).from(markets)
+        .where(inArray(markets.eventId, rows.map((row) => row.id))).groupBy(markets.eventId)).map((row) => [row.event, row.count]))
+      const items = []
+      for (const event of rows) {
+        if (!await catalogIdentity(tx, request.principalId!, event.externalId)) continue
+        items.push({ id: event.id, name: event.name, providerCode: event.providerCode, marketCount: counts.get(event.id) ?? 0 })
+      }
+      return { items: items.sort((a, b) => a.id.localeCompare(b.id)), context: 'current_catalog_metadata' }
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+  })
+
   app.get('/market-events/:id', async (request, reply) => {
     const params = detailId.safeParse(request.params)
     const page = detailPage.safeParse(request.query)

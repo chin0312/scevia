@@ -22,7 +22,8 @@ const serverEnvironmentSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65_535).default(3001),
   AUTH_MODE: z.enum(['development', 'external', 'public_demo']).default('development'),
   // public_demo: an unauthenticated, read-only hosted demo. Every visitor reads one pre-provisioned owner's Sample.
-  PUBLIC_DEMO_CAPTURED_VALUATION: z.enum(['YES', 'NO']).default('NO'),
+  // The public Sample is valued at its authorized capture (one stable cutoff for every view); NO restores request time.
+  PUBLIC_DEMO_CAPTURED_VALUATION: z.enum(['YES', 'NO']).default('YES'),
   PUBLIC_DEMO_PRINCIPAL_ID: z.uuid().optional(),
   DEPLOYMENT_PROFILE: z.enum(['local', 'hosted_demo', 'production']).default('local'),
   DEV_AUTH_TOKEN: z.string().optional(),

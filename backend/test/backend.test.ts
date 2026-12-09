@@ -970,6 +970,16 @@ describe('migrations and canonical persistence', () => {
       expect(positionDetail.json()).toMatchObject({ mode: 'sample', context: 'historical_reconstruction',
         holdings: [{ instrument: holdingId, quantity: '12', basis: '5.8' }],
         transactions: { items: expect.arrayContaining([expect.objectContaining({ observation: expect.objectContaining({ type: 'buy', quantity: '12' }) })]) } })
+      // Batch reads give the same catalog identity and event name as the per-item routes, under the same owner checks.
+      const catalog = await refreshApp.inject({ method: 'GET', url: root + '/accounting/instrument-catalog?'
+        + new URLSearchParams({ instruments: [holdingId, '00000000-0000-4000-8000-0000000000ff'].join(','), asOf: refreshedAt }), headers })
+      expect(catalog.statusCode, catalog.body).toBe(200)
+      expect(catalog.json().items).toEqual([{ instrumentId: holdingId, ...positionDetail.json().catalog }])
+      const names = await refreshApp.inject({ method: 'GET', url: '/v1/market-events/names?ids=' + originalMarket!.eventId, headers })
+      expect(names.statusCode, names.body).toBe(200)
+      expect(names.json().items).toEqual([expect.objectContaining({ id: originalMarket!.eventId, name: eventDetail.json().event.name,
+        marketCount: eventDetail.json().markets.length })])
+      expect((await refreshApp.inject({ method: 'GET', url: '/v1/market-events/names?ids=not-a-uuid', headers })).statusCode).toBe(422)
 
 
       const updated = (await get('/accounting?view=detail&asOf=' + refreshedAt)).json()
@@ -1898,6 +1908,42 @@ describe('migrations and canonical persistence', () => {
       method: 'POST', url: `/v1/portfolios/${OTHER_PORTFOLIO_ID}/imports/${batch}/confirm`, headers,
     })
     expect(unauthorized.statusCode).toBe(404)
+  })
+
+  it('reuses explicit-cutoff reads under the database snapshot and never after a committed write', async () => {
+    const app = await createTestApp()
+    const stats = () => (app as unknown as { readCacheStats: () => { hits: number; misses: number; stored: number } }).readCacheStats()
+    const headers = { authorization: `Bearer ${TOKEN}` }
+    const prefix = `/v1/portfolios/${PORTFOLIO_ID}`
+    const header = 'venue,account,id,timestamp,sequence,type,instrument,asset,quantity,price,amount,fee,fee_asset'
+    const rows = ['fixture,import,open,2026-11-25T00:00:00Z,,opening_cash,,USDC,,,0,,', 'fixture,import,deposit,2026-11-25T01:00:00Z,,deposit,,USDC,,,40,,']
+    const read = (asOf = '2026-11-25T02:00:00Z') => app.inject({ method: 'GET', url: prefix + '/accounting?asOf=' + asOf, headers })
+    const first = await read()
+    expect(first.statusCode).toBe(200)
+    const before = stats()
+    const again = await read()
+    expect(again.body).toBe(first.body)
+    expect(stats().hits).toBe(before.hits + 1)
+    // Another cutoff or another owner is never served this result.
+    expect((await read('2026-11-25T03:00:00Z')).statusCode).toBe(200)
+    expect(stats().hits).toBe(before.hits + 1)
+    expect((await app.inject({ method: 'GET', url: `/v1/portfolios/${OTHER_PORTFOLIO_ID}/accounting?asOf=2026-11-25T02:00:00Z`, headers })).statusCode).toBe(404)
+    // A committed write produces a new snapshot: the next read is recomputed and shows it.
+    const preview = await app.inject({ method: 'POST', url: prefix + '/imports/preview', headers, payload: { csv: [header, ...rows].join('\n') } })
+    const confirmed = await app.inject({ method: 'POST', url: prefix + '/imports/' + preview.json().batchId + '/confirm?reviewRevision=' + preview.json().reviewRevision, headers })
+    expect(confirmed.statusCode).toBe(200)
+    const after = await read()
+    expect(after.json().events).toHaveLength(2)
+    expect(first.json().events).toEqual([])
+    // Concurrent identical reads share one computation.
+    const misses = stats().misses
+    const shared = await Promise.all([read('2026-11-25T04:00:00Z'), read('2026-11-25T04:00:00Z'), read('2026-11-25T04:00:00Z')])
+    expect(new Set(shared.map((r) => r.body)).size).toBe(1)
+    expect(stats().misses).toBe(misses + 1)
+    // Request-time reads (no explicit cutoff) are never stored.
+    const stored = stats().stored
+    await app.inject({ method: 'GET', url: prefix + '/accounting', headers })
+    expect(stats().stored).toBe(stored)
   })
 
   it('persists portfolio decisions, freezes filtered selections, and restores the reference valuation', async () => {

@@ -176,7 +176,7 @@ export default function LiveOverview() {
   // from its own asset's performance; shown in the reporting currency only when that asset reports 1:1, else natively.
   const sinceFrom = start && since < start ? start : since
   const sinceKey = JSON.stringify(['since', live.portfolioId, v.asOf, sinceFrom, inScope.map((sc) => sc.asset)])
-  const sincePerf = useRead(sinceKey, () => Promise.all(inScope.map((sc) => readAssetPerformance(live.portfolioId, { asset: sc.asset, asOf: v.asOf, from: sinceFrom, accounts: sc.performance.ok ? sc.performance.value.accounts : [] }).then((p) => p, () => null))))
+  const sincePerf = useRead(sinceKey, () => Promise.all(inScope.map((sc) => readAssetPerformance(live.portfolioId, { asset: sc.asset, asOf: v.asOf, from: sinceFrom, accounts: sc.performance.ok ? sc.performance.value.accounts : sc.accounts }).then((p) => p, () => null))))
   const movers = held.flatMap((x) => {
     const p = sincePerf.value?.[inScope.indexOf(x.scope)], row = p?.trackedAttribution.find((r) => r.account === x.h.account && r.instrument === x.h.instrument)
     const u = num(row?.changes.netUnrealized), r = num(row?.changes.netRealized)
@@ -218,7 +218,7 @@ export default function LiveOverview() {
   const records = useBackendRecords(holdTab === 'Activity' ? live.portfolioId : null, 30, scopes)
   const [record, setRecord] = useState<string | null>(null)
   const [balances, setBalances] = useState(false)
-  const closedTitles = useClosedTitles(live.portfolioId, closed)
+  const closedTitles = useClosedTitles(live.portfolioId, closed, v.asOf)
   const select = (key: string) => setSel((c) => (c?.by === allocBy && c.key === key ? null : { by: allocBy, key }))
   const showInHoldings = () => { setHoldTab('Open positions'); scrollToSection('holdings') }
   const selSlice = sel && sel.by === allocBy ? slices.find((x) => x.key === sel.key) ?? null : null
@@ -459,14 +459,14 @@ export default function LiveOverview() {
 const tone = (d: string | null | undefined) => { const n = num(d); return n == null ? undefined : n < 0 ? 'loss' as const : 'gain' as const }
 
 /** Titles and lifecycle of closed holdings (not in the exposure, which lists open positions). */
-function useClosedTitles(portfolioId: string, closed: ValuedHolding[]): Map<string, InstrumentInfo> {
+function useClosedTitles(portfolioId: string, closed: ValuedHolding[], asOf: string): Map<string, InstrumentInfo> {
   const ids = closed.map((h) => h.instrument)
   const key = portfolioId + '|' + ids.join(',')
   const [st, setSt] = useState<{ key: string; v: Map<string, InstrumentInfo> } | null>(null)
   useEffect(() => {
     if (!ids.length) return
     let on = true
-    describeInstruments(ids, fetch, { portfolioId, accountOf: (i) => closed.find((h) => h.instrument === i)?.account ?? null })
+    describeInstruments(ids, fetch, { portfolioId, asOf, accountOf: (i) => closed.find((h) => h.instrument === i)?.account ?? null })
       .then((v) => on && setSt({ key, v }), () => undefined)
     return () => { on = false }
   }, [key]) // eslint-disable-line react-hooks/exhaustive-deps
