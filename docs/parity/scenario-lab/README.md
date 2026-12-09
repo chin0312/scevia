@@ -63,3 +63,11 @@ and are unchanged.
 - `web`: `npm run test:e2e`: 164 passed.
 - `node design-system/lint/design-lint.mjs web/src/pages/live web/src/styles web/src/lib/readOnlyDemo.ts`: 0 errors, 1 pre-existing warning (`app.css:87`).
 - `backend`: `npm test`: 271 passed (25 files).
+
+## Final refinement browser evidence
+
+The local connected Lab resolved the versioned cross-venue example at 2026-12-09 16:00 UTC. Build stated that the capital was hypothetical and fees were excluded. Analyze showed the reconciled value bridge. Compare rendered three evaluated columns and distinct settlement ranges for the base example, Crypto downside focus, and Macro and sports focus. The values came from backend evaluations against the frozen baseline. The development proxy now explicitly allows the read-only research endpoint.
+
+Compare offers only supported bases and omits charts when their input coverage is incomplete. Missing authoritative normalized change is withheld. Negative cash stays signed in the underlying result and does not appear as a zero segment in capital deployment.
+
+A public deployment requires an operator-provisioned simulation collection belonging to the public demo owner, plus the approved catalog and archived reference evidence for the example. Public saving stays disabled.

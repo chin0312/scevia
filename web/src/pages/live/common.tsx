@@ -15,6 +15,8 @@ import { readLiveEvent } from '../../data/live/marketDetail'
 export const num = (d: string | null | undefined) => (d == null ? null : readDecimal(d))
 /** A backend amount in its own asset ("99.22 USDC"); missing is unavailable, never zero. */
 export const native = (d: string | null | undefined, asset: string, places = 2) => { const n = num(d); return n == null ? 'Unavailable' : fmtNative(n, asset, places) }
+/** A native amount in a table cell, where a figure that isn't established is a dash (its card explains why). */
+export const nativeOr = (d: string | null | undefined, asset: string, places = 2) => { const n = num(d); return n == null ? '—' : fmtNative(n, asset, places) }
 /** A contract price at its recorded precision. Use one `places` for values shown together (bid, ask, spread). */
 export const contract = (d: string | null | undefined, places: number, asset: string) => { const n = num(d); return n == null ? 'Unavailable' : fmtContractPrice(n, places, asset) }
 export { pricePlaces }
@@ -125,18 +127,19 @@ export function useSectionAsset(live: LivePortfolio, all: boolean, scope: LiveSc
 
 /** The backend valuation in the reporting currency (backend FX). Requested on a currency change without reloading the
  *  workspace; a revision that moved in between is reported instead of combined. */
-export function useReportingValuation(live: LivePortfolio) {
+export function useReportingValuation(live: LivePortfolio | null) {
   const { currency } = useReporting()
   const [state, setState] = useState<{ key: string; v: Valuation | null; failed: boolean }>({ key: '', v: null, failed: false })
-  const key = live.portfolioId + live.valuation.revision + currency
+  const key = live ? live.portfolioId + live.valuation.revision + currency : ''
   useEffect(() => {
+    if (!live) return
     let on = true
     reportingValuation(live, currency).then((v) => { if (on) setState({ key, v, failed: false }) }, () => { if (on) setState({ key, v: null, failed: true }) })
     return () => { on = false }
   }, [live, currency, key])
-  const v = state.key === key ? state.v : null
-  const moved = !!v && (v.financialRevision !== live.valuation.financialRevision || v.marketRevision !== live.valuation.marketRevision)
-  return { currency, valuation: v, loading: state.key !== key, failed: state.key === key && state.failed, moved }
+  const v = live && state.key === key ? state.v : null
+  const moved = !!v && !!live && (v.financialRevision !== live.valuation.financialRevision || v.marketRevision !== live.valuation.marketRevision)
+  return { currency, valuation: v, loading: !!live && state.key !== key, failed: !!live && state.key === key && state.failed, moved }
 }
 export const reporting = (v: number | null, currency: string) => fmtReporting(v, currency)
 

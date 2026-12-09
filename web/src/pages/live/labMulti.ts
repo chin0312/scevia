@@ -81,11 +81,14 @@ export function mergeEvaluation(d: DenominationResult): Evaluation {
  *  setting. Returns a reason instead when the saved operations can't be shown as rows without changing them. */
 export function draftOf(components: { asset: string; input: ScenarioInput; baseline: Baseline }[]) {
   const changes: { key: string; bucket: string; instrument: string; target: string; price: string }[] = []
-  const funding: Record<string, string> = {}, outcomes: Record<string, '' | 'yes' | 'no'> = {}
+  const funding: Record<string, string> = {}, assumedCash: Record<string, string> = {}, outcomes: Record<string, '' | 'yes' | 'no'> = {}
   const hyp: NonNullable<ScenarioInput['hypotheticalBuckets']> = [], added: { id: string; asset: string }[] = []
   let fee: { mode: 'provider' | 'excluded' | 'rate'; value: string } | null = null
   const kinds = new Set<string>()
   for (const c of components) {
+    // Inputs Build has no control for would be dropped silently on save, changing the scenario: refuse instead.
+    if ((c.input.marks ?? []).length || (c.input.rules ?? []).length || (c.input.constraints ?? []).length || (c.input.funding ?? []).some((f) => f.withdrawn && Number(f.withdrawn) !== 0))
+      return 'This scenario uses price, rule or withdrawal settings that Build can’t show. Compare or view it instead.'
     for (const o of c.input.operations) {
       kinds.add(o.kind === 'buy_notional' ? 'amount' : 'shares')
       const bucket = nsId(c.asset, o.bucket), held = c.baseline.holdings.find((h) => h.bucket === o.bucket && h.instrument === o.instrument)
@@ -100,10 +103,13 @@ export function draftOf(components: { asset: string; input: ScenarioInput; basel
       if (!held) added.push({ id: o.instrument, asset: c.asset })
       changes.push({ key: held ? `${bucket}|${o.instrument}` : `+|${o.instrument}`, bucket, instrument: o.instrument, target, price: o.price })
     }
-    for (const f of c.input.funding) funding[nsId(c.asset, f.bucket)] = f.added
+    for (const f of c.input.funding) {
+      if (Number(f.added) !== 0) funding[nsId(c.asset, f.bucket)] = f.added
+      if (f.assumedCash != null) assumedCash[nsId(c.asset, f.bucket)] = f.assumedCash
+    }
     for (const h of c.input.hypotheticalBuckets ?? []) hyp.push({ ...h, id: nsId(c.asset, h.id) })
     for (const x of c.input.outcomes) outcomes[x.group] = x.winner
   }
   if (kinds.size > 1) return 'This scenario sizes some trades by amount and others by shares. Compare or view it instead.'
-  return { changes, funding, hyp, outcomes, added, fee: fee ?? { mode: 'provider' as const, value: '' }, mode: (kinds.has('amount') ? 'Amount' : 'Shares') as 'Amount' | 'Shares' }
+  return { changes, funding, assumedCash, hyp, outcomes, added, fee: fee ?? { mode: 'provider' as const, value: '' }, mode: (kinds.has('amount') ? 'Amount' : 'Shares') as 'Amount' | 'Shares' }
 }

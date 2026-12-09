@@ -3928,6 +3928,69 @@ it('schedules shared Hyperliquid outcome refresh and ingests bounded registered 
   expect(Number((await currentPositions())[0]?.quantity)).toBe(0)
 })
 
+it('resolves the curated research example to canonical YES instruments and reports any gap instead of guessing', async () => {
+  const { resolveResearchExample } = await import('../src/scenarios/research-example.js')
+  const [event] = await database.insert(events).values({ providerCode: 'kalshi', externalId: 'research-example-event', name: 'Research fixture event' }).returning()
+  const market = async (provider: string, externalId: string, category: string | null, outcomes: string[]) => {
+    const [row] = await database.insert(markets).values({ providerCode: provider, externalId, eventId: event!.id, title: externalId, settlementAssetCode: provider === 'kalshi' ? 'USD' : 'JUPUSD', category }).returning()
+    await database.insert(instruments).values(outcomes.map((outcome) => ({ marketId: row!.id, externalId: externalId + ':' + outcome, outcomeName: outcome, outcomeType: outcome, settlementAssetCode: row!.settlementAssetCode })))
+  }
+  await market('kalshi', 'RESEARCH-A', 'Economics', ['yes', 'no'])
+  await market('jupiter', 'RESEARCH-B', 'politics', ['up', 'down'])
+  await market('kalshi', 'RESEARCH-C', null, ['yes', 'no'])
+  const example = { id: 'fixture', version: '1', name: 'Fixture example', referenceDate: '2026-01-01T00:00:00.000Z',
+    capital: { polymarket: '0', kalshi: '100', hyperliquid: '0', jupiter: '100' },
+    markets: [{ key: 'a', provider: 'kalshi' as const, nativeMarket: 'RESEARCH-A' }, { key: 'b', provider: 'jupiter' as const, nativeMarket: 'RESEARCH-B' }],
+    variants: [{ id: 'base', name: 'Base', description: '', amounts: { a: '10', b: '10' } }] }
+  const none = async () => null
+  const resolved = await resolveResearchExample(database, example, none)
+  expect(resolved.complete).toBe(true)
+  expect(resolved.markets).toMatchObject([{ key: 'a', asset: 'USD', category: 'Economics', instrument: expect.any(String) },
+    { key: 'b', asset: 'JUPUSD', category: 'Politics', instrument: expect.any(String) }])
+  // A market without an established category, or not in this database, makes the example incomplete (never guessed).
+  const gaps = await resolveResearchExample(database, { ...example, markets: [...example.markets, { key: 'c', provider: 'kalshi', nativeMarket: 'RESEARCH-C' },
+    { key: 'd', provider: 'kalshi', nativeMarket: 'RESEARCH-MISSING' }] }, none)
+  expect(gaps.complete).toBe(false)
+  expect(gaps.markets.find((m) => m.key === 'c')).toMatchObject({ category: null })
+  expect(gaps.markets.find((m) => m.key === 'd')).toMatchObject({ instrument: null })
+  // The approved Sample's category fills a market the venue left unclassified.
+  const filled = await resolveResearchExample(database, { ...example, markets: [{ key: 'c', provider: 'kalshi', nativeMarket: 'RESEARCH-C' }] }, async () => 'climate')
+  expect(filled).toMatchObject({ complete: true, markets: [{ category: 'Climate' }] })
+})
+
+it('refreshes the named outcomes of a Hyperliquid question as markets of the question event', async () => {
+  const { registerMarketEvidence } = await import('../src/tracking/discovery.js')
+  const { reconcileHoldingDemand } = await import('../src/tracking/demand.js')
+  const { HyperliquidOutcomes } = await import('../src/providers/hyperliquid/outcomes.js')
+  const { default: Fastify } = await import('fastify')
+  const clock = new Date(Date.now() - 1000)
+  const sides = [{ name: 'template:Yes' }, { name: 'template:No' }]
+  const fetcher = vi.fn<typeof fetch>().mockImplementation(async (_url, options) => {
+    const request = JSON.parse(String(options?.body))
+    if (request.type === 'outcomeMeta') return Response.json({
+      outcomes: [{ outcome: 61491, name: 'fallback', venue: 'out', quoteToken: 'USDC', sideSpecs: sides, description: 'other' },
+        { outcome: 61492, name: 'template:sportsTournamentParticipant', venue: 'out', quoteToken: 'USDC', sideSpecs: sides, description: 'participant:Oklahoma City Thunder' }],
+      questions: [{ question: 931, name: 'template:sportsTournamentWinner', fallbackOutcome: 61491, namedOutcomes: [61492],
+        description: 'competition:NBA |resolutionDeadline:20990630-2359|season:2098/2099|sport:Basketball' }] })
+    return Response.json({ coin: request.coin, time: clock.getTime(), levels: [[{ px: '0.25', sz: '15' }], [{ px: '0.27', sz: '12' }]] })
+  })
+  const app = Fastify()
+  openApps.push(app)
+  const refresh = registerMarketEvidence(app, database, undefined, undefined, undefined, undefined, undefined, undefined, new HyperliquidOutcomes(fetcher))
+  const acquired = await refresh('hyperliquid', '61492')
+  if (acquired.status !== 'identified') throw new Error('market registration failed')
+  const [row] = await database.select({ event: events.externalId }).from(markets).innerJoin(events, eq(events.id, markets.eventId)).where(eq(markets.id, acquired.marketId))
+  expect(row?.event).toBe('q931')
+  await reconcileHoldingDemand(database, PORTFOLIO_ID, async () => ({ instrumentIds: [acquired.outcomes[0]!.id], demo: null, complete: true }))
+  const pending = vi.fn(refresh)
+  const worker = new TrackingWorker(database, { outcomes: { providers: ['hyperliquid'], refresh: pending },
+    accountIds: [], marketIntervalMs: 300_000, accountIntervalMs: 300_000, ingestion: { syncProviderAccount: vi.fn() } })
+  expect(await worker.market(AbortSignal.timeout(2000))).toBe(true)
+  expect(pending).toHaveBeenCalledWith('hyperliquid', '61492', expect.anything())
+  const [job] = await database.select().from(marketTracking).where(eq(marketTracking.marketId, acquired.marketId))
+  expect(job).toMatchObject({ lifecycle: 'open', quoteStatus: 'observed', leaseToken: null })
+})
+
 it('tracks canonical Polymarket demand with aggregator quotes while keeping source identity and expiry', async () => {
   const native = '0x' + '7'.repeat(64)
   const now = new Date()

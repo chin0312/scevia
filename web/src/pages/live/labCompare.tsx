@@ -14,7 +14,7 @@ import { COLORS } from '../lab/model'
 import { day, native, outcomeTitle } from './common'
 import { readLiveMarket } from '../../data/live/marketDetail'
 import { mergeEvaluation } from './labMulti'
-import { marketIndex, metrics, type Metrics } from './labModel'
+import { marketIndex, metrics, compareGap, compareBases, onBasis, type Metrics } from './labModel'
 import { errorText } from './scenarioParts'
 import type { Info } from './labViews'
 
@@ -44,7 +44,10 @@ const ROWS: { key: string; label: string; tone: 'up' | 'down' | 'neutral'; info:
   { key: 'largestEventLoss', label: 'Worst single-event outcome', tone: 'up', info: 'The worst settlement P&L of any single event, as a signed outcome (−5,000 → −3,000 is an improvement). Positions on opposite outcomes of an event offset.', get: (M, s) => M[s].largestEventLoss },
 ]
 
-export function CompareView({ root, others = [], draft, actual, info, onOpen, onEditDraft }: {
+export function CompareView({ root, others = [], draft, actual, info, onOpen, onEditDraft, variants = [], onOpenVariant, onSections }: {
+  variants?: { key: string; name: string; ev: Evaluation }[] | null
+  onSections?: (sections: number) => void
+  onOpenVariant?: (key: string) => void
   root: ScenarioRoot | null
   /** Other origins whose saved scenarios can be compared too (independent scenarios, or the portfolio's). */
   others?: { root: ScenarioRoot; label: string }[]
@@ -69,15 +72,15 @@ export function CompareView({ root, others = [], draft, actual, info, onOpen, on
   }, [root?.kind, root?.id, othersKey, again]) // eslint-disable-line react-hooks/exhaustive-deps
   const saved = (list?.v ?? []).filter((s) => s.id !== draft?.savedId)
   const [picked, setPicked] = useState<string[] | null>(null)
-  const pickedKeys = picked ?? [...(draft ? [DRAFT] : []), ...saved.slice(0, 2).map((s) => s.id)]
+  const pickedKeys = picked ?? [...(draft ? [DRAFT] : []), ...(variants?.length ? variants.slice(0, 2).map((v) => v.key) : saved.slice(0, 2).map((s) => s.id))]
   const [withActual, setWithActual] = useState(true)
-  const [basis, setBasis] = useState<Basis>('Absolute')
+  const [preferredBasis, setBasis] = useState<Basis>('Absolute')
   // Saved scenarios are re-evaluated against their own frozen baselines, once each.
   const [loads, setLoads] = useState<Record<string, Load>>({})
   useEffect(() => {
     if (!root) return
     for (const id of pickedKeys) {
-      if (id === DRAFT || loads[id]) continue
+      if (id === DRAFT || id.startsWith('variant:') || loads[id]) continue
       const at = saved.find((x) => x.id === id)?.at
       if (!at) continue
       setLoads((m) => ({ ...m, [id]: { v: null, error: null, changes: 0, instruments: [] } }))
@@ -87,7 +90,7 @@ export function CompareView({ root, others = [], draft, actual, info, onOpen, on
   }, [root?.id, pickedKeys.join(','), list]) // eslint-disable-line react-hooks/exhaustive-deps
   // The backend's compatibility check for saved scenarios of this origin compared together (assets and reporting
   // assumptions). Scenarios from another origin start from a different portfolio, which the setup note says.
-  const savedPicked = pickedKeys.filter((k) => k !== DRAFT && saved.find((x) => x.id === k)?.at === root)
+  const savedPicked = pickedKeys.filter((k) => k !== DRAFT && saved.some((x) => x.id === k && x.at.id === root?.id && x.at.kind === root.kind))
   const [compat, setCompat] = useState<{ key: string; ok: boolean } | null>(null)
   useEffect(() => {
     if (!root || savedPicked.length < 2) return
@@ -116,50 +119,67 @@ export function CompareView({ root, others = [], draft, actual, info, onOpen, on
     if (draft?.ev && pickedKeys.includes(DRAFT)) out.push({ key: DRAFT, name: draft.name, color: COLORS[0], ev: draft.ev, M: metrics(draft.ev, eventOfFor(draft.ev)), saved: null, sub: `${count(draft.changes, 'change')}, ${draft.savedId ? 'open in Build' : 'not saved'}`, changes: draft.changes })
     saved.forEach((s, i) => { const l = loads[s.id]; if (!pickedKeys.includes(s.id) || !l?.v) return
       out.push({ key: s.id, name: s.name, color: SAVED[i % SAVED.length], ev: l.v, M: metrics(l.v, eventOfFor(l.v)), saved: s, sub: `${count(l.changes, 'change')}, saved${s.origin ? `, ${s.origin}` : ''}`, changes: l.changes }) })
+    variants?.forEach((v, i) => {
+      if (pickedKeys.includes(v.key)) out.push({ ...v, color: SAVED[i % SAVED.length], M: metrics(v.ev, eventOfFor(v.ev)), saved: null, sub: 'Research variant', changes: 0 })
+    })
     return out
-  }, [draft, loads, list, pickedKeys.join(',')]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [draft, loads, list, pickedKeys.join(','), variants, extra, info]) // eslint-disable-line react-hooks/exhaustive-deps
   const actualM = actual ? metrics(actual, eventOfFor(actual)) : null
   const showActual = withActual && !!actualM
   const toggle = (k: string) => setPicked((p0) => { const p = p0 ?? pickedKeys; return p.includes(k) ? p.filter((x) => x !== k) : p.length >= MAX_PICK ? p : [...p, k] })
   const colorOf = (id: string) => SAVED[saved.findIndex((s) => s.id === id) % SAVED.length]
 
-  const differs = entries.length > 1 && (new Set(entries.map((x) => JSON.stringify([x.M.budget == null ? null : Math.round(x.M.budget), x.ev.baselineAsOf, x.ev.mode, x.saved && 'at' in x.saved ? (x.saved as Listed).at.id : root?.id]))).size > 1
-    || (compat?.key === savedPicked.join(',') && !compat.ok))
-  const norm = (v: number | null, M: Metrics, normalized?: boolean) => {
-    if (v == null) return null
-    if (basis === 'Absolute') return v
-    if (M.budget == null) return null
-    if (basis === 'Change from start') return v - M.budget
-    return normalized && M.normalized != null ? M.normalized * 100 : M.budget > 0 ? ((v - M.budget) / M.budget) * 100 : null
-  }
-  // Amounts are always shown in each scenario's own reporting currency; scenarios in different currencies are never put
-  // on one amount scale (only % of own start, which is unit-free, is charted across them).
+  const excluded = entries.filter((entry) => compareGap(entry.M))
+  const eligible = entries.filter((entry) => !compareGap(entry.M))
+  const bases = compareBases(eligible.map((entry) => ({
+    M: entry.M, currency: entry.ev.asset,
+    start: JSON.stringify([entry.M.budget, entry.ev.baselineAsOf, entry.ev.mode,
+      entry.saved ? (entry.saved as Listed).at.id : root?.id]),
+  })), savedPicked.length < 2 || (compat?.key === savedPicked.join(',') && compat.ok))
+  const basis = bases.includes(preferredBasis) ? preferredBasis : bases[0] ?? 'Absolute'
+  const norm = (value: number | null, M: Metrics, headline = false) =>
+    basis === '% of own start' && headline ? (M.normalized == null ? null : M.normalized * 100) : onBasis(value, M, basis)
   const money = (v: number, asset: string) => native(String(v), asset, 0)
   const fmtN = (v: number, asset: string) => (basis === '% of own start' ? `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(1)}%` : basis === 'Absolute' ? money(v, asset) : `${v > 0 ? '+' : v < 0 ? '−' : ''}${money(Math.abs(v), asset)}`)
   // The draft's start: its frozen starting portfolio with no changes (not the portfolio as it is now).
   const startName = actual ? `Start, ${actual.baselineAsOf ? day(actual.baselineAsOf) : 'frozen'}` : 'Start'
   const cols: Col[] = [
-    ...(showActual ? [{ key: 'actual', name: startName, color: 'var(--color-text-tertiary)', M: { ...actualM!, B: actualM!.A }, ev: actual!, actual: true }] : []),
-    ...entries.map((x) => ({ key: x.key, name: x.name, color: x.color, M: x.M, ev: x.ev, entry: x })),
+    ...(showActual && basis === 'Absolute' && !compareGap(actualM!) && eligible.every((e) => e.ev.asset === actual!.asset) ? [{ key: 'actual', name: startName, color: 'var(--color-text-tertiary)', M: { ...actualM!, B: actualM!.A }, ev: actual!, actual: true }] : []),
+    ...eligible.map((x) => ({ key: x.key, name: x.name, color: x.color, M: x.M, ev: x.ev, entry: x })),
   ]
   const loadingPicked = pickedKeys.filter((k) => k !== DRAFT && loads[k] && !loads[k].v && !loads[k].error)
   const failed = pickedKeys.filter((k) => k !== DRAFT && loads[k]?.error)
   const visibleRows = ROWS.filter((r) => cols.some((c) => r.get(c.M, 'A') != null))
   const currencies = [...new Set(cols.map((x) => x.ev.asset))]
   const mixed = currencies.length > 1
-  const amountsShared = !mixed || basis === '% of own start'
+  const showRange = cols.length > 0 && (!mixed || basis === '% of own start')
+    && cols.every((x) => norm(x.M.A.worst, x.M) != null && norm(x.M.A.best, x.M) != null)
+  const showDeployment = cols.length > 0 && cols.every(({ M }) => M.A.positionsValue != null && M.A.cash != null
+    && M.A.positionsValue >= 0 && M.A.cash >= 0 && M.A.positionsValue + M.A.cash > 0)
+  const showAllocation = cols.length > 0 && cols.every(({ ev }) => {
+    const held = ev.positions.filter((p) => Number(p.quantity) > 0)
+    return held.length > 0 && held.every((p) => p.value != null && !!infoAll(p.instrument)?.category)
+      && held.some((p) => Number(p.value) > 0)
+  })
+
+  const sections = (showRange || showDeployment ? 1 : 0) | (cols.length ? 2 : 0)
+  useEffect(() => { onSections?.(sections); return () => onSections?.(0) }, [onSections, sections])
 
   if (!root) return <div className="skeleton" style={{ height: 160 }} aria-busy="true" aria-label="Loading scenarios" />
   return (
     <div className="report cmp-report">
     <section className="report-sec anchor" id="c-pick" aria-labelledby="c-pick-h">
       <div className="report-h"><div><h3 id="c-pick-h">Scenarios to compare</h3><p>Pick up to {MAX_PICK}</p></div>
-        <Seg label="Comparison basis" options={['Absolute', 'Change from start', '% of own start'] as const} value={basis} onChange={setBasis} /></div>
+        {bases.length > 1 && <Seg label="Comparison basis" options={bases} value={basis} onChange={setBasis} />}</div>
       <div className="cmp-pick">
-        {actual && <label className={cx('pick-chip', withActual && 'on')}><input type="checkbox" checked={withActual} onChange={(e) => setWithActual(e.target.checked)} aria-label={`Include ${startName} in the comparison`} /><i style={{ background: 'var(--color-text-tertiary)' }} />{startName} <small>frozen start, no changes</small></label>}
+        {actual && bases.includes('Absolute') && <label className={cx('pick-chip', withActual && 'on')}><input type="checkbox" checked={withActual} onChange={(e) => setWithActual(e.target.checked)} aria-label={`Include ${startName} in the comparison`} /><i style={{ background: 'var(--color-text-tertiary)' }} />{startName} <small>frozen start, no changes</small></label>}
         {draft && <label className={cx('pick-chip', pickedKeys.includes(DRAFT) && 'on')}>
           <input type="checkbox" checked={pickedKeys.includes(DRAFT)} disabled={!pickedKeys.includes(DRAFT) && pickedKeys.length >= MAX_PICK} onChange={() => toggle(DRAFT)} aria-label={`Include ${draft.name} in the comparison`} />
           <i style={{ background: COLORS[0] }} />{draft.name}<small>{draft.ev ? `${count(draft.changes, 'change')}, ${draft.savedId ? 'open in Build' : 'not saved'}` : 'calculating or incomplete'}</small></label>}
+        {variants?.map((variant, i) => <label key={variant.key} className={cx('pick-chip', pickedKeys.includes(variant.key) && 'on')}>
+          <input type="checkbox" checked={pickedKeys.includes(variant.key)} disabled={!pickedKeys.includes(variant.key) && pickedKeys.length >= MAX_PICK}
+            onChange={() => toggle(variant.key)} aria-label={`Include ${variant.name} in the comparison`} />
+          <i style={{ background: SAVED[i % SAVED.length] }} />{variant.name}</label>)}
         {saved.map((s) => { const on = pickedKeys.includes(s.id), l = loads[s.id]
           return <label key={s.id} className={cx('pick-chip', on && 'on')} title={!on && pickedKeys.length >= MAX_PICK ? `Up to ${MAX_PICK} at a time` : undefined}>
             <input type="checkbox" checked={on} disabled={!on && pickedKeys.length >= MAX_PICK} onChange={() => toggle(s.id)} aria-label={`Include ${s.name} in the comparison`} />
@@ -169,45 +189,44 @@ export function CompareView({ root, others = [], draft, actual, info, onOpen, on
       {failed.length > 0 && <Callout tone="warn" icon="alert">{count(failed.length, 'saved scenario')} couldn’t be evaluated and {failed.length === 1 ? 'is' : 'are'} left out. {loads[failed[0]].error}</Callout>}
       {!draft?.ev && draft && pickedKeys.includes(DRAFT) && <Callout icon="info">The scenario you’re editing is still calculating or has incomplete positions, so it isn’t shown yet. <button type="button" className="link" onClick={onEditDraft}>Back to Build</button></Callout>}
       {saved.length === 0 && list?.v && !draft && <div className="empty"><p>No scenarios yet. Build one to compare it with your current portfolio.</p></div>}
-      {mixed && <div className="cmp-note"><Callout icon="info">These scenarios report in different currencies ({currencies.join(', ')}). Amounts stay in each scenario’s own currency; charts on one amount scale are shown for <b>% of own start</b> only.</Callout></div>}
-      {differs && <div className="cmp-note"><Callout icon="info">These scenarios start from different portfolios, capital, cutoffs or reporting assumptions. Compare their <b>change from start</b> or <b>% of own start</b>; a larger absolute value can simply mean more starting capital.</Callout></div>}
-      {cols.length > 0 && <><p className="caps cmp-keys-h">{basis === 'Absolute' ? 'Value at reference marks' : basis === 'Change from start' ? 'Value change from own start' : 'Value change, % of own start'}</p>
+      {variants === null && <p role="status">Calculating research variants…</p>}
+      {excluded.length > 0 && <Callout icon="info">{excluded.map((x) => x.name).join(', ')} need funding or valuation inputs before comparison. <button type="button" className="link" onClick={onEditDraft}>Back to Build</button></Callout>}
+      {eligible.length > 1 && bases.length === 0 && <p>Choose scenarios with a shared reporting currency or a calculated change percentage.</p>}
+      {cols.length > 0 && bases.length > 0 && <><p className="caps cmp-keys-h">{basis === 'Absolute' ? 'Value at reference marks' : basis === 'Change from start' ? 'Value change from own start' : 'Value change, % of own start'}</p>
         <dl className="cmp-keys" aria-label={`Value at reference marks, ${basis.toLowerCase()}`}>
           {cols.map((x) => { const v = x.actual ? (basis === 'Absolute' ? x.M.A.total : null) : norm(x.M.A.total, x.M, true)
-            return <div key={x.key}><dt><i className="sw" style={{ background: x.color }} /><span title={x.name}>{x.name}</span></dt><dd>{v == null ? <span className="t3">{x.actual && basis !== 'Absolute' ? '—' : 'Unavailable'}</span> : fmtN(v, x.ev.asset)}</dd></div> })}
+            return <div key={x.key}><dt><i className="sw" style={{ background: x.color }} /><span title={x.name}>{x.name}</span></dt><dd>{v == null ? <span className="t3">—</span> : fmtN(v, x.ev.asset)}</dd></div> })}
           {loadingPicked.map((k) => <div key={k}><dt><span className="t3">Loading…</span></dt><dd><span className="skeleton" style={{ display: 'inline-block', width: 80, height: 18 }} /></dd></div>)}
         </dl></>}
     </section>
 
     {cols.length > 0 && <>
-    <div className="report-split anchor" id="c-charts">
-      <section className="report-sec" id="c-range" aria-labelledby="c-range-h">
+    {(showRange || showDeployment) && <div className="report-split anchor" id="c-charts">
+      {showRange && <section className="report-sec" id="c-range" aria-labelledby="c-range-h">
         <div className="report-h"><div><h3 id="c-range-h">Settlement range <InfoTip text="Worst to best feasible value under reviewed settlement rules: cash plus each winning contract’s payout. Not a forecast: no outcome is weighted by likelihood." /></h3><p>{basis === 'Absolute' ? 'Range from worst to best value. The tick is the value at reference prices' : basis === 'Change from start' ? 'Worst → best feasible value minus each scenario’s own starting value' : 'Worst → best feasible value as a change in % of each scenario’s own starting value'}</p></div></div>
-        {!amountsShared ? <div className="empty"><p>Different reporting currencies can’t share one amount scale. Switch to % of own start.</p></div> : <div>
+        <div>
           <RangeRows label="Settlement range by scenario" formatValue={(v) => fmtN(v, currencies[0]!)} rows={cols.map((x) => {
             const lo = x.actual ? (basis === 'Absolute' ? x.M.A.worst : null) : norm(x.M.A.worst, x.M), hi = x.actual ? (basis === 'Absolute' ? x.M.A.best : null) : norm(x.M.A.best, x.M), ref = x.actual ? (basis === 'Absolute' ? x.M.A.total : null) : norm(x.M.A.total, x.M)
             return { key: x.key, label: <tspan><tspan style={{ fill: x.color }}>● </tspan>{x.name.length > 30 ? `${x.name.slice(0, 29)}…` : x.name}<title>{x.name}</title></tspan>, text: `${x.name}: ${lo == null || hi == null ? 'unavailable' : `${fmtN(lo, x.ev.asset)} to ${fmtN(hi, x.ev.asset)}`}`, lo, hi, ref, color: x.color }
           })} />
-          {cols.some((x) => !x.actual && (x.M.A.worst == null || x.M.A.best == null)) && <p className="t3 chart-note">A range is unavailable where a position has no reviewed settlement rule or cash is short.</p>}
-          {basis !== 'Absolute' && showActual && <p className="t3 chart-note">The start has no changes, so it’s shown in Absolute only.</p>}
-        </div>}
-      </section>
-      <section className="report-sec" id="c-deploy" aria-labelledby="c-deploy-h">
+        </div>
+      </section>}
+      {showDeployment && <section className="report-sec" id="c-deploy" aria-labelledby="c-deploy-h">
         <div className="report-h"><div><h3 id="c-deploy-h">Capital deployment</h3><p>Value at reference marks: positions vs. cash</p></div></div>
         <div>
           <StackBars label="Positions and cash by scenario" rows={cols.map((x) => {
             const pv = x.M.A.positionsValue, cash = x.M.A.cash
-            const segs: StackSeg[] | null = pv == null || cash == null ? null : [{ key: 'pos', label: 'Positions', value: pv, color: x.color }, { key: 'cash', label: 'Cash', value: Math.max(0, cash), color: 'var(--color-border-strong)' }]
-            return { key: x.key, label: <span className="row"><i className="sw" style={{ background: x.color }} />{x.name}</span>, segs, total: segs ? pv! + Math.max(0, cash!) : null,
+            const segs: StackSeg[] | null = pv == null || cash == null ? null : [{ key: 'pos', label: 'Positions', value: pv, color: x.color }, { key: 'cash', label: 'Cash', value: cash, color: 'var(--color-border-strong)' }]
+            return { key: x.key, label: <span className="row"><i className="sw" style={{ background: x.color }} />{x.name}</span>, segs, total: segs ? pv! + cash! : null,
               note: x.M.shortfall ? <span className="stale">needs {money(x.M.shortfall, x.ev.asset)} funding</span> : x.M.fees ? `fees ${native(String(x.M.fees), x.ev.asset)}` : undefined }
           })} />
         </div>
-      </section>
-    </div>
-    <section className="report-sec" id="c-alloc" aria-labelledby="c-alloc-h">
+      </section>}
+    </div>}
+    {showAllocation && <section className="report-sec" id="c-alloc" aria-labelledby="c-alloc-h">
       <div className="report-h"><div><h3 id="c-alloc-h">Allocation by category</h3><p>% of open-position value at reference marks</p></div></div>
       <div><CategoryBars cols={cols} info={infoAll} /></div>
-    </section>
+    </section>}
 
     <section className="report-sec flush anchor" id="c-table" aria-labelledby="c-table-h">
       <div className="report-h"><div><h3 id="c-table-h">Detailed comparison <InfoTip text="Each scenario against its own start: the same frozen portfolio plus any capital added for it, before its trades. Values are at each scenario’s frozen reference marks." /></h3><p>Change from each scenario’s own start</p></div></div>
@@ -217,7 +236,7 @@ export function CompareView({ root, others = [], draft, actual, info, onOpen, on
             <th scope="col" className="sticky">Metric</th>
             {cols.map((x) => <th scope="col" key={x.key} className={cx('r', x.key === DRAFT && 'is-active')}>
               {x.actual ? <>{startName}<small>frozen start</small></> : <>
-                <button type="button" className="col-btn" aria-pressed={x.key === DRAFT} onClick={() => (x.key === DRAFT ? onEditDraft() : x.entry?.saved && onOpen(x.entry.saved, (x.entry.saved as Listed).at))}><i style={{ background: x.color }} />{x.name}</button>
+                <button type="button" className="col-btn" aria-pressed={x.key === DRAFT} onClick={() => (x.key === DRAFT ? onEditDraft() : x.entry?.saved ? onOpen(x.entry.saved, (x.entry.saved as Listed).at) : onOpenVariant?.(x.key))}><i style={{ background: x.color }} />{x.name}</button>
                 <small>{x.entry?.sub}</small></>}
             </th>)}
           </tr></thead>
@@ -225,8 +244,8 @@ export function CompareView({ root, others = [], draft, actual, info, onOpen, on
             <Meta label="Starts from" cols={cols} cell={(x) => (x.ev.mode === 'scratch' ? 'Empty portfolio' : `Portfolio as of ${x.ev.baselineAsOf ? day(x.ev.baselineAsOf) : 'its cutoff'}`)} />
             {mixed && <Meta label="Reporting currency" cols={cols} cell={(x) => x.ev.asset} />}
             <Meta label="Prices frozen" cols={cols} cell={(x) => (x.ev.baselineAsOf ? day(x.ev.baselineAsOf) : '—')} />
-            <Meta label="Added capital" cols={cols} cell={(x) => (x.actual ? '—' : x.M.added == null ? 'Unavailable' : x.M.added ? native(String(x.M.added), x.ev.asset) : 'None')} />
-            <Meta label="Starting value" cols={cols} cell={(x) => (x.M.B.total == null ? 'Unavailable' : native(String(x.M.B.total), x.ev.asset))} />
+            <Meta label="Added capital" cols={cols} cell={(x) => (x.actual ? '—' : x.M.added == null ? '—' : x.M.added ? native(String(x.M.added), x.ev.asset) : 'None')} />
+            <Meta label="Starting value" cols={cols} cell={(x) => (x.M.B.total == null ? '—' : native(String(x.M.B.total), x.ev.asset))} />
             {visibleRows.map((r) => (
               <tr key={r.key}>
                 <th scope="row" className="sticky" style={{ fontWeight: 'var(--font-weight-regular)' }}>{r.label} <InfoTip text={r.info} /></th>
@@ -235,13 +254,13 @@ export function CompareView({ root, others = [], draft, actual, info, onOpen, on
                   const good = d == null || Math.abs(d) < 0.5 || r.tone === 'neutral' ? null : r.tone === 'up' ? d > 0 : d < 0
                   return <td key={x.key} className={cx('r', x.key === DRAFT && 'is-active', x.actual && 't2')}>
                     <span style={x.key === DRAFT ? { fontWeight: 'var(--font-weight-semibold)' } : undefined}>{show(r.key, a, x.ev.asset)}</span>
-                    {!x.actual && <small className={cx(d == null || Math.abs(d) < 0.5 || good == null ? 't3' : good ? 'gain' : 'loss')}>{d == null ? 'change unavailable' : Math.abs(d) < 0.5 ? 'no change' : `${r.key === 'events' ? `${d > 0 ? '+' : '−'}${Math.abs(d)}` : `${d > 0 ? '+' : '−'}${native(String(Math.abs(d)), x.ev.asset)}`} vs. start`}</small>}
+                    {!x.actual && <small className={cx(d == null || Math.abs(d) < 0.5 || good == null ? 't3' : good ? 'gain' : 'loss')}>{d == null ? '' : Math.abs(d) < 0.5 ? 'no change' : `${r.key === 'events' ? `${d > 0 ? '+' : '−'}${Math.abs(d)}` : `${d > 0 ? '+' : '−'}${native(String(Math.abs(d)), x.ev.asset)}`} vs. start`}</small>}
                   </td>
                 })}
               </tr>
             ))}
             <tr><th scope="row" className="sticky" style={{ fontWeight: 'var(--font-weight-regular)' }}>Value change, % of own start <InfoTip text="The backend’s normalized change: ending value against the starting value plus added capital. Unavailable when a scenario is short of cash or its start is zero or unknown." /></th>
-              {cols.map((x) => <td key={x.key} className={cx('r', x.key === DRAFT && 'is-active')}>{x.actual ? <span className="t3">—</span> : x.M.normalized == null ? <span className="t3">n/a</span> : `${x.M.normalized > 0 ? '+' : x.M.normalized < 0 ? '−' : ''}${Math.abs(x.M.normalized * 100).toFixed(2)}%`}</td>)}</tr>
+              {cols.map((x) => <td key={x.key} className={cx('r', x.key === DRAFT && 'is-active')}>{x.actual ? <span className="t3">—</span> : x.M.normalized == null ? <span className="t3">—</span> : `${x.M.normalized > 0 ? '+' : x.M.normalized < 0 ? '−' : ''}${Math.abs(x.M.normalized * 100).toFixed(2)}%`}</td>)}</tr>
           </tbody>
         </table>
       </div>
@@ -257,7 +276,7 @@ function Meta({ label, cols, cell }: { label: string; cols: Col[]; cell: (x: Col
 }
 
 function show(key: string, v: number | null, asset: string) {
-  if (v == null) return 'Unavailable'
+  if (v == null) return '—'
   if (key === 'events') return String(v)
   if (key === 'largestEventLoss' || key === 'realized') return Math.abs(v) < 0.005 ? native('0', asset) : `${v > 0 ? '+' : '−'}${native(String(Math.abs(v)), asset)}`
   if (key === 'shortfall') return v < 0.005 ? 'None' : native(String(v), asset)
@@ -272,14 +291,19 @@ function CategoryBars({ cols, info }: { cols: { key: string; name: string; color
     for (const p of x.ev.positions) {
       if (!p.quantity || Number(p.quantity) === 0) continue
       if (p.value == null) return null
-      const c = info(p.instrument)?.category ?? 'Unclassified'
+      const c = info(p.instrument)?.category
+      if (!c) return null
       g.set(c, (g.get(c) ?? 0) + Number(p.value))
     }
     return g
   })
   // The palette has six distinct colors: the five largest categories across scenarios keep their own, the rest are "Other".
   const totals = new Map<string, number>()
-  for (const g of groups) for (const [k, v] of g ?? []) totals.set(k, (totals.get(k) ?? 0) + v)
+  for (const g of groups) {
+    if (!g) continue
+    const total = [...g.values()].reduce((sum, value) => sum + value, 0)
+    if (total > 0) for (const [k, v] of g) totals.set(k, (totals.get(k) ?? 0) + v / total)
+  }
   const ranked = [...totals].sort((a, b) => b[1] - a[1]).map(([k]) => k)
   const own = ranked.length > DATA.length ? ranked.slice(0, DATA.length - 1) : ranked
   const cats = new Map(own.map((k, i) => [k, DATA[i]] as const))

@@ -1,4 +1,4 @@
-import { demoMarketAt } from '../demo/dataset.js'
+import { demoMarketAt, readDemoDataset } from '../demo/dataset.js'
 import { classifyMarket } from './classification.js'
 import { boundNavigation } from './catalog-navigation.js'
 import { reviewedEvent, reviewedEventsByMarket } from './reviewed-classification.js'
@@ -18,7 +18,20 @@ const detailPage = z.object({
   offset: z.coerce.number().int().min(0).max(10_000).default(0),
 }).strict()
 
-export function registerMarketDetail(app: FastifyInstance, db: Database) {
+/** The approved Sample dataset's category for a canonical market it lists (same venue and native market), as of a
+ *  cutoff. The Sample's categories are the classification Overview, Analytics and Risk use for those markets. */
+export function approvedSampleCategories(settings: { path: string; cacheMs: number; allowFixture: boolean } | undefined) {
+  let cache: { value: Promise<Awaited<ReturnType<typeof readDemoDataset>> | null>; expires: number } | undefined
+  return async (provider: string, nativeMarket: string, cutoff: string): Promise<string | null> => {
+    if (!settings) return null
+    if (!cache || cache.expires <= Date.now()) cache = { value: readDemoDataset(settings.path, settings.allowFixture).catch(() => null), expires: Date.now() + settings.cacheMs }
+    const dataset = await cache.value
+    const row = dataset?.manifest.markets.find((market) => market.provider === provider && market.nativeMarket === nativeMarket)
+    return row && row.retrievedAt <= cutoff ? row.category : null
+  }
+}
+
+export function registerMarketDetail(app: FastifyInstance, db: Database, sampleCategory: (provider: string, nativeMarket: string, cutoff: string) => Promise<string | null> = async () => null) {
   app.get('/market-events/:id', async (request, reply) => {
     const params = detailId.safeParse(request.params)
     const page = detailPage.safeParse(request.query)
@@ -91,7 +104,8 @@ export function registerMarketDetail(app: FastifyInstance, db: Database) {
       const [canonicalEventRow] = canonicalEventId ? await tx.select({ link: events.officialLink }).from(events).where(eq(events.id, canonicalEventId)) : []
       const canonicalEventLink = canonicalEventRow?.link ?? undefined
       const capturedCategory = nativeIdentity.kind === 'sample_capture'
-        ? demoMarketAt(nativeIdentity.historicalCapture, market.providerCode, market.externalId, cutoff)?.asOf?.category : null
+        ? demoMarketAt(nativeIdentity.historicalCapture, market.providerCode, market.externalId, cutoff)?.asOf?.category
+        : market.category ? null : await sampleCategory(market.providerCode, market.externalId, cutoff)
       const captureLink = nativeIdentity.kind === 'sample_capture'
         ? nativeIdentity.capture.markets.find((row) => row.provider === market.providerCode && row.nativeMarket === nativeIdentity.nativeId)?.publicLink
         : undefined

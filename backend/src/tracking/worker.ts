@@ -76,7 +76,10 @@ export class TrackingWorker {
         const multiMarketEvents = coreVenue || shared === 'jupiter'
         const assets = shared === 'polymarket' ? ['USDC', 'PUSD'] : shared === 'jupiter' ? ['JUPUSD', 'USDC']
           : [shared === 'kalshi' ? 'USD' : shared === 'hyperliquid' ? 'USDC' : 'MANA']
-        if ((!multiMarketEvents && job.event !== job.native) || !assets.includes(job.asset ?? '')) {
+        // A Hyperliquid question (`q<id>`) is one event whose named outcomes are its markets; any other single-market
+        // venue market is its own event.
+        const questionOutcome = shared === 'hyperliquid' && /^q[1-9][0-9]{0,8}$/.test(job.event)
+        if ((!multiMarketEvents && !questionOutcome && job.event !== job.native) || !assets.includes(job.asset ?? '')) {
           throw new Error('tracking_market_scope')
         }
         const result = await this.input.outcomes.refresh(shared, job.native, taskSignal)

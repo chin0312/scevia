@@ -34,7 +34,7 @@ export interface HypotheticalBucket { id: string; venue: string; account: string
 /** A declared winner for a reviewed binary rule group: applies only to the conditional settlement view. */
 export interface OutcomeAssumption { group: string; winner: 'yes' | 'no' }
 export interface ScenarioInput {
-  operations: Operation[]; funding: { bucket: string; added: string }[]; hypotheticalBuckets?: HypotheticalBucket[]
+  operations: Operation[]; funding: { bucket: string; added: string; withdrawn?: string; assumedCash?: string }[]; hypotheticalBuckets?: HypotheticalBucket[]
   marks: never[]; rules: never[]; constraints: never[]; outcomes: OutcomeAssumption[]
 }
 export const emptyInput = (): ScenarioInput => ({ operations: [], funding: [], marks: [], rules: [], constraints: [], outcomes: [] })

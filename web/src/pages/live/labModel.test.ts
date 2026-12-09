@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { emptyInput, readPayoffs, type Baseline, type Evaluation, type Payoffs, type Range } from '../../data/live/scenarios'
 import { draftOf, mergeEvaluation } from './labMulti'
-import { largestEventLoss, metrics } from './labModel'
+import { largestEventLoss, metrics, compareBases, compareGap, onBasis } from './labModel'
 
 const payoffs = (over: Partial<Payoffs> = {}): Payoffs => ({ status: 'available', gaps: [], markets: [], events: [], exclusions: [], constraints: [], ...over })
 type Ev = Payoffs['events'][number]
@@ -92,5 +92,25 @@ describe('reopening a saved scenario as an editable draft', () => {
       { bucket: 'a', instrument: 'held', kind: 'exit' as const, price: '0.5', fee: { mode: 'excluded' as const } },
       { bucket: 'a', instrument: 'new', kind: 'buy_notional' as const, amount: '10', price: '0.2', fee: { mode: 'excluded' as const } }] }
     expect(typeof draftOf([{ asset: 'USD', input: mixed, baseline: b }])).toBe('string')
+  })
+})
+
+describe('comparison funding and evidence', () => {
+  it('keeps unknown cash separate from a fully funded evaluation', () => {
+    const base = evaluation()
+    const M = metrics(evaluation({ additionalCapitalRequired: null,
+      funding: [{ ...base.funding[0]!, startingCash: null, endingCash: null, shortfall: null }] }), (i) => i)
+    expect(M.shortfall).toBeNull()
+    expect(compareGap(M)).toBe('cash_unconfirmed')
+    expect(compareGap(metrics(base, (i) => i))).toBeNull()
+  })
+
+  it('does not reconstruct a withheld return or offer shared absolute values across cutoffs or currencies', () => {
+    const base = evaluation()
+    const M = metrics(evaluation({ bridge: { ...base.bridge, normalizedChange: null } }), (i) => i)
+    const usd = { M, currency: 'USD', start: 'first cutoff' }
+    expect(compareBases([usd, { ...usd, start: 'different cutoff' }])).toEqual(['Change from start'])
+    expect(compareBases([usd, { ...usd, currency: 'GBP' }])).toEqual([])
+    expect(onBasis(147, M, '% of own start')).toBeNull()
   })
 })

@@ -10,7 +10,9 @@ import type { LiveExample } from './labExamples'
 
 import { defaultFundingAsset, type VirtualBucket } from './labMulti'
 
-export function LabHome({ value, cash, positions, events, loading, vb, setVb, vbOk, onCurrent, onScratch, examples = [], onExample, resume, independent }: {
+export function LabHome({ portfolio, value, cash, positions, events, loading, vb, setVb, vbOk, onCurrent, onScratch, examples = [], onExample, resume, independent }: {
+  /** Whether a portfolio is open. Without one, only independent paths are offered (no portfolio is needed for them). */
+  portfolio: boolean
   value: string | null; cash: string | null; positions: number; events: number; loading: boolean
   vb: VirtualBucket[]; setVb: (f: (v: VirtualBucket[]) => VirtualBucket[]) => void; vbOk: boolean
   onCurrent: () => void; onScratch: () => void
@@ -20,7 +22,7 @@ export function LabHome({ value, cash, positions, events, loading, vb, setVb, vb
   /** The independent example: virtual funds on real markets, available without a portfolio. */
   independent?: { onStart: () => void; busy: boolean; error: string | null }
 }) {
-  const empty = !loading && positions === 0
+  const empty = portfolio && !loading && positions === 0
   const nav = useNavigate()
   // Every platform; each one's capital settles in its own asset (no asset choice).
   const venues = ['polymarket', 'kalshi', 'jupiter', 'hyperliquid']
@@ -36,18 +38,18 @@ export function LabHome({ value, cash, positions, events, loading, vb, setVb, vb
         <div><h3 id="resume-h">{resume.title}</h3><small className="t3">{resume.detail}</small></div>
         <Button variant="primary" icon="arrowRight" onClick={resume.onResume}>Resume</Button>
       </section>}
-      <div className="start-grid three">
-        <section className="start-card" aria-labelledby="start-current">
+      <div className={cx('start-grid', portfolio && 'three')}>
+        {portfolio && <section className="start-card" aria-labelledby="start-current">
           <div className="start-ic"><Icon name="layers" size={18} /></div>
           <h2 id="start-current">Modify your current portfolio</h2>
           <p className="t2">Adjust existing positions and see how the changes affect your portfolio.</p>
           {empty ? <p className="unavailable" role="status">This portfolio has no open positions right now. Build from scratch and Historical Replay don’t need one.</p> : <dl className="start-facts">
-            <div><dt>Portfolio value</dt><dd>{loading ? '…' : value ?? 'Unavailable'}</dd></div>
-            <div><dt>Cash</dt><dd>{loading ? '…' : cash ?? 'Unavailable'}</dd></div>
+            {(loading || value != null) && <div><dt>Portfolio value</dt><dd>{loading ? '…' : value}</dd></div>}
+            {(loading || cash != null) && <div><dt>Cash</dt><dd>{loading ? '…' : cash}</dd></div>}
             <div><dt>Positions</dt><dd>{positions}{' '}<small className="t3">in {count(events, 'event')}</small></dd></div>
           </dl>}
           <Button variant="primary" icon="layers" disabled={empty} onClick={onCurrent}>Modify current portfolio</Button>
-        </section>
+        </section>}
         <section className="start-card" aria-labelledby="start-scratch">
           <div className="start-ic"><Icon name="plus" size={18} /></div>
           <h2 id="start-scratch">Build from scratch</h2>
@@ -61,9 +63,21 @@ export function LabHome({ value, cash, positions, events, loading, vb, setVb, vb
             </div>
             {!vbOk && <small className="loss">Enter amounts such as 1000 or 1000.50.</small>}
           </fieldset>
-          <Button icon="plus" disabled={!vbOk} onClick={onScratch}>Build from scratch</Button>
+          <Button icon="plus" variant={portfolio ? undefined : 'primary'} disabled={!vbOk} onClick={onScratch}>Build from scratch</Button>
         </section>
-        <section className="start-card" aria-labelledby="start-replay">
+        {!portfolio && independent && <section className="start-card" aria-labelledby="start-research">
+          <div className="start-ic"><Icon name="flask" size={18} /></div>
+          <h2 id="start-research">Research example</h2>
+          <p className="t2">A cross-venue example on real markets with virtual funds, ready to edit, analyze and compare with its variants.</p>
+          <dl className="start-facts">
+            <div><dt>Markets</dt><dd>Real, four venues</dd></div>
+            <div><dt>Capital</dt><dd>Virtual funds</dd></div>
+            <div><dt>Variants</dt><dd>Three to compare</dd></div>
+          </dl>
+          <Button icon="flask" disabled={independent.busy} onClick={independent.onStart}>{independent.busy ? 'Preparing example…' : 'Open research example'}</Button>
+          {independent.error && <small className="loss" role="alert">{independent.error}</small>}
+        </section>}
+        {portfolio && <section className="start-card" aria-labelledby="start-replay">
           <div className="start-ic"><Icon name="clock" size={18} /></div>
           <h2 id="start-replay">Historical Replay</h2>
           <p className="t2">Test hypothetical trades against past markets and their recorded outcomes.</p>
@@ -73,17 +87,17 @@ export function LabHome({ value, cash, positions, events, loading, vb, setVb, vb
             <div><dt>Outcomes</dt><dd>Historical</dd></div>
           </dl>
           <Button icon="clock" onClick={() => nav('/scenario-lab/replay', { state: { start: true } })}>Start Historical Replay</Button>
-        </section>
+        </section>}
       </div>
-      <section className="home-ex" aria-labelledby="ex-h">
+      {portfolio && <section className="home-ex" aria-labelledby="ex-h">
         <h3 id="ex-h" className="caps">Explore an example</h3>
         <div className="row" style={{ flexWrap: 'wrap' }}>
           {independent && <Button size="sm" variant="ghost" icon="flask" disabled={independent.busy} onClick={independent.onStart}>{independent.busy ? 'Preparing example…' : 'Cross-venue research example'}</Button>}
           {onExample && examples.map((ex) => <Button key={ex.id} size="sm" variant="ghost" icon="flask" onClick={() => onExample(ex)}>{ex.name}</Button>)}
         </div>
-        <small className="t3">{independent ? 'The research example uses virtual funds on real markets and needs no portfolio. ' : ''}{onExample && !examples.length && !empty ? 'Examples from this portfolio need an open holding with an eligible price.' : ''}</small>
-        {independent?.error && <small className="loss" role="alert">The example couldn’t be prepared. {independent.error}</small>}
-      </section>
+        <small className="t3">The research example uses virtual funds on real markets and needs no portfolio.</small>
+        {independent?.error && <small className="loss" role="alert">{independent.error}</small>}
+      </section>}
     </div>
   )
 }
