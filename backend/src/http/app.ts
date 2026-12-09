@@ -364,7 +364,7 @@ function errorBody(requestId: string, code: string, message: string) {
 export const PUBLIC_DEMO_COMPUTATIONS = [
   /\/scenarios\/(baseline|baseline\/instruments|evaluate|evaluate-denominations|compare)$/,
   /\/denomination-scenarios\/compare$/,
-  /\/analytics\/(overlap|underlying-stress|conditional-settlement)$/,
+  /\/analytics\/(overlap|conditional-settlement)$/,
   /\/market-references\/aligned$/,
   /^\/v1\/simulations\/:collectionId\/replays\/evaluate$/,
 ]
@@ -450,6 +450,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       globIgnore: ['.**', '**/.**', '**/*.map'], allowedPath: (path) => !reservedPath.test('/' + path.replace(/^\/+/, '')),
       setHeaders: (response, path) => {
         if (path.endsWith('.html')) response.header('Cache-Control', 'no-cache')
+        else if (/[/\\]assets[/\\][^/\\]+-[A-Za-z0-9_-]{8}\.(?:js|css)$/.test(path)) {
+          response.header('Cache-Control', 'public, max-age=31536000, immutable')
+        }
       } })
   }
   app.setNotFoundHandler((request, reply) => {

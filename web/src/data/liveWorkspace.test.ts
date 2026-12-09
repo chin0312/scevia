@@ -1,5 +1,5 @@
-import { describe, expect, it, onTestFinished } from 'vitest'
-import { BackendError, eligiblePeriod, failureKind, liveWorkspaceService, refreshPacing, reportingValuation } from './liveWorkspace'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { backendRequest, BackendError, eligiblePeriod, failureKind, liveWorkspaceService, refreshPacing, reportingValuation } from './liveWorkspace'
 import { readValuation } from './live/contracts'
 import * as fx from './live/fixtures'
 
@@ -202,5 +202,47 @@ describe('reporting currency', () => {
     const gbp = await reportingValuation(live, 'GBP', t)
     expect(gbp.reporting.completeValue).toBeNull() // no reference: unavailable, never converted at parity
     expect(await reportingValuation(live, 'USD', t)).toBe(live.valuation)
+  })
+})
+
+describe('request coalescing', () => {
+  it('shares slow pending reads by normalized query and starts expiration on completion', async () => {
+    vi.useFakeTimers()
+    try {
+      let finish!: (response: Response) => void
+      const transport = vi.fn<typeof fetch>(() => new Promise((resolve) => { finish = resolve }))
+      const first = backendRequest('portfolios/p/analytics/performance?asset=USD&asOf=stamp', undefined, transport)
+      vi.advanceTimersByTime(5000)
+      const second = backendRequest('portfolios/p/analytics/performance?asOf=stamp&asset=USD', undefined, transport)
+      expect(second).toBe(first)
+      expect(transport).toHaveBeenCalledTimes(1)
+      finish(Response.json({ available: true }))
+      await first
+      expect(backendRequest('portfolios/p/analytics/performance?asset=USD&asOf=stamp', undefined, transport)).toBe(first)
+      vi.advanceTimersByTime(1501)
+      const next = backendRequest('portfolios/p/analytics/performance?asset=USD&asOf=stamp', undefined, transport)
+      expect(transport).toHaveBeenCalledTimes(2)
+      finish(Response.json({ available: true }))
+      await next
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('retains unrelated results after computations, clears them after writes, and retries failures', async () => {
+    const transport = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ version: 1 }))
+      .mockResolvedValueOnce(Response.json({ preview: true }))
+      .mockResolvedValueOnce(Response.json({ saved: true }))
+      .mockResolvedValueOnce(json(503, 'temporarily_unavailable'))
+      .mockResolvedValueOnce(Response.json({ version: 2 }))
+    await expect(backendRequest('portfolios', undefined, transport)).resolves.toEqual({ version: 1 })
+    await backendRequest('portfolios/p/scenarios/evaluate', {}, transport)
+    await expect(backendRequest('portfolios', undefined, transport)).resolves.toEqual({ version: 1 })
+    expect(transport).toHaveBeenCalledTimes(2)
+    await backendRequest('portfolios/p/scenarios', {}, transport)
+    await expect(backendRequest('portfolios', undefined, transport)).rejects.toMatchObject({ status: 503 })
+    await expect(backendRequest('portfolios', undefined, transport)).resolves.toEqual({ version: 2 })
+    expect(transport).toHaveBeenCalledTimes(5)
   })
 })

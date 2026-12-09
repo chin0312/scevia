@@ -50,27 +50,60 @@ export const failureKind = (e: unknown) => toFailure(e).kind
 async function settle<T>(p: Promise<T>): Promise<Outcome<T>> { try { return { ok: true, value: await p } } catch (e) { return toFailure(e) } }
 
 /** A backend read (no body) or write (POST, or PATCH for the few reviewed update routes). */
-/* Read deduplication. Identical GETs share one in-flight request and its result for a short window, so components
-   mounting together (and React's development double-mount) don't repeat reads against the backend's rate limit. The
-   key is the full path with its query (portfolio, asset, accounts, cutoff), so no two scopes ever share a result; any
-   write clears the window so a read after a mutation always goes to the backend. Keyed per transport. */
+/* Share in-flight reads for their entire lifetime. The short reuse window starts
+   when a successful response arrives, independently of its network duration. */
 const READ_WINDOW_MS = 1500
-/** The backend allows a bounded number of Sample refresh pages a minute (8), fewer than a large Sample needs. A refused
- *  page is retried once after the window has passed; `wait` is replaceable in tests. */
+const READ_RESULT_LIMIT = 300
+/** The backend allows a bounded number of Sample refresh pages a minute. */
 export const refreshPacing = { windowMs: 61_000, wait: (ms: number) => new Promise<void>((res) => setTimeout(res, ms)) }
-const reads = new WeakMap<typeof fetch, Map<string, { at: number; p: Promise<unknown> }>>()
+type ReadEntry = { completedAt: number | null; p: Promise<unknown> }
+const reads = new WeakMap<typeof fetch, Map<string, ReadEntry>>()
+
+function readKey(path: string) {
+  const index = path.indexOf('?')
+  if (index === -1) return path
+  const query = new URLSearchParams(path.slice(index + 1))
+  query.sort()
+  const normalized = query.toString()
+  return normalized ? path.slice(0, index) + '?' + normalized : path.slice(0, index)
+}
+
+function isComputation(path: string) {
+  const route = path.split('?')[0]
+  return /^(?:portfolios|simulations)\/[^/]+\/scenarios\/(?:baseline|baseline\/instruments|evaluate|evaluate-denominations|compare)$/.test(route)
+    || /^portfolios\/[^/]+\/analytics\/(?:overlap|conditional-settlement)$/.test(route)
+    || /^simulations\/[^/]+\/replays\/evaluate$/.test(route)
+    || route === 'market-references/aligned'
+}
+
 export function backendRequest(path: string, body?: object, transport: typeof fetch = fetch, method?: 'PATCH' | 'DELETE'): Promise<unknown> {
   let mine = reads.get(transport)
   if (!mine) { mine = new Map(); reads.set(transport, mine) }
-  if (body !== undefined || method === 'DELETE') { mine.clear(); return send(path, body, transport, method) }
-  const now = Date.now(), hit = mine.get(path)
-  if (hit && now - hit.at < READ_WINDOW_MS) return hit.p
+  if (body !== undefined || method === 'DELETE') {
+    if (method || !isComputation(path)) mine.clear()
+    return send(path, body, transport, method)
+  }
+  const key = readKey(path)
+  const hit = mine.get(key)
+  if (hit && (hit.completedAt === null || Date.now() - hit.completedAt < READ_WINDOW_MS)) return hit.p
+  const cache = mine
   const p = send(path, undefined, transport)
-  const entry = { at: now, p }
-  mine.set(path, entry)
-  // A failure is never reused; a success is reused only within the window (measured from when the read started).
-  p.catch(() => { if (mine!.get(path) === entry) mine!.delete(path) })
-  if (mine.size > 300) mine.delete(mine.keys().next().value!)
+  const entry: ReadEntry = { completedAt: null, p }
+  cache.set(key, entry)
+  void p.then(() => {
+    if (cache.get(key) !== entry) return
+    entry.completedAt = Date.now()
+    cache.delete(key)
+    cache.set(key, entry)
+    let completed = 0
+    for (const row of cache.values()) if (row.completedAt !== null) completed++
+    for (const [candidate, row] of cache) {
+      if (completed <= READ_RESULT_LIMIT) break
+      if (row.completedAt !== null) { cache.delete(candidate); completed-- }
+    }
+  }, () => {
+    if (cache.get(key) === entry) cache.delete(key)
+  })
   return p
 }
 async function send(path: string, body: object | undefined, transport: typeof fetch, method?: 'PATCH' | 'DELETE'): Promise<unknown> {
