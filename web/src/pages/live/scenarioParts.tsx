@@ -10,7 +10,7 @@ import { count } from '../../lib/text'
 import { BackendError, FAILURE_TEXT, failureKind } from '../../data/liveWorkspace'
 import {
   compareBundles, compareScenarios, confirmRebase, confirmScenarioPaper, deleteBundle, deleteScenario, duplicateBundle, duplicateScenario, evaluateSaved,
-  listBundles, listScenarios, previewRebase, previewScenarioPaper, readBundle, refreshScenarioReferences, renameScenario, runUnderlyingStress,
+  listBundles, listScenarios, previewRebase, previewScenarioPaper, readBundle, refreshScenarioReferences, renameBundle, renameScenario, runUnderlyingStress, previewBundleRebase, confirmBundleRebase,
   type BundleComparison, type Comparison, type DenominationResult, type Evaluation, type PaperConversionPreview, type RebasePreview, type SavedScenario,
   type ScenarioRoot, type StressResult,
 } from '../../data/live/scenarios'
@@ -97,7 +97,8 @@ type View = { kind: 'one'; id: string; v: Evaluation | null; error: string | nul
   | { kind: 'compare'; v: Comparison | null; error: string | null } | { kind: 'bundles'; v: BundleComparison | null; error: string | null }
 type Dialog = { kind: 'rename' | 'duplicate' | 'delete' | 'paper' | 'rebase'; s: SavedScenario; bundle: boolean }
 
-export function SavedScenarios({ root, scratch, tick, name, onChanged }: { root: ScenarioRoot; scratch: boolean; tick: number; name: (id: string) => string; onChanged: () => void }) {
+export function SavedScenarios({ root, scratch, tick, name, onChanged, onOpen, activeId }: { root: ScenarioRoot; scratch: boolean; tick: number; name: (id: string) => string; onChanged: () => void
+  /** Reopens a saved multi-asset scenario in Build (its own frozen baseline). */ onOpen?: (s: SavedScenario) => void; activeId?: string | null }) {
   const [tab, setTab] = useState<Kind>('Multi-asset')
   const bundle = tab === 'Multi-asset'
   const [list, setList] = useState<{ key: string; v: SavedScenario[] | null; error: string | null } | null>(null)
@@ -115,6 +116,7 @@ export function SavedScenarios({ root, scratch, tick, name, onChanged }: { root:
   const toast = useToast()
   const done = (text: string) => { toast(text); setDialog(null); setReload((r) => r + 1); onChanged() }
   const open = async (s: SavedScenario) => {
+    if (bundle && onOpen) { onOpen(s); return }
     if (bundle) {
       setView({ kind: 'bundle', id: s.id, v: null, error: null })
       try { const r = await readBundle(root, s.id); setView((x) => (x?.kind === 'bundle' && x.id === s.id ? { ...x, v: r.result } : x)) }
@@ -155,11 +157,12 @@ export function SavedScenarios({ root, scratch, tick, name, onChanged }: { root:
               <td><input type="checkbox" aria-label={`Compare ${s.name}`} checked={picked.includes(s.id)} onChange={(e) => setPicked((p) => (e.target.checked ? [...p, s.id] : p.filter((x) => x !== s.id)))} /></td>
               <td>{s.name}</td><td className="t2">{s.updatedAt ? instant(s.updatedAt) : '—'}</td>
               <td className="r"><span className="row" style={{ justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-                <Button size="sm" variant="ghost" onClick={() => void open(s)}>Open</Button>
-                {!bundle && <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'rename', s, bundle })}>Rename</Button>}
+                <Button size="sm" variant="ghost" disabled={bundle && !!onOpen && activeId === s.id} onClick={() => void open(s)}>{bundle && onOpen ? (activeId === s.id ? 'Open now' : 'Open in Build') : 'Open'}</Button>
+                <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'rename', s, bundle })}>Rename</Button>
                 <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'duplicate', s, bundle })}>Duplicate</Button>
-                {!bundle && (scratch ? <Button size="sm" variant="ghost" onClick={() => void refresh(s)}>Update references</Button>
-                  : <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'rebase', s, bundle })}>Rebase…</Button>)}
+                {bundle ? (!scratch && <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'rebase', s, bundle })}>Rebase…</Button>)
+                  : scratch ? <Button size="sm" variant="ghost" onClick={() => void refresh(s)}>Update references</Button>
+                  : <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'rebase', s, bundle })}>Rebase…</Button>}
                 <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'paper', s, bundle })}>Create paper portfolio…</Button>
                 <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'delete', s, bundle })}>Delete…</Button>
               </span></td></tr>)}
@@ -175,12 +178,13 @@ export function SavedScenarios({ root, scratch, tick, name, onChanged }: { root:
         {view.kind === 'bundles' && view.v && <BundleCompare comparison={view.v} />}
       </div>}
       {dialog?.kind === 'rename' && <NameDialog title="Rename scenario" action="Rename" initial={dialog.s.name} onClose={() => setDialog(null)}
-        run={async (n) => { await renameScenario(root, dialog.s.id, dialog.s.revision, n); done(`Renamed to ${n}`) }} />}
+        run={async (n) => { await (dialog.bundle ? renameBundle : renameScenario)(root, dialog.s.id, dialog.s.revision, n); done(`Renamed to ${n}`) }} />}
       {dialog?.kind === 'duplicate' && <NameDialog title="Duplicate scenario" action="Duplicate" initial={`${dialog.s.name} (copy)`.slice(0, 120)} onClose={() => setDialog(null)}
         run={async (n) => { await (dialog.bundle ? duplicateBundle : duplicateScenario)(root, dialog.s.id, n); done(`Saved ${n}`) }} />}
       {dialog?.kind === 'delete' && <DeleteDialog s={dialog.s} onClose={() => setDialog(null)}
         run={async () => { await (dialog.bundle ? deleteBundle : deleteScenario)(root, dialog.s.id, dialog.s.revision); setView(null); setPicked((p) => p.filter((x) => x !== dialog.s.id)); done(`Deleted ${dialog.s.name}`) }} />}
-      {dialog?.kind === 'rebase' && <RebaseDialog root={root} s={dialog.s} onClose={() => setDialog(null)} onDone={done} />}
+      {dialog?.kind === 'rebase' && (dialog.bundle ? <BundleRebaseDialog root={root} s={dialog.s} onClose={() => setDialog(null)} onDone={done} />
+        : <RebaseDialog root={root} s={dialog.s} onClose={() => setDialog(null)} onDone={done} />)}
       {dialog?.kind === 'paper' && <ScenarioToPaper root={root} scenario={dialog.s} bundle={dialog.bundle} onClose={() => setDialog(null)} />}
     </Card>
   )
@@ -234,6 +238,34 @@ function RebaseDialog({ root, s, onClose, onDone }: { root: ScenarioRoot; s: Sav
       {v.limitation && <p className="t3">{v.limitation.replaceAll('_', ' ')}</p>}
       {v.result && <dl className="kv"><div><dt>Ending value after rebase</dt><dd>{native(v.result.bridge.endingValue, v.result.asset)}</dd></div><div><dt>Change</dt><dd>{pct(v.result.bridge.normalizedChange)}</dd></div></dl>}
       <label className="check"><input type="checkbox" checked={copy} onChange={(e) => setCopy(e.target.checked)} />Keep the original and save the rebased scenario as a copy</label>
+    </>}
+  </Modal>
+}
+
+/** Rebase of a saved multi-asset scenario: the backend recaptures every asset's baseline at the current cutoff with the
+ *  same changes, previews the result, and confirm replaces the saved scenario with exactly that preview. */
+const CHANGE_LABEL: Record<string, string> = { holdings: 'holding', cash: 'cash balance', instruments: 'reference', rules: 'settlement rule', constraintsChanged: 'relationship set', aliasesChanged: 'identity set' }
+function BundleRebaseDialog({ root, s, onClose, onDone }: { root: ScenarioRoot; s: SavedScenario; onClose: () => void; onDone: (t: string) => void }) {
+  const [asOf] = useState(() => new Date().toISOString())
+  const [pv, setPv] = useState<{ v?: Awaited<ReturnType<typeof previewBundleRebase>>; error?: string } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [again, setAgain] = useState(0)
+  useEffect(() => { let on = true; setPv(null); previewBundleRebase(root, s.id, s.revision, asOf).then((v) => on && setPv({ v }), (e) => on && setPv({ error: errorText(e) })); return () => { on = false } }, [root.kind, root.id, s.id, s.revision, asOf, again]) // eslint-disable-line react-hooks/exhaustive-deps
+  const v = pv?.v, changes = v?.changes.flatMap((c) => Object.entries(c.counts).map(([k, n]) => `${count(n, CHANGE_LABEL[k] ?? k)} (${c.asset})`)) ?? []
+  const confirm = async () => {
+    if (!v?.token || busy) return
+    setBusy(true)
+    try { await confirmBundleRebase(root, s.id, s.revision, v.token); onDone(`Rebased ${s.name}`) } catch (e) { setPv({ error: errorText(e) }) } finally { setBusy(false) }
+  }
+  return <Modal title="Rebase onto the current portfolio" sub={s.name} width={600} onClose={onClose}
+    footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button disabled={!v?.token || busy} onClick={() => void confirm()}>{busy ? 'Rebasing…' : 'Replace with rebased'}</Button></>}>
+    <p className="t2">The scenario’s changes are applied to this portfolio’s holdings, cash and marks at {instant(asOf)}. The saved scenario is replaced only when you confirm. Duplicate it first to keep the original.</p>
+    {!pv && <div className="skeleton" style={{ height: 80 }} />}
+    {pv?.error && <Callout tone="warn" icon="alert">Not rebased. {pv.error} <button type="button" className="link" onClick={() => setAgain((n) => n + 1)}>Preview again</button></Callout>}
+    {v && <>
+      {v.conflict && <Callout tone="warn" icon="alert">The changes no longer apply to the current portfolio ({v.conflict.replaceAll('_', ' ')}). Edit the scenario before rebasing.</Callout>}
+      <p className="t3">{changes.length ? `Changed since the scenario’s baseline: ${changes.join(', ')}.` : 'Nothing changed in the portfolio since this scenario’s baseline.'}</p>
+      {v.result && <dl className="kv"><div><dt>Value at reference marks after rebase</dt><dd>{native(v.result.endingValue, v.result.currency)}</dd></div><div><dt>Investment change</dt><dd>{native(v.result.investmentGain, v.result.currency)}</dd></div></dl>}
     </>}
   </Modal>
 }

@@ -70,34 +70,58 @@ export async function extendBaseline(root: ScenarioRoot, b: Baseline, catalog: s
 
 export interface Evaluation {
   status: 'calculated' | 'partial' | 'underfunded' | string; asset: string; baselineAsOf: string
+  /** Whether the scenario starts from actual holdings or from an empty portfolio with virtual capital. */
+  mode?: 'actual' | 'scratch' | null
   availability: Record<string, string | boolean>
   bridge: { startingValue: string | null; withdrawnCapital?: string | null; addedCapital: string | null; executionEffect: string | null; fees: string | null; remarkEffect: string | null; endingValue: string | null; normalizedChange: string | null }
   funding: { bucket: string; startingCash: string | null; purchases: string | null; grossSales: string | null; fees: string | null; endingCash: string | null; shortfall: string | null; nativeShortfall?: string | null }[]
   operations: { bucket: string; instrument: string; delta: string | null; notional: string | null; feeAmount: string | null; feeStatus: string | null; realized: string | null; nativeAmounts?: { notional: string | null; feeAmount: string | null } }[]
-  positions: { bucket: string; instrument: string; initialQuantity: string | null; quantity: string | null; mark: string | null; value: string | null; basis: string | null; unrealized: string | null }[]
-  settlement: { verified: Range; conditional: Range }
+  positions: { bucket: string; instrument: string; initialQuantity: string | null; initialValue?: string | null; initialBasis?: string | null; quantity: string | null; mark: string | null; value: string | null; basis: string | null; unrealized: string | null; resolvesAt?: string | null }[]
+  settlement: { before: Range; verified: Range; conditional: Range }
   additionalCapitalRequired: string | null; knownAdditionalCapitalRequired: string | null
 }
 /** A settlement view: its authority (reviewed rules or scenario assumptions), coverage and cash-inclusive range. */
 export type Range = { authority: string | null; coverage: string | null; worst: string | null; best: string | null; status: string | null
   /** Settlement payout of the open positions alone (no cash), when the backend could bound it. */
-  payoutWorst: string | null; payoutBest: string | null }
+  payoutWorst: string | null; payoutBest: string | null
+  /** Payoffs by reviewed market and canonical event from the same rules (null when the backend sent none). */
+  payoffs: Payoffs | null }
+export type Winner = 'yes' | 'no'
+export interface Payoffs {
+  status: 'available' | 'partial' | 'unavailable'
+  markets: { id: string; event: string; yes: string; no: string; basis: string | null; outcomes: { winner: Winner; payout: string | null; pnl: string | null; feasible: boolean | null }[] }[]
+  events: { id: string; markets: string[]; basis: string | null; worstPnl: string | null; bestPnl: string | null }[]
+  exclusions: { left: string; right: string; combinations: [Winner, Winner][] }[]
+  constraints: { left: string; right: string; kind: string }[]
+}
+const winner = (v: unknown): Winner | null => (v === 'yes' || v === 'no' ? v : null)
+export function readPayoffs(v: unknown): Payoffs | null {
+  if (!isObj(v) || !['available', 'partial', 'unavailable'].includes(String(v.status))) return null
+  return { status: v.status as Payoffs['status'],
+    markets: arr(v.markets).flatMap((m) => (s(m.id) && s(m.yes) && s(m.no) ? [{ id: s(m.id)!, event: s(m.event) ?? s(m.id)!, yes: s(m.yes)!, no: s(m.no)!, basis: s(m.basis),
+      outcomes: arr(m.outcomes).flatMap((o) => (winner(o.winner) ? [{ winner: winner(o.winner)!, payout: s(o.payout), pnl: s(o.pnl), feasible: typeof o.feasible === 'boolean' ? o.feasible : null }] : [])) }] : [])),
+    events: arr(v.events).flatMap((e) => (s(e.id) ? [{ id: s(e.id)!, markets: Array.isArray(e.markets) ? e.markets.filter((x): x is string => typeof x === 'string') : [], basis: s(e.basis), worstPnl: s(e.worstPnl), bestPnl: s(e.bestPnl) }] : [])),
+    exclusions: arr(v.exclusions).flatMap((x) => (s(x.left) && s(x.right) && Array.isArray(x.combinations) ? [{ left: s(x.left)!, right: s(x.right)!,
+      combinations: x.combinations.flatMap((c) => (Array.isArray(c) && winner(c[0]) && winner(c[1]) ? [[c[0], c[1]] as [Winner, Winner]] : [])) }] : [])),
+    constraints: arr(v.constraints).flatMap((c) => (s(c.left) && s(c.right) && s(c.kind) ? [{ left: s(c.left)!, right: s(c.right)!, kind: s(c.kind)! }] : [])) }
+}
 const pay = (v: unknown) => (isObj(v) ? s(v.payout) : s(v))
 const range = (m: unknown): Range => {
   const o = isObj(m) ? m : {}, c = isObj(o.cashInclusive) ? o.cashInclusive : null, res = isObj(o.result) ? o.result : null
-  return { authority: s(o.authority), coverage: s(o.coverage), worst: s(c?.worst), best: s(c?.best), status: s(res?.status), payoutWorst: pay(res?.worst), payoutBest: pay(res?.best) }
+  return { authority: s(o.authority), coverage: s(o.coverage), worst: s(c?.worst), best: s(c?.best), status: s(res?.status), payoutWorst: pay(res?.worst), payoutBest: pay(res?.best), payoffs: readPayoffs(o.payoffs) }
 }
 export function readEvaluation(r: unknown): Evaluation {
   if (!isObj(r) || !s(r.status) || !isObj(r.bridge)) throw new ContractError('scenario_evaluation')
   const b = r.bridge, st = isObj(r.settlement) ? r.settlement : {}
   return {
-    status: s(r.status)!, asset: s(r.asset) ?? '', baselineAsOf: s(r.baselineAsOf) ?? '',
+    status: s(r.status)!, asset: s(r.asset) ?? '', baselineAsOf: s(r.baselineAsOf) ?? '', mode: r.mode === 'actual' || r.mode === 'scratch' ? r.mode : null,
     availability: isObj(r.availability) ? (r.availability as Record<string, string | boolean>) : {},
     bridge: { startingValue: s(b.startingValue), withdrawnCapital: s(b.withdrawnCapital), addedCapital: s(b.addedCapital), executionEffect: s(b.executionEffect), fees: s(b.fees), remarkEffect: s(b.remarkEffect), endingValue: s(b.endingValue), normalizedChange: s(b.normalizedChange) },
     funding: arr(r.funding).map((f) => ({ bucket: s(f.bucket) ?? '', startingCash: s(f.actualOrScratchStartingCash), purchases: s(f.purchases), grossSales: s(f.grossSales), fees: s(f.fees), endingCash: s(f.endingCash), shortfall: s(f.shortfall) })),
     operations: arr(r.operations).map((o) => ({ bucket: s(o.bucket) ?? '', instrument: s(o.instrument) ?? '', delta: s(o.delta), notional: s(o.notional), feeAmount: s(o.feeAmount), feeStatus: s(o.feeStatus), realized: s(o.realized) })),
-    positions: arr(r.positions).map((p) => ({ bucket: s(p.bucket) ?? '', instrument: s(p.instrument) ?? '', initialQuantity: s(p.initialQuantity), quantity: s(p.quantity), mark: s(p.mark), value: s(p.value), basis: s(p.basis), unrealized: s(p.unrealized) })),
-    settlement: { verified: range(st.verified), conditional: range(st.conditional) },
+    positions: arr(r.positions).map((p) => ({ bucket: s(p.bucket) ?? '', instrument: s(p.instrument) ?? '', initialQuantity: s(p.initialQuantity), initialValue: s(p.initialValue), initialBasis: s(p.initialBasis),
+      quantity: s(p.quantity), mark: s(p.mark), value: s(p.value), basis: s(p.basis), unrealized: s(p.unrealized), resolvesAt: s(p.resolvesAt) })),
+    settlement: { before: range(st.before), verified: range(st.verified), conditional: range(st.conditional) },
     additionalCapitalRequired: s(r.additionalCapitalRequired), knownAdditionalCapitalRequired: s(r.knownAdditionalCapitalRequired),
   }
 }
@@ -200,13 +224,40 @@ export async function listBundles(root: ScenarioRoot, t: typeof fetch = fetch): 
 export async function readBundle(root: ScenarioRoot, id: string, t: typeof fetch = fetch) {
   const r = await backendRequest(`${bundles(root)}/${enc(id)}`, undefined, t)
   if (!isObj(r) || !isObj(r.result)) throw new ContractError('denomination_scenario')
-  return { ...savedOf(r), result: readDenominations(r.result) }
+  const frozen = isObj(r.frozen) ? r.frozen : {}
+  return { ...savedOf(r), result: readDenominations(r.result),
+    inputs: arr(frozen.components).map((c) => (isObj(c.input) ? c.input : emptyInput()) as unknown as ScenarioInput) }
 }
+/** Renames a saved scenario; its frozen components and result stay exactly as saved. */
+export const renameBundle = async (root: ScenarioRoot, id: string, revision: number, name: string, t: typeof fetch = fetch) =>
+  savedOf(await backendRequest(`${bundles(root)}/${enc(id)}`, { revision, name }, t, 'PATCH'), name)
+/** Rebase a saved scenario onto the portfolio at a new cutoff: preview, then confirm with the token at the same revision. */
+export async function previewBundleRebase(root: ScenarioRoot, id: string, revision: number, asOf: string, t: typeof fetch = fetch) {
+  const r = await backendRequest(`${bundles(root)}/${enc(id)}/rebase`, { revision, asOf }, t)
+  if (!isObj(r)) throw new ContractError('denomination_rebase')
+  return { token: s(r.previewToken), conflict: s(r.conflict), result: isObj(r.result) ? readDenominations(r.result) : null,
+    changes: arr(r.changes).map((c) => ({ asset: s(c.asset) ?? '', counts: Object.fromEntries(Object.entries(c).flatMap(([k, v]) => (Array.isArray(v) ? (v.length ? [[k, v.length]] : []) : v === true ? [[k, 1]] : []))) as Record<string, number> })) }
+}
+export const confirmBundleRebase = async (root: ScenarioRoot, id: string, revision: number, previewToken: string, t: typeof fetch = fetch) =>
+  savedOf(await backendRequest(`${bundles(root)}/${enc(id)}/rebase`, { revision, previewToken }, t))
 export const duplicateBundle = async (root: ScenarioRoot, id: string, name: string, t: typeof fetch = fetch) =>
   savedOf(await backendRequest(`${bundles(root)}/${enc(id)}/duplicate`, { name }, t), name)
 export async function deleteBundle(root: ScenarioRoot, id: string, revision: number, t: typeof fetch = fetch) {
   await backendRequest(`${bundles(root)}/${enc(id)}/delete`, { revision }, t)
 }
+/** Reopens a saved scenario for editing: each component's saved frozen baseline as a draft baseline (no recapture). */
+export async function reopenBundle(root: ScenarioRoot, id: string, t: typeof fetch = fetch) {
+  const r = await backendRequest(`${bundles(root)}/${enc(id)}/draft`, {}, t)
+  if (!isObj(r) || !s(r.id) || !Array.isArray(r.components)) throw new ContractError('denomination_draft')
+  return { ...savedOf(r), components: arr(r.components).map((c) => {
+    const src = isObj(c.baseline) && isObj(c.baseline.baselineSource) ? (c.baseline.baselineSource as unknown as Source) : null
+    if (!src) throw new ContractError('denomination_draft')
+    return { asset: s(c.asset) ?? src.asset, input: (isObj(c.input) ? c.input : emptyInput()) as unknown as ScenarioInput, baseline: readBaseline(c.baseline, src) }
+  }) }
+}
+/** Replaces a saved scenario's per-asset inputs against its own frozen baselines (revision-checked). */
+export const updateBundle = async (root: ScenarioRoot, id: string, revision: number, inputs: Record<string, ScenarioInput>, t: typeof fetch = fetch) =>
+  savedOf(await backendRequest(`${bundles(root)}/${enc(id)}`, { revision, inputs }, t, 'PATCH'))
 export interface BundleComparison { compatibleAssets: boolean; sameReporting: boolean; items: { id: string; name: string; result: DenominationResult }[] }
 export async function compareBundles(root: ScenarioRoot, ids: string[], t: typeof fetch = fetch): Promise<BundleComparison> {
   const r = await backendRequest(`${bundles(root)}/compare`, { scenarioIds: ids }, t)

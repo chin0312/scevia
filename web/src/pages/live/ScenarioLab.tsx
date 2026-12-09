@@ -24,15 +24,17 @@ import { describeInstruments, type InstrumentInfo } from '../../data/live/instru
 import { readLiveMarket, type MarketDetail } from '../../data/live/marketDetail'
 import { ensureCollection } from '../../data/live/simulations'
 import {
-  emptyInput, evaluateDenominations, extendBaseline, previewBaseline, saveBundle,
-  type Baseline, type Evaluation, type Fee, type HypotheticalBucket, type Operation, type ScenarioInput, type ScenarioRoot, type Source,
+  emptyInput, evaluateDenominations, extendBaseline, previewBaseline, renameBundle, reopenBundle, saveBundle, updateBundle,
+  type Baseline, type SavedScenario, type Evaluation, type Fee, type HypotheticalBucket, type Operation, type ScenarioInput, type ScenarioRoot, type Source,
 } from '../../data/live/scenarios'
 import { LabHome } from './LabHome'
 import { applyExample, liveExamples, type LiveExample } from './labExamples'
-import { defaultFundingAsset, fundingAssets, assetOfId, mergeBaselines, mergeEvaluation, nsId, splitInput, type VirtualBucket } from './labMulti'
+import { defaultFundingAsset, draftOf, fundingAssets, assetOfId, mergeBaselines, mergeEvaluation, nsId, splitInput, type VirtualBucket } from './labMulti'
 import { useReporting } from '../../lib/reporting'
 import { SavedScenarios, StressCard, errorText } from './scenarioParts'
-import { AddMarkets, AnalyzeView, AssumptionStrip, CashValue, PositionsCard, type Change, type FeeMode, type Info, type SizeMode } from './labViews'
+import { AnalyzeView } from './labAnalyze'
+import { CompareView } from './labCompare'
+import { AddMarkets, AssumptionStrip, CashValue, PositionsCard, type Change, type FeeMode, type Info, type SizeMode } from './labViews'
 import { LiveNotices, marketTitle, instant, num, outcomeTitle, reporting, useLive, useReportingValuation, venueName } from './common'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -100,9 +102,11 @@ export default function LiveScenarioLab() {
   // Portfolio mode captures automatically; scratch waits for the virtual setup to be confirmed. The ref keeps one
   // capture per setup even when the effect runs twice (a baseline is a write, so it isn't shared like a read).
   const captured = useRef('')
-  useEffect(() => { if (editing && !scratch && root && assets.length && captured.current !== setup) capture() }, [setup, editing]) // eslint-disable-line react-hooks/exhaustive-deps
+  // A reopened saved scenario edits against its own frozen baselines (pinned as drafts), never a new capture.
+  const [pin, setPin] = useState<Baseline[] | null>(null)
+  useEffect(() => { if (editing && !pin && !scratch && root && assets.length && captured.current !== setup) capture() }, [setup, editing, pin]) // eslint-disable-line react-hooks/exhaustive-deps
   const base = b && b.key === setup ? b : null
-  const bs = base?.v ?? null
+  const bs = pin ?? base?.v ?? null
   // The page's one view of every asset's baseline (asset-namespaced accounts).
   const baseline = useMemo(() => (bs?.length ? mergeBaselines(bs, currency) : null), [bs, currency])
 
@@ -144,7 +148,7 @@ export default function LiveScenarioLab() {
       if (unplaced.length) throw new Error(scratch ? 'Add virtual capital on this market’s platform first.' : 'This portfolio has no account in the asset this market settles in. Add a scenario-only account on its platform first.')
       if (bs && root) {
         const next = await Promise.all(bs.map((x) => { const ids = fresh.filter((id) => assetOf[id] === x.asset); return ids.length ? extendBaseline(root, x, ids) : Promise.resolve(x) }))
-        setB({ key: setup, v: next, error: null })
+        if (pin) setPin(next); else setB({ key: setup, v: next, error: null })
       }
       setAddedAsset((m) => ({ ...m, ...assetOf })); setAdded((a) => [...a, ...fresh]); setAdding(null); return true
     } catch (e) { setAdding({ busy: false, error: e instanceof Error && !(e instanceof BackendError) ? e.message : errorText(e) }); return false }
@@ -242,7 +246,7 @@ export default function LiveScenarioLab() {
     return () => { on = false; clearTimeout(t) }
   }, [draftKey, problems.length, editing]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (stage !== 'Analyze' || !baseline || !root || startRes?.token === baseline.token) return
+    if (stage === 'home' || !baseline || !root || startRes?.token === baseline.token) return
     evaluateAll(emptyInput()).then(({ v }) => setStartRes({ token: baseline.token, v }), () => setStartRes({ token: baseline.token, v: null }))
   }, [baseline?.token, stage]) // eslint-disable-line react-hooks/exhaustive-deps
   const result = results.current.get(draftKey) ?? null
@@ -255,18 +259,69 @@ export default function LiveScenarioLab() {
   const [savedKey, setSavedKey] = useState<string | null>(null)
   const [saving, setSaving] = useState<string | null>(null)
   const toast = useToast()
-  const save = async () => {
+  // The saved scenario this draft belongs to. Saving updates it in place while the draft still uses that scenario's frozen
+  // baselines; after adding markets or refreezing, the draft can only be saved as a new scenario.
+  const [savedRef, setSavedRef] = useState<{ id: string; revision: number; name: string; tokens: string } | null>(null)
+  const tokens = bs?.map((x) => x.token).join('|') ?? ''
+  const canUpdate = !!savedRef && savedRef.tokens === tokens
+  const save = async (asNew = false) => {
     if (!baseline || !root || !bs || !result?.v || !result.digest || !title.trim() || saving === 'saving') return
     setSaving('saving')
-    try { const s = await saveBundle(root, title.trim(), splitInput(input, bs!).map((c) => ({ baselineToken: c.baseline.token, input: c.input })), result.digest!); toast(`Saved scenario ${s.name}`); setSaving(null); setSavedKey(draftKey); setSavedTick((t) => t + 1) }
-    catch (e) { setSaving(errorText(e)) }
+    const parts = splitInput(input, bs!)
+    try {
+      if (canUpdate && !asNew) {
+        let s = await updateBundle(root, savedRef!.id, savedRef!.revision, Object.fromEntries(parts.map((c) => [c.asset, c.input])))
+        if (title.trim() !== savedRef!.name) s = await renameBundle(root, s.id, s.revision, title.trim())
+        setSavedRef({ ...savedRef!, revision: s.revision, name: title.trim() }); toast(`Saved ${title.trim()}`)
+      } else {
+        const name = asNew && savedRef ? `${title.trim()} (copy)`.slice(0, 120) : title.trim()
+        const s = await saveBundle(root, name, parts.map((c) => ({ baselineToken: c.baseline.token, input: c.input })), result.digest!)
+        setSavedRef({ id: s.id, revision: s.revision, name: s.name, tokens }); setTitle(s.name); toast(`Saved scenario ${s.name}`)
+      }
+      setSaving(null); setSavedKey(draftKey); setSavedTick((t) => t + 1)
+    } catch (e) { setSaving(errorText(e)) }
   }
 
   const dismiss = () => { const p = new URLSearchParams(params); for (const k of ['add', 'from', 'req', 'addEvent']) p.delete(k); setParams(p, { replace: true }) }
   const pending = offered.filter((id) => !added.includes(id))
   const [search, setSearch] = useState(false)
   const [assume, setAssume] = useState(false)
-  const switchStart = (s: Start) => { setStart(s); setAdded([]); setChanges([]); setFunding({}); setOutcomes({}); setHyp([]); setRes(null); setSavedKey(null) }
+  const switchStart = (s: Start) => { setStart(s); setAdded([]); setAddedAsset({}); setChanges([]); setFunding({}); setOutcomes({}); setHyp([]); setRes(null); setSavedKey(null); setPin(null); setSavedRef(null); setTitle('Untitled scenario') }
+  // Reopen a saved scenario in Build: its own frozen baselines and its saved changes, shown as editable rows.
+  const markSaved = useRef(false)
+  const openSaved = async (sv: SavedScenario, at: ScenarioRoot | null = root) => {
+    if (!at) return
+    try {
+      const d = await reopenBundle(at, sv.id)
+      const draft = draftOf(d.components)
+      if (typeof draft === 'string') { toast(draft, 'info'); return }
+      switchStart(d.components[0]?.baseline.source.mode === 'scratch' ? 'Build from scratch' : 'This portfolio')
+      setPin(d.components.map((c) => c.baseline)); setSavedRef({ id: d.id, revision: d.revision, name: d.name, tokens: d.components.map((c) => c.baseline.token).join('|') })
+      setTitle(d.name); setMode(draft.mode); setFee(draft.fee); setChanges(draft.changes); setFunding(draft.funding); setHyp(draft.hyp); setOutcomes(draft.outcomes)
+      setAdded(draft.added.map((x) => x.id)); setAddedAsset(Object.fromEntries(draft.added.map((x) => [x.id, x.asset])))
+      markSaved.current = true; setStage('Build')
+    } catch (e) { toast(`Not opened. ${errorText(e)}`) }
+  }
+  useEffect(() => { if (markSaved.current && pin && !problems.length) { markSaved.current = false; setSavedKey(draftKey) } }, [draftKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  // A pinned baseline expires like any draft baseline: pin the saved scenario's baselines again and keep the edits.
+  const repin = async () => {
+    if (!savedRef || !root) return
+    try {
+      const d = await reopenBundle(root, savedRef.id)
+      let next = d.components.map((c) => c.baseline)
+      const extra = added.filter((id) => !next.some((x) => x.instruments.some((i) => i.id === id)))
+      if (extra.length) next = await Promise.all(next.map((x) => { const ids = extra.filter((id) => addedAsset[id] === x.asset); return ids.length ? extendBaseline(root, x, ids) : Promise.resolve(x) }))
+      setPin(next); if (!extra.length) setSavedRef({ ...savedRef, tokens: next.map((x) => x.token).join('|') })
+    } catch (e) { toast(`Not refrozen. ${errorText(e)}`) }
+  }
+  const refreeze = () => (pin ? void repin() : scratch ? capture() : setTick((t) => t + 1))
+  // Analyze → Build: open Build at the position to edit.
+  const editAt = (key?: string) => {
+    setStage('Build')
+    if (!key) return
+    const c = changes.find((x) => x.key === key) ?? changes.find((x) => key.endsWith('|' + x.instrument))
+    if (c) setTimeout(() => { const el = document.getElementById(`q-${c.key}`); el?.scrollIntoView({ block: 'center' }); el?.focus() }, 80)
+  }
   const examples = useMemo(() => liveExamples(
     live.scopes.flatMap((s) => s.exposure.ok ? [{ asset: s.asset, rows: s.exposure.value.instruments }] : []),
     new Map([...live.valuation.reporting.components.map((c) => [c.asset, c.rate] as const), [live.valuation.reporting.currency, '1']]),
@@ -296,9 +351,9 @@ export default function LiveScenarioLab() {
     : stage === 'Analyze' ? [
       { id: 'a-portfolio', label: 'Portfolio impact', icon: 'spark', children: [{ id: 'a-summary', label: 'Summary' }, { id: 'a-bridge', label: 'Value bridge' }] },
       { id: 'a-exposure-area', label: 'Exposure impact', icon: 'pie', children: [{ id: 'a-alloc', label: 'Allocation' }, { id: 'a-exposure', label: 'Event exposure' }, { id: 'a-timeline', label: 'Resolution timeline' }] },
-      { id: 'a-settle', label: 'Settlement impact', icon: 'grid', children: [{ id: 'a-range', label: 'Settlement range' }, ...(!scratch ? [{ id: 'stress', label: 'Underlying stress' }] : [])] },
+      { id: 'a-settle', label: 'Settlement impact', icon: 'grid', children: [{ id: 'a-range', label: 'Settlement range' }, { id: 'matrix', label: 'Outcome matrix' }, { id: 'payoff', label: 'Payoff by event' }, ...(!scratch ? [{ id: 'stress', label: 'Underlying stress' }] : [])] },
       { id: 'a-positions', label: 'Positions', icon: 'table' }]
-    : [{ id: 'saved', label: 'Scenarios', icon: 'layers' }]
+    : [{ id: 'c-pick', label: 'Scenarios to compare', icon: 'layers' }, { id: 'c-charts', label: 'Comparison charts', icon: 'bars' }, { id: 'c-table', label: 'Detailed comparison', icon: 'table' }, { id: 'saved', label: 'Saved scenarios', icon: 'save' }]
   const rep = useReportingValuation(live)
   const value = num(rep.valuation?.reporting.completeValue), tracked = num(rep.valuation?.reporting.trackedHoldings?.completeValue)
   const openRows = live.scopes.flatMap((sc) => (sc.exposure.ok ? sc.exposure.value.instruments.filter((i) => i.lifecycle === 'open') : []))
@@ -312,7 +367,8 @@ export default function LiveScenarioLab() {
           onCurrent={() => { switchStart('This portfolio'); setStage('Build') }}
           onScratch={() => { switchStart('Build from scratch'); setStage('Build'); setAutoStart(true) }}
           examples={examples} onExample={startExample} />
-        <SavedScenarios root={{ kind: 'portfolio', id: live.portfolioId }} scratch={false} tick={savedTick} name={name} onChanged={() => undefined} />
+        <SavedScenarios root={{ kind: 'portfolio', id: live.portfolioId }} scratch={false} tick={savedTick} name={name} onChanged={() => setSavedTick((t) => t + 1)}
+          onOpen={(sv) => void openSaved(sv, { kind: 'portfolio', id: live.portfolioId })} activeId={savedRef?.id ?? null} />
       </main>
     </div>
   )
@@ -334,7 +390,8 @@ export default function LiveScenarioLab() {
           <div className="actions">
             <Button variant="ghost" icon="plus" onClick={() => setStage('home')}>New scenario</Button>
             <Button variant="ghost" icon="reset" disabled={!changes.length && !input.funding.length} onClick={() => { setChanges([]); setFunding({}); setOutcomes({}) }}>Reset</Button>
-            <Button variant="primary" icon="save" disabled={!dirty || blocked || !result?.v || saving === 'saving'} title={blocked ? 'Fix the highlighted inputs first' : undefined} onClick={() => void save()}>{saving === 'saving' ? 'Saving…' : !dirty ? 'Saved' : 'Save scenario'}</Button>
+            {savedRef && <Button variant="ghost" icon="copy" disabled={blocked || !result?.v || saving === 'saving'} title={blocked ? 'Fix the highlighted inputs first' : 'Save these changes as a new scenario and keep the saved one'} onClick={() => void save(true)}>Save as new</Button>}
+            <Button variant="primary" icon="save" disabled={(!dirty && title === (savedRef?.name ?? title)) || blocked || !result?.v || saving === 'saving'} title={blocked ? 'Fix the highlighted inputs first' : savedRef && !canUpdate ? 'Markets were added or prices refrozen, so this saves a new scenario' : undefined} onClick={() => void save()}>{saving === 'saving' ? 'Saving…' : !dirty && title === (savedRef?.name ?? title) ? 'Saved' : savedRef && canUpdate ? 'Save changes' : 'Save scenario'}</Button>
           </div>
         </section>
         {saving && saving !== 'saving' && <Callout tone="warn" icon="alert">Not saved. {saving}</Callout>}
@@ -346,8 +403,8 @@ export default function LiveScenarioLab() {
         <LiveNotices live={live} />
         {pending.length > 0 && <Callout icon="info">Add {pending.length === 1 ? name(pending[0]) + (side(pending[0]) ? ` (${side(pending[0])})` : '') : count(pending.length, 'instrument')} to this scenario?{' '}
           <Button size="sm" onClick={() => { void addMarkets(pending).then((ok) => ok && dismiss()) }}>Add to scenario</Button> <Button size="sm" variant="ghost" onClick={dismiss}>Dismiss</Button></Callout>}
-        {base?.error && <Callout tone="warn" icon="alert">The starting portfolio couldn’t be frozen. {base.error} <button type="button" className="link" onClick={() => (scratch ? capture() : setTick((t) => t + 1))}>Try again</button></Callout>}
-        {result?.expired && <Callout tone="warn" icon="alert">The frozen starting portfolio expired. <button type="button" className="link" onClick={() => (scratch ? capture() : setTick((t) => t + 1))}>Freeze it again</button></Callout>}
+        {!pin && base?.error && <Callout tone="warn" icon="alert">The starting portfolio couldn’t be frozen. {base.error} <button type="button" className="link" onClick={refreeze}>Try again</button></Callout>}
+        {result?.expired && <Callout tone="warn" icon="alert">{pin ? 'This scenario’s draft session expired after 15 minutes. Its saved frozen baseline is unchanged.' : 'The frozen starting portfolio expired.'} <button type="button" className="link" onClick={refreeze}>{pin ? 'Continue editing' : 'Freeze it again'}</button></Callout>}
         {adding?.error && <Callout tone="warn" icon="alert">The market wasn’t added. {adding.error}</Callout>}
 
         {stage === 'Build' && <div className="build-grid">
@@ -396,12 +453,16 @@ export default function LiveScenarioLab() {
         </div>}
 
         {stage === 'Analyze' && (!shown?.v ? <Card><div className="card-b">{shown?.error ? <Callout tone="warn" icon="alert">Not calculated. {shown.error}</Callout> : blocked ? <Callout icon="info">Fix the highlighted inputs in Build to see the analysis. <button type="button" className="link" onClick={() => setStage('Build')}>Back to Build</button></Callout> : <div className="skeleton" style={{ height: 320 }} aria-busy="true" aria-label="Calculating" />}</div></Card>
-          : <AnalyzeView r={shown.v} start={start0} asset={currency} info={info} venueOf={bucketVenue} outcomes={input.outcomes.length} onEdit={() => setStage('Build')}
+          : <AnalyzeView r={shown.v} asset={currency} info={info} venueOf={bucketVenue} outcomes={input.outcomes.length} onEdit={editAt}
             extra={<>
               {!scratch && <StressCard portfolioId={live.portfolioId} />}
             </>} />)}
 
-        {stage === 'Compare' && (root ? <SavedScenarios root={root} scratch={scratch} tick={savedTick} name={name} onChanged={() => undefined} /> : <div className="skeleton" style={{ height: 160 }} aria-busy="true" aria-label="Loading scenarios" />)}
+        {stage === 'Compare' && <>
+          <CompareView key={`${root?.kind}:${root?.id}:${savedTick}`} root={root} actual={scratch ? null : start0} info={info} onOpen={(sv) => void openSaved(sv)} onEditDraft={() => setStage('Build')}
+            draft={{ name: title, ev: blocked ? null : result?.v ?? null, savedId: savedRef?.id ?? null, changes: input.operations.length, scratch }} />
+          {root && <SavedScenarios root={root} scratch={scratch} tick={savedTick} name={name} onChanged={() => setSavedTick((t) => t + 1)} onOpen={(sv) => void openSaved(sv)} activeId={savedRef?.id ?? null} />}
+        </>}
       </main>
       {search && baseline && <AddMarkets holdings={heldRows} info={info} scratch={scratch} present={new Set([...changes.map((c) => c.key), ...changes.map((c) => c.instrument)])}
         onAddHeld={addHeld} busy={!!adding?.busy} error={adding?.error ?? null} onClose={() => setSearch(false)}

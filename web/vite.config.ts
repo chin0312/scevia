@@ -28,7 +28,7 @@ const writeRoutes = new RegExp(`^/(?:sample|demo|demo/refresh|simulations|notifi
   + `|simulations/${id}/replays|simulations/${id}/replays/(?:evaluate|compare)|simulations/${id}/replays/${id}/duplicate`
   + `|${scenarioBase}|${scenarioBase}/(?:baseline|baseline/instruments|evaluate|evaluate-denominations|compare)`
   + `|${scenarioBase}/${id}/(?:duplicate|delete|instruments|rebase|refresh-references|paper/preview|paper/confirm)`
-  + `|${scenarioBase}/${bundle}|${scenarioBase}/${bundle}/compare|${scenarioBase}/${bundle}/${id}/(?:duplicate|delete|instruments|rebase|paper/preview|paper/confirm)`
+  + `|${scenarioBase}/${bundle}|${scenarioBase}/${bundle}/compare|${scenarioBase}/${bundle}/${id}/(?:draft|duplicate|delete|instruments|rebase|paper/preview|paper/confirm)`
   + `|portfolios/${id}/analytics/underlying-stress`
   + `|portfolios/${id}/(?:archive|restore|accounting/(?:accounts|manual-records|manual-records/preview|manual-records/confirm|adjustments/preview|adjustments/confirm|paper-settlements)`
   + `|imports/preview|imports/${id}/confirm|analytics/(?:overlap|conditional-settlement)))$`)
