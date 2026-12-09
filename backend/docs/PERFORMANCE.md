@@ -204,3 +204,51 @@ Merge and deployment require maintainer approval. Preserve the production databa
 configuration and sanitized Sample. After deployment, run the browser navigation and read-only journeys against the
 public URL and compare responsiveness and Railway HTTP logs to the original production baseline. The tables above
 measure loopback staging, so use matching live browser and log intervals for the production comparison.
+
+## Production rollout and verification (2026-12-10 SGT)
+
+[PR #15](https://github.com/chin0312/scevia/pull/15) was squash-merged to main as
+`c02acbdff3921ef97bff9139a43deee4827899be`. The merged tree matches approved HEAD `b41c8f0`.
+Railway deployed that commit on the existing [public application](https://scevia-production.up.railway.app/).
+The existing PostgreSQL service, TLS settings, public-demo settings and sanitized Sample were retained.
+Railway's existing migration step completed. No Sample reimport was run.
+
+- `/healthz` returned `ok`, `/readyz` returned `ready`, and product capabilities reported `hosted_demo`
+  and `readOnlyDemo: true`.
+- The valuation API reported `authorized_capture` at `2026-12-08T18:52:12.112Z` with exact value
+  4,045.6756292143 USD. Overview displayed $4,045.68 and the portfolio had 33 open holdings.
+- Overview, Analytics and Risk rendered in the production browser. Scenario Analyze showed $4,044.88 USD
+  after halving the largest eligible position. Public Compare retained its empty saved-scenarios state.
+- Historical Replay evaluated the same funded Hyperliquid example with 500 USDC of virtual capital and
+  displayed 408.67 USD. Scenario Save was disabled. Scenario and replay write probes with invalid save
+  credentials both returned `403 read_only_demo`. The public replay form is still visible (issue #21).
+
+### Equivalent live browser and Railway proxy benchmark
+
+One fresh headless Chrome session at 1440 × 900 per revision, on the same public URL and browser host.
+Each run navigated Overview → Analytics → Risk and revisited the same three pages in the same tab.
+Railway entries are from the matching deployment and time window, filtered to `/v1/` and the browser
+agent marker `SceviaReleaseAcceptance/15`. Browser bytes count API response bodies. Browser and proxy
+latency include different parts of the request path. Each column is a single-session observation.
+
+| Signal | Original production `0aa9f19` | Deployed `c02acbd` |
+|---|---:|---:|
+| Dec 10 SGT measurement window | 00:21:38–00:22:42 | 00:43:10–00:43:37 |
+| Browser API requests | 106 | 40 |
+| Browser API response bytes | 912,027 | 493,052 |
+| Browser API latency p50 / p95 | 360 / 12,843 ms | 472 / 5,098 ms |
+| Browser HTTP errors / cancellations | 0 / 2 | 0 / 0 |
+| Overview first figure area | 6,938 ms (Unavailable) | 2,337 ms ($4,045.68) |
+| Cold Overview / Analytics / Risk settled | 37,491 / 6,788 / 989 ms | 14,528 / 1,349 / 992 ms |
+| Warm Overview / Analytics / Risk settled | 7,362 / 625 / 439 ms | 25 / 19 / 24 ms |
+| Warm Overview / Analytics / Risk API requests | 3 / 3 / 1 | 0 / 0 / 0 |
+| Railway proxy API request statuses | 104 HTTP 200, 2 HTTP 499 | 40 HTTP 200 |
+| Railway proxy API latency p50 / p95 | 178 / 15,595 ms | 266 / 4,641 ms |
+
+API request count fell 62.3% and browser API response bytes fell 45.9%. Browser API p95 fell 60.3% and
+Railway proxy API p95 fell 70.2%. The browser and proxy p50s increased. Cold Risk settled in about one
+second in both runs. Neither run had a 5xx. The proxy non-2xx rate went from 1.9%, entirely client
+disconnects (499), to 0%. The earlier 4- and 8-session results are staging measurements.
+
+Cold Overview still took 14.5 s to settle despite showing the captured value after 2.3 s. The FX display,
+platform valuation methodology, shared rate-limit and read-only UI limitations above remain open.
