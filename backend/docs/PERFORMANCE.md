@@ -184,7 +184,7 @@ The executable implementation is frozen at `cdccd31`. The release documentation 
   save request returned `403 read_only_demo`.
 - Historical Replay evaluated a Hyperliquid Sample market with 500 USDC of virtual funding, a 100 USDC
   entry at an assumed 0.30 and a zero-fee assumption. The UI matched the backend's funded result of
-  408.67 USDC. The replay save API returned `403 read_only_demo`.
+  408.67 USD. The replay save API returned `403 read_only_demo`.
 - GitHub Actions on the frozen implementation passed
   [Backend](https://github.com/chin0312/scevia/actions/runs/48346169578) and
   [CI](https://github.com/chin0312/scevia/actions/runs/48346169620). See the PR checks for the documentation HEAD.
