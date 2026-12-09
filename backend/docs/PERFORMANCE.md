@@ -125,49 +125,14 @@ catalog. Portfolio-based scenarios freeze their baseline at the valuation's cuto
 records, sources, catalog names, market and event detail, market references) describe identity and never feed a
 portfolio figure. Build from scratch (virtual funds) and Historical Replay (user-chosen dates) keep their own clocks.
 
-## Measurements (2026-12-09)
+## Release measurements (2026-12-10 SGT)
 
-Same approved 47-market / 100-trade Sample (staging copy, local PostgreSQL 17 over TLS), production runtime in
-`public_demo`, system Chrome headless at 1440×900 on loopback, one fresh server per run (cold caches). Each session:
-cold Overview → Analytics → Risk by navigation, then the same three again (warm). Concurrent sessions start
-together. `A` is production `0aa9f19`; `B` is this branch at the same request-time cutoff as `A` (identical
-conditions); `C` is this branch as configured for the hosted Sample (authorized capture cutoff). Times in ms
-(p50 / p95 across sessions); bytes are transferred bytes.
-
-| Run | Requests | HTTP errors | Cancelled | API p50 | API p95 | MB | Overview first content | Overview settled | Analytics settled | Risk settled | Warm settled (O / A / R) |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| A1 | 104 | 0 | 0 | 65 | 12469 | 9.77 | 4639 | 21785 / 21785 | 4950 / 4950 | 309 / 309 | 85 / 65 / 82 |
-| B1 | 82 | 0 | 0 | 24 | 2458 | 0.54 | 381 | 4193 / 4193 | 1605 / 1605 | 131 / 131 | 25 / 19 / 19 |
-| C1 | 81 | 0 | 0 | 23 | 3055 | 0.50 | 461 | 5054 / 5054 | 160 / 160 | 133 / 133 | 27 / 26 / 9 |
-| A4 | 475 | 65 | 27 | 73 | 8870 | 37.62 | 7285 | 33488 / 33494 | 15470 / 15473 | 255 / 4710 | 7589 / 56 / 200 |
-| B4 | 328 | 0 | 0 | 33 | 5243 | 2.18 | 665 | 8503 / 8506 | 1488 / 1503 | 189 / 199 | 17 / 28 / 21 |
-| C4 | 324 | 0 | 0 | 44 | 2559 | 1.99 | 539 | 4497 / 4501 | 195 / 255 | 295 / 319 | 18 / 24 / 25 |
-| A8 | 1022 | 271 | 78 | 362 | 11317 | 46.43 | 11480 | 53537 / 53636 | 9729 / 18839 | 4389 / 8240 | 20033 / 7431 / 19979 |
-| B8 | 663 | 0 | 0 | 51 | 4883 | 4.36 | 899 | 11730 / 11837 | 1523 / 2728 | 305 / 1348 | 23 / 16 / 18 |
-| C8 | 648 | 0 | 0 | 81 | 2656 | 3.98 | 861 | 5008 / 5015 | 338 / 343 | 524 / 529 | 34 / 17 / 25 |
-
-- `A` and `B` value the Sample at request time, where its last captured marks are stale, so the Overview hero reads
-  "Unavailable"; `C` shows the captured valuation ($4,045.68 USD). "First content" is the page heading with its first
-  figure area.
-- `A`'s errors: 500s from pool exhaustion (`connectionTimeoutMillis` 5 s) on analytics, records, market and position
-  reads, aborted reads, and 429s. `B`/`C` have none at 4 and 8 sessions. Per-route limits of reusable analytics are
-  counted after the read cache, so a reused response doesn't use the computation budget (the global limit is
-  unchanged). The bench shares one client IP, as reviewers behind the hosting proxy do while `trustProxy` is off.
-- Profiled `C` at 4 sessions: 81 of 108 analytical responses were reused (stored or shared in flight); event-loop
-  delay p99 peaked at 1.1 s during the first cold computations (reporting FX consolidation ~1.1 s, asset performance
-  ~0.3–0.7 s); pool waiting ≤ 2; heap ≤ 167 MB.
-- Payload: `reporting-performance` (6-month history, 192 points) is 1,325 KB of JSON, 106 KB gzip, 92 KB Brotli. 97%
-  is the history, where each point carries its FX legs and tracked-holding references with provenance. Compression
-  removes that repetition without changing the contract, precision or provenance, so the shape is unchanged.
-
-Parity: 111 responses (every GET of a cold journey plus performance, reporting, allocation-history and settlement
-variants across assets, currencies, dimensions, bases and comparison periods) compared between `A` and this branch
-at the captured cutoff are identical, except the diagnostic `work.replays` / `work.inputRowsReplayed` counters
-(fewer replays) and wall-clock `asOf` of request-time reads.
-
-## Release acceptance status (in progress)
-
-Latest local loopback benchmark (not Railway performance):
+The 47-market, 100-trade sanitized Sample ran on a local PostgreSQL 17 staging copy over TLS, using the production
+`public_demo` runtime and headless Chrome at 1440 × 900 on loopback. Each row starts with a fresh server. Sessions
+start together and navigate cold Overview → Analytics → Risk, then revisit the same pages in the same tab.
+A is the original production revision (`0aa9f19`). B is the optimized implementation with request-time valuation
+for comparison with A. C uses the authorized captured valuation and represents the release configuration.
+Timings are milliseconds, settled times are p50 / p95, and warm values are p50 per page. Bytes are transferred bytes.
 
 | Run | Requests | HTTP errors | Cancelled | API p50 | API p95 | MB | Overview first content | Overview settled | Analytics settled | Risk settled | Warm settled (O / A / R) |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -181,18 +146,61 @@ Latest local loopback benchmark (not Railway performance):
 | B8 | 418 | 74 | 0 | 149 | 10086 | 4.10 | 953 | 20019 / 21441 | 1622 / 5285 | 638 / 2625 | 20 / 35 / 30 |
 | C8 | 320 | 0 | 0 | 125 | 2937 | 3.75 | 881 | 5339 / 5347 | 323 / 435 | 279 / 357 | 36 / 26 / 23 |
 
-B8's 74 errors are per-route per-IP 429s (allocation-history 64, trade-research 6, resolved-positions 4): request-time valuations cannot be shared, and `trustProxy` stays off, so reviewers share the proxy IP's budget. Accepted limitation.
+A and B show an unavailable request-time portfolio value. C shows $4,045.68 USD at the authorized cutoff. C had
+zero HTTP errors or cancellations at every concurrency tested. At eight sessions C dropped API p95 from
+15,926 ms to 2,937 ms and transfer from 42.09 MB to 3.75 MB. B8 returned 74 per-route 429s, comprising
+64 allocation history, 6 trade research and 4 resolved positions. Request-time workloads have less reuse,
+and reviewers behind the proxy share the route limits while `trustProxy` is off.
 
-Done:
-- Validated in the browser: Overview, all four platform filters (5/11/9/8 open), the 1M period, USD to EUR switching (the value is unavailable, with no EUR reference), Allocation History in every dimension, Risk, and the Scenario Lab baseline frozen at the captured cutoff (Dec 8, 2026, 18:52 UTC) with the read-only notice.
-- Parity at the captured cutoff: 111/111 identical with production.
-- Fixed: platform pill counts were missing while platform scopes are deferred. They now come from the whole-portfolio exposure (`platformCounts`, with a unit test).
-- Fixed: request-time valuation followers no longer get 503 when the leader's response isn't reusable (`'own'` outcome, with a regression test).
+A fresh single-session confirmation on the frozen implementation recorded 40 API requests, zero HTTP errors
+or cancellations, 491,224 transferred bytes and 2,547 ms API p95. Overview first content took 433 ms.
+Cold Overview / Analytics / Risk settled in 4,254 / 234 / 150 ms. The revisits made zero API requests and
+displayed usable content in 79 / 95 / 87 ms.
 
-Not done:
-- Browser checks of Scenario Analyze, supported Compare, Historical Replay, read-only save blocking, cancellation and recovery, and warm navigation.
-- Run `npm run check` and `npm run test:e2e` in `web/` and the backend suite after the last two fixes, then confirm CI on PR #15.
-- Replace the measurements table above in this document. Update the PR description (final HEAD, CI, reconciliation, results, limitations).
-- Pre-existing and out of scope (also on production): in a non-USD currency with no FX reference, Overview shows "All time €0.00" and "Net P&L rose €0.00" instead of unavailable.
-- Hyperliquid hero 994.56 is the performance `ending.value` (carry-forward estimate), not the valuation's 994.52. This methodology difference is pre-existing.
-- Merge and Railway deployment wait for maintainer approval.
+Earlier profiling isolated reporting FX consolidation at approximately 1.1 s during initial cold work.
+An earlier six-month response measured 1,325 KB identity, 106 KB gzip and 92 KB Brotli.
+At the captured cutoff, a repeat comparison reconciled 111/111 responses against `0aa9f19`. It covers the
+cold journey and variants across assets, currencies, dimensions, bases and comparison periods. The
+comparison excludes diagnostic replay counters, request IDs and wall-clock `asOf` on unpinned reads.
+
+## Release acceptance
+
+The executable implementation is frozen at `cdccd31`. The release documentation records the following checks.
+
+- Backend `npm run check` with PostgreSQL 17 and `SCEVIA_FREEZE_SHARED=1`: 279/279. Lint, typecheck and build
+  completed. Fixture migration, seed and built-server smoke passed on isolated PostgreSQL. The audit found
+  zero vulnerabilities.
+- Frontend `npm run check`: 407/407 unit tests, zero design-lint or contrast errors, typecheck and build passed.
+- Frontend `npm run test:e2e`: 160/160. The local browser rerun used installed Chrome because the filesystem
+  sandbox blocked browser startup on the first attempt.
+- Supported Compare passed in the browser contract suite with two saved multi-asset scenarios and against
+  PostgreSQL with evaluated, saved and duplicated bundles. The public Sample has no saved scenarios and
+  displays the empty state. Its write policy prevents creating items for Compare.
+- Real-socket cancellation tests verified disconnects while queued, waiting for a shared result, running, and
+  sending a body. Followers and subsequent callers recovered. The overload test verified recovery after the
+  queue drained, and PostgreSQL checks covered cache invalidation during a commit.
+- The public Sample kept the frozen $4,045.68 USD Scenario Lab baseline. Halving the largest eligible position
+  showed $4,044.88 USD in Analyze, matching the backend. The scenario save control was disabled and a direct
+  save request returned `403 read_only_demo`.
+- Historical Replay evaluated a Hyperliquid Sample market with 500 USDC of virtual funding, a 100 USDC
+  entry at an assumed 0.30 and a zero-fee assumption. The UI matched the backend's funded result of
+  408.67 USDC. The replay save API returned `403 read_only_demo`.
+- GitHub Actions on the frozen implementation passed
+  [Backend](https://github.com/chin0312/scevia/actions/runs/48346169578) and
+  [CI](https://github.com/chin0312/scevia/actions/runs/48346169620). See the PR checks for the documentation HEAD.
+
+## Accepted limitations and follow-ups
+
+- With no EUR FX reference, Overview shows the portfolio value as unavailable while all-time P&L and the
+  summary show €0.00. This predates the optimization. [Issue #18](https://github.com/chin0312/scevia/issues/18)
+- Hyperliquid Overview shows 994.56 using performance carry-forward `ending.value`. The tracking valuation
+  at capture is 994.52. This predates the optimization. [Issue #19](https://github.com/chin0312/scevia/issues/19)
+- Cold calculations still compete for one event loop, and the shared proxy IP can hit request-time per-route
+  limits under load. [Issue #20](https://github.com/chin0312/scevia/issues/20)
+- Public Replay still renders the save form. The server refuses the write. A gated stress section link
+  also remains visible in Scenario Lab. [Issue #21](https://github.com/chin0312/scevia/issues/21)
+
+Merge and deployment require maintainer approval. Preserve the production database, Railway services, public-demo
+configuration and sanitized Sample. After deployment, run the browser navigation and read-only journeys against the
+public URL and compare responsiveness and Railway HTTP logs to the original production baseline. The tables above
+measure loopback staging, so use matching live browser and log intervals for the production comparison.
