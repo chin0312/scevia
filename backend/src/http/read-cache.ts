@@ -162,7 +162,11 @@ function deepFreeze(value: unknown, seen = new Set<unknown>()) {
 export const keyOf = (parts: unknown[]) => digest(parts)
 
 type Stored = { status: number; body: string; type: string; headers: Record<string, string>; encoded: Map<string, Promise<Buffer>> }
-type Leader = { resolve: (row: Stored | null) => void }
+/** What a computation gives the requests waiting for it: its validated result; `own` when its response is valid but not
+ *  reusable (an opt-in route that didn't opt in, or a caller-specific refusal), so each computes its own; or null when it
+ *  failed, was refused or wasn't valid for its snapshot, so they look again. */
+type Outcome = Stored | 'own' | null
+type Leader = { resolve: (row: Outcome) => void }
 type CacheState = { key: string; clock: Clock; leader?: Leader; cacheable?: boolean; served?: boolean; slot?: Slot }
 const STATE = Symbol('readCache')
 type WithState = FastifyRequest & { [STATE]?: CacheState }
@@ -204,7 +208,7 @@ const shareable = (status: number) => status === 200 || (status >= 400 && status
  */
 export function readCache(options: ReadCacheOptions) {
   const responses = new BoundedCache<Stored>(options.maxEntries ?? 400, options.maxBytes ?? 96 * 1024 * 1024, options.ttlMs ?? 15 * 60_000)
-  const flights = new Map<string, Promise<Stored | null>>()
+  const flights = new Map<string, Promise<Outcome>>()
   const gate = new Gate(options.concurrency ?? 4, options.maxWaiting ?? 64)
   const stats = { hits: 0, shared: 0, misses: 0, stored: 0, invalidated: 0, busy: 0, abandoned: 0 }
 
@@ -265,8 +269,8 @@ export function readCache(options: ReadCacheOptions) {
         if (stored) { stats.hits++; state.served = true; if (profiling) mark('cache_hit', 0); return send(request, reply, stored) }
         const flight = flights.get(key)
         if (!flight) {
-          let resolve!: (row: Stored | null) => void
-          const promise = new Promise<Stored | null>((r) => { resolve = r })
+          let resolve!: (row: Outcome) => void
+          const promise = new Promise<Outcome>((r) => { resolve = r })
           flights.set(key, promise)
           let settled = false
           state.leader = { resolve: (row) => {
@@ -279,6 +283,7 @@ export function readCache(options: ReadCacheOptions) {
         }
         const shared = await unlessGone(reply, flight)
         if (shared === 'gone') return abandon(request, reply)
+        if (shared === 'own') break // not reusable: computed like any uncached read (within the gate below)
         if (shared) { stats.shared++; state.served = true; if (profiling) mark('cache_shared', 0); return send(request, reply, shared) }
         // The computation it waited for failed, was refused, or wasn't valid for its snapshot: look again under a fresh
         // snapshot, where the first to look leads the next computation and the others wait for it.
@@ -297,7 +302,7 @@ export function readCache(options: ReadCacheOptions) {
     api.addHook('onResponse', async (request) => { const state = (request as WithState)[STATE]; if (state && !state.served) finish(state, null) })
   }
 
-  function finish(state: CacheState | undefined, row: Stored | null) {
+  function finish(state: CacheState | undefined, row: Outcome) {
     state?.slot?.release()
     state?.leader?.resolve(row)
   }
@@ -313,7 +318,10 @@ export function readCache(options: ReadCacheOptions) {
     if (!state || state.served) return payload
     state.served = true
     state.slot?.release()
-    if (!state.cacheable || !shareable(reply.statusCode) || typeof payload !== 'string') { finish(state, null); return payload }
+    // A server error is a failure (waiting requests retry, bounded); any other response that isn't reusable lets each
+    // waiting request compute its own.
+    if (reply.statusCode >= 500) { finish(state, null); return payload }
+    if (!state.cacheable || !shareable(reply.statusCode) || typeof payload !== 'string') { finish(state, 'own'); return payload }
     const headers: Record<string, string> = {}
     for (const name of ['etag', 'cache-control']) {
       const value = reply.getHeader(name)

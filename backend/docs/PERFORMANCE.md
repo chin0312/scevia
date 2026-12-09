@@ -164,3 +164,35 @@ Parity: 111 responses (every GET of a cold journey plus performance, reporting, 
 variants across assets, currencies, dimensions, bases and comparison periods) compared between `A` and this branch
 at the captured cutoff are identical, except the diagnostic `work.replays` / `work.inputRowsReplayed` counters
 (fewer replays) and wall-clock `asOf` of request-time reads.
+
+## Release acceptance status (in progress)
+
+Latest local loopback benchmark (not Railway performance):
+
+| Run | Requests | HTTP errors | Cancelled | API p50 | API p95 | MB | Overview first content | Overview settled | Analytics settled | Risk settled | Warm settled (O / A / R) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| A1 | 104 | 0 | 0 | 31 | 5930 | 9.59 | 2148 | 9583 / 9583 | 3076 / 3076 | 202 / 202 | 31 / 77 / 86 |
+| B1 | 47 | 0 | 0 | 59 | 2320 | 0.53 | 389 | 3868 / 3868 | 1380 / 1380 | 139 / 139 | 25 / 25 / 23 |
+| C1 | 40 | 0 | 0 | 82 | 2467 | 0.47 | 372 | 4094 / 4094 | 166 / 166 | 180 / 180 | 44 / 32 / 41 |
+| A4 | 521 | 66 | 27 | 119 | 9474 | 37.14 | 6559 | 39661 / 39663 | 12150 / 15342 | 1739 / 7505 | 7713 / 220 / 6030 |
+| B4 | 189 | 0 | 0 | 136 | 5779 | 2.11 | 728 | 10095 / 11140 | 2693 / 2991 | 257 / 259 | 68 / 22 / 19 |
+| C4 | 160 | 0 | 0 | 114 | 2621 | 1.87 | 550 | 4550 / 4603 | 237 / 253 | 203 / 269 | 32 / 19 / 12 |
+| A8 | 1047 | 244 | 119 | 1959 | 15926 | 42.09 | 11553 | 53639 / 53652 | 10252 / 20061 | 8710 / 24873 | 19997 / 15354 / 8700 |
+| B8 | 418 | 74 | 0 | 149 | 10086 | 4.10 | 953 | 20019 / 21441 | 1622 / 5285 | 638 / 2625 | 20 / 35 / 30 |
+| C8 | 320 | 0 | 0 | 125 | 2937 | 3.75 | 881 | 5339 / 5347 | 323 / 435 | 279 / 357 | 36 / 26 / 23 |
+
+B8's 74 errors are per-route per-IP 429s (allocation-history 64, trade-research 6, resolved-positions 4): request-time valuations cannot be shared, and `trustProxy` stays off, so reviewers share the proxy IP's budget. Accepted limitation.
+
+Done:
+- Validated in the browser: Overview, all four platform filters (5/11/9/8 open), the 1M period, USD to EUR switching (the value is unavailable, with no EUR reference), Allocation History in every dimension, Risk, and the Scenario Lab baseline frozen at the captured cutoff (Dec 8, 2026, 18:52 UTC) with the read-only notice.
+- Parity at the captured cutoff: 111/111 identical with production.
+- Fixed: platform pill counts were missing while platform scopes are deferred. They now come from the whole-portfolio exposure (`platformCounts`, with a unit test).
+- Fixed: request-time valuation followers no longer get 503 when the leader's response isn't reusable (`'own'` outcome, with a regression test).
+
+Not done:
+- Browser checks of Scenario Analyze, supported Compare, Historical Replay, read-only save blocking, cancellation and recovery, and warm navigation.
+- Run `npm run check` and `npm run test:e2e` in `web/` and the backend suite after the last two fixes, then confirm CI on PR #15.
+- Replace the measurements table above in this document. Update the PR description (final HEAD, CI, reconciliation, results, limitations).
+- Pre-existing and out of scope (also on production): in a non-USD currency with no FX reference, Overview shows "All time €0.00" and "Net P&L rose €0.00" instead of unavailable.
+- Hyperliquid hero 994.56 is the performance `ending.value` (carry-forward estimate), not the valuation's 994.52. This methodology difference is pre-existing.
+- Merge and Railway deployment wait for maintainer approval.

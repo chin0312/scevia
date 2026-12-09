@@ -90,6 +90,14 @@ const subscribeScope = (f: () => void) => { scopeSubs.add(f); return () => { sco
 export function setScopeChoice(portfolioId: string, v: string) { scopeChoice.set(portfolioId, v); scopeSubs.forEach((f) => f()) }
 const openCount = (s: LiveScope) => (s.exposure.ok ? s.exposure.value.instruments.filter((i) => i.lifecycle === 'open').length : undefined)
 const sumCounts = (xs: LiveScope[]) => xs.reduce<number | undefined>((n, s) => (n == null || openCount(s) == null ? undefined : n + openCount(s)!), 0)
+const wholeCount = (xs: LiveScope[], venue: string) => xs.reduce<number | undefined>((n, s) => (n == null || !s.exposure.ok ? undefined
+  : n + s.exposure.value.instruments.filter((i) => i.venue === venue && i.lifecycle === 'open').length), 0)
+/** Open positions per platform pill. A platform's own scopes load when it is selected; until then its count comes from
+ *  the whole portfolio's exposure. Unknown stays unknown (no count shown), never zero. */
+export function platformCounts(live: Pick<LivePortfolio, 'scopes' | 'venues'>, venues: string[]): Record<string, number | undefined> {
+  const venueCount = (v: string) => sumCounts(live.venues.find((x) => x.venue === v)?.scopes ?? []) ?? wholeCount(live.scopes, v)
+  return { All: sumCounts(live.scopes), ...Object.fromEntries(venues.map((v) => [venueName(v), venueCount(v)])) }
+}
 /** The whole-portfolio scopes, with each asset's history read on demand when `history` is set (the workspace load
  *  reads their exposure only). Until it arrives, and when not requested, the workspace's scopes are returned. */
 export function useWholeScopes(live: LivePortfolio, history: boolean): LiveScope[] {
@@ -129,7 +137,7 @@ export function useScope(live: LivePortfolio, history = true) {
   const scope: LiveScope | undefined = all ? undefined : busiest
   /** True when figures come from the backend's whole-portfolio reporting-currency reads (no platform selected). */
   const whole = !venue && (all || live.scopes.length <= 1 || !scope)
-  const counts: Record<string, number | undefined> = { All: sumCounts(live.scopes), ...Object.fromEntries(venues.map((v) => [venueName(v), sumCounts(live.venues.find((x) => x.venue === v)!.scopes)])) }
+  const counts = platformCounts(live, venues)
   const options = ['All', ...venues.map(venueName)]
   const control = venues.length > 1
     ? <Pills label="Platform" options={options} value={venue ? venueName(venue) : 'All'} counts={counts}

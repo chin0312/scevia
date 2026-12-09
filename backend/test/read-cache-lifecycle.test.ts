@@ -1,5 +1,6 @@
 import { brotliDecompressSync, gunzipSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
+import { markReusable } from '../src/http/read-cache.js'
 import { deferred, harness, idle, json, sleep, until } from './read-cache-harness.js'
 
 /* The response cache's lifecycle over real sockets: snapshot validation, single flight, the bounded gate, and client
@@ -131,6 +132,39 @@ describe('failed and refused computations', () => {
     expect(busy.length).toBeGreaterThan(0)
     for (const r of busy) { expect(json(r)).toMatchObject({ error: { code: 'service_busy' } }); expect(r.headers['retry-after']).toBe('2') }
     expect(idle(h.cache)).toBe(true)
+  })
+
+  it('concurrent reads of an opt-in route that is not reusable each compute their own result, never refused', async () => {
+    // Request-time valuation: the route opts in per response and this response doesn't. Waiting for one another must
+    // not be mistaken for failures (which would end in busy refusals for simultaneous visitors).
+    let runs = 0
+    const first = deferred()
+    const h = await harness(async () => { const n = ++runs; if (n === 1) await first.promise; await sleep(5); return { run: n } },
+      { routes: new Map([['/r/:id', 'opt_in']]), concurrency: 4 })
+    const leader = h.get('/r/1')
+    await until(() => runs === 1, 'leader running')
+    const followers = Array.from({ length: 7 }, () => h.get('/r/1'))
+    await sleep(30)
+    first.open()
+    const results = await Promise.all([leader, ...followers].map((r) => r.done))
+    expect(results.map((r) => r.status)).toEqual(Array(8).fill(200))
+    expect(new Set(results.map((r) => json(r).run)).size).toBe(8)
+    expect(h.cache.stats).toMatchObject({ busy: 0, stored: 0 })
+    expect(idle(h.cache)).toBe(true)
+  })
+
+  it('an opt-in response that opts in is shared and kept', async () => {
+    let runs = 0
+    const first = deferred()
+    const h = await harness(async (request) => { runs++; await first.promise; markReusable(request); return { run: runs } },
+      { routes: new Map([['/r/:id', 'opt_in']]) })
+    const leader = h.get('/r/1')
+    await until(() => runs === 1, 'leader running')
+    const followers = Array.from({ length: 5 }, () => h.get('/r/1'))
+    await sleep(30)
+    first.open()
+    expect((await Promise.all([leader, ...followers].map((r) => r.done))).map(json)).toEqual(Array(6).fill({ run: 1 }))
+    expect(runs).toBe(1)
   })
 
   it('a validated client error is shared with waiting requests under their own request id, and never stored', async () => {
