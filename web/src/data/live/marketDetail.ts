@@ -71,7 +71,7 @@ export function readMarketDetail(raw: unknown): MarketDetail {
   const res = isObj(v.resolution) ? v.resolution : null
   const lifecycleEvidence = v.lifecycleEvidenceStatus === 'available' || v.lifecycleEvidenceStatus === 'work_limit' ? v.lifecycleEvidenceStatus : 'unavailable'
   return {
-    id, venue, title: s(m.title), category: s(m.category), settlementRules: typeof m.settlementRules === 'string' ? m.settlementRules : null, settlementAsset: s(m.settlementAssetCode),
+    id, venue, title: s(m.title), category: (isObj(v.classification) ? s(v.classification.category) : null) ?? s(m.category), settlementRules: typeof m.settlementRules === 'string' ? m.settlementRules : null, settlementAsset: s(m.settlementAssetCode),
     event: { id: eventId, name: s(e.name), description: s(e.description), resolutionRules: s(e.resolutionRules), resolvesAt: s(e.resolvesAt) },
     identity: identity(v.identity, 'identity'), canonicalMarketId: s(v.canonicalMarketId), canonicalEventId: s(v.canonicalEventId),
     official: officialLink(v.navigation, venue), upstream: upstreamNavigation(v.upstreamNavigation),

@@ -201,9 +201,12 @@ export function DataStatus() {
   const toast = useToast()
   const { snapshot: s, refresh, lastRefresh } = useActiveWorkspace()
   const now = useNow()
-  const state = s.status === 'loading' ? 'refreshing' : s.status === 'refreshing' ? 'refreshing' : s.status === 'unavailable' || s.status === 'error' ? 'unavailable' : summaryState(s.streams)
+  const state = s.status === 'loading' ? 'refreshing' : s.status === 'refreshing' ? 'refreshing' : s.status === 'unavailable' || s.status === 'error' ? 'disconnected' : summaryState(s.streams)
   const busy = s.status === 'loading' || s.status === 'refreshing'
   const failed = s.reason === 'refresh_failed' && !busy
+  // With no portfolio data (none connected, or the Sample isn't provisioned) there is nothing to report: the status
+  // pill is omitted rather than labelled as unavailable. Portfolio pages carry their own recovery.
+  if (s.status === 'unavailable' && !s.data && !s.live) return null
   const doRefresh = async () => {
     const r = await refresh()
     if (r?.failed) toast('Couldn’t refresh. Showing the last data, not newly checked.', 'info')

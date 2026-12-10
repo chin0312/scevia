@@ -174,3 +174,25 @@ describe('ECB acquisition', () => {
     expect(nextEcbRefresh(new Date('2026-11-21T16:30:00Z'), '2026-11-20')).toBe(Date.parse('2026-11-23T16:00:00Z'))
   })
 })
+
+it('reports incomplete tracked P&L when a gain cannot be converted, without discarding a qualified zero', () => {
+  const from = '2026-01-01T00:00:00.000Z'
+  const through = '2026-01-02T00:00:00.000Z'
+  const rows: Evidence[] = ['USD', 'USDC'].flatMap((asset) => {
+    const base = { venue: asset, account: asset, asset, timestamp: from, sequence: null,
+      instrument: null, price: null, quantity: null, amount: null, fee: null, feeAsset: null }
+    const observations: Evidence['observation'][] = [
+      { ...base, id: 'cash', type: 'opening_cash', amount: '100' },
+      { ...base, id: 'inventory', type: 'opening_inventory' },
+      { ...base, id: 'coverage', type: 'history_complete', coveredThrough: through },
+      { ...base, id: 'buy', type: 'buy', timestamp: '2026-01-01T01:00:00.000Z', instrument: asset, price: '0.4', quantity: '10', fee: '0', feeAsset: asset },
+      { ...base, id: 'mark', type: 'mark', timestamp: through, instrument: asset, price: asset === 'USD' ? '0.4' : '0.6' },
+    ]
+    return observations.map((observation, row) => ({ batchId: asset, row, observation }))
+  })
+  const missing = consolidatePerformance(rows, [], ['USD', 'USDC'], 'USD', from, through, 'retrospective')
+  expect(missing.ending?.trackedHoldings.netUnrealized).toMatchObject({ knownSubtotal: '0', unavailablePositions: 1 })
+  expect(missing.ending?.completeValue).toBeNull()
+  const zero = consolidatePerformance(rows.filter((row) => row.observation.asset === 'USD'), [], ['USD'], 'USD', from, through, 'retrospective')
+  expect(zero.ending?.trackedHoldings.netUnrealized).toMatchObject({ knownSubtotal: '0', unavailablePositions: 0 })
+})

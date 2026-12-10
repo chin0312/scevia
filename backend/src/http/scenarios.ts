@@ -14,6 +14,7 @@ import type { Database } from '../db/client.js'
 import { portfolioScenarios as scenarios, portfolioScenarioBundles as bundles, instruments, markets, portfolios, sharedMarketObservations, users } from '../db/schema.js'
 import { JOINT, type JointSettlementInput } from '../scenarios/engine.js'
 import { jointSettlement } from '../analytics/exposure.js'
+import { consolidatedPayoffs, unavailablePayoffs } from '../scenarios/payoffs.js'
 import { evaluate, validateScenarioOperations, validateInstrumentIdentities, ScenarioError, type ScenarioBaseline, type ScenarioInput, type ScenarioInstrument } from '../scenarios/engine.js'
 
 const id = z.string().trim().min(1).max(200)
@@ -394,6 +395,12 @@ export function registerScenarioRoutes(app: FastifyInstance, db: Database,
       return { status: 'exact' as const, cash: cash.toFixed(), feasible: result.feasible, payoutWorst: result.worst.payout, payoutBest: result.best.payout,
         worst: cash.plus(result.worst.payout).toFixed(), best: cash.plus(result.best.payout).toFixed() }
     }
+    // Payoffs by market and event for the whole scenario, consolidated across assets in the reporting currency.
+    const jointPayoffs = (view: 'before' | 'verified' | 'conditional') => basis
+      ? consolidatedPayoffs(components.map((item) => { const joint = (item.settlement[view] as unknown as Record<symbol, JointSettlementInput | undefined>)[JOINT]
+        return { asset: item.asset, rate: refRate(item.asset), groups: joint?.groups ?? [], constraints: joint?.constraints ?? [], missing: joint?.missing ?? [],
+          graphLimit: joint?.graphLimit ?? false, ...(joint?.payoff ? { payoff: joint.payoff } : {}) } }))
+      : unavailablePayoffs('missing_fx_reference')
     const display = components.map((item) => {
       const rate = refRate(item.asset)
       const value = (amount: string | null) => rate === null || amount === null ? null : new Report(amount).mul(rate).toFixed()
@@ -417,7 +424,8 @@ export function registerScenarioRoutes(app: FastifyInstance, db: Database,
           hypotheticalEndingValue: converted((item) => item.trackedScope?.hypotheticalEndingValue ?? null),
           grossChange: converted((item) => item.trackedScope?.grossChange ?? null),
           netChange: converted((item) => item.trackedScope?.netChange ?? null),
-        } : null, fees: converted((item) => item.bridge.fees), hypotheticalRealized: converted((item) => item.hypotheticalRealized) } } : {}),
+        } : null, fees: converted((item) => item.bridge.fees), hypotheticalRealized: converted((item) => item.hypotheticalRealized),
+        payoffs: { before: jointPayoffs('before'), verified: jointPayoffs('verified'), conditional: jointPayoffs('conditional') } } } : {}),
       components, indicativeUsd: comparable ? { valuationBasis: 'assumed_reporting_conversion', rates,
         value: components.reduce((sum, row) => sum.plus(new Report(row.bridge.endingValue!).mul(rates[row.asset]!)), new Report(0)).toFixed(),
       } : null,
@@ -583,6 +591,15 @@ export function registerScenarioRoutes(app: FastifyInstance, db: Database,
     const current = await getBundle(portfolioId, scenarioId!)
     return current ? { ...current, result: evaluateDenominations(current.frozen) } : notFound(reply)
   })
+  // Reopen a saved scenario for editing: each component's saved frozen baseline is pinned as a draft baseline (no new
+  // capture, no newer prices). Edits are evaluated as drafts and saved back with PATCH at this revision.
+  route('POST', bundlePath + '/:scenarioId/draft', z.object({}).strict(), async ({ portfolioId, scenarioId }, _, reply) => {
+    const current = await getBundle(portfolioId, scenarioId!)
+    if (!current) return notFound(reply)
+    return { id: current.id, name: current.name, revision: current.revision,
+      components: current.frozen.components.map((row) => ({ asset: row.baseline.asset, input: row.input,
+        baseline: pinPreview(portfolioId, row.source, row.baseline) })) }
+  })
   route('POST', bundlePath + '/:scenarioId/duplicate', z.object({ name }).strict(), async ({ portfolioId, scenarioId }, value, reply) => {
     const current = await getBundle(portfolioId, scenarioId!)
     return current ? reply.code(201).send(await saveBundle(portfolioId, value.name, current.frozen)) : notFound(reply)
@@ -601,14 +618,21 @@ export function registerScenarioRoutes(app: FastifyInstance, db: Database,
     }
     return { ...frozen, components: frozen.components.map((row) => ({ ...row, input: edits[row.baseline.asset] ?? row.input })) }
   }
-  route('PATCH', bundlePath + '/:scenarioId', z.object({ revision, inputs: componentInputs, assumedUsdPerUnit: denominationEvaluation.shape.assumedUsdPerUnit.unwrap().nullable().optional() }).strict(),
+  route('PATCH', bundlePath + '/:scenarioId', z.object({ revision, name: name.optional(), inputs: componentInputs, assumedUsdPerUnit: denominationEvaluation.shape.assumedUsdPerUnit.unwrap().nullable().optional() }).strict(),
     async ({ portfolioId, scenarioId }, value, reply) => {
       const current = await getBundle(portfolioId, scenarioId!)
       if (!current) return notFound(reply)
       if (current.revision !== value.revision) return stale(reply)
+      if (value.name !== undefined && value.inputs === undefined && value.assumedUsdPerUnit === undefined) {
+        // A rename keeps the frozen scenario and its result exactly as saved.
+        return (await db.update(bundles).set({ name: value.name, revision: value.revision + 1, updatedAt: new Date() })
+          .where(and(eq(bundles.portfolioId, portfolioId), eq(bundles.id, scenarioId!), eq(bundles.revision, value.revision))).returning())[0] ?? stale(reply)
+      }
       const edited = applyComponentInputs(current.frozen, value.inputs)
       const frozen = value.assumedUsdPerUnit === undefined ? edited : { ...edited, assumedUsdPerUnit: value.assumedUsdPerUnit ?? undefined }
-      return await bundleUpdate(portfolioId, scenarioId!, value.revision, frozen) ?? stale(reply)
+      const updated = await bundleUpdate(portfolioId, scenarioId!, value.revision, frozen)
+      if (!updated || value.name === undefined) return updated ?? stale(reply)
+      return (await db.update(bundles).set({ name: value.name }).where(and(eq(bundles.id, updated.id), eq(bundles.revision, updated.revision))).returning())[0] ?? stale(reply)
     })
   route('POST', bundlePath + '/:scenarioId/instruments', extend.extend({ asset: sourceCommon.asset }),
     async ({ portfolioId, scenarioId }, value, reply) => {

@@ -17,7 +17,7 @@ export function BundleCompare({ comparison }: { comparison: BundleComparison }) 
   const items = comparison.items.map((item, index) => ({ ...item, e: mergeEvaluation(item.result), color: COLORS[index % COLORS.length] }))
   const currencies = new Set(items.map(({ result }) => result.currency))
   const sharedAxis = basis === '% of own start' || currencies.size === 1
-  const show = (value: number | null, asset: string) => value === null ? 'Unavailable' : basis === '% of own start'
+  const show = (value: number | null, asset: string) => value === null ? '—' : basis === '% of own start'
     ? `${value > 0 ? '+' : ''}${value.toFixed(2)}%` : fmtNative(value, asset)
   const relative = (amount: string | null, start: string | null) => {
     if (basis === 'Absolute') return num(amount)

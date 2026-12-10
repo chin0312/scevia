@@ -51,4 +51,3 @@ export async function until(condition: () => boolean, what: string) {
 export function deferred() { let open!: () => void; const promise = new Promise<void>((resolve) => { open = resolve }); return { promise, open } }
 /** All slots released, no queue, no pending shared computation. */
 export function idle(cache: ReturnType<typeof readCache>) { return cache.gate.active === 0 && cache.gate.waiting === 0 && cache.flights.size === 0 }
-

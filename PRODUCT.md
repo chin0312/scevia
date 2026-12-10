@@ -1,6 +1,6 @@
 # Product context — Scevia
 
-**What:** Privacy-first, user-controlled, read-only portfolio intelligence for prediction markets. It never places trades, holds funds or takes custody. It is not a trading terminal, prediction engine, market-discovery site or advisory service. The full concept and validation plan are kept in an internal document outside this repo.
+**What:** Privacy-first, user-controlled, read-only, cross-platform prediction market portfolio intelligence and simulation. It never places trades, holds funds or takes custody. It is not a trading terminal, prediction engine, market-discovery site or advisory service. The full concept and validation plan are kept in an internal document outside this repo.
 
 **Users:** Active, non-quant prediction-market traders (Polymarket, Kalshi and other markets over time). They understand prices as probabilities but don't run their own data stack. They're cautious about credentials, privacy and accuracy.
 
@@ -13,6 +13,10 @@
 **Tone of voice:** Calm, precise, plain English. Write `Loss if NO resolves`, not `Risk score 87`. No hype, no "AI-powered", no implied advice.
 
 **Hard product rules (affect UI):**
+- Fix incomplete capabilities at the source, narrow them to an honest supported scope, or remove them with their controls and section links. Preserve internal provenance and coverage. Show material limitations and give users a practical next step when inputs, funding, or a connection are missing. Never convert missing evidence to zero or label a partial portfolio total as complete.
+- Use Fixture as the design reference and the backend as the financial source of truth.
+- Support performance and trading outcome review, comparisons with alternatives, event risk, hypothetical portfolios and historical research. Generic wallets, wealth or currency management, news aggregation and broad financial-terminal workflows are outside the product scope.
+
 - Simulation ≠ forecast. Never show the probability of an outcome as Scevia's opinion. Show payoffs *if* YES / *if* NO.
 - Say what isn't covered: partial data, unknown event relationships, stale sync.
 - "Portfolio" means the sources the user chose and that are sufficiently covered, not every market Scevia supports. A user may track one provider only, or imported files only. Say which sources a figure covers; never imply coverage of sources that aren't connected.
@@ -161,7 +165,8 @@ Six utilities, one job each (no item appears in two of them):
   - Verified relationships and market fee parameters are source facts. Risk only ever uses facts.
   - A scenario may add hypothetical constraints and its own fee treatment. These never change Risk or other scenarios, and an unsupported assumption never removes a possible loss from a factual view.
   - Relationships are settlement logic (which joint outcomes can happen), never statistical correlation.
-- **Missing isn't zero.** Unavailable prices, fees or ranges are labelled as unavailable, never shown as $0.
+- **Fix it or remove it.** Scevia is a finished product, not a display of backend implementation status. A capability that can't give a trustworthy result is fixed at its source (data acquisition, classification, calculation), narrowed to a fully supported scope, or removed together with its controls, section links and rail entries. Placeholder states such as *Unavailable*, *Unclassified*, *Unverified*, *Unknown*, *Unsupported*, *N/A* or *Not implemented*, or synonyms for them, are not a product state. This applies to every surface and to every future review (Overview, Analytics, Risk, Historical Replay, Scenario Lab, Benchmarking, Onboarding).
+- **Missing isn't zero.** A price, fee, quantity, conversion or range that isn't established is never shown as $0, filled in, or summed as if complete. A known subset is never presented as the whole portfolio. Material data limitations (a holding without a current mark, a missing conversion reference) stay visible next to the figure they affect, with the next useful action. Loading, empty portfolios, insufficient funds, incomplete inputs and provider or connection failures are legitimate states with concise recovery.
 - **Drill-downs keep scope.** A panel opened from a filtered view starts in that view's period and platform scope. It says so, and it offers the wider (e.g. all-platform) view explicitly. A metric never silently changes meaning between an aggregate and its details.
 - **Hand-offs carry exact holdings.** "Simulate in Scenario Lab" sends the specific positions in the current scope, plus a note of where they came from. The Lab shows platforms and lets the user confirm.
 
@@ -206,3 +211,5 @@ Full definitions: `docs/METHODOLOGY.md`.
 - **Native assets are instrument-specific and kept distinct:** USD (Kalshi), USDC (legacy Polymarket) and pUSD (current Polymarket, stored as `PUSD`). They are never merged or treated as each other. Balances, prices, payouts and replay funding stay in their native asset; only combined portfolio figures are converted.
 - **Exchange rates are automatic by default.** Scevia chooses an eligible reference for each conversion (ECB for fiat, Kraken for USDC, CoinGecko for pUSD). Settings shows the rates in use in a collapsed *Rates in use* list with readable provider names and dates, and warns when a rate is out of date or missing. There are no source selectors in the UI.
 - **Capability-aware advanced selection (later):** a user-chosen source will appear only when the backend reports more than one eligible source for a leg, and only for that leg. It is not shown otherwise.
+
+See [the current product roadmap](docs/PRODUCT_ROADMAP.md) for dependencies and release priorities.

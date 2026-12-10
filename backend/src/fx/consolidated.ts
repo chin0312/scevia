@@ -38,7 +38,8 @@ export function consolidatePerformance(evidence: Evidence[], rates: Rates, asset
       })
       const known = references.flatMap((row) => row.reportingValue === null ? [] : [row.reportingValue])
       return { knownSubtotal: known.length ? known.reduce((total, value) => total.plus(value), new D(0)).toFixed() : null, references,
-        unavailablePositions: values.reduce((total, { subtotal }) => total + subtotal.unavailablePositions, 0) }
+        unavailablePositions: values.reduce((total, { subtotal }, i) => total + subtotal.unavailablePositions
+          + (references[i]!.reportingValue === null ? subtotal.eligiblePositions : 0), 0) }
     }
     const carriedReferenceCount = points.reduce((total, { point }) => total + (point?.carriedReferenceCount ?? 0), 0)
     const staleCarriedReferenceCount = points.reduce((total, { point }) => total + (point?.staleCarriedReferenceCount ?? 0), 0)

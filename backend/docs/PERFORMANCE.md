@@ -252,3 +252,76 @@ disconnects (499), to 0%. The earlier 4- and 8-session results are staging measu
 
 Cold Overview still took 14.5 s to settle despite showing the captured value after 2.3 s. The FX display,
 platform valuation methodology, shared rate-limit and read-only UI limitations above remain open.
+
+## PR #16 integration
+
+Baseline sources and deployed results above remain unchanged. The main integration keeps several earlier changes:
+- the snapshot/envelope cache;
+- frontend coalescing and cancellation semantics;
+- market metadata batches;
+- compression and the capture cutoff.
+
+### Pre-merge acceptance: equivalent PR #15 vs PR #16 workload (2026-12-10 SGT, local)
+
+Both revisions ran against the same setup:
+- **Revisions:** deployed PR #15 (`c02acbd`) and integrated PR #16 (`ce65221`), each built in its own worktree. The two have the same migrations and dependencies.
+- **Database:** one sanitized 47-market Sample snapshot on local TLS PostgreSQL, with the public owner.
+- **Server and machine:** the same server configuration (`NODE_ENV=production`, `public_demo`, `hosted_demo`, `REQUESTS_PER_MINUTE=6000`) on one Apple M4 with 24 GB, Node 24.18.
+- **Browser:** Chrome 159, headless, through Playwright.
+
+Each run started a fresh server, so the first pass was cold. Every reviewer then opened Overview, Analytics and Risk cold, and again warm. Each cell shows repetitions 1 / 2. Times are in milliseconds. "First content" is when the Overview figures became usable. "Warm" is the slowest warm page to settle.
+
+| Revision | Reviewers | Requests | HTTP errors | Cancelled | API KB | API p50 | API p95 | First content | Cold Overview settle | Cold Analytics | Cold Risk | Warm |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| PR #15 | 1 | 40 / 40 | 0 / 0 | 0 / 0 | 480 / 480 | 100 / 100 | 2,538 / 2,531 | 427 / 418 | 4,202 / 4,196 | 185 / 183 | 145 / 205 | 31 / 42 |
+| PR #16 | 1 | 40 / 40 | 0 / 0 | 0 / 0 | 480 / 480 | 96 / 101 | 2,510 / 2,548 | 414 / 419 | 4,132 / 4,187 | 181 / 173 | 199 / 176 | 38 / 38 |
+| PR #15 | 4 | 160 / 160 | 0 / 0 | 0 / 0 | 1,919 / 1,919 | 111 / 113 | 2,654 / 2,639 | 605 / 572 | 4,675 / 4,605 | 284 / 268 | 296 / 275 | 31 / 39 |
+| PR #16 | 4 | 160 / 160 | 0 / 0 | 0 / 0 | 1,919 / 1,919 | 120 / 152 | 2,643 / 2,671 | 567 / 569 | 4,600 / 4,665 | 284 / 284 | 298 / 299 | 39 / 64 |
+| PR #15 | 8 | 320 / 320 | 0 / 0 | 0 / 0 | 3,838 / 3,838 | 181 / 128 | 2,897 / 2,812 | 900 / 923 | 5,416 / 5,334 | 359 / 293 | 277 / 249 | 30 / 29 |
+| PR #16 | 8 | 320 / 320 | 0 / 0 | 0 / 0 | 3,838 / 3,838 | 188 / 141 | 2,910 / 2,812 | 907 / 913 | 5,322 / 5,264 | 239 / 289 | 501 / 302 | 155 / 31 |
+
+Results:
+- **Requests and payload:** request counts and bytes are identical, and every reviewer showed the same USD 4,045.68.
+- **Errors:** there were no 429, 5xx or cancelled requests.
+- **Latency:** API p95 and cold Overview settle times are within run-to-run variation. The cold Overview settle is about 4.1–5.4 s, dominated by the first uncached valuation.
+- **Outliers:** PR #16's single high values (cold Risk 501 ms and warm 155 ms at eight reviewers) did not repeat in the second run.
+
+**Production request budget.** The same eight-reviewer workload ran from one client address at the production default `REQUESTS_PER_MINUTE=100`. Both revisions behaved identically:
+- 240 requests: 116 × 200 and 124 × 429, with no 5xx;
+- the journey could not complete within its 30 s step limit.
+
+**Backend resources.** At eight reviewers, process RSS peaked at about 312 MB (PR #15) and 319 MB (PR #16). Sampled CPU peaked at about 11%.
+
+**Research example and variants** (public acceptance below):
+- each variant's evaluation took 8–19 ms;
+- the in-browser journey (example → Analyze → Compare with three variants and one retried failure) completed at 1440 and 390 px.
+
+Back-to-back automated acceptance runs from one address also reached 429 at 100 requests per minute, so the isolated acceptance used a budget of 1,000. Issue #20 stays open for this request budget and for production observation.
+
+### Isolated public-demo acceptance (pre-merge, local)
+
+Ran on a disposable copy of the isolated acceptance database, served by this branch in `public_demo` mode. The public owner's Sample was revised to the 46-market capture:
+- 97 trades;
+- 32 of 32 open holdings priced;
+- complete value USD 4,043.87.
+
+The configuration matches hosted_demo with:
+- `HOSTED_SAMPLE_DATA_AUTHORIZED=YES`;
+- the approved `DEMO_DATASET_PATH`, which supplies the research example's categories.
+
+`web/scripts/accept-public-demo.mjs` passed in both configurations:
+- **A, owner with the Sample and a collection:** 19 checks.
+- **B, owner with only a collection:** 13 checks.
+
+The checks covered:
+- **Research example:** complete, with nine markets on four venues frozen at 2026-12-09T16:00:00Z; all nine are priced and three assets have FX.
+- **Evaluation:** the three variants and a Historical Replay evaluate.
+- **Persistence:** every save, Sample, refresh, collection and rename request with a valid body returns `403 read_only_demo`.
+- **Isolation:** another owner's portfolio and collection return 404.
+- **Browser:** Overview, Analytics, Risk, the portfolio Lab, the research journey, the variant retry and Replay at 1440 and 390 px, with no placeholder states, persistence controls or page errors.
+
+Row counts and content checksums of all 49 application tables were unchanged after both runs.
+
+### Post-deploy production observation
+
+Not started. After an authorized deployment, repeat the one-, four- and eight-reviewer browser workload against the public URL and compare it with the PR #15 production baseline above. Use the matching Railway HTTP logs and record 429s at the configured budget.

@@ -41,6 +41,7 @@ Use only approved owner-scoped Sample configuration and shared market, lifecycle
 - Deterministic analytical reads are reused in process under the PostgreSQL snapshot they observed (`src/http/read-cache.ts`); no Redis or other service is needed. See `PERFORMANCE.md`.
 - Every other write answers `403 read_only_demo`. The frontend shows "This public demo is read-only."
 - Set `REQUESTS_PER_MINUTE` (for example 600) so the Scenario Lab's parallel previews fit.
+- Independent scenarios (Build from scratch, the Lab's research example) need the demo owner's simulation collection, which the read-only gate can't create at request time. Provision it once with `PUBLIC_DEMO_PRINCIPAL_ID=<owner> npm run demo:provision` (idempotent). Previews and evaluations in it persist nothing; saving stays refused. Without it, the Lab says building from scratch isn't available.
 - The hosted database must already hold the owner, the Sample portfolio (its capture is stored with it) and the shared market, lifecycle, FX and review evidence. Copy those from an approved environment; never copy private wallets or unrelated workspaces.
 
 ## Recovery and rollout
@@ -69,3 +70,25 @@ These flags apply only to externally authenticated hosted_demo or production pro
 | Shared market worker | HOSTED_MARKET_TRACKING_AUTHORIZED and MARKET_TRACKING_RETENTION_DAYS. Tune MARKET_TRACKING_INTERVAL_MS within its supported range. The worker services eligible shared markets for owned workspaces and uses existing leases and budgets. Hosted account collection is disabled and local account allowlists have no effect. |
 
 Secrets belong in application service variables or narrowly readable runtime mounts. Only the configured public issuer verification key may be bundled as a public artifact. Use an isolated authorized database to rehearse the Sample import, including native identities, outcome mappings, lifecycle evidence, archived quotes and required FX. Validate the private manifest before importing it, provision the external owner, and use the ordinary /v1/sample initializer. Copy approved evidence only and independently reconcile the seven open holdings and both settlement postings. A hosted configuration flag records operator authorization. It does not certify a provider license or deployment health.
+
+## PR #16 deployment handoff (not deployed)
+
+PR #16 has not been deployed. Every step below is a maintainer action. Secrets stay in Railway variables or private files and never go into Git, issue comments or command lines that get recorded.
+
+**Before merging, prevent an unprepared auto-deploy.** The production service deployed main after PR #15 merged. If the service deploys main automatically, a PR #16 merge would start the new build against a database that has neither the revised Sample nor the research evidence. The app would still serve, but the research example would be incomplete and Build from scratch would be unavailable. Before merging, do one of the following:
+- pause automatic deploys for the service;
+- prepare the database first (steps 2–5), then merge.
+
+| # | Step | Needs |
+| --- | --- | --- |
+| 1 | **Backup and rollback.** Take a PostgreSQL backup and record its cutoff. Keep the PR #15 deployment (`c02acbd`) available for rollback. No new migration was added after PR #15 (same `drizzle` set), so an application rollback stays schema-compatible. | Railway access, maintainer approval |
+| 2 | **Revised Sample.** Approve the 46-market capture (97 trades, 32 open holdings). Build the sanitized export with `backend/deploy/copy-demo-database.sh` (`EXPECTED_MARKETS=46 EXPECTED_TRADES=97 EXPECTED_OPEN_HOLDINGS=32`, a reviewed `APPROVED_EVIDENCE_SQL`, a disposable `scevia_stage_*` database). Restore it over authenticated private transport. Alternatively, revise the existing Sample with the ordinary `/v1/sample` initializer. A reset creates a new Sample portfolio and leaves the previous one in place. | Sample approval, database credentials |
+| 3 | **Research evidence.** The nine research markets need their canonical market, lifecycle and archived quote evidence at 2026-12-09T16:00:00Z, plus USDC/USD and JUPUSD/USD FX. Copy only this approved shared evidence and no private records. | Evidence approval, database credentials |
+| 4 | **Dataset and flags.** Set `HOSTED_SAMPLE_DATA_AUTHORIZED=YES` and an absolute `DEMO_DATASET_PATH` to the approved capture on a private runtime mount. The research example's categories come from it; without it the example is incomplete. Keep `REQUESTS_PER_MINUTE` at a value that fits the Lab (see `PERFORMANCE.md`; the default 100 was exhausted by automated acceptance runs from one address). | Railway variables and volume, maintainer approval |
+| 5 | **Migrations and owners.** Railway's pre-deploy runs `npm run db:migrate --prefix backend`. Then run `PUBLIC_DEMO_PRINCIPAL_ID=<owner> npm run demo:provision` once against the production database. It is idempotent and creates the owner's simulation collection. | Database credentials |
+| 6 | **Order.** Steps 1–5, then merge, then deploy (or resume auto-deploy). Never deploy before steps 2–5. | Maintainer authorization |
+| 7 | **Health and reconciliation.** Check `/healthz` and `/readyz`. Confirm `product-capabilities` reports `hosted_demo` and `readOnlyDemo`. Check that `/v1/sample` shows 46 markets and 97 trades, that tracking valuation prices all 32 open holdings with a complete USD value, and that `/v1/scenario-examples/research` returns `complete: true` with nine markets. | Public URL only |
+| 8 | **Browser acceptance.** Run `node web/scripts/accept-public-demo.mjs` only against an isolated copy, since it refuses non-loopback hosts. On production, repeat the same journey manually (Sample pages, Lab, research example with three variants, Replay) at desktop and mobile widths. | Reviewer |
+| 9 | **Monitoring (#20).** Repeat the one-, four- and eight-reviewer workload against the public URL and compare with the PR #15 production baseline. Record 429s and p95 from Railway HTTP logs. | Railway logs |
+
+Rollback: redeploy `c02acbd`. If the Sample or evidence import must be undone, restore the step 1 backup to a separate instance, verify it, and switch only after that check.

@@ -585,3 +585,5 @@ The inventory, A–E classification, backend handoff and remaining P0 work are i
 - Manual records are previewed by the backend and confirmed against that preview's revision. Opening positions declare the execution amount and fees separately.
 - Sample gains composition, overlap levels, calibration and trailing returns.
 - Independent scenarios, multi-denomination scenarios, rebase, underlying stress and Historical Replay remain unbound.
+
+See the [product roadmap](PRODUCT_ROADMAP.md) for delivery priorities and [Issue #2](https://github.com/chin0312/scevia/issues/2) for release acceptance.

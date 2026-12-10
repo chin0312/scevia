@@ -1,6 +1,6 @@
 /* Scenario Lab charts. Small SVG primitives that each answer one question; every chart has a text equivalent
-   (aria-label) and direct labels, and unavailable values are drawn as "unavailable", never as zero. */
-import type { ReactNode } from 'react'
+   (aria-label) and direct labels, and a missing value is drawn as a dash, never as zero. */
+import { useId, type ReactNode } from 'react'
 import { useWidth } from '../../components/charts'
 import { cx } from '../../components/ui'
 import { kfmt, sfmt } from '../../lib/format'
@@ -19,23 +19,37 @@ const money = (v: number) => (Math.abs(v) < 0.5 ? '$0' : `${v < 0 ? '−' : ''}$
 export interface RangeRow { key: string; label: ReactNode; text: string; lo: number | null; hi: number | null; ref?: number | null; color: string; muted?: boolean }
 export function RangeRows({ rows, label, refLabel = 'value at mark', formatValue = money }: { rows: RangeRow[]; label: string; refLabel?: string; formatValue?: (value: number) => string }) {
   const [wrap, W] = useWidth<HTMLDivElement>(560)
+  const uid = useId().replace(/[^a-zA-Z0-9]/g, '')
   const vals = rows.flatMap((r) => [r.lo, r.hi, r.ref]).filter((v): v is number => v != null && Number.isFinite(v))
-  if (!vals.length) return <div className="empty"><p>Settlement range is unavailable.</p></div>
-  const compact = W < 520, left = compact ? 0 : 168, rowH = compact ? 56 : 44, top = 8
+  if (!vals.length) return null
+  // Label space is measured from the formatted values (about one em-half per character), so long names, large amounts
+  // and negative values never run into each other: names get their own column (clipped, full name in the tooltip),
+  // the worst value its own gutter and the best value its own margin. Narrow charts put the name on its own line.
+  const CH = 6.6, textW = (t: string) => t.length * CH
+  const known = rows.filter((r) => r.lo != null && r.hi != null)
+  const compact = W < 520, rowH = compact ? 56 : 44, top = 8
+  const left = compact ? 0 : Math.min(240, Math.max(132, Math.round(W * 0.28)))
+  const loW = compact ? 8 : Math.max(0, ...known.map((r) => textW(formatValue(r.lo!)))) + 16
+  const hiW = compact ? 24 : Math.max(24, ...known.map((r) => textW(formatValue(r.hi!)))) + 16
   let lo = Math.min(0, ...vals), hi = Math.max(...vals)
   const pad = (hi - lo) * 0.06 || 1; lo -= lo < 0 ? pad : 0; hi += pad
-  const X = (v: number) => left + 8 + ((v - lo) / (hi - lo)) * (W - left - (compact ? 24 : 64))
+  const X = (v: number) => left + loW + ((v - lo) / (hi - lo)) * Math.max(40, W - left - loW - hiW)
   const H = rows.length * rowH + top + 26
   return (
     <div className="chart" ref={wrap}>
       <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label={`${label}. ${rows.map((r) => r.text).join('. ')}`}>
+        <defs>{rows.map((r, i) => {
+          const range = r.lo == null || r.hi == null ? '—' : `${formatValue(r.lo)} – ${formatValue(r.hi)}`
+          const nameW = compact ? Math.max(40, W - textW(range) - 16) : left - 12
+          return <clipPath key={r.key} id={`${uid}-n${i}`}><rect x={0} y={top + i * rowH - 4} width={nameW} height={rowH} /></clipPath>
+        })}</defs>
         <g className="axis">{ticks(lo, hi).map((t) => <g key={t}><line className={t ? 'grid-l' : 'zero'} x1={X(t)} x2={X(t)} y1={top} y2={H - 22} strokeDasharray={t ? '2 4' : undefined} /><text x={X(t)} y={H - 6} textAnchor="middle">{formatValue(t)}</text></g>)}</g>
         {rows.map((r, i) => {
           const y = top + i * rowH + (compact ? 32 : rowH / 2)
           return (
             <g key={r.key} opacity={r.muted ? 0.55 : 1}>
-              <text className="name" x={compact ? 0 : 0} y={compact ? y - 16 : y + 4}>{r.label}</text>
-              {r.lo == null || r.hi == null ? <text className="ax" x={X(lo) + 4} y={y + 4}>Unavailable</text> : (<>
+              <text className="name" x={0} y={compact ? y - 16 : y + 4} clipPath={`url(#${uid}-n${i})`}>{r.label}</text>
+              {r.lo == null || r.hi == null ? <text className="ax" x={X(lo) + 4} y={y + 4}>—</text> : (<>
                 <line x1={X(r.lo)} x2={X(r.hi)} y1={y} y2={y} style={{ stroke: r.color }} strokeWidth={8} strokeLinecap="round" opacity={0.35} />
                 <circle cx={X(r.lo)} cy={y} r={5} style={{ fill: 'var(--color-bg-surface)', stroke: r.color }} strokeWidth={2} />
                 <circle cx={X(r.hi)} cy={y} r={5} style={{ fill: r.color }} />
@@ -99,7 +113,7 @@ export function StackBars({ rows, selected, onSelect, label }: { rows: { key: st
       {rows.map((r) => (
         <div className="sb-row" key={r.key}>
           <div className="sb-l">{r.label}{r.note && <small className="t3">{r.note}</small>}</div>
-          {r.segs == null || !r.total ? <div className="sb-bar sb-na">{r.segs == null ? 'Unavailable' : 'Nothing held'}</div> : (
+          {r.segs == null || !r.total ? <div className="sb-bar sb-na">{r.segs == null ? '—' : 'Nothing held'}</div> : (
             <div className={cx('sb-bar', selected && 'dim')}>
               {r.segs.filter((s) => s.value > 0).map((s) => {
                 const share = s.value / r.total!

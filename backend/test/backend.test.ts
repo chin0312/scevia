@@ -415,6 +415,48 @@ describe('migrations and canonical persistence', () => {
     expect((await single()).json()).toMatchObject({ error: { code: 'financial_knowledge_time_unavailable' } })
   })
 
+  // Issue #19: a platform's current value is the tracking valuation's complete account values at its cutoff. A carried
+  // reference stays a reference value, a missing mark leaves the account unvalued, and nothing is filled in.
+  const trackedAccounts = async (marks: Record<string, string | null>, staleY = false) => {
+    const app = await createTestApp()
+    const headers = { authorization: `Bearer ${TOKEN}` }
+    const prefix = `/v1/portfolios/${PORTFOLIO_ID}`
+    const now = Date.now(), at = (ms: number) => new Date(ms).toISOString()
+    const row = (account: string, id: string, t: string, type: string, rest: string) => `import,${account},${id},${t},,${type},${rest}`
+    const accounts = { a1: 'X', a2: 'Y', a3: 'Z' }
+    const csv = ['venue,account,id,timestamp,sequence,type,instrument,asset,quantity,price,amount,fee,fee_asset,coverage_through',
+      ...Object.entries(accounts).flatMap(([a, i]) => [
+        row(a, 'c', '2025-01-01T00:00:00Z', 'opening_cash', ',USD,,,100,,,'), row(a, 'i', '2025-01-01T00:00:00Z', 'opening_inventory', ',USD,,,,,,'),
+        row(a, 'h', '2025-01-01T00:00:00Z', 'history_complete', `,USD,,,,,,${at(now + 60_000)}`),
+        row(a, 'b', '2025-01-01T01:00:00Z', 'buy', `${i},USD,10,0.4,,0,USD,`),
+        ...(marks[i] == null ? [] : [row(a, 'm', i === 'Y' && staleY ? '2025-01-01T02:00:00Z' : at(now - 60_000), 'mark', `${i},USD,,${marks[i]},,,,`)]),
+      ]),
+    ].join('\n')
+    const preview = await app.inject({ method: 'POST', url: prefix + '/imports/preview', headers, payload: { csv } })
+    expect(preview.statusCode, preview.body).toBe(200)
+    const { batchId, reviewRevision } = preview.json()
+    expect((await app.inject({ method: 'POST', url: prefix + '/imports/' + batchId + '/confirm?reviewRevision=' + reviewRevision, headers })).statusCode).toBe(200)
+    const v = (await app.inject({ method: 'GET', url: prefix + '/tracking/valuation', headers })).json()
+    return { v, account: (a: string) => v.cash.find((c: { account: string }) => c.account === a) }
+  }
+
+  it('values every account of a platform at current eligible marks and reconciles the reporting value (Issue #19)', async () => {
+    const { v, account } = await trackedAccounts({ X: '0.5', Y: '0.3', Z: '0.4' })
+    expect([account('a1').portfolioValue, account('a2').portfolioValue, account('a3').portfolioValue]).toEqual(['101', '99', '100'])
+    expect(v.holdings.map((h: { markStatus: string }) => h.markStatus)).toEqual(['estimated', 'estimated', 'estimated']) // an imported mark is a current estimate
+    // The platform value Overview shows (the sum of its accounts) is the tracking response's complete value.
+    expect(v.reporting.completeValue).toBe('300')
+  })
+
+  it('keeps a carried reference and a missing mark out of the current platform value (Issue #19)', async () => {
+    const { v, account } = await trackedAccounts({ X: '0.5', Y: '0.3', Z: null }, true)
+    expect(account('a1').portfolioValue).toBe('101') // current eligible mark
+    expect(account('a2')).toMatchObject({ portfolioValue: null, referencePortfolioValue: '99' }) // carried forward: a reference, not current value
+    expect(account('a3')).toMatchObject({ portfolioValue: null, referencePortfolioValue: null }) // no mark at all
+    expect(v.holdings.map((h: { markStatus: string }) => h.markStatus)).toEqual(['estimated', 'stale', 'unavailable'])
+    expect(v.reporting).toMatchObject({ completeValue: null, coverage: 'partial_or_unavailable' })
+  })
+
   it('loads daily FX once and keeps stablecoin assumptions, eligibility and fiat cross rates explicit', async () => {
     const date = new Date().toISOString().slice(0, 10)
     const ecb = async () => new Response(`<Cube time='${date}'><Cube currency='USD' rate='1.25'/><Cube currency='SGD' rate='1.5'/></Cube>`)
@@ -467,6 +509,22 @@ describe('migrations and canonical persistence', () => {
     expect(savedSingle.json()).toMatchObject({ baseline: { reportingBasis: { currency: 'SGD', reference: { rate: '1.176' } } } })
     const read = await app.inject({ method: 'GET', url: root + '/denomination-scenarios/' + stored.json().id, headers })
     expect(read.json()).toMatchObject({ result: { reporting: { currency: 'SGD', endingValue: '237.6' } } })
+    // Reopening for editing pins each saved frozen baseline as a draft (no recapture) and keeps the saved input.
+    const draft = await app.inject({ method: 'POST', url: root + '/denomination-scenarios/' + stored.json().id + '/draft', headers, payload: {} })
+    expect(draft.statusCode, draft.body).toBe(200)
+    expect(draft.json()).toMatchObject({ id: stored.json().id, revision: stored.json().revision, components: [
+      { asset: 'USD', baseline: { asOf: usd.json().asOf, baselineToken: expect.any(String) } },
+      { asset: 'USDC', baseline: { asOf: preview.json().asOf, reportingBasis: { currency: 'SGD' } } }] })
+    const reopened = await app.inject({ method: 'POST', url: root + '/evaluate-denominations', headers, payload: { reportingCurrency: 'SGD',
+      components: draft.json().components.map((c: { baseline: { baselineToken: string }; input: unknown }) => ({ baselineToken: c.baseline.baselineToken, input: c.input })) } })
+    expect(reopened.json()).toMatchObject({ reporting: { currency: 'SGD', endingValue: '237.6' } })
+    expect((await app.inject({ method: 'POST', url: root + '/denomination-scenarios/' + crypto.randomUUID() + '/draft', headers, payload: {} })).statusCode).toBe(404)
+    const renamed = await app.inject({ method: 'PATCH', url: root + '/denomination-scenarios/' + stored.json().id, headers, payload: { revision: stored.json().revision, name: 'Renamed mixed' } })
+    expect(renamed.json()).toMatchObject({ name: 'Renamed mixed', revision: stored.json().revision + 1 })
+    expect((await app.inject({ method: 'GET', url: root + '/denomination-scenarios/' + stored.json().id, headers })).json())
+      .toMatchObject({ name: 'Renamed mixed', result: { reporting: { endingValue: '237.6' } } })
+    const staleRename = await app.inject({ method: 'PATCH', url: root + '/denomination-scenarios/' + stored.json().id, headers, payload: { revision: stored.json().revision, name: 'Again' } })
+    expect(staleRename.statusCode).toBe(409)
 
   })
 
@@ -4027,6 +4085,69 @@ it('schedules shared Hyperliquid outcome refresh and ingests bounded registered 
   expect(Number((await currentPositions())[0]?.quantity)).toBe(0)
 })
 
+it('resolves the curated research example to canonical YES instruments and reports any gap instead of guessing', async () => {
+  const { resolveResearchExample } = await import('../src/scenarios/research-example.js')
+  const [event] = await database.insert(events).values({ providerCode: 'kalshi', externalId: 'research-example-event', name: 'Research fixture event' }).returning()
+  const market = async (provider: string, externalId: string, category: string | null, outcomes: string[]) => {
+    const [row] = await database.insert(markets).values({ providerCode: provider, externalId, eventId: event!.id, title: externalId, settlementAssetCode: provider === 'kalshi' ? 'USD' : 'JUPUSD', category }).returning()
+    await database.insert(instruments).values(outcomes.map((outcome) => ({ marketId: row!.id, externalId: externalId + ':' + outcome, outcomeName: outcome, outcomeType: outcome, settlementAssetCode: row!.settlementAssetCode })))
+  }
+  await market('kalshi', 'RESEARCH-A', 'Economics', ['yes', 'no'])
+  await market('jupiter', 'RESEARCH-B', 'politics', ['up', 'down'])
+  await market('kalshi', 'RESEARCH-C', null, ['yes', 'no'])
+  const example = { id: 'fixture', version: '1', name: 'Fixture example', referenceDate: '2026-01-01T00:00:00.000Z',
+    capital: { polymarket: '0', kalshi: '100', hyperliquid: '0', jupiter: '100' },
+    markets: [{ key: 'a', provider: 'kalshi' as const, nativeMarket: 'RESEARCH-A' }, { key: 'b', provider: 'jupiter' as const, nativeMarket: 'RESEARCH-B' }],
+    variants: [{ id: 'base', name: 'Base', description: '', amounts: { a: '10', b: '10' } }] }
+  const none = async () => null
+  const resolved = await resolveResearchExample(database, example, none)
+  expect(resolved.complete).toBe(true)
+  expect(resolved.markets).toMatchObject([{ key: 'a', asset: 'USD', category: 'Economics', instrument: expect.any(String) },
+    { key: 'b', asset: 'JUPUSD', category: 'Politics', instrument: expect.any(String) }])
+  // A market without an established category, or not in this database, makes the example incomplete (never guessed).
+  const gaps = await resolveResearchExample(database, { ...example, markets: [...example.markets, { key: 'c', provider: 'kalshi', nativeMarket: 'RESEARCH-C' },
+    { key: 'd', provider: 'kalshi', nativeMarket: 'RESEARCH-MISSING' }] }, none)
+  expect(gaps.complete).toBe(false)
+  expect(gaps.markets.find((m) => m.key === 'c')).toMatchObject({ category: null })
+  expect(gaps.markets.find((m) => m.key === 'd')).toMatchObject({ instrument: null })
+  // The approved Sample's category fills a market the venue left unclassified.
+  const filled = await resolveResearchExample(database, { ...example, markets: [{ key: 'c', provider: 'kalshi', nativeMarket: 'RESEARCH-C' }] }, async () => 'climate')
+  expect(filled).toMatchObject({ complete: true, markets: [{ category: 'Climate' }] })
+})
+
+it('refreshes the named outcomes of a Hyperliquid question as markets of the question event', async () => {
+  const { registerMarketEvidence } = await import('../src/tracking/discovery.js')
+  const { reconcileHoldingDemand } = await import('../src/tracking/demand.js')
+  const { HyperliquidOutcomes } = await import('../src/providers/hyperliquid/outcomes.js')
+  const { default: Fastify } = await import('fastify')
+  const clock = new Date(Date.now() - 1000)
+  const sides = [{ name: 'template:Yes' }, { name: 'template:No' }]
+  const fetcher = vi.fn<typeof fetch>().mockImplementation(async (_url, options) => {
+    const request = JSON.parse(String(options?.body))
+    if (request.type === 'outcomeMeta') return Response.json({
+      outcomes: [{ outcome: 61491, name: 'fallback', venue: 'out', quoteToken: 'USDC', sideSpecs: sides, description: 'other' },
+        { outcome: 61492, name: 'template:sportsTournamentParticipant', venue: 'out', quoteToken: 'USDC', sideSpecs: sides, description: 'participant:Oklahoma City Thunder' }],
+      questions: [{ question: 931, name: 'template:sportsTournamentWinner', fallbackOutcome: 61491, namedOutcomes: [61492],
+        description: 'competition:NBA |resolutionDeadline:20990630-2359|season:2098/2099|sport:Basketball' }] })
+    return Response.json({ coin: request.coin, time: clock.getTime(), levels: [[{ px: '0.25', sz: '15' }], [{ px: '0.27', sz: '12' }]] })
+  })
+  const app = Fastify()
+  openApps.push(app)
+  const refresh = registerMarketEvidence(app, database, undefined, undefined, undefined, undefined, undefined, undefined, new HyperliquidOutcomes(fetcher))
+  const acquired = await refresh('hyperliquid', '61492')
+  if (acquired.status !== 'identified') throw new Error('market registration failed')
+  const [row] = await database.select({ event: events.externalId }).from(markets).innerJoin(events, eq(events.id, markets.eventId)).where(eq(markets.id, acquired.marketId))
+  expect(row?.event).toBe('q931')
+  await reconcileHoldingDemand(database, PORTFOLIO_ID, async () => ({ instrumentIds: [acquired.outcomes[0]!.id], demo: null, complete: true }))
+  const pending = vi.fn(refresh)
+  const worker = new TrackingWorker(database, { outcomes: { providers: ['hyperliquid'], refresh: pending },
+    accountIds: [], marketIntervalMs: 300_000, accountIntervalMs: 300_000, ingestion: { syncProviderAccount: vi.fn() } })
+  expect(await worker.market(AbortSignal.timeout(2000))).toBe(true)
+  expect(pending).toHaveBeenCalledWith('hyperliquid', '61492', expect.anything())
+  const [job] = await database.select().from(marketTracking).where(eq(marketTracking.marketId, acquired.marketId))
+  expect(job).toMatchObject({ lifecycle: 'open', quoteStatus: 'observed', leaseToken: null })
+})
+
 it('tracks canonical Polymarket demand with aggregator quotes while keeping source identity and expiry', async () => {
   const native = '0x' + '7'.repeat(64)
   const now = new Date()
@@ -5257,6 +5378,27 @@ it('serves an unauthenticated public demo read-only: reads and stateless computa
   const replay = await app.inject({ method: 'POST', url: `/v1/simulations/${PORTFOLIO_ID}/replays/evaluate`, payload: {} })
   expect(replay.statusCode).toBe(404) // Existing portfolio is not an independent simulation collection.
   expect(preview.statusCode).not.toBe(403)
+  // Reopening a saved scenario as a draft pins its frozen baseline in memory only: allowed, while saving it back isn't.
+  const draft = await app.inject({ method: 'POST', url: `/v1/portfolios/${PORTFOLIO_ID}/scenarios/denomination-scenarios/${crypto.randomUUID()}/draft`, payload: {} })
+  expect(draft.statusCode).toBe(404)
+  const update = await app.inject({ method: 'PATCH', url: `/v1/portfolios/${PORTFOLIO_ID}/scenarios/denomination-scenarios/${crypto.randomUUID()}`, payload: { revision: 1 } })
+  expect(update.statusCode).toBe(403)
+  // Independent scenarios: the demo owner's collection is pre-provisioned (it can't be created at request time). Visitors
+  // can preview and evaluate from scratch in it, but nothing is saved.
+  const { ensureSimulationCollection } = await import('../src/http/simulations.js')
+  const collection = (await ensureSimulationCollection(database, OWNER_ID))!
+  expect(await ensureSimulationCollection(database, OWNER_ID)).toBe(collection)
+  expect((await app.inject({ url: '/v1/simulations' })).json()).toEqual({ collection: { id: collection } })
+  const scratch = await app.inject({ method: 'POST', url: `/v1/simulations/${collection}/scenarios/baseline`, payload: { mode: 'scratch', asset: 'USD', asOf: new Date().toISOString(),
+    buckets: [{ id: 'v', venue: 'kalshi', account: 'virtual-v', cash: '1000' }], catalog: [] } })
+  expect(scratch.statusCode, scratch.body).toBe(200)
+  const token = scratch.json().baselineToken
+  const evaluated = await app.inject({ method: 'POST', url: `/v1/simulations/${collection}/scenarios/evaluate-denominations`, payload: { components: [{ baselineToken: token,
+    input: { operations: [], funding: [], marks: [], rules: [], constraints: [], outcomes: [] } }] } })
+  expect(evaluated.statusCode, evaluated.body).toBe(200)
+  const saved = await app.inject({ method: 'POST', url: `/v1/simulations/${collection}/scenarios/denomination-scenarios`, payload: { name: 'Visitor', previewDigest: evaluated.json().previewDigest,
+    components: [{ baselineToken: token, input: { operations: [], funding: [], marks: [], rules: [], constraints: [], outcomes: [] } }] } })
+  expect(saved.statusCode).toBe(403)
 })
 
 it('runs explicitly authorized hosted public acquisition and tracking without enabling account acquisition', async () => {

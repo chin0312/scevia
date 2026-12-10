@@ -12,7 +12,8 @@ import { LiveHoldingActions } from '../../components/HoldingActions'
 import { listAccounts } from '../../data/live/records'
 import { describeInstruments, type InstrumentInfo } from '../../data/live/instruments'
 import { readAllocation } from '../../data/live/allocationHistory'
-import { readAssetPerformance, readReportingPerformance, readResolved, type ReportingPoint } from '../../data/live/research'
+import { readAssetPerformance, readReportingPerformance, readResolved } from '../../data/live/research'
+import { scopeCash, committedShare as shareOf, completeAllocation, currentPnl, lifetimePnl, pnlOf, portfolioValue, venueValue } from './overviewFigures'
 import type { InstrumentRow, ValuedHolding } from '../../data/live/contracts'
 import type { LiveScope } from '../../data/liveWorkspace'
 import { Donut, LineChart } from '../../components/charts'
@@ -40,12 +41,6 @@ type SortKey = 'market' | 'shares' | 'cost' | 'value' | 'upl' | 'days'
 /** An open holding with its exposure description (from its own settlement asset's exposure). */
 interface Held { h: ValuedHolding; d: InstrumentRow | null; scope: LiveScope }
 const isSide = (o: string | null | undefined): o is 'YES' | 'NO' => o === 'YES' || o === 'NO'
-/** Tracked net P&L of a point (realized + unrealized, both the backend's reporting-currency subtotals); a point with
- *  positions left out is unavailable. */
-const pnlOf = (p: ReportingPoint) => {
-  const r = num(p.realized.knownSubtotal), u = num(p.unrealized.knownSubtotal)
-  return r == null || u == null || (p.realized.unavailablePositions ?? 0) > 0 || (p.unrealized.unavailablePositions ?? 0) > 0 ? null : r + u
-}
 /** Round axis ticks for a value range (about five). */
 function ticks(lo: number, hi: number) {
   if (!(hi > lo)) { const pad = Math.max(Math.abs(hi) * 0.01, 1); lo -= pad; hi += pad }
@@ -61,7 +56,7 @@ export default function LiveOverview() {
   useHashScroll()
   const live = useLive()
   const { snapshot } = useActiveWorkspace()
-  const { settings } = useSettings()
+  const { settings, update: updateSettings } = useSettings()
   const paper = snapshot.summary.mode === 'paper'
   const { all, whole, venue, sel: venueSel, scope, scopes, control } = useScope(live)
   const rep = useReportingValuation(live)
@@ -70,8 +65,8 @@ export default function LiveOverview() {
   const asset = scope?.asset ?? null
   const inScope = useMemo(() => (all ? scopes : scope ? [scope] : []), [all, scopes, scope])
   const start = snapshot.historyStart
-  const money = (d: string | number | null | undefined) => { const n = typeof d === 'number' ? d : num(d); return n == null ? 'Unavailable' : whole ? reporting(n, cur) : native(String(n), asset!) }
-  const smoney = (d: string | number | null | undefined) => { const n = typeof d === 'number' ? d : num(d); return n == null ? 'Unavailable' : `${n > 0 ? '+' : ''}${money(n)}` }
+  const money = (d: string | number | null | undefined) => { const n = typeof d === 'number' ? d : num(d); return n == null ? '—' : whole ? reporting(n, cur) : native(String(n), asset!) }
+  const smoney = (d: string | number | null | undefined) => { const n = typeof d === 'number' ? d : num(d); return n == null ? '—' : `${n > 0 ? '+' : ''}${money(n)}` }
 
   // Period and the consolidated performance (value and tracked P&L per point) for it, and for the whole history.
   const [chosen, setPeriod] = useState<Period>(settings.defaultPeriod)
@@ -120,8 +115,10 @@ export default function LiveOverview() {
   const allocQ = { ...scopeQ, asOf: v.asOf, from: basisQ.from, basis: 'marked_value' as const, sampling: 'daily' as const, limit: 31 }
   const alloc = useRead(JSON.stringify(['alloc', live.portfolioId, allocQ, allocBy]), () => readAllocation(live.portfolioId, { ...allocQ, dimension: allocBy === 'Category' ? 'byCategory' : 'byVenue' }))
   const point = alloc.value?.items.at(-1) ?? null
+  // Shares are only taken of a denominator that covers every open position (no unmarked or unconverted holdings).
+  const allocShares = completeAllocation(point)
   const slices = (point?.rows ?? []).filter((r) => r.id !== 'unmapped').sort((a, b) => (num(b.knownValue) ?? 0) - (num(a.knownValue) ?? 0))
-    .map((r, i) => ({ key: r.id, label: allocBy === 'Platform' ? venueName(r.id) : r.id, value: num(r.knownValue) ?? 0, raw: r.knownValue, weight: r.weight, color: COLORS[i % COLORS.length] }))
+    .map((r, i) => ({ key: r.id, label: allocBy === 'Platform' ? venueName(r.id) : r.id, value: num(r.knownValue) ?? 0, raw: r.knownValue, weight: allocShares ? r.weight : null, color: COLORS[i % COLORS.length] }))
   const resolved = useRead(start ? JSON.stringify(['resolved', live.portfolioId, all ? null : asset, venue, v.asOf, start]) : null, () => readResolved(live.portfolioId, { asset: all ? null : asset, ...venueSel, asOf: v.asOf, from: start! }))
 
   // Chart series: the whole portfolio in the reporting currency (value and tracked net P&L per point), or the asset's own value.
@@ -133,8 +130,8 @@ export default function LiveOverview() {
   const hasPnl = whole && pnlPts.length > 1
   const tab = hasPnl ? chartTab : 'Value'
   const periodPnl = hasPnl ? pnlPts.at(-1)!.pnl! - pnlPts[0].pnl! : null
-  const lifeEnd = rpAll ? [...rpAll.history].reverse().find((p) => pnlOf(p) != null) : undefined
-  const allTimePnl = lifeEnd ? pnlOf(lifeEnd) : null
+  const lifeEnd = rpAll ? lifetimePnl(rpAll.history, v.asOf) : null
+  const allTimePnl = lifeEnd?.value ?? null
   // Capital: with no deposits or withdrawals in the whole history the starting value is the capital (the Fixture's
   // net-deposits line); with flows it isn't shown.
   const capital = rpAll && rpAll.flowCount === 0 ? num(rpAll.openingValue) : null
@@ -152,21 +149,21 @@ export default function LiveOverview() {
   const total = rep.valuation?.reporting.completeValue ?? null
   const known = rep.valuation?.reporting.knownSubtotal ?? null
   const group = asset && live.denominations.ok ? live.denominations.value.groups.find((g) => g.asset === asset) ?? null : null
-  const cashRows = v.cash.filter((c) => (all || !asset || c.asset === asset) && (!venue || c.venue === venue))
-  // A platform that shares its asset with another platform is valued over its own accounts (the backend's performance
-  // ending value); otherwise the asset's own native group.
+  const cashRows = scopeCash(v.cash, { all, asset, venue })
+  // Current venue valuation sums the tracking endpoint's complete account values
+  // within a single denomination. Historical chart marks follow their own policy.
   const sharedAsset = !!venue && !!scope && live.scopes.find((x) => x.asset === scope.asset)?.accounts.join(',') !== scope.accounts.join(',')
-  const nativeTotal = sharedAsset ? perf?.ending.value ?? null : group ? (group.complete ? group.value : null) : asset && cashRows.length === 1 ? cashRows[0].portfolioValue : null
-  const heroValue = whole ? (total ?? known) : nativeTotal
+  const nativeTotal = venue ? venueValue(cashRows) : group?.complete ? group.value : null
+  // Only a complete valuation is the Portfolio Value; a known subtotal stays a labelled qualification.
+  const heroValue = portfolioValue(whole, total, nativeTotal)
   const marked = rpAll?.tracked?.markedValue
   const cashValue = whole ? (rpAll?.endingValue != null && marked?.knownSubtotal != null && !marked.unavailablePositions ? num(rpAll.endingValue)! - num(marked.knownSubtotal)! : null)
     : cashRows.every((c) => c.balance != null) && cashRows.length ? cashRows.reduce((a, c) => a + num(c.balance)!, 0) : null
   const ownTracked = (m: 'netRealized' | 'netUnrealized') => perf?.trackedHoldings?.[m] ?? null
   const realized = whole ? rpAll?.tracked?.netRealized ?? null : sharedAsset ? ownTracked('netRealized') : nativeRp?.netRealized ?? null
   const unrealized = whole ? rpAll?.tracked?.netUnrealized ?? null : sharedAsset ? ownTracked('netUnrealized') : nativeRp?.netUnrealized ?? null
-  const committedTotal = num(basisPoint?.denominator)
-  const valueNum = num(heroValue)
-  const committedShare = committedTotal != null && valueNum ? committedTotal / valueNum : null
+  const committedTotal = completeAllocation(basisPoint) ? num(basisPoint!.denominator) : null
+  const committedShare = shareOf(basisPoint, heroValue)
   const missingRefs = (rep.valuation?.reporting.components ?? []).filter((c) => c.availability !== 'identity' && c.availability !== 'available').map((c) => c.asset).filter((a, i, l) => l.indexOf(a) === i)
 
   // Summary since the last visit.
@@ -201,7 +198,7 @@ export default function LiveOverview() {
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: 'value', dir: -1 })
   const categories = [...new Set(held.map((x) => x.d?.category).filter((c): c is string => !!c))].sort()
   const matches = (x: Held) => !sel || (sel.by === 'Platform' ? x.h.venue === sel.key : (x.d?.category ?? '').toLowerCase() === sel.key.toLowerCase())
-  const weightOf = (x: Held): number | null => (whole ? markedOf(x.h.instrument)?.weight ?? null : (x.scope.exposure.ok ? x.scope.exposure.value.allocations.byInstrument?.rows.find((r) => r.id === x.h.instrument)?.weight?.value : null) ?? null)
+  const weightOf = (x: Held): number | null => (whole ? (completeAllocation(nowMarked) ? markedOf(x.h.instrument)?.weight ?? null : null) : (x.scope.exposure.ok ? x.scope.exposure.value.allocations.byInstrument?.rows.find((r) => r.id === x.h.instrument)?.weight?.value : null) ?? null)
   const basisNative = (x: Held) => num(x.h.tracked?.feeInclusiveBasis ?? x.h.basis)
   const rows = held.filter(matches).sort((a, b) => {
     const k = sort.key, dir = sort.dir
@@ -254,15 +251,15 @@ export default function LiveOverview() {
                   <div style={{ marginTop: 'var(--space-2)' }}>
                     {tab === 'Net P&L' && periodPnl != null ? <HeroFigure value={periodPnl} currency={cur} exact />
                       : heroValue != null ? <HeroFigure value={num(heroValue)!} currency={whole ? cur : asset!} exact />
-                      : <div className="hero-fig t3" role="status">{rep.loading ? '…' : 'Unavailable'}</div>}
-                    {tab === 'Value' && whole && heroValue == null && !rep.loading && missingRefs.length > 0 && <p className="stale" role="status">No {cur} reference for {missingRefs.join(', ')}, so the value of all assets in {cur} is unavailable.{live.denominations.ok && <> Native: {live.denominations.value.groups.map((g) => (g.value == null ? `${g.asset} unavailable` : native(g.value, g.asset))).join(', ')}.</>}</p>}
+                      : <div className="hero-fig t3" role="status">{rep.loading ? '…' : '—'}</div>}
+                    {whole && total == null && !rep.loading && missingRefs.length > 0 && <p className="stale" role="status">No qualified {cur} reference for {joinList(missingRefs)}, so the whole portfolio can’t be valued or its P&amp;L measured in {cur}.{live.denominations.ok && <> Native: {live.denominations.value.groups.flatMap((g) => (g.value == null ? [] : [native(g.value, g.asset)])).join(', ')}.</>}{cur !== 'USD' && <> <button type="button" className="link" onClick={() => updateSettings({ reportingCurrency: 'USD' })}>Report in USD</button></>}</p>}
                   </div>
                   <div className="hero-sub">
                     {periodPnl != null && <Delta tone={periodPnl > 0 ? 'gain' : periodPnl < 0 ? 'loss' : 'flat'}>{periodPnl >= 0 ? '▲' : '▼'} {smoney(periodPnl)}</Delta>}
-                    <span>{periodPnl != null ? `${period} net P&L. ` : ''}{allTimePnl != null && whole ? <>All time {smoney(allTimePnl)}{capital != null ? <> on {money(capital)} {paper ? 'virtual capital' : 'starting capital'}</> : ''}.</> : !whole && nativeTotal != null ? `${asset}, valued ${instant(v.asOf)}.` : null}</span>
+                    <span>{periodPnl != null ? `${period} net P&L. ` : ''}{allTimePnl != null && whole ? <>All time {smoney(allTimePnl)}{capital != null ? <> on {money(capital)} {paper ? 'virtual capital' : 'starting capital'}</> : ''}{lifeEnd && !lifeEnd.current ? <>, through {day(lifeEnd.asOf)}</> : ''}.</> : !whole && nativeTotal != null ? `${asset}, valued ${instant(v.asOf)}.` : null}</span>
                   </div>
-                  {tab === 'Value' && staleMarks > 0 && <p className="stale">{count(staleMarks, 'holding')} without a current mark</p>}
-                  {whole && total == null && known != null && <p className="stale" role="status">Known subtotal: {missingRefs.length ? `no ${cur} reference for ${joinList(missingRefs)}` : 'some amounts couldn’t be valued'}.</p>}
+                  {tab === 'Value' && staleMarks > 0 && !(whole && total == null) && <p className="stale">{count(staleMarks, 'holding')} without a current mark</p>}
+                  {whole && total == null && !rep.loading && !missingRefs.length && <p className="stale" role="status">{staleMarks ? `${count(staleMarks, 'holding')} without a current mark, so` : 'Some amounts couldn’t be valued, so'} the complete value isn’t established{known != null ? `. Known subtotal ${money(known)}` : ''}.</p>}
                   {rep.moved && <p className="stale" role="status">The figures changed since this page loaded. Refresh to read them together.</p>}
                 </div>
                 {tab === 'Value' && whole && capital != null && <div style={{ marginTop: 'var(--space-6)' }}><Legend items={[{ label: 'Portfolio value', color: 'var(--color-gain-fg)', kind: 'ln' }, { label: paper ? 'Virtual capital' : 'Starting capital', kind: 'dash' }]} /></div>}
@@ -273,7 +270,7 @@ export default function LiveOverview() {
                     xTicks={tickIdx.map((i) => [i, day(shown[i].t, { month: 'short', day: 'numeric' })] as [number, string])}
                     tooltip={(i) => <><div className="t3">{day(shown[i].t)}</div><b>{money(data[i])}</b>{tab === 'Value' && shown[i].pnl != null && <div className="t3" style={{ marginTop: 2 }}>Net P&amp;L {smoney(shown[i].pnl)}</div>}</>} />
                   : (whole ? consolidated.loading : false) ? <div className="skeleton" style={{ height: 'var(--space-12)' }} aria-busy="true" aria-label="Loading value history" />
-                  : whole && consolidated.error ? <p className="unavailable" role="status">Value history unavailable. {consolidated.error} <button type="button" className="link" onClick={consolidated.retry}>Try again</button></p>
+                  : whole && consolidated.error ? <p className="unavailable" role="status">Couldn’t load value history. {consolidated.error} <button type="button" className="link" onClick={consolidated.retry}>Try again</button></p>
                   : !whole && scope && !scope.performance.ok ? <Unavailable r={scope.performance} what="Value history" />
                   : <p className="unavailable">Value history needs at least two valuations in this period.</p>}
               </div>
@@ -300,15 +297,15 @@ export default function LiveOverview() {
         </div>
 
         <div className="tiles">
-          <Tile label="Realized P&L" info="Closed and resolved positions, after fees, from the backend’s accounting." value={lifetime.loading ? '…' : smoney(realized?.knownSubtotal)} tone={tone(realized?.knownSubtotal)}
+          <Tile label="Realized P&L" info="Closed and resolved positions, after fees, from the backend’s accounting." value={lifetime.loading ? '…' : smoney(currentPnl(whole, total, realized))} tone={tone(currentPnl(whole, total, realized))}
             foot={realized?.unavailablePositions ? `${count(realized.unavailablePositions, 'position')} not included` : closed.length ? `${count(closed.length, 'closed position')}, after fees` : 'No closed positions yet'} />
-          <Tile label="Unrealized P&L" info="Open positions at mark price minus cost basis. Cost basis includes fees paid on those purchases, so unrealized P&L is after acquisition fees." value={lifetime.loading ? '…' : smoney(unrealized?.knownSubtotal)} tone={tone(unrealized?.knownSubtotal)}
+          <Tile label="Unrealized P&L" info="Open positions at mark price minus cost basis. Cost basis includes fees paid on those purchases, so unrealized P&L is after acquisition fees." value={lifetime.loading ? '…' : smoney(currentPnl(whole, total, unrealized))} tone={tone(currentPnl(whole, total, unrealized))}
             foot={unrealized?.unavailablePositions ? `${count(unrealized.unavailablePositions, 'position')} without a mark` : `${count(held.length, 'open position')}, after purchase fees`} />
-          <Tile label="Capital committed" info="Cost basis of open positions, including purchase fees: what you’d lose if every open contract resolved against you." value={committedTotal != null ? money(committedTotal) : committed.loading ? '…' : 'Unavailable'}
+          <Tile label="Capital committed" info="Cost basis of open positions, including purchase fees: what you’d lose if every open contract resolved against you." value={committedTotal != null ? money(committedTotal) : committed.loading ? '…' : '—'}
             foot={committedShare != null ? `${fmtRatio({ unit: 'ratio', value: committedShare }, 0)} of portfolio value` : committed.error ?? undefined} />
-          <Tile label={paper ? 'Virtual cash' : 'Cash'} info="Cash per account from the backend’s accounting; in the whole portfolio, the reported value minus the marked value of open positions." value={cashValue != null ? money(cashValue) : lifetime.loading ? '…' : 'Unavailable'}
-            foot={<>{cashRows.map((c) => `${venueName(c.venue)} ${c.balance == null ? 'unknown' : native(c.balance, c.asset, 0)}`).join(', ')} <button type="button" className="link" onClick={() => setBalances(true)}>By account</button></>} />
-          <Tile label="Win rate" info="Resolved positions that settled in your favour ÷ all resolved positions (early exits excluded). Small samples are noisy." value={resolved.value ? (resolved.value.winRate == null ? 'No data' : fmtRatio({ unit: 'ratio', value: resolved.value.winRate }, 0)) : resolved.loading ? '…' : 'Unavailable'}
+          <Tile label={paper ? 'Virtual cash' : 'Cash'} info="Cash per account from the backend’s accounting; in the whole portfolio, the reported value minus the marked value of open positions." value={cashValue != null ? money(cashValue) : lifetime.loading ? '…' : '—'}
+            foot={<>{cashRows.map((c) => `${venueName(c.venue)} ${c.balance == null ? '—' : native(c.balance, c.asset, 0)}`).join(', ')} <button type="button" className="link" onClick={() => setBalances(true)}>By account</button></>} />
+          <Tile label="Win rate" info="Resolved positions that settled in your favour ÷ all resolved positions (early exits excluded). Small samples are noisy." value={resolved.value ? (resolved.value.winRate == null ? 'No data' : fmtRatio({ unit: 'ratio', value: resolved.value.winRate }, 0)) : resolved.loading ? '…' : '—'}
             foot={resolved.value ? (resolved.value.eligibleCount ? `${resolved.value.wins} of ${count(resolved.value.eligibleCount, 'resolved trade')}` : 'No resolved trades yet') : resolved.error ?? undefined} />
         </div>
 
@@ -317,26 +314,27 @@ export default function LiveOverview() {
             <CardHeader title="Allocation" sub="Open positions by market value" right={<Seg label="Group by" options={['Category', 'Platform'] as const} value={allocBy} onChange={setAllocBy} />} />
             <div className="card-b alloc">
               {alloc.loading ? <div className="skeleton" style={{ gridColumn: '1 / -1', height: 'var(--space-12)' }} aria-busy="true" aria-label="Loading allocation" />
-                : alloc.error ? <p className="unavailable" style={{ gridColumn: '1 / -1' }} role="status">Allocation unavailable. {alloc.error} <button type="button" className="link" onClick={alloc.retry}>Try again</button></p>
+                : alloc.error ? <p className="unavailable" style={{ gridColumn: '1 / -1' }} role="status">Couldn’t load allocation. {alloc.error} <button type="button" className="link" onClick={alloc.retry}>Try again</button></p>
                 : !slices.length ? <div className="empty" style={{ gridColumn: '1 / -1' }}><p>{held.length ? 'No open position has a current mark.' : 'No open positions.'}</p></div> : <>
                 <Donut size={208} thickness={20} parts={slices.map((x) => ({ key: x.key, value: x.value, color: x.color }))} active={hot ?? selSlice?.key ?? null} onHover={setHot} onSelect={select}
-                  center={(() => { const c = slices.find((x) => x.key === (hot ?? selSlice?.key)); return <div><b>{c ? money(c.raw) : money(point?.denominator)}</b><span className="t3" style={{ fontSize: 'var(--font-size-xs)' }}>{c ? `${c.label}, ${fmtRatio(c.weight == null ? null : { unit: 'ratio', value: c.weight }, 0)}` : count(held.length, 'position')}</span></div> })()} />
+                  center={(() => { const c = slices.find((x) => x.key === (hot ?? selSlice?.key)); return <div><b>{c ? money(c.raw) : allocShares ? money(point?.denominator) : count(held.length, 'position')}</b><span className="t3" style={{ fontSize: 'var(--font-size-xs)' }}>{c ? (c.weight == null ? c.label : `${c.label}, ${fmtRatio({ unit: 'ratio', value: c.weight }, 0)}`) : allocShares ? count(held.length, 'position') : 'open'}</span></div> })()} />
                 <div role="group" aria-label={`Allocation by ${allocBy.toLowerCase()}. Choose a segment to filter holdings.`}>
                   {slices.map((x) => {
                     const on = sel?.by === allocBy && sel.key === x.key
                     return (
                       <button type="button" key={x.key} aria-pressed={on} className={cx('al-row al-btn', on && 'on')} style={{ opacity: (hot && hot !== x.key) || (sel && sel.by === allocBy && !on) ? 0.5 : 1 }}
                         onPointerEnter={(e) => e.pointerType === 'mouse' && setHot(x.key)} onPointerLeave={() => setHot(null)} onFocus={() => setHot(x.key)} onBlur={() => setHot(null)} onClick={() => select(x.key)}>
-                        <i style={{ background: x.color }} /><span>{x.label}</span><span className="al-bar" aria-hidden="true"><b style={{ width: `${(x.weight ?? 0) * 100}%`, background: x.color }} /></span><span>{money(x.raw)}</span><span className="t3 r">{fmtRatio(x.weight == null ? null : { unit: 'ratio', value: x.weight }, 0)}</span>
+                        <i style={{ background: x.color }} /><span>{x.label}</span><span className="al-bar" aria-hidden="true"><b style={{ width: `${(x.weight ?? x.value / Math.max(1e-9, ...slices.map((y) => y.value))) * 100}%`, background: x.color }} /></span><span>{money(x.raw)}</span><span className="t3 r">{x.weight == null ? '' : fmtRatio({ unit: 'ratio', value: x.weight }, 0)}</span>
                       </button>
                     )
                   })}
                   {selSlice && (() => { const inSeg = held.filter(matches); return (
                     <div className="seg-detail">
                       <div className="row"><b>{selSlice.label}</b><span className="t3">{count(inSeg.length, 'position')}</span><span className="spacer" /><button type="button" className="link" onClick={() => setSel(null)}>Clear</button></div>
-                      {inSeg.slice(0, 3).map((x) => <button type="button" key={x.h.instrument} className="seg-pos" onClick={() => openHeld(x)}><span>{title(x.d)}</span><span className="t3">{fmtRatio(weightOf(x) == null || !selSlice.weight ? null : { unit: 'ratio', value: weightOf(x)! / selSlice.weight }, 0)}</span></button>)}
+                      {inSeg.slice(0, 3).map((x) => <button type="button" key={x.h.instrument} className="seg-pos" onClick={() => openHeld(x)}><span>{title(x.d)}</span><span className="t3">{weightOf(x) == null || !selSlice.weight ? '' : fmtRatio({ unit: 'ratio', value: weightOf(x)! / selSlice.weight }, 0)}</span></button>)}
                       <button type="button" className="btn btn-sm" onClick={showInHoldings}>{inSeg.length > 3 ? `Show all ${inSeg.length} in Holdings` : 'Show in Holdings'}</button>
                     </div>) })()}
+                  {point && !allocShares && <p className="stale" role="status">{count((point.unmarkedPositions ?? 0) + (point.unavailablePositions ?? 0) + (point.missingConversions ?? 0), 'position')} without a current mark or {cur} conversion {(point.unmarkedPositions ?? 0) + (point.unavailablePositions ?? 0) + (point.missingConversions ?? 0) === 1 ? 'isn’t' : 'aren’t'} included, so shares of the portfolio aren’t shown.</p>}
                   {(point?.unmappedPositions ?? 0) > 0 && <p className="t3">{count(point!.unmappedPositions!, 'position')} without a {allocBy === 'Category' ? 'category' : 'platform'} not shown.</p>}
                 </div>
               </>}
@@ -381,14 +379,14 @@ export default function LiveOverview() {
                       <td className="r">{h.quantity}</td>
                       <td className="r"><span className="t3">{entry == null ? '—' : contract(entry, places, '').trim()}</span> → {h.mark == null ? <span className="t3">No price</span> : contract(h.mark, places, '').trim()}{h.markStatus === 'stale' && <small className="stale" style={{ display: 'block' }}>as of {day(h.markAt, { month: 'short', day: 'numeric' })}</small>}</td>
                       <td className="r t2">{basisNative(x) == null ? <span className="t3">Unknown</span> : sgn(basisNative(x)).replace('+', '')}</td>
-                      <td className="r">{h.marketValue == null ? <span className="t3">Unavailable</span> : native(h.marketValue, h.asset)}</td>
+                      <td className="r">{h.marketValue == null ? <span className="t3">No current mark</span> : native(h.marketValue, h.asset)}</td>
                       <td className={cx('r', (num(pnl) ?? 0) < 0 ? 'loss' : (num(pnl) ?? 0) > 0 ? 'gain' : undefined)}>{pnl == null ? <span className="t3">—</span> : sgn(num(pnl))}</td>
                       <td className="r t2">{w == null ? '—' : fmtRatio({ unit: 'ratio', value: w })}</td>
                       <td>{p ? <div className="row">
                         <span className="loss" style={{ width: 52, textAlign: 'right', fontSize: 'var(--font-size-xs)' }}>{sgn(p.lose)}</span>
                         <div className="payoff" aria-hidden="true"><div className="n"><i style={{ width: wpx(p.lose) }} /></div><div className="z" /><div className="p"><i style={{ width: wpx(p.win) }} /></div></div>
                         <span className="gain" style={{ fontSize: 'var(--font-size-xs)' }}>{sgn(p.win)}</span>
-                      </div> : <span className="t3" title="No verified settlement rule for this market">Unverified</span>}</td>
+                      </div> : <span className="t3" title="No reviewed settlement rule for this market" aria-label="No reviewed settlement rule">—</span>}</td>
                       <td className="t2 nowrap">{d?.resolvesAt ? day(d.resolvesAt, Date.parse(d.resolvesAt) - Date.parse(v.asOf) > 300 * DAY ? { month: "short", year: "numeric" } : { month: "short", day: "numeric" }) : <span className="t3">No date</span>}</td>
                       <td className="r"><span className="row-act" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}><LiveHoldingActions manual={manualAccounts.has(h.account)} h={{ account: h.account, instrument: h.instrument, venue: h.venue, asset: h.asset, title: d?.title ?? null, market: d?.market ?? null, event: d?.event ?? null, outcome: d?.outcome ?? null, resolvesAt: d?.resolvesAt ?? null }} /></span></td>
                     </tr>
@@ -423,7 +421,7 @@ export default function LiveOverview() {
                 <button type="button" className="list-row list-btn" key={r.key} onClick={() => setRecord(r.key)}>
                   <PlatformBadge p={r.values.venue} /><span>{r.values.type === 'buy' ? 'Bought' : r.values.type === 'sell' ? 'Sold' : r.values.type.replaceAll('_', ' ')} {r.values.quantity != null ? `${r.values.quantity} ` : ''}{marketTitle(records.titles.get(r.values.instrument ?? '')?.title) ?? (r.values.instrument ? 'Unnamed market' : venueName(r.values.venue))}{r.values.amount != null ? `, ${native(String(r.values.amount), r.values.asset)}` : ''}</span><span className="r t3">{day(r.values.timestamp, { month: 'short', day: 'numeric' })}</span>
                 </button>
-              ))) : records.state === 'error' ? <p className="unavailable" role="status">Activity unavailable. {records.error} <button type="button" className="link" onClick={records.reload}>Try again</button></p>
+              ))) : records.state === 'error' ? <p className="unavailable" role="status">Couldn’t load activity. {records.error} <button type="button" className="link" onClick={records.reload}>Try again</button></p>
                 : <div aria-busy="true" aria-label="Loading activity">{[0, 1, 2].map((i) => <div key={i} className="skeleton tx-skel" />)}</div>}
               {record && records.state === 'ready' && (() => { const r = records.items.find((x) => x.key === record); return r ? <BackendRecordDetail r={r} title={records.titles.get(r.values.instrument ?? '')?.title ?? null} onClose={() => setRecord(null)} /> : null })()}
             </div>

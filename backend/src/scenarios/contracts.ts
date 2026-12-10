@@ -10,9 +10,19 @@ const revisions = { type: 'object', additionalProperties: text }
 const observation = { anyOf: [model({ sourceRecordId: text, asOf: text }), { type: 'null' }] }
 const mode = { type: 'string', enum: ['actual', 'scratch'] }
 const range = { anyOf: [model({ best: text, worst: text }), { type: 'null' }] }
+const gap = { type: 'string' }
+const coverage = { type: 'string', enum: ['complete', 'partial', 'unavailable'] }
+export const payoffsSchema = model({ status: { type: 'string', enum: ['available', 'partial', 'unavailable'] }, reason: numberText, gaps: list(gap),
+  markets: list(model({ id: text, event: text, yes: text, no: text, basis: numberText, coverage,
+    outcomes: list(model({ winner: { type: 'string', enum: ['yes', 'no'] }, payout: numberText, pnl: numberText, feasible: { type: ['boolean', 'null'] } })) })),
+  events: list(model({ id: text, markets: list(text), basis: numberText, coverage, gaps: list(gap), unsupported: list(text),
+    worstPayout: numberText, bestPayout: numberText, worstPnl: numberText, bestPnl: numberText })),
+  exclusions: list(model({ left: text, right: text, combinations: list(list(text)) })),
+  constraints: list(model({ left: text, right: text, kind: text })) })
 const modeled = model({ authority: text, coverage: text, unsupported: list(text), result: { anyOf: [...settlementResult.anyOf, model({ status: { const: 'no_open_exposure' }, grossPayout: { const: '0' } })] },
   declaredPayouts: list(model({ id: text, yes: text, no: text, unitPayout: text, asset: text,
-    authority: { enum: ['conditional_established_unit', 'conditional_abstract_unit'] } })), cashInclusive: range, basisRelative: range })
+    authority: { enum: ['conditional_established_unit', 'conditional_abstract_unit'] } })), cashInclusive: range, basisRelative: range,
+  payoffs: payoffsSchema })
 const concentration = { anyOf: [model({ denominator: text, hhi: text, weights: list(text) }), { type: 'null' }] }
 const dimension = model({ metrics: concentration, unmapped: text, availability: { type: 'string', enum: ['unavailable', 'known_subset', 'known_marked_scope'] },
   identifiedHoldings: { type: 'integer' }, unmappedHoldings: { type: 'integer' }, rows: list(model({ id: text, value: text, weight: numberText })) })

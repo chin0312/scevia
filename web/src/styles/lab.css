@@ -31,6 +31,8 @@
 .scn-v small { font-size: var(--font-size-xs); font-weight: var(--font-weight-regular); }
 .sw { display: inline-block; width: 9px; height: 9px; border-radius: var(--radius-pill); flex: none; }
 .home-ex { display: flex; flex-direction: column; gap: var(--space-2); padding-top: var(--space-4); border-top: 1px solid var(--color-border-subtle); }
+.home-resume { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); flex-wrap: wrap; background: var(--color-bg-surface); border: 1px solid var(--color-border-subtle); border-radius: var(--radius-xl); padding: var(--space-4) var(--space-6); margin-bottom: var(--space-4); }
+.home-resume h3 { margin: 0; }
 
 /* ── Active scenario chrome ──────────────────────────────── */
 .lab-nav { display: flex; flex-direction: column; gap: var(--space-3); }
@@ -381,3 +383,4 @@ a.menu-i { text-decoration: none; }
 /* A long portfolio name never pushes the top bar past the viewport; the full name is in the label and the menu. */
 @media (min-width: 1101px) { .chip-long { display: inline-flex; align-items: baseline; min-width: 0; } }
 .chip-name { display: inline-block; max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.updating { margin: 0 0 var(--space-3); }

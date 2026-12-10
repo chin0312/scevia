@@ -7,7 +7,8 @@ import { readFile, stat } from 'node:fs/promises'
 import { importSPKI, jwtVerify } from 'jose'
 import { join } from 'node:path'
 import { registerEventRelationships } from './event-relationships.js'
-import { registerMarketDetail } from '../tracking/market-detail.js'
+import { approvedSampleCategories, registerMarketDetail } from '../tracking/market-detail.js'
+import { registerResearchExample } from '../scenarios/research-example.js'
 import { registerNotifications } from './notifications.js'
 import { createPaperPortfolio, paperCreation } from '../accounting/paper.js'
 import { registerJupiterActivity } from '../providers/jupiter/history-routes.js'
@@ -366,7 +367,7 @@ function errorBody(requestId: string, code: string, message: string) {
 /** Non-GET routes a public read-only demo may call: they compute and return results without storing anything. */
 export const PUBLIC_DEMO_COMPUTATIONS = [
   /\/scenarios\/(baseline|baseline\/instruments|evaluate|evaluate-denominations|compare)$/,
-  /\/denomination-scenarios\/compare$/,
+  /\/denomination-scenarios\/(compare|:scenarioId\/draft)$/,
   /\/analytics\/(overlap|conditional-settlement)$/,
   /\/market-references\/aligned$/,
   /^\/v1\/simulations\/:collectionId\/replays\/evaluate$/,
@@ -1063,7 +1064,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       } catch { return reply.code(502).send({ error: { code: 'wallet_evidence_unavailable' } }) }
     })
     registerTrackingRoutes(privateApi, options.database, (portfolioId) => reconcileTracking(portfolioId), () => trackingRuntime)
-    registerMarketDetail(privateApi, options.database)
+    const sampleCategory = approvedSampleCategories(options.config.demoDataset)
+    registerMarketDetail(privateApi, options.database, sampleCategory)
+    registerResearchExample(privateApi, options.database, sampleCategory)
     registerEventRelationships(privateApi, options.database, options.config.nodeEnv !== 'production'
       ? options.config.devPrincipalId : undefined)
     registerDemoRoutes(privateApi, options.database, options.config.demoDataset, { refresh: refreshMarketEvidence, hyperliquid: Boolean(hyperliquid), manifold: Boolean(manifold),

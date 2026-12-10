@@ -25,6 +25,11 @@ const obj = (v: unknown, f: string): Obj => { if (!isObj(v)) throw new ContractE
 const str = (v: unknown, f: string) => { if (typeof v !== 'string' || !v) throw new ContractError(f); return v }
 const dec = (v: unknown, f: string): Dec | null => { if (v == null) return null; if (typeof v !== 'string' || readDecimal(v) == null) throw new ContractError(f); return v }
 
+/** The owner's simulation collection when one exists (a read: never creates one). */
+export async function findCollection(t: typeof fetch = fetch): Promise<string | null> {
+  const found = obj(await backendRequest('simulations', undefined, t), 'simulations')
+  return isObj(found.collection) ? str(found.collection.id, 'collection.id') : null
+}
 export async function ensureCollection(t: typeof fetch = fetch): Promise<string> {
   const found = obj(await backendRequest('simulations', undefined, t), 'simulations')
   if (isObj(found.collection)) return str(found.collection.id, 'collection.id')

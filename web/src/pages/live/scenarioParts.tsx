@@ -3,14 +3,15 @@
    these components only show it. */
 import { useEffect, useState } from 'react'
 import { Button, Callout, Card, CardHeader, Seg, Tile, cx } from '../../components/ui'
-import { Modal, useToast } from '../../components/overlays'
+import { Menu, Modal, useToast } from '../../components/overlays'
+import { Icon } from '../../components/Icon'
 import { useActiveWorkspace } from '../../lib/workspaceContext'
 import { operationId } from '../../data/live/records'
 import { count } from '../../lib/text'
 import { BackendError, FAILURE_TEXT, failureKind } from '../../data/liveWorkspace'
 import {
   compareBundles, compareScenarios, confirmRebase, confirmScenarioPaper, deleteBundle, deleteScenario, duplicateBundle, duplicateScenario, evaluateSaved,
-  listBundles, listScenarios, previewRebase, previewScenarioPaper, readBundle, refreshScenarioReferences, renameScenario, runUnderlyingStress,
+  listBundles, listScenarios, previewRebase, previewScenarioPaper, readBundle, refreshScenarioReferences, renameBundle, renameScenario, runUnderlyingStress, previewBundleRebase, confirmBundleRebase,
   type BundleComparison, type Comparison, type DenominationResult, type Evaluation, type PaperConversionPreview, type RebasePreview, type SavedScenario,
   type ScenarioRoot, type StressResult,
 } from '../../data/live/scenarios'
@@ -18,7 +19,7 @@ import { BundleCompare } from './BundleCompare'
 import { contract, instant, native, num, pricePlaces } from './common'
 
 /** A backend ratio (decimal string) as a signed percentage; unavailable stays unavailable. */
-export const pct = (d: string | null) => { const n = num(d); return n == null ? 'Unavailable' : `${n > 0 ? '+' : ''}${(n * 100).toFixed(2)}%` }
+export const pct = (d: string | null) => { const n = num(d); return n == null ? '—' : `${n > 0 ? '+' : ''}${(n * 100).toFixed(2)}%` }
 export function errorText(e: unknown) {
   const code = e instanceof BackendError ? e.code : ''
   if (/baseline_preview_(expired|unavailable)/.test(code)) return 'The frozen baseline expired. Recapture it to continue.'
@@ -29,7 +30,7 @@ export function errorText(e: unknown) {
 }
 
 const COVERAGE: Record<string, string> = { complete_selected_model: 'every position covered', supported_subset: 'positions with reviewed rules only', confirmed_no_open_exposure: 'no open positions', unavailable_or_supported_subset: 'some positions have no reviewed settlement rule' }
-const range = (w: string | null, b: string | null, asset: string) => (w == null || b == null ? 'Unavailable' : `${native(w, asset)} to ${native(b, asset)}`)
+const range = (w: string | null, b: string | null, asset: string) => (w == null || b == null ? '—' : `${native(w, asset)} to ${native(b, asset)}`)
 export function ResultView({ r, asset, name }: { r: Evaluation; asset: string; name: (id: string) => string }) {
   const b = r.bridge, short = r.funding.filter((f) => f.shortfall && f.shortfall !== '0')
   const cond = r.settlement.conditional, ver = r.settlement.verified
@@ -39,7 +40,7 @@ export function ResultView({ r, asset, name }: { r: Evaluation; asset: string; n
     <div className="tiles">
       <Tile label="Starting value" value={native(b.startingValue, asset)} />
       <Tile label="Ending value" value={native(b.endingValue, asset)} foot={b.endingValue == null ? 'Needs every fee and mark' : undefined} />
-      <Tile label="Fees" value={b.fees == null ? 'Unknown' : native(b.fees, asset)} />
+      <Tile label="Fees" value={b.fees == null ? 'Not set' : native(b.fees, asset)} />
       <Tile label="Change" value={pct(b.normalizedChange)} foot={b.normalizedChange == null ? 'Needs a funded draft with known values' : undefined} />
     </div>
     <dl className="kv">
@@ -53,7 +54,7 @@ export function ResultView({ r, asset, name }: { r: Evaluation; asset: string; n
     {short.length > 0 && <p className="t2">Shortfall: {short.map((f) => native(f.shortfall, asset)).join(', ')}</p>}
     {r.positions.length > 0 && <div className="dt-wrap"><table className="dt">
       <thead><tr><th scope="col">Position</th><th scope="col" className="r">Before</th><th scope="col" className="r">After</th><th scope="col" className="r">Mark</th><th scope="col" className="r">Value</th><th scope="col" className="r">Unrealized</th></tr></thead>
-      <tbody>{r.positions.map((p) => <tr key={p.bucket + p.instrument}><td>{name(p.instrument)}</td><td className="r tnum">{p.initialQuantity == null ? '—' : num(p.initialQuantity)}</td><td className="r tnum">{p.quantity == null ? 'Unknown' : num(p.quantity)}</td>
+      <tbody>{r.positions.map((p) => <tr key={p.bucket + p.instrument}><td>{name(p.instrument)}</td><td className="r tnum">{p.initialQuantity == null ? '—' : num(p.initialQuantity)}</td><td className="r tnum">{p.quantity == null ? '—' : num(p.quantity)}</td>
         <td className="r">{p.mark == null ? 'No mark' : contract(p.mark, pricePlaces(p.mark), asset)}</td><td className="r">{native(p.value, asset)}</td><td className="r">{native(p.unrealized, asset)}</td></tr>)}</tbody>
     </table></div>}
   </>)
@@ -67,7 +68,7 @@ function CompareView({ c }: { c: Comparison }) {
     {differ.length > 0 ? <Callout tone="warn" icon="alert">These scenarios differ in: {differ.map(([, l]) => l.toLowerCase()).join(', ')}. Compare their figures with that in mind.</Callout> : <Callout icon="info">These scenarios share their asset, baseline and assumptions.</Callout>}
     <div className="dt-wrap"><table className="dt">
       <thead><tr><th scope="col">Scenario</th><th scope="col">Status</th><th scope="col" className="r">Ending value</th><th scope="col" className="r">Fees</th><th scope="col" className="r">Change</th></tr></thead>
-      <tbody>{c.items.map((i) => <tr key={i.id}><td>{i.name}</td><td className="t2">{STATUS[i.result.status] ?? i.result.status}</td><td className="r">{native(i.result.bridge.endingValue, i.result.asset)}</td><td className="r">{i.result.bridge.fees == null ? 'Unknown' : native(i.result.bridge.fees, i.result.asset)}</td>
+      <tbody>{c.items.map((i) => <tr key={i.id}><td>{i.name}</td><td className="t2">{STATUS[i.result.status] ?? i.result.status}</td><td className="r">{native(i.result.bridge.endingValue, i.result.asset)}</td><td className="r">{i.result.bridge.fees == null ? 'Not set' : native(i.result.bridge.fees, i.result.asset)}</td>
         <td className="r">{pct(i.result.bridge.normalizedChange)}</td></tr>)}</tbody>
     </table></div>
   </>)
@@ -80,12 +81,12 @@ export function DenominationView({ d }: { d: DenominationResult }) {
       <Tile label={`Starting value (${cur})`} value={native(d.startingValue, cur)} />
       <Tile label={`Ending value (${cur})`} value={native(d.endingValue, cur)} />
       <Tile label="Investment gain" value={native(d.investmentGain, cur)} />
-      <Tile label="Fees" value={d.fees == null ? 'Unknown' : native(d.fees, cur)} />
+      <Tile label="Fees" value={d.fees == null ? 'Not set' : native(d.fees, cur)} />
     </div>
     <div className="dt-wrap"><table className="dt">
       <thead><tr><th scope="col">Asset</th><th scope="col">Status</th><th scope="col" className="r">Ending value (native)</th><th scope="col" className="r">Rate to {cur}</th></tr></thead>
       <tbody>{d.components.map((c) => { const r = d.rates.find((x) => x.asset === c.asset)
-        return <tr key={c.asset}><td>{c.asset}</td><td className="t2">{STATUS[c.status] ?? c.status}</td><td className="r">{native(c.bridge.endingValue, c.asset)}</td><td className="r tnum">{r?.rate ?? 'Unavailable'}</td></tr> })}</tbody>
+        return <tr key={c.asset}><td>{c.asset}</td><td className="t2">{STATUS[c.status] ?? c.status}</td><td className="r">{native(c.bridge.endingValue, c.asset)}</td><td className="r tnum">{r?.rate ?? '—'}</td></tr> })}</tbody>
     </table></div>
     <p className="t3">Each asset is calculated in its own currency and converted at the reference rates shown. {d.jointSettlement ? 'A joint settlement range across assets isn’t available; see each asset’s own scenario.' : ''}</p>
   </>)
@@ -97,7 +98,9 @@ type View = { kind: 'one'; id: string; v: Evaluation | null; error: string | nul
   | { kind: 'compare'; v: Comparison | null; error: string | null } | { kind: 'bundles'; v: BundleComparison | null; error: string | null }
 type Dialog = { kind: 'rename' | 'duplicate' | 'delete' | 'paper' | 'rebase'; s: SavedScenario; bundle: boolean }
 
-export function SavedScenarios({ root, scratch, tick, name, onChanged }: { root: ScenarioRoot; scratch: boolean; tick: number; name: (id: string) => string; onChanged: () => void }) {
+export function SavedScenarios({ root, scratch, tick, name, onChanged, onOpen, activeId, comparedElsewhere = false, title = 'Saved scenarios', id = 'saved', readOnly = false }: { root: ScenarioRoot; title?: string; id?: string; readOnly?: boolean; scratch: boolean; tick: number; name: (id: string) => string; onChanged: () => void
+  /** Reopens a saved multi-asset scenario in Build (its own frozen baseline). */ onOpen?: (s: SavedScenario) => void; activeId?: string | null
+  /** Multi-asset scenarios are compared in the Lab's own Compare view; this list then only manages them. */ comparedElsewhere?: boolean }) {
   const [tab, setTab] = useState<Kind>('Multi-asset')
   const bundle = tab === 'Multi-asset'
   const [list, setList] = useState<{ key: string; v: SavedScenario[] | null; error: string | null } | null>(null)
@@ -115,6 +118,7 @@ export function SavedScenarios({ root, scratch, tick, name, onChanged }: { root:
   const toast = useToast()
   const done = (text: string) => { toast(text); setDialog(null); setReload((r) => r + 1); onChanged() }
   const open = async (s: SavedScenario) => {
+    if (bundle && onOpen) { onOpen(s); return }
     if (bundle) {
       setView({ kind: 'bundle', id: s.id, v: null, error: null })
       try { const r = await readBundle(root, s.id); setView((x) => (x?.kind === 'bundle' && x.id === s.id ? { ...x, v: r.result } : x)) }
@@ -139,29 +143,35 @@ export function SavedScenarios({ root, scratch, tick, name, onChanged }: { root:
   }
   const switchTab = (t: Kind) => { setTab(t); setPicked([]); setView(null) }
   const max = bundle ? 4 : 8
+  const pick = !(bundle && comparedElsewhere), cols = pick ? 4 : 3
   return (
-    <Card id="saved" flush>
-      <CardHeader title="Saved scenarios" sub="Each keeps its own frozen baseline; reopening it doesn’t use newer prices."
+    <Card id={id} flush>
+      <CardHeader title={title} sub="Each keeps its own frozen baseline; reopening it doesn’t use newer prices."
         right={<span className="row"><Seg label="Saved kind" options={['Scenarios', 'Multi-asset'] as const} value={tab} onChange={switchTab} />
-          <Button size="sm" variant="ghost" disabled={picked.length < 2 || picked.length > max} onClick={() => void compare()}>Compare{picked.length >= 2 ? ` ${picked.length}` : ''}</Button></span>} />
+          {pick && <Button size="sm" variant="ghost" disabled={picked.length < 2 || picked.length > max} onClick={() => void compare()}>Compare{picked.length >= 2 ? ` ${picked.length}` : ''}</Button>}</span>} />
       <div className="dt-wrap">
         <table className="dt">
-          <thead><tr><th scope="col"><span className="sr-only">Compare</span></th><th scope="col">Name</th><th scope="col">Updated</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
+          <thead><tr>{pick && <th scope="col"><span className="sr-only">Compare</span></th>}<th scope="col">Name</th><th scope="col">Updated</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
           <tbody>
-            {!cur && <tr><td colSpan={4}><div className="skeleton tx-skel" /></td></tr>}
-            {cur?.error && <tr><td colSpan={4}><div className="empty" role="status"><p>Saved scenarios couldn’t be loaded. {cur.error}</p><button type="button" className="link" onClick={() => setReload((r) => r + 1)}>Try again</button></div></td></tr>}
-            {cur?.v?.length === 0 && <tr><td colSpan={4}><div className="empty"><p>{bundle ? 'No saved multi-asset scenarios yet.' : 'No saved scenarios yet.'}</p></div></td></tr>}
+            {!cur && <tr><td colSpan={cols}><div className="skeleton tx-skel" /></td></tr>}
+            {cur?.error && <tr><td colSpan={cols}><div className="empty" role="status"><p>Saved scenarios couldn’t be loaded. {cur.error}</p><button type="button" className="link" onClick={() => setReload((r) => r + 1)}>Try again</button></div></td></tr>}
+            {cur?.v?.length === 0 && <tr><td colSpan={cols}><div className="empty"><p>{bundle ? 'No saved multi-asset scenarios yet.' : 'No saved scenarios yet.'}</p></div></td></tr>}
             {cur?.v?.map((s) => <tr key={s.id} className={cx(view && 'id' in view && view.id === s.id && 'on')}>
-              <td><input type="checkbox" aria-label={`Compare ${s.name}`} checked={picked.includes(s.id)} onChange={(e) => setPicked((p) => (e.target.checked ? [...p, s.id] : p.filter((x) => x !== s.id)))} /></td>
+              {pick && <td><input type="checkbox" aria-label={`Compare ${s.name}`} checked={picked.includes(s.id)} onChange={(e) => setPicked((p) => (e.target.checked ? [...p, s.id] : p.filter((x) => x !== s.id)))} /></td>}
               <td>{s.name}</td><td className="t2">{s.updatedAt ? instant(s.updatedAt) : '—'}</td>
               <td className="r"><span className="row" style={{ justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-                <Button size="sm" variant="ghost" onClick={() => void open(s)}>Open</Button>
-                {!bundle && <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'rename', s, bundle })}>Rename</Button>}
-                <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'duplicate', s, bundle })}>Duplicate</Button>
-                {!bundle && (scratch ? <Button size="sm" variant="ghost" onClick={() => void refresh(s)}>Update references</Button>
-                  : <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'rebase', s, bundle })}>Rebase…</Button>)}
-                <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'paper', s, bundle })}>Create paper portfolio…</Button>
-                <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'delete', s, bundle })}>Delete…</Button>
+                <Button size="sm" variant="ghost" disabled={bundle && !!onOpen && activeId === s.id} onClick={() => void open(s)}>{bundle && onOpen ? (activeId === s.id ? 'Open now' : 'Open in Build') : 'Open'}</Button>
+                {!readOnly && <Menu label={`More actions for ${s.name}`} width={240} trigger={(t) => <button type="button" className="btn btn-sm btn-ghost" aria-label={`More actions for ${s.name}`} {...t}><Icon name="more" size={15} /></button>}>
+                  {(close) => <>
+                    <button type="button" role="menuitem" className="menu-i" onClick={() => { close(); setDialog({ kind: 'rename', s, bundle }) }}>Rename</button>
+                    <button type="button" role="menuitem" className="menu-i" onClick={() => { close(); setDialog({ kind: 'duplicate', s, bundle }) }}>Duplicate</button>
+                    {bundle ? (!scratch && <button type="button" role="menuitem" className="menu-i" onClick={() => { close(); setDialog({ kind: 'rebase', s, bundle }) }}>Rebase…</button>)
+                      : scratch ? <button type="button" role="menuitem" className="menu-i" onClick={() => { close(); void refresh(s) }}>Update references</button>
+                      : <button type="button" role="menuitem" className="menu-i" onClick={() => { close(); setDialog({ kind: 'rebase', s, bundle }) }}>Rebase…</button>}
+                    <button type="button" role="menuitem" className="menu-i" onClick={() => { close(); setDialog({ kind: 'paper', s, bundle }) }}>Create paper portfolio…</button>
+                    <button type="button" role="menuitem" className="menu-i" onClick={() => { close(); setDialog({ kind: 'delete', s, bundle }) }}>Delete…</button>
+                  </>}
+                </Menu>}
               </span></td></tr>)}
           </tbody>
         </table>
@@ -175,12 +185,13 @@ export function SavedScenarios({ root, scratch, tick, name, onChanged }: { root:
         {view.kind === 'bundles' && view.v && <BundleCompare comparison={view.v} />}
       </div>}
       {dialog?.kind === 'rename' && <NameDialog title="Rename scenario" action="Rename" initial={dialog.s.name} onClose={() => setDialog(null)}
-        run={async (n) => { await renameScenario(root, dialog.s.id, dialog.s.revision, n); done(`Renamed to ${n}`) }} />}
+        run={async (n) => { await (dialog.bundle ? renameBundle : renameScenario)(root, dialog.s.id, dialog.s.revision, n); done(`Renamed to ${n}`) }} />}
       {dialog?.kind === 'duplicate' && <NameDialog title="Duplicate scenario" action="Duplicate" initial={`${dialog.s.name} (copy)`.slice(0, 120)} onClose={() => setDialog(null)}
         run={async (n) => { await (dialog.bundle ? duplicateBundle : duplicateScenario)(root, dialog.s.id, n); done(`Saved ${n}`) }} />}
       {dialog?.kind === 'delete' && <DeleteDialog s={dialog.s} onClose={() => setDialog(null)}
         run={async () => { await (dialog.bundle ? deleteBundle : deleteScenario)(root, dialog.s.id, dialog.s.revision); setView(null); setPicked((p) => p.filter((x) => x !== dialog.s.id)); done(`Deleted ${dialog.s.name}`) }} />}
-      {dialog?.kind === 'rebase' && <RebaseDialog root={root} s={dialog.s} onClose={() => setDialog(null)} onDone={done} />}
+      {dialog?.kind === 'rebase' && (dialog.bundle ? <BundleRebaseDialog root={root} s={dialog.s} onClose={() => setDialog(null)} onDone={done} />
+        : <RebaseDialog root={root} s={dialog.s} onClose={() => setDialog(null)} onDone={done} />)}
       {dialog?.kind === 'paper' && <ScenarioToPaper root={root} scenario={dialog.s} bundle={dialog.bundle} onClose={() => setDialog(null)} />}
     </Card>
   )
@@ -234,6 +245,34 @@ function RebaseDialog({ root, s, onClose, onDone }: { root: ScenarioRoot; s: Sav
       {v.limitation && <p className="t3">{v.limitation.replaceAll('_', ' ')}</p>}
       {v.result && <dl className="kv"><div><dt>Ending value after rebase</dt><dd>{native(v.result.bridge.endingValue, v.result.asset)}</dd></div><div><dt>Change</dt><dd>{pct(v.result.bridge.normalizedChange)}</dd></div></dl>}
       <label className="check"><input type="checkbox" checked={copy} onChange={(e) => setCopy(e.target.checked)} />Keep the original and save the rebased scenario as a copy</label>
+    </>}
+  </Modal>
+}
+
+/** Rebase of a saved multi-asset scenario: the backend recaptures every asset's baseline at the current cutoff with the
+ *  same changes, previews the result, and confirm replaces the saved scenario with exactly that preview. */
+const CHANGE_LABEL: Record<string, string> = { holdings: 'holding', cash: 'cash balance', instruments: 'reference', rules: 'settlement rule', constraintsChanged: 'relationship set', aliasesChanged: 'identity set' }
+function BundleRebaseDialog({ root, s, onClose, onDone }: { root: ScenarioRoot; s: SavedScenario; onClose: () => void; onDone: (t: string) => void }) {
+  const [asOf] = useState(() => new Date().toISOString())
+  const [pv, setPv] = useState<{ v?: Awaited<ReturnType<typeof previewBundleRebase>>; error?: string } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [again, setAgain] = useState(0)
+  useEffect(() => { let on = true; setPv(null); previewBundleRebase(root, s.id, s.revision, asOf).then((v) => on && setPv({ v }), (e) => on && setPv({ error: errorText(e) })); return () => { on = false } }, [root.kind, root.id, s.id, s.revision, asOf, again]) // eslint-disable-line react-hooks/exhaustive-deps
+  const v = pv?.v, changes = v?.changes.flatMap((c) => Object.entries(c.counts).map(([k, n]) => `${count(n, CHANGE_LABEL[k] ?? k)} (${c.asset})`)) ?? []
+  const confirm = async () => {
+    if (!v?.token || busy) return
+    setBusy(true)
+    try { await confirmBundleRebase(root, s.id, s.revision, v.token); onDone(`Rebased ${s.name}`) } catch (e) { setPv({ error: errorText(e) }) } finally { setBusy(false) }
+  }
+  return <Modal title="Rebase onto the current portfolio" sub={s.name} width={600} onClose={onClose}
+    footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button disabled={!v?.token || busy} onClick={() => void confirm()}>{busy ? 'Rebasing…' : 'Replace with rebased'}</Button></>}>
+    <p className="t2">The scenario’s changes are applied to this portfolio’s holdings, cash and marks at {instant(asOf)}. The saved scenario is replaced only when you confirm. Duplicate it first to keep the original.</p>
+    {!pv && <div className="skeleton" style={{ height: 80 }} />}
+    {pv?.error && <Callout tone="warn" icon="alert">Not rebased. {pv.error} <button type="button" className="link" onClick={() => setAgain((n) => n + 1)}>Preview again</button></Callout>}
+    {v && <>
+      {v.conflict && <Callout tone="warn" icon="alert">The changes no longer apply to the current portfolio ({v.conflict.replaceAll('_', ' ')}). Edit the scenario before rebasing.</Callout>}
+      <p className="t3">{changes.length ? `Changed since the scenario’s baseline: ${changes.join(', ')}.` : 'Nothing changed in the portfolio since this scenario’s baseline.'}</p>
+      {v.result && <dl className="kv"><div><dt>Value at reference marks after rebase</dt><dd>{native(v.result.endingValue, v.result.currency)}</dd></div><div><dt>Investment change</dt><dd>{native(v.result.investmentGain, v.result.currency)}</dd></div></dl>}
     </>}
   </Modal>
 }

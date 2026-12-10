@@ -14,6 +14,7 @@
    result; this card only builds the configuration and shows the backend's result. Fees are unknown unless chosen,
    never assumed zero; a missing reference leaves the operation unconstructed, never guessed. Amounts stay decimal
    strings. A replay is hypothetical: it never changes this portfolio, its analytics or its risk. */
+import { readOnlyDemo, useReadOnlyDemo } from '../../lib/readOnlyDemo'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Callout, Card, CardHeader, Chip, Seg, Tile } from '../../components/ui'
 import { Modal, useToast } from '../../components/overlays'
@@ -24,7 +25,7 @@ import { count } from '../../lib/text'
 import { BackendError, FAILURE_TEXT, failureKind } from '../../data/liveWorkspace'
 import { providerCode } from '../../data/live/marketCatalog'
 import {
-  compareReplays, deleteReplay, duplicateReplay, ensureCollection, evaluateReplay, listReplays, readReplay, renameReplay, saveReplay,
+  compareReplays, deleteReplay, duplicateReplay, ensureCollection, findCollection, evaluateReplay, listReplays, readReplay, renameReplay, saveReplay,
   type ReplayComparison, type ReplayDetail, type ReplayListItem, type ReplayPreview, type ReplaySummary, type SavedReplay,
 } from '../../data/live/simulations'
 import type { ValuedHolding } from '../../data/live/contracts'
@@ -36,7 +37,7 @@ const qty = (d: string | null) => { const n = num(d); return n == null ? '—' :
 
 const VENUE_ASSET: Record<string, string> = { polymarket: 'USDC', kalshi: 'USD', hyperliquid: 'USDC', jupiter: 'JUPUSD' }
 const VENUES = Object.keys(VENUE_ASSET)
-const pct = (r: { value: number } | null) => (r == null ? 'Unavailable' : `${(r.value * 100).toFixed(1)}%`)
+const pct = (r: { value: number } | null) => (r == null ? '—' : `${(r.value * 100).toFixed(1)}%`)
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 /** A calendar date the input produced, as UTC midnight, or null (an empty or impossible date never reaches toISOString). */
 const dateStart = (d: string): string | null => {
@@ -48,7 +49,7 @@ const dec = (v: string) => { const p = parseDecimal(v, 8); return p.ok ? (p as {
 const DIMENSION: Record<string, string> = { period: 'Same period', reporting: 'Same reporting currency', methodology: 'Same methodology', fees: 'Same fee assumptions', sharedEvidence: 'No shared evidence changed', grid: 'Common valuation dates', coverage: 'Complete coverage' }
 const REASON: Record<string, string> = {
   missing_execution_reference: 'no reference price near that date', entry_not_constructed: 'its entry wasn’t constructed', missing_trading_window: 'the market’s trading window isn’t verified',
-  insufficient_cash: 'not enough cash in its account', outside_window: 'outside the replay window', unknown_hypothetical_fee: 'fee unknown', assumed_trading_window: 'trading window assumed',
+  insufficient_cash: 'not enough cash in its account', outside_window: 'outside the replay window', unknown_hypothetical_fee: 'no fee set', assumed_trading_window: 'trading window assumed',
 }
 const reason = (c: string) => REASON[c] ?? c.replace(/^replay_/, '').replaceAll('_', ' ')
 const errText = (e: unknown) => {
@@ -70,6 +71,7 @@ interface Pos {
 }
 
 export function ReplayCard({ holdings, asset, asOf, names, markets }: { holdings: ValuedHolding[]; asset: string; asOf: string; names: (id: string) => string; markets?: Map<string, string> }) {
+  const readOnly = useReadOnlyDemo()
   const [tab, setTab] = useState<'Build' | 'Result' | 'Saved'>('Build')
   // The replay window ends at the cutoff the card opened with, so a background refresh never changes a preview's identity.
   const [cutoff] = useState(asOf)
@@ -133,7 +135,7 @@ export function ReplayCard({ holdings, asset, asOf, names, markets }: { holdings
   const run = async () => {
     if (!config) return
     setState({ busy: true, config: key })
-    try { const c = await ensureCollection(); setState({ preview: await evaluateReplay(c, config), config: key }); setTab('Result') }
+    try { const c = await (await readOnlyDemo() ? findCollection() : ensureCollection()); if (!c) throw new Error('Historical Replay needs a provisioned demo workspace.'); setState({ preview: await evaluateReplay(c, config), config: key }); setTab('Result') }
     catch (e) { setState({ error: errText(e), config: key }) }
   }
   const [tick, setTick] = useState(0)
@@ -143,7 +145,7 @@ export function ReplayCard({ holdings, asset, asOf, names, markets }: { holdings
     <Card id="replay">
       <CardHeader title="Historical replay" sub="What if you had held these positions over a past period. Hypothetical: it never changes this portfolio."
         info="Build it from any catalog market with virtual funding. The backend prices each operation from its own reference history and freezes the result. Fees stay unknown unless you set them, and a missing price leaves that operation out, never guessed."
-        right={<Seg label="Replay view" options={['Build', 'Result', 'Saved'] as const} value={tab} onChange={setTab} disabled={(o) => (o === 'Result' && !last ? 'Replay first' : null)} />} />
+        right={<Seg label="Replay view" options={readOnly ? ['Build', 'Result'] as const : ['Build', 'Result', 'Saved'] as const} value={tab} onChange={setTab} disabled={(o) => (o === 'Result' && !last ? 'Replay first' : null)} />} />
       {tab === 'Build' && <div className="card-b">
         <div className="comp-bar" style={{ flexWrap: 'wrap' }}>
           <span className="tool">Mode<Seg label="Replay mode" options={['Research', 'Knowledge at the time'] as const} value={mode} onChange={setMode} /></span>
@@ -184,7 +186,7 @@ export function ReplayCard({ holdings, asset, asOf, names, markets }: { holdings
                   <input className="num-input" inputMode="decimal" aria-label={`${p.size === 'amount' ? 'Amount' : p.size === 'quantity' ? 'Contracts' : 'Share'} for ${p.title}`} placeholder={p.size === 'weight' ? '0.25' : '0'} value={p.value} onChange={(e) => edit(p.key, { value: e.target.value })} /></span></td>
                 <td><span className="row"><select className="select" aria-label={`Price for ${p.title}`} value={p.exec} onChange={(e) => edit(p.key, { exec: e.target.value as Pos['exec'] })}><option value="reference">Reference on that date</option><option value="assumed">My price</option></select>
                   {p.exec === 'assumed' && <input className="num-input" inputMode="decimal" aria-label={`Assumed price for ${p.title}`} placeholder="0.50" value={p.price} onChange={(e) => edit(p.key, { price: e.target.value })} />}</span></td>
-                <td><span className="row"><select className="select" aria-label={`Fee for ${p.title}`} value={p.fee} onChange={(e) => edit(p.key, { fee: e.target.value as FeeMode })}><option value="unknown">Unknown</option><option value="provider">Venue schedule</option><option value="zero">No fee</option><option value="fixed">Fixed amount</option><option value="rate">Rate of notional</option></select>
+                <td><span className="row"><select className="select" aria-label={`Fee for ${p.title}`} value={p.fee} onChange={(e) => edit(p.key, { fee: e.target.value as FeeMode })}><option value="unknown">Not set</option><option value="provider">Venue schedule</option><option value="zero">No fee</option><option value="fixed">Fixed amount</option><option value="rate">Rate of notional</option></select>
                   {(p.fee === 'fixed' || p.fee === 'rate') && <input className="num-input" inputMode="decimal" aria-label={`Fee ${p.fee === 'rate' ? 'rate' : 'amount'} for ${p.title}`} placeholder={p.fee === 'rate' ? '0.02' : '0.00'} value={p.feeValue} onChange={(e) => edit(p.key, { feeValue: e.target.value })} />}</span></td>
                 <td><span className="row"><input className="text-input" type="date" aria-label={`Exit date for ${p.title}`} value={p.exit} min={p.entry} max={through} onChange={(e) => edit(p.key, { exit: e.target.value })} />
                   {p.exit && <input className="num-input" inputMode="decimal" aria-label={`Contracts sold at exit for ${p.title}`} placeholder="Contracts" value={p.exitQty} onChange={(e) => edit(p.key, { exitQty: e.target.value })} />}</span></td>
@@ -202,9 +204,9 @@ export function ReplayCard({ holdings, asset, asOf, names, markets }: { holdings
       {tab === 'Result' && last?.preview && <div className="card-b">
         {last.config !== key && <Callout icon="info">The setup changed since this result. Replay again to update it.</Callout>}
         <ReplayResult s={last.preview.summary} d={last.preview.detail} title={titleOf} />
-        <SaveReplay preview={last.preview} onSaved={() => { setTick((t) => t + 1); toast('Replay saved') }} />
+        {!readOnly && <SaveReplay preview={last.preview} onSaved={() => { setTick((t) => t + 1); toast('Replay saved') }} />}
       </div>}
-      {tab === 'Saved' && <div className="card-b"><SavedReplays tick={tick} onChanged={() => setTick((t) => t + 1)} /></div>}
+      {!readOnly && tab === 'Saved' && <div className="card-b"><SavedReplays tick={tick} onChanged={() => setTick((t) => t + 1)} /></div>}
       {search && <Modal title="Add a market to the replay" sub="Any catalog market, open or closed. Choose one outcome." width={720} onClose={() => setSearch(false)} footer={<Button variant="ghost" onClick={() => setSearch(false)}>Done</Button>}>
         <MarketSearch allowClosed isPicked={(p) => !!p.i.canonicalOutcomeId && positions.some((x) => x.instrumentId === p.i.canonicalOutcomeId)}
           blocked={(p) => (p.i.canonicalOutcomeId && positions.some((x) => x.instrumentId === p.i.canonicalOutcomeId) ? 'In this replay' : null)}
@@ -265,13 +267,13 @@ function ReplayResult({ s, d, title }: { s: ReplaySummary; d: ReplayDetail; titl
           yFmt={(v) => v.toLocaleString('en-US', { maximumFractionDigits: 0 })}
           readout={(t) => { const h = d.history.find((x) => x.asOf === t); return h && <><div className="t3">{instant(t)}</div><b>{h.value != null ? native(String(h.value), s.currency) : `Known part ${native(h.known == null ? null : String(h.known), s.currency)}`}</b>{h.quality && <div className="t3">{h.quality.replaceAll('_', ' ')}</div>}</> }} />
       : <p className="unavailable">Needs at least two valued dates.</p>}
-    {!complete && d.history.length > 1 && <p className="t3">The complete value is unavailable on these dates; the dashed line is only the part with known values.</p>}
+    {!complete && d.history.length > 1 && <p className="t3">Some positions have no reference price on these dates, so the dashed line covers only the positions with one.</p>}
     <h4 className="comp-h">Funding</h4>
     <div className="dt-wrap"><table className="dt compact"><thead><tr><th scope="col">Account</th><th scope="col" className="r">Starting capital</th><th scope="col" className="r">Lowest known cash</th><th scope="col" className="r">Closing cash</th></tr></thead>
-      <tbody>{d.funding.map((b) => <tr key={b.id}><td>{venueName(b.venue)} {b.asset}</td><td className="r">{native(b.capital, b.asset)}</td><td className="r">{native(b.minimumKnownCash, b.asset)}</td><td className="r">{b.closingCash == null ? 'Unknown' : native(b.closingCash, b.asset)}</td></tr>)}</tbody></table></div>
+      <tbody>{d.funding.map((b) => <tr key={b.id}><td>{venueName(b.venue)} {b.asset}</td><td className="r">{native(b.capital, b.asset)}</td><td className="r">{native(b.minimumKnownCash, b.asset)}</td><td className="r">{b.closingCash == null ? '—' : native(b.closingCash, b.asset)}</td></tr>)}</tbody></table></div>
     <h4 className="comp-h">Operations</h4>
     <div className="dt-wrap"><table className="dt compact"><thead><tr><th scope="col">Date</th><th scope="col">Position</th><th scope="col">Type</th><th scope="col" className="r">Contracts</th><th scope="col" className="r">Price</th><th scope="col" className="r">Gross</th><th scope="col" className="r">Fee</th></tr></thead>
-      <tbody>{d.positions.flatMap((p) => p.operations.map((o) => <tr key={p.id + o.id}><td className="t2">{o.at ? instant(o.at) : '—'}</td><td>{posTitle(p.id)}</td><td>{OP[o.type] ?? o.type}</td><td className="r tnum">{qty(o.quantity)}</td><td className="r tnum">{o.price == null ? '—' : contract(o.price, pricePlaces(o.price), assetOf(p.bucket))}</td><td className="r tnum">{o.gross == null ? '—' : native(o.gross, assetOf(p.bucket))}</td><td className="r tnum">{o.fee != null ? native(o.fee, assetOf(p.bucket)) : o.feeMode === 'unknown' ? 'Unknown' : '—'}</td></tr>))}
+      <tbody>{d.positions.flatMap((p) => p.operations.map((o) => <tr key={p.id + o.id}><td className="t2">{o.at ? instant(o.at) : '—'}</td><td>{posTitle(p.id)}</td><td>{OP[o.type] ?? o.type}</td><td className="r tnum">{qty(o.quantity)}</td><td className="r tnum">{o.price == null ? '—' : contract(o.price, pricePlaces(o.price), assetOf(p.bucket))}</td><td className="r tnum">{o.gross == null ? '—' : native(o.gross, assetOf(p.bucket))}</td><td className="r tnum">{o.fee != null ? native(o.fee, assetOf(p.bucket)) : o.feeMode === 'unknown' ? 'Not set' : '—'}</td></tr>))}
         {d.positions.every((p) => !p.operations.length) && <tr><td colSpan={7}><div className="empty"><p>No operation could be constructed.</p></div></td></tr>}</tbody></table></div>
     {d.warnings.length > 0 && <details className="rp-support"><summary>Evidence notes ({d.warnings.length})</summary><ul className="plain">{d.warnings.map((w, i) => <li key={i} className="t3">{posTitle(w.position)}{w.at ? `, ${day(w.at)}` : ''}: {reason(w.code)}</li>)}</ul></details>}
   </>

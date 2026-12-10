@@ -1,4 +1,4 @@
-import { demoMarketAt } from '../demo/dataset.js'
+import { demoMarketAt, readDemoDataset } from '../demo/dataset.js'
 import { classifyMarket } from './classification.js'
 import { boundNavigation } from './catalog-navigation.js'
 import { reviewedEvent, reviewedEventsByMarket } from './reviewed-classification.js'
@@ -19,7 +19,20 @@ const detailPage = z.object({
   offset: z.coerce.number().int().min(0).max(10_000).default(0),
 }).strict()
 
-export function registerMarketDetail(app: FastifyInstance, db: Database) {
+/** The approved Sample dataset's category for a canonical market it lists (same venue and native market), as of a
+ *  cutoff. The Sample's categories are the classification Overview, Analytics and Risk use for those markets. */
+export function approvedSampleCategories(settings: { path: string; cacheMs: number; allowFixture: boolean } | undefined) {
+  let cache: { value: Promise<Awaited<ReturnType<typeof readDemoDataset>> | null>; expires: number } | undefined
+  return async (provider: string, nativeMarket: string, cutoff: string): Promise<string | null> => {
+    if (!settings) return null
+    if (!cache || cache.expires <= Date.now()) cache = { value: readDemoDataset(settings.path, settings.allowFixture).catch(() => null), expires: Date.now() + settings.cacheMs }
+    const dataset = await cache.value
+    const row = dataset?.manifest.markets.find((market) => market.provider === provider && market.nativeMarket === nativeMarket)
+    return row && row.retrievedAt <= cutoff ? row.category : null
+  }
+}
+
+export function registerMarketDetail(app: FastifyInstance, db: Database, sampleCategory: (provider: string, nativeMarket: string, cutoff: string) => Promise<string | null> = async () => null) {
   // Names of several events at once (lists that label outcomes by their event), with the same owner checks as the
   // event detail. Events the owner can't read are omitted, never guessed.
   app.get('/market-events/names', async (request, reply) => {
@@ -73,7 +86,7 @@ export function registerMarketDetail(app: FastifyInstance, db: Database) {
     return db.transaction(async (tx) => {
       const items = []
       for (const id of query.data.ids) {
-        const detail = await marketDetail(tx, request.principalId!, id, cutoff)
+        const detail = await marketDetail(tx, request.principalId!, id, cutoff, sampleCategory)
         items.push(detail ? { id, status: 'available' as const, detail } : { id, status: 'not_found' as const })
       }
       return { items, asOf: cutoff, context: 'current_catalog_metadata' }
@@ -87,7 +100,7 @@ export function registerMarketDetail(app: FastifyInstance, db: Database) {
       return reply.code(422).send({ error: { code: 'invalid_market_detail_request' } })
     }
     const cutoff = new Date(query.data.asOf ?? Date.now()).toISOString()
-    const detail = await db.transaction((tx) => marketDetail(tx, request.principalId!, params.data.id, cutoff),
+    const detail = await db.transaction((tx) => marketDetail(tx, request.principalId!, params.data.id, cutoff, sampleCategory),
       { isolationLevel: 'repeatable read', accessMode: 'read only' })
     return detail ?? reply.code(404).send({ error: { code: 'not_found' } })
   })
@@ -124,7 +137,7 @@ async function eventDetail(tx: Tx, ownerId: string, id: string, limit: number, o
 }
 
 /** A market's detail at `cutoff`, or null when it doesn't exist or the owner can't read it. */
-async function marketDetail(tx: Tx, ownerId: string, id: string, cutoff: string) {
+async function marketDetail(tx: Tx, ownerId: string, id: string, cutoff: string, sampleCategory: (provider: string, nativeMarket: string, cutoff: string) => Promise<string | null>) {
   const [identity] = await tx.select({ market: markets, event: events }).from(markets)
     .innerJoin(events, eq(markets.eventId, events.id)).where(eq(markets.id, id))
   if (!identity) return null
@@ -155,7 +168,8 @@ async function marketDetail(tx: Tx, ownerId: string, id: string, cutoff: string)
   const [canonicalEventRow] = canonicalEventId ? await tx.select({ link: events.officialLink }).from(events).where(eq(events.id, canonicalEventId)) : []
   const canonicalEventLink = canonicalEventRow?.link ?? undefined
   const capturedCategory = nativeIdentity.kind === 'sample_capture'
-    ? demoMarketAt(nativeIdentity.historicalCapture, market.providerCode, market.externalId, cutoff)?.asOf?.category : null
+    ? demoMarketAt(nativeIdentity.historicalCapture, market.providerCode, market.externalId, cutoff)?.asOf?.category
+    : market.category ? null : await sampleCategory(market.providerCode, market.externalId, cutoff)
   const captureLink = nativeIdentity.kind === 'sample_capture'
     ? nativeIdentity.capture.markets.find((row) => row.provider === market.providerCode && row.nativeMarket === nativeIdentity.nativeId)?.publicLink
     : undefined

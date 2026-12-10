@@ -15,13 +15,13 @@ export type FailureKind = 'read_only' | 'authorization' | 'not_found' | 'unavail
 export const FAILURE_TEXT: Record<FailureKind, string> = {
   read_only: 'This public demo is read-only. Changes can’t be saved here.',
   authorization: 'Not authorized to read this portfolio.',
-  not_found: 'The backend has no such portfolio.',
+  not_found: 'This portfolio wasn’t found.',
   unavailable_evidence: 'The evidence for this view isn’t available.',
   provider: 'The market data provider didn’t respond.',
   rate_limited: 'Too many requests to the Scevia service just now. Try again in a minute.',
-  backend: 'The backend couldn’t calculate this.',
-  invalid_response: 'The backend returned a response Scevia couldn’t read.',
-  network: 'The backend couldn’t be reached.',
+  backend: 'Scevia couldn’t calculate this just now.',
+  invalid_response: 'Scevia received a response it couldn’t read.',
+  network: 'Scevia couldn’t be reached. Check your connection.',
   not_eligible: 'Not enough evidence for this view.',
 }
 export class BackendError extends Error {

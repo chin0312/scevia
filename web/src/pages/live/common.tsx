@@ -15,6 +15,8 @@ import { readEventNames } from '../../data/live/marketDetail'
 export const num = (d: string | null | undefined) => (d == null ? null : readDecimal(d))
 /** A backend amount in its own asset ("99.22 USDC"); missing is unavailable, never zero. */
 export const native = (d: string | null | undefined, asset: string, places = 2) => { const n = num(d); return n == null ? 'Unavailable' : fmtNative(n, asset, places) }
+/** A native amount in a table cell, where a figure that isn't established is a dash (its card explains why). */
+export const nativeOr = (d: string | null | undefined, asset: string, places = 2) => { const n = num(d); return n == null ? '—' : fmtNative(n, asset, places) }
 /** A contract price at its recorded precision. Use one `places` for values shown together (bid, ask, spread). */
 export const contract = (d: string | null | undefined, places: number, asset: string) => { const n = num(d); return n == null ? 'Unavailable' : fmtContractPrice(n, places, asset) }
 export { pricePlaces }
@@ -44,7 +46,7 @@ const REASON: Record<string, string> = {
   history_starts_after_period_start: 'The history starts after the period’s opening.',
   eligible_cash_flow_schedule_or_unique_bounded_root_missing: 'The external flows don’t give a single bounded rate.',
 }
-export const reasonText = (code: string | null) => (code ? REASON[code] ?? code.replaceAll('_', ' ') : 'Unavailable.')
+export const reasonText = (code: string | null) => (code ? REASON[code] ?? code.replaceAll('_', ' ') : 'Not enough evidence for this view.')
 export const QUALITY: Record<Quality, string> = { unavailable: 'Unavailable', carry_forward_reference_estimate: 'Estimate', reconstructed_selected_value: 'Reconstructed' }
 export const QUALITY_HELP: Record<Quality, string> = {
   unavailable: 'No valuation for this point.',
@@ -57,7 +59,10 @@ export const QualityChip = ({ q }: { q: Quality | null }) => (q === 'carry_forwa
 export function Unavailable<T>({ r, what }: { r: Outcome<T>; what: string }) {
   if (r.ok) return null
   if (r.code === 'loading_scope') return <p className="unavailable" role="status">Loading {what.toLowerCase()}…</p>
-  return <p className="unavailable" role="status">{what} unavailable. {r.kind === 'not_eligible' ? reasonText(r.code) : FAILURE_TEXT[r.kind]} <span className="mono">{r.kind === 'not_eligible' ? '' : r.code}</span></p>
+  // The evidence doesn't support this view: say why. A failure: say what couldn't load and what to do; the backend's
+  // code stays available to support (title), not in the sentence.
+  if (r.kind === 'not_eligible') return <p className="unavailable" role="status">{what}: {reasonText(r.code)}</p>
+  return <p className="unavailable" role="status" title={r.code}>Couldn’t load {what.toLowerCase()}. {FAILURE_TEXT[r.kind]}</p>
 }
 
 /** One backend read keyed by its inputs: a result for another key is never shown, and `retry` reads again. */
@@ -162,18 +167,19 @@ export function useSectionAsset(live: LivePortfolio, all: boolean, scope: LiveSc
 
 /** The backend valuation in the reporting currency (backend FX). Requested on a currency change without reloading the
  *  workspace; a revision that moved in between is reported instead of combined. */
-export function useReportingValuation(live: LivePortfolio) {
+export function useReportingValuation(live: LivePortfolio | null) {
   const { currency } = useReporting()
   const [state, setState] = useState<{ key: string; v: Valuation | null; failed: boolean }>({ key: '', v: null, failed: false })
-  const key = live.portfolioId + live.valuation.revision + currency
+  const key = live ? live.portfolioId + live.valuation.revision + currency : ''
   useEffect(() => {
+    if (!live) return
     let on = true
     reportingValuation(live, currency).then((v) => { if (on) setState({ key, v, failed: false }) }, () => { if (on) setState({ key, v: null, failed: true }) })
     return () => { on = false }
   }, [live, currency, key])
-  const v = state.key === key ? state.v : null
-  const moved = !!v && (v.financialRevision !== live.valuation.financialRevision || v.marketRevision !== live.valuation.marketRevision)
-  return { currency, valuation: v, loading: state.key !== key, failed: state.key === key && state.failed, moved }
+  const v = live && state.key === key ? state.v : null
+  const moved = !!v && !!live && (v.financialRevision !== live.valuation.financialRevision || v.marketRevision !== live.valuation.marketRevision)
+  return { currency, valuation: v, loading: !!live && state.key !== key, failed: !!live && state.key === key && state.failed, moved }
 }
 export const reporting = (v: number | null, currency: string) => fmtReporting(v, currency)
 

@@ -13,7 +13,7 @@ const scenarioBase = `(?:portfolios|simulations)/${id}/scenarios`
 const bundle = 'denomination-scenarios'
 // Reads: portfolio lists and read models, the Sample (and its Demo alias), notifications, simulation collections,
 // replays and scenarios, market and event detail, reference marks, and the catalog.
-const readRoutes = new RegExp(`^/(?:portfolios|sample|demo|providers|product-capabilities|notifications|simulations|fx/reference|preferences/reporting`
+const readRoutes = new RegExp(`^/(?:portfolios|sample|demo|providers|product-capabilities|notifications|simulations|scenario-examples/research|fx/reference|preferences/reporting`
   + `|simulations/${id}/replays|simulations/${id}/replays/${id}|markets/${id}|markets/details|market-events/${id}|market-events/details|market-events/names|market-references|market-catalog`
   + `|market-evidence/hyperliquid|${scenarioBase}|${scenarioBase}/${id}|${scenarioBase}/${bundle}|${scenarioBase}/${bundle}/${id}`
   + `|portfolios/${id}/(?:tracking|tracking/valuation|sources|imports|accounting/records|accounting/position-detail|accounting/instrument-catalog|analytics/(?:exposure|performance|scope|denominations|trade-research|reporting-performance|allocation-history|resolved-positions|settlement)|analytics/underlying-stress/${id}))$`)
@@ -28,7 +28,7 @@ const writeRoutes = new RegExp(`^/(?:sample|demo|demo/refresh|simulations|notifi
   + `|simulations/${id}/replays|simulations/${id}/replays/(?:evaluate|compare)|simulations/${id}/replays/${id}/duplicate`
   + `|${scenarioBase}|${scenarioBase}/(?:baseline|baseline/instruments|evaluate|evaluate-denominations|compare)`
   + `|${scenarioBase}/${id}/(?:duplicate|delete|instruments|rebase|refresh-references|paper/preview|paper/confirm)`
-  + `|${scenarioBase}/${bundle}|${scenarioBase}/${bundle}/compare|${scenarioBase}/${bundle}/${id}/(?:duplicate|delete|instruments|rebase|paper/preview|paper/confirm)`
+  + `|${scenarioBase}/${bundle}|${scenarioBase}/${bundle}/compare|${scenarioBase}/${bundle}/${id}/(?:draft|duplicate|delete|instruments|rebase|paper/preview|paper/confirm)`
   + `|portfolios/${id}/analytics/underlying-stress`
   + `|portfolios/${id}/(?:archive|restore|accounting/(?:accounts|manual-records|manual-records/preview|manual-records/confirm|adjustments/preview|adjustments/confirm|paper-settlements)`
   + `|imports/preview|imports/${id}/confirm|analytics/(?:overlap|conditional-settlement)))$`)

@@ -82,6 +82,20 @@ function classifySubject(venue: string, eventId: string, category: string | null
   return null
 }
 
+/** Venue category names mapped onto one provider-neutral set (the names the approved Sample and Kalshi use). Only the
+ *  spelling changes: a venue's own category is never reassigned, and an unknown name is kept as the venue wrote it. */
+const CATEGORY_NAMES: Record<string, string> = {
+  crypto: 'Crypto', cryptocurrency: 'Crypto', tech: 'Technology', technology: 'Technology', 'science and technology': 'Science and Technology',
+  sports: 'Sports', economics: 'Economics', economy: 'Economics', politics: 'Politics', elections: 'Elections', culture: 'Culture',
+  entertainment: 'Entertainment', climate: 'Climate', 'climate and weather': 'Climate', weather: 'Weather', world: 'World', financials: 'Financials',
+  finance: 'Financials', companies: 'Companies', health: 'Health', science: 'Science',
+}
+export function canonicalCategory(category: string | null | undefined): string | null {
+  const text = category?.trim()
+  if (!text) return null
+  return CATEGORY_NAMES[text.toLowerCase()] ?? text
+}
+
 export function classifyMarket(venue: string, eventId: string, category: string | null,
   expectedResolutionAt: Date | null | undefined, cutoff: string, underlying?: ReviewedUnderlying, binary = false, subject = '',
   reviewed?: ReviewedEvent | null, eventSubject = subject) {
@@ -98,7 +112,7 @@ export function classifyMarket(venue: string, eventId: string, category: string 
     : globalPrice ? 'crypto_price' : reviewed?.subcategory ?? subjectFacts?.subcategory ?? null
   const recorded = underlying?.underlying ?? reviewed?.underlying ?? subjectFacts?.underlying ?? null
   return {
-    category,
+    category: canonicalCategory(category),
     subcategory,
     underlyingSubject: compositionUnderlying(recorded, venue, eventId, category, eventSubject, subcategory),
     region: globalPrice && eventRegion.value === 'Unclassified'
