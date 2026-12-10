@@ -322,6 +322,46 @@ The checks covered:
 
 Row counts and content checksums of all 49 application tables were unchanged after both runs.
 
-### Post-deploy production observation
+### Production request budget decision (pre-deploy, isolated)
 
-Not started. After an authorized deployment, repeat the one-, four- and eight-reviewer browser workload against the public URL and compare it with the PR #15 production baseline above. Use the matching Railway HTTP logs and record 429s at the configured budget.
+`trustProxy` is off, so the rate-limit key is the connecting proxy address, and production visitors share one budget. The forwarded-header chain was not changed. A mixed workload ran on the prepared release database at 400 and 600 requests per minute: N portfolio reviewers (Overview, Analytics and Risk, cold then warm) plus N Lab reviewers (research example, Analyze, Compare with three variants, Replay). One Lab reviewer makes about 39 API requests.
+
+| Budget | Reviewers (N + N) | API requests | 429 | 5xx | Portfolio journeys | Lab journeys |
+| --- | --- | --- | --- | --- | --- | --- |
+| 400 | 4 | 475 | 24 | 0 | failed (step timeout) | 4/4 |
+| 400 | 8 | 529 | 103 | 0 | failed | 0/8 |
+| 600 | 4 | 509 | 2 | 0 | 4/4 | 4/4 |
+| 600 | 8 | 789 | 129 | 0 | failed | 0/8 |
+
+Process RSS peaked at about 330–505 MB. CPU peaked at about 1.1–1.5 cores locally.
+
+Production keeps `REQUESTS_PER_MINUTE=600`:
+- 400 can't serve four simultaneous mixed reviewers;
+- 600 serves them;
+- a higher shared value would mainly raise the abuse ceiling while every visitor shares one key.
+
+Eight simultaneous full reviewers exceed the shared budget. Serving them needs per-client keying from an established proxy chain (Issue #20).
+
+### Post-deploy production observation (2026-12-10, `0dc72c2`)
+
+This was a bounded smoke test: one reviewer per run, never concurrent, on the public URL after acceptance. Process caches were already warm from acceptance, so cold figures are first-visit browser figures, not first-process figures. The PR #15 production column (single session after a fresh deployment) is shown for reference.
+
+| Signal | PR #15 `c02acbd` | PR #16 `0dc72c2`, run 1 / 2 |
+| --- | ---: | ---: |
+| API requests (portfolio journey) | 40 | 40 / 40 |
+| API response bytes | 493,052 | about 490,000 / 490,000 |
+| HTTP errors / cancellations | 0 / 0 | 0 / 0 |
+| Browser API p50 / p95 | 472 / 5,098 ms | 187 / 339 ms, 188 / 314 ms |
+| Overview first figure | 2,337 ms | 1,975 / 1,731 ms ($4,043.87) |
+| Overview / Analytics / Risk settled (first visit) | 14,528 / 1,349 / 992 ms | 3,231 / 581 / 612 ms, 2,839 / 571 / 673 ms |
+| Warm navigation (slowest page) | 25 ms | 26 / 39 ms |
+| Research example opened / Compare ready (Lab journey) | n/a | 5,303 / 6,816 ms, then 1,658 / 2,652 ms |
+| Variant evaluation (API) | n/a | 227–254 ms each |
+
+Railway, during the release hour:
+- 946 HTTP requests: 94.2% 2xx, 0 5xx, 0 429;
+- 4xx were the 7 deliberate refused writes and 4 deliberate not-found checks; 4 were 499 browser cancellations;
+- service p95 124 ms, p99 662 ms;
+- CPU peaked at 0.45 vCPU and memory at 469 MB (limit 8 vCPU / 8 GB).
+
+No concurrent production load test was run. Issue #20 stays open for per-client rate limiting behind the shared proxy and continued observation.

@@ -71,9 +71,9 @@ These flags apply only to externally authenticated hosted_demo or production pro
 
 Secrets belong in application service variables or narrowly readable runtime mounts. Only the configured public issuer verification key may be bundled as a public artifact. Use an isolated authorized database to rehearse the Sample import, including native identities, outcome mappings, lifecycle evidence, archived quotes and required FX. Validate the private manifest before importing it, provision the external owner, and use the ordinary /v1/sample initializer. Copy approved evidence only and independently reconcile the seven open holdings and both settlement postings. A hosted configuration flag records operator authorization. It does not certify a provider license or deployment health.
 
-## PR #16 deployment handoff (not deployed)
+## PR #16 deployment handoff
 
-PR #16 has not been deployed. Every step below is a maintainer action. Secrets stay in Railway variables or private files and never go into Git, issue comments or command lines that get recorded.
+Deployed on 2026-12-10; see the release record below. Every step below is a maintainer action. Secrets stay in Railway variables or private files and never go into Git, issue comments or command lines that get recorded.
 
 **Before merging, prevent an unprepared auto-deploy.** The production service deployed main after PR #15 merged. If the service deploys main automatically, a PR #16 merge would start the new build against a database that has neither the revised Sample nor the research evidence. The app would still serve, but the research example would be incomplete and Build from scratch would be unavailable. Before merging, do one of the following:
 - pause automatic deploys for the service;
@@ -92,3 +92,23 @@ PR #16 has not been deployed. Every step below is a maintainer action. Secrets s
 | 9 | **Monitoring (#20).** Repeat the one-, four- and eight-reviewer workload against the public URL and compare with the PR #15 production baseline. Record 429s and p95 from Railway HTTP logs. | Railway logs |
 
 Rollback: redeploy `c02acbd`. If the Sample or evidence import must be undone, restore the step 1 backup to a separate instance, verify it, and switch only after that check.
+
+### PR #16 production release record (2026-12-10)
+
+- **Revision:** merged main `0dc72c233bbc9e7dee043e6672f4906634562916` (tree identical to the approved HEAD `7b8fc34`). Required CI passed. The previous executable was `c02acbd`, served by docs-only deployment `628b0a6`. The service has no deployment triggers, so automatic deploys stay off.
+- **Backup:** a custom-format `pg_dump` of the production database, taken from inside the PostgreSQL service at 2026-12-10 08:43:20 UTC. It was restored to a scratch database and verified (2 portfolios, 1 owner, 39 migrations). It is kept privately outside Git. PR #16 adds no migrations (39 in both trees; no `backend/drizzle` or `backend/src/db` changes since `c02acbd`), so redeploying `c02acbd` stays schema-compatible.
+- **Import:** one transaction with preconditions, built from a staging copy of the backup. It adds:
+  - the revised Sample created by the ordinary `/v1/sample` initializer from the approved 46-market capture, with provider acquisition disabled (1 portfolio, 4 file-import accounts, 4 import batches, 46 simulation-scoped markets, 92 instruments, 36 events);
+  - 2,187 archived observations for the nine research instruments (all at or before 2026-12-09T16:00:00Z);
+  - 42 USDC/USD and JUPUSD/USD references.
+
+  Nothing was updated or deleted. The previous Sample portfolio is kept. A rehearsal on a second backup copy matched the staging result for all 49 tables, and production row counts after release match the rehearsal.
+- **Configuration:**
+  - unchanged: `hosted_demo`, `public_demo`, the existing public owner, database TLS, CORS, `REQUESTS_PER_MINUTE=600`, no provider acquisition flags;
+  - added: `PUBLIC_DEMO_CAPTURED_VALUATION=YES`, `HOSTED_SAMPLE_DATA_AUTHORIZED=YES`, `DEMO_DATASET_PATH=/data/demo/sample-r2.json`;
+  - the capture (SHA-256 prefix `a8217d29`) is on a new 5 GB service volume mounted at `/data`, owner-only permissions.
+- **Provisioning:** `npm run demo:provision` ran twice in the application container. Both runs returned the existing collection `73eecfb2…`, owned by the public owner. The owner has one simulation collection.
+- **Outage:** attaching the volume made Railway remove the running deployment and build the service source (merged main) immediately. The public URL was unavailable for about one minute until the new deployment passed `/readyz`. The data import had been rehearsed and was applied during that build. A second as-is redeploy picked up the new variables with one failed health probe. **Attach volumes before a release window, or expect a redeploy from source.**
+- **Rollback:** redeploy `c02acbd` (`railway redeploy --commit c02acbd…`) and unset the three added variables. The imported rows are additive and readable by the previous executable. Restoring the backup is a separate, approved operation on a new instance.
+
+Production acceptance passed at the public URL; see `PERFORMANCE.md`.
