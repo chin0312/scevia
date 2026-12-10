@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Prepare locally: STAGING_DATABASE_URL=... SAMPLE_CAPTURE=/absolute/capture.json \
 #   APPROVED_EVIDENCE_SQL=/absolute/shared-evidence.sql PUBLIC_DEMO_PRINCIPAL_ID=... \
+#   EXPECTED_MARKETS=46 EXPECTED_TRADES=97 EXPECTED_OPEN_HOLDINGS=32 \
 #   OUTPUT_DIR=/private/empty-directory bash backend/deploy/copy-demo-database.sh
 # Restore is a separate operator action over authenticated private transport.
 set -euo pipefail
@@ -10,6 +11,9 @@ umask 077
 : "${APPROVED_EVIDENCE_SQL:?Reviewed Sample-only shared evidence SQL}"
 : "${PUBLIC_DEMO_PRINCIPAL_ID:?The UUID configured on the Railway application}"
 : "${OUTPUT_DIR:?Existing private directory for the sanitized export}"
+# The approved capture's own counts (the revised Sample: 46 markets, 97 executions, 32 open holdings).
+: "${EXPECTED_MARKETS:?Approved market count}" "${EXPECTED_TRADES:?Approved execution count}" "${EXPECTED_OPEN_HOLDINGS:?Approved open-holding count}"
+[[ "$EXPECTED_MARKETS$EXPECTED_TRADES$EXPECTED_OPEN_HOLDINGS" =~ ^[0-9]+$ ]]
 [[ "$PUBLIC_DEMO_PRINCIPAL_ID" =~ ^[0-9a-fA-F-]{36}$ ]]
 python3 - "$SAMPLE_CAPTURE" "$OUTPUT_DIR" <<'PY'
 import json, os, pathlib, re, sys
@@ -23,7 +27,7 @@ assert not out.is_symlink() and out.stat().st_uid == os.getuid()
 assert out.stat().st_mode & 0o077 == 0 and not any(out.iterdir())
 data = json.loads(capture.read_text())
 assert data['evidenceKind'] == 'authorized_capture'
-assert (len(data['markets']), len(data['trades'])) == (47, 100)
+assert (len(data['markets']), len(data['trades'])) == (int(os.environ['EXPECTED_MARKETS']), int(os.environ['EXPECTED_TRADES']))
 PY
 unset PGHOST PGHOSTADDR PGPORT PGSERVICE PGOPTIONS
 export DATABASE_URL="$STAGING_DATABASE_URL" DB_SSL=false
@@ -63,9 +67,9 @@ for _ in {1..30}; do
 done
 api() { curl --silent --show-error --fail -H "Authorization: Bearer $DEV_AUTH_TOKEN" "$@"; }
 api -H 'Content-Type: application/json' -d '{}' "$base/v1/sample" >"$temp/sample.json"
-portfolio="$(jq -er 'select(.status=="available" and .mode=="demo" and (.markets|length)==47 and (.trades|length)==100) | .portfolioId' "$temp/sample.json")"
+portfolio="$(jq -er --argjson m "$EXPECTED_MARKETS" --argjson t "$EXPECTED_TRADES" 'select(.status=="available" and .mode=="demo" and (.markets|length)==$m and (.trades|length)==$t) | .portfolioId' "$temp/sample.json")"
 api "$base/v1/portfolios/$portfolio/tracking/valuation?currency=USD" >"$temp/valuation.json"
-jq -e '[.holdings[] | select((.quantity|tonumber)>0)] | length == 33' "$temp/valuation.json" >/dev/null
+jq -e --argjson h "$EXPECTED_OPEN_HOLDINGS" '[.holdings[] | select((.quantity|tonumber)>0)] | length == $h' "$temp/valuation.json" >/dev/null
 api -H 'Content-Type: application/json' -d '{}' "$base/v1/simulations" >"$temp/simulations.json"
 psql -X -Atq "$DATABASE_URL" -v ON_ERROR_STOP=1 -v owner="$PUBLIC_DEMO_PRINCIPAL_ID" -v portfolio="$portfolio" <<'SQL' | grep -qx t
 SELECT (SELECT count(*) FROM scevia.users) = 1
@@ -85,4 +89,4 @@ SELECT (SELECT count(*) FROM scevia.users) = 1
 SQL
 pg_dump "$DATABASE_URL" --data-only --schema=scevia -Fc --no-owner --no-privileges --file="$temp/sample.dump"
 mv "$temp/sample.dump" "$OUTPUT_DIR/sample.dump"
-printf 'Sanitized export prepared: 47 markets, 100 hypothetical executions, 33 holdings. No upload performed.\n'
+printf 'Sanitized export prepared: %s markets, %s hypothetical executions, %s open holdings. No upload performed.\n' "$EXPECTED_MARKETS" "$EXPECTED_TRADES" "$EXPECTED_OPEN_HOLDINGS"

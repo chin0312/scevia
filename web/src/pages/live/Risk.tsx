@@ -36,18 +36,19 @@ const RAIL: RailSection[] = [
  *  top-of-book coverage is indicative, never liquidation proceeds. */
 function LiquidityCard({ exps }: { exps: Exposure[] }) {
   const rows = exps.flatMap((x) => (x.liquidity?.rows ?? []).map((b) => ({ b, x, i: x.instruments.find((i) => i.instrument === b.instrument) })))
+  const timed = rows.every(({ b }) => b.observedAt) // the observation time is shown only where every book has one
   const measured = exps.reduce((a, x) => a + (x.liquidity?.measured ?? 0), 0), open = exps.reduce<number | null>((a, x) => (a == null || x.liquidity?.open == null ? null : a + x.liquidity.open), 0)
   return (
     <Card id="liquidity" flush>
       <CardHeader title="Liquidity" sub={`Observed order books for ${count(measured, 'held instrument')}${open != null ? ` of ${open} open` : ''}`} info="Best bid and ask from the venue's observed order book, and how much of each position the visible top bid would cover. Indicative only: it isn't a quote or liquidation proceeds." />
       <div className="dt-wrap"><table className="dt">
-        <thead><tr><th scope="col">Position</th><th scope="col" className="r">Best bid</th><th scope="col" className="r">Best ask</th><th scope="col" className="r">Spread</th><th scope="col" className="r">Covered at top bid</th><th scope="col" className="r">Observed</th></tr></thead>
+        <thead><tr><th scope="col">Position</th><th scope="col" className="r">Best bid</th><th scope="col" className="r">Best ask</th><th scope="col" className="r">Spread</th><th scope="col" className="r">Covered at top bid</th>{timed && <th scope="col" className="r">Observed</th>}</tr></thead>
         <tbody>{rows.map(({ b, x, i }) => { const places = pricePlaces(b.bestBid, b.bestAsk, b.absoluteSpread), rel = b.relativeSpread?.value ?? null
           return <tr key={`${x.asset}:${b.instrument}`}>
             <td className="mkt">{i && <PlatformBadge p={i.venue} size={16} />} {marketTitle(i?.title) ?? 'Unnamed market'}{i?.outcome ? ` ${i.outcome.toUpperCase()}` : ''}</td>
             <td className="r">{contract(b.bestBid, places, x.asset)}</td><td className="r">{b.bestAsk ? contract(b.bestAsk, places, x.asset) : <span className="t3">No ask</span>}</td>
-            <td className="r">{rel == null ? <span className="t3">Unavailable</span> : `${(rel * 100).toFixed(1)}%`}</td>
-            <td className="r">{b.visibleBidQuantity} of {b.quantity}</td><td className="r t3">{b.observedAt ? instant(b.observedAt) : 'Unavailable'}</td>
+            <td className="r">{rel == null ? <span className="t3" aria-label="No spread without both sides">—</span> : `${(rel * 100).toFixed(1)}%`}</td>
+            <td className="r">{b.visibleBidQuantity} of {b.quantity}</td>{timed && <td className="r t3">{instant(b.observedAt!)}</td>}
           </tr> })}</tbody>
       </table></div>
     </Card>

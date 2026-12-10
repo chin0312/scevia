@@ -484,10 +484,10 @@ export default function LiveScenarioLab() {
       <main className="lab-main">
         <section className="page-head anchor lab-head" id="summary">
           <div style={{ minWidth: 0 }}>
-            <div className="caps"><span className="accent">Scenario Lab</span> <span className="t3">{savedKey === draftKey ? 'Saved' : savedKey ? 'Unsaved changes' : 'Not saved'}</span> <span className="t3">· {scratch ? 'Built from scratch' : 'From this portfolio'}{currency !== 'USD' ? `, in ${currency}` : ''}{baseline ? `, frozen ${instant(baseline.asOf)}` : ''}</span></div>
+            <div className="caps"><span className="accent">Scenario Lab</span> {!readOnly && <span className="t3">{savedKey === draftKey ? 'Saved' : savedKey ? 'Unsaved changes' : 'Not saved'} · </span>}<span className="t3">{scratch ? 'Built from scratch' : 'From this portfolio'}{currency !== 'USD' ? `, in ${currency}` : ''}{baseline ? `, frozen ${instant(baseline.asOf)}` : ''}</span></div>
             {renaming
               ? <input className="inline-edit" aria-label="Scenario name" autoFocus maxLength={120} defaultValue={title} onBlur={(e) => { setTitle(e.target.value.trim() || 'Untitled scenario'); setRenaming(false) }} onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') setRenaming(false) }} />
-              : <h1 className="scn-title">{title}<button type="button" className="edit-btn" aria-label="Rename scenario" onClick={() => setRenaming(true)}><Icon name="edit" size={16} /></button></h1>}
+              : <h1 className="scn-title">{title}<button type="button" className="edit-btn" aria-label="Edit draft name" onClick={() => setRenaming(true)}><Icon name="edit" size={16} /></button></h1>}
           </div>
           <div className="actions">
             <Button variant="ghost" icon="plus" onClick={() => setStage('home')}>New scenario</Button>

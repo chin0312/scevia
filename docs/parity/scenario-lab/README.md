@@ -50,7 +50,7 @@ and are unchanged.
   (shown in the assumptions strip). Totals with fees included show as unavailable rather than zero.
 - Exact joint payoffs are enumerated per connected component of at most 12 markets; larger or rule-incomplete
   components are partial/unavailable, never approximated.
-- A draft captured today on the Sample shows value **Unavailable** where a USDC position has no current mark.
+- *(Superseded.)* A draft captured on the Sample used to show its value as unavailable when a USDC position had no current mark. The public Sample is now valued at its authorized capture, and drafts show only complete values.
 - A saved scenario mixing sizing modes or fee settings across positions reopens with a note instead of being rewritten.
 - The public demo needs `npm run demo:provision` once per deployment (not run against the deployed demo in this change).
 - Per-component single-asset payoffs are still returned by the backend alongside the consolidated ones; the UI reads
@@ -80,8 +80,24 @@ For isolated public verification, migrate and restore an approved sanitized Samp
 
 **Integrated public desktop and mobile.** Headless Chrome at 1440 and 390 px opened the native Scenario Lab with a disposable public owner who had only a simulation collection and no personal or Sample portfolio. Home, Build, Analyze and Compare passed. All nine instruments resolved and priced at 2026-12-09 16:00 UTC. The old 47-market export lacked enough dated price and FX evidence for this example. Copying only the reviewed nine instruments' eligible shared observations and the corresponding USDC/USD and JUPUSD/USD references from the authorized local source resolved the gap. The isolated foreign portfolio returned 404 and public writes were denied.
 
-**Sample control.** The isolated 47-market Sample at its approved capture held 33 priced open positions after 100 hypothetical executions. Reporting value was 4,045.6756292143 USD. Hyperliquid tracking valued its native account at 994.524285 USDC. This is validation of the original sanitized capture. The revised 46-market local capture and hosted import are separate.
+**Sample control (superseded by the final acceptance below).** The isolated 47-market Sample at its approved capture held 33 priced open positions after 100 hypothetical executions. Reporting value was 4,045.6756292143 USD. Hyperliquid tracking valued its native account at 994.524285 USDC. This is validation of the original sanitized capture. The revised 46-market local capture and hosted import are separate.
 
 **Final quality pass (2026-12-10).** Fresh `live-home`, `live-example-build`, `live-example-analyze` and `live-example-compare` screenshots (desktop 1440 and mobile 390) were captured against the real local backend at the integrated HEAD. The research example resolved 9 canonical markets on 4 venues and 5 categories, frozen at 2026-12-09 16:00 UTC. All three variants were evaluated by the backend in Compare, with complete category allocation. A text scan of the rendered Analyze and Compare pages found no placeholder states. Overview, Replay and the shared Lab views no longer show Unavailable, Unknown or Unverified labels. The shell omits Data status when there is no portfolio data. A Playwright journey covers the native Lab with no portfolio: research example at its archived reference date, Analyze, Compare, and a failed variant evaluation with retry.
 
-**Regression.** Integrated local suites passed with 299 backend tests, 418 frontend unit tests and 165 Playwright cases. Design lint reported 0 errors. The remaining production ingress and equivalent one-, four- and eight-session performance comparison are tracked in Issue #20.
+**Regression (superseded by the final acceptance below).** Integrated local suites passed with 299 backend tests, 418 frontend unit tests and 165 Playwright cases. Design lint reported 0 errors.
+
+**Final release acceptance (current).** A disposable copy of the isolated database was used. The public owner's Sample was revised to the 46-market capture:
+- 97 trades;
+- 32/32 open holdings priced;
+- USD 4,043.87.
+
+`web/scripts/accept-public-demo.mjs` passed with the owner holding the Sample and a collection (19 checks) and with the owner holding only a collection (13 checks):
+- **Research example:** complete at its reference date.
+- **Evaluation:** three variants and a Historical Replay evaluate.
+- **Persistence:** all requests are refused with valid bodies (403).
+- **Isolation:** cross-owner reads return 404.
+- **Browser journeys:** pass at 1440 and 390 px with no placeholder states, persistence controls or page errors.
+
+No table rows changed. The equivalent PR #15 vs PR #16 one-, four- and eight-reviewer comparison showed parity; see `backend/docs/PERFORMANCE.md`. Production observation remains in Issue #20.
+
+The normal Build UI only creates configurations that reopen as one row per position: Amount mode is always `buy_notional`, Shares mode uses exit, target or buy, and there is one fee setting per draft. A saved configuration that mixes modes (created through the API) is reported as not reopenable and is never rewritten.

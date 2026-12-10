@@ -93,6 +93,7 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
   const worst = episodes[0]
   // Trailing windows: the backend's at the cutoff, else at the latest eligible point (labelled).
   const eligibleEnd = [...rp.history].reverse().find((p) => p.eligible && p.rolling.some((r) => r.value != null))
+  const windowName = (days: number) => (days === 365 ? '1Y' : days === 182 ? '6M' : `${days}D`)
   const atCutoff = rp.trailing.some((t) => t.value != null)
   const trailing = atCutoff ? rp.trailing.map((t) => ({ days: t.windowDays, from: null as string | null, value: num(t.value), reason: t.coverage }))
     : (eligibleEnd?.rolling ?? rp.trailing.map((t) => ({ windowDays: t.windowDays, from: null, value: t.value, coverage: t.coverage }))).map((t) => ({ days: t.windowDays, from: t.from, value: num(t.value), reason: t.coverage }))
@@ -166,8 +167,10 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
 
       <div className="perf-sec" id="trailing">
         <h4 className="perf-h">Trailing returns <small className="t3">time-weighted{!atCutoff && eligibleEnd ? `, through ${short(eligibleEnd.asOf)}` : ''}</small> <InfoTip text="The backend’s time-weighted return over each window ending at the cutoff (or, when the cutoff isn’t eligible, at the latest eligible point). Not annualized. A window without an exact eligible starting point is unavailable." /></h4>
-        <div className="dt-wrap"><table className="dt compact" aria-label="Trailing returns"><thead><tr><th scope="col">Window</th><th scope="col">From</th><th scope="col" className="r">Return</th></tr></thead>
-          <tbody>{trailing.map((t) => <tr key={t.days}><td>{t.days === 365 ? '1Y' : t.days === 182 ? '6M' : `${t.days}D`}</td><td className="t2">{t.from ? short(t.from) : '—'}</td><td className={cx('r', t.value != null && (t.value >= 0 ? 'gain' : 'loss'))}>{t.value == null ? <span className="t3" title={reasonText(t.reason)}>Unavailable</span> : spct(t.value, 2)}</td></tr>)}</tbody></table></div>
+        {trailing.some((t) => t.value != null) ? <div className="dt-wrap"><table className="dt compact" aria-label="Trailing returns"><thead><tr><th scope="col">Window</th><th scope="col">From</th><th scope="col" className="r">Return</th></tr></thead>
+          <tbody>{trailing.filter((t) => t.value != null).map((t) => <tr key={t.days}><td>{windowName(t.days)}</td><td className="t2">{t.from ? short(t.from) : '—'}</td><td className={cx('r', t.value! >= 0 ? 'gain' : 'loss')}>{spct(t.value!, 2)}</td></tr>)}</tbody></table></div>
+          : <p className="t3">No trailing window has an eligible starting point yet.</p>}
+        {trailing.some((t) => t.value == null) && trailing.some((t) => t.value != null) && <p className="t3">Not shown: {trailing.filter((t) => t.value == null).map((t) => windowName(t.days)).join(', ')}, without an eligible starting point in the return index.</p>}
       </div>
 
       <details className="perf-sec perf-stats" id="metrics">

@@ -600,7 +600,7 @@ test('Scenario Lab: a frozen backend baseline, an explicit change with an unknow
       baselineToken: TOKEN, input: expect.objectContaining({ operations: expect.arrayContaining([expect.objectContaining({ price: '0.31991' })]) }),
     })]),
   })]))
-  await page.getByRole('button', { name: 'Rename scenario' }).click()
+  await page.getByRole('button', { name: 'Edit draft name' }).click()
   await page.getByLabel('Scenario name').fill('Exit BTC')
   await page.getByLabel('Scenario name').press('Enter')
   await page.getByRole('button', { name: 'Save scenario' }).click()
