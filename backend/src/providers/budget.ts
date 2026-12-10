@@ -76,4 +76,6 @@ export const defaultProviderLimits: Record<string, BudgetLimits> = {
   jupiter: { minute: 57 },
   helius: { minute: 600, day: 60_000 },
   coingecko: { minute: 250, month: 300_000 },
+  // Benchmarks have their own budget so search and history traffic can't exhaust the FX and underlying references.
+  coingecko_benchmarks: { minute: 60, day: 3000, month: 60_000 },
 }

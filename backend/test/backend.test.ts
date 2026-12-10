@@ -1,3 +1,4 @@
+import { BenchmarkData } from '../src/benchmarks/coingecko.js'
 import { archivePusd, refreshPusd } from '../src/fx/coingecko.js'
 import { polygonPusd } from '../src/providers/polymarket/collateral.js'
 import { refreshUsdc } from '../src/fx/kraken.js'
@@ -3862,6 +3863,53 @@ describe('provider contracts and API security', () => {
     })
     expect(privateResponse.statusCode).toBe(503)
     expect(privateResponse.json().error.code).toBe('authentication_unavailable')
+  })
+
+  it('gates benchmark comparisons by capability and owner, and keeps one failed asset from discarding the others', async () => {
+    const disabled = await buildApp({ config: testConfig(), database })
+    openApps.push(disabled)
+    const capabilities = await disabled.inject({ method: 'GET', url: '/v1/product-capabilities', headers: { authorization: `Bearer ${TOKEN}` } })
+    expect(capabilities.json().benchmarks).toMatchObject({ enabled: false })
+    const asOf = new Date(Date.now() - 3_600_000).toISOString()
+    const from = new Date(Date.now() - 5 * 86_400_000).toISOString()
+    const url = (portfolio: string, ids: string) => `/v1/portfolios/${portfolio}/analytics/benchmark-comparison?from=${encodeURIComponent(from)}&asOf=${encodeURIComponent(asOf)}&currency=USD&ids=${ids}`
+    expect((await disabled.inject({ method: 'GET', url: url(PORTFOLIO_ID, 'bitcoin'), headers: { authorization: `Bearer ${TOKEN}` } })).json().error.code).toBe('benchmarks_disabled')
+    expect((await disabled.inject({ method: 'GET', url: '/v1/benchmarks/search?q=btc', headers: { authorization: `Bearer ${TOKEN}` } })).statusCode).toBe(404)
+
+    const transport = vi.fn<typeof fetch>(async (input) => {
+      const u = new URL(String(input))
+      if (u.pathname.includes('/coins/broken')) return new Response('{}', { status: 503 })
+      if (u.pathname.includes('/coins/limited')) return new Response('{}', { status: 429, headers: { 'retry-after': '90' } })
+      if (u.pathname.endsWith('/coins/missing')) return new Response('{}', { status: 404 })
+      if (u.pathname.endsWith('/market_chart/range')) {
+        const prices: Array<[number, number]> = []
+        for (let t = Math.ceil(+u.searchParams.get('from')! * 1000 / 3_600_000) * 3_600_000; t <= +u.searchParams.get('to')! * 1000; t += 3_600_000) prices.push([t, 100])
+        return new Response(JSON.stringify({ prices }))
+      }
+      return new Response(JSON.stringify({ id: 'bitcoin', name: 'Bitcoin', symbol: 'btc', market_cap_rank: 1, categories: [] }))
+    })
+    const benchmarks = new BenchmarkData({ proKey: 'fixture-key' }, { transport, sleep: async () => undefined, limits: { minute: 1000, day: 1000 } })
+    const enabled = await buildApp({ config: testConfig(), database, benchmarks })
+    openApps.push(enabled)
+    const auth = { authorization: `Bearer ${TOKEN}` }
+    expect((await enabled.inject({ method: 'GET', url: '/v1/product-capabilities', headers: auth })).json().benchmarks).toMatchObject({ enabled: true, maxAssets: 4 })
+    expect((await enabled.inject({ method: 'GET', url: url(OTHER_PORTFOLIO_ID, 'bitcoin'), headers: auth })).statusCode).toBe(404)
+    expect((await enabled.inject({ method: 'GET', url: url(PORTFOLIO_ID, 'bitcoin,bitcoin'), headers: auth })).statusCode).toBe(422)
+    expect((await enabled.inject({ method: 'GET', url: url(PORTFOLIO_ID, 'a,b,c,d,e'), headers: auth })).statusCode).toBe(422)
+
+    const mixed = await enabled.inject({ method: 'GET', url: url(PORTFOLIO_ID, 'bitcoin,broken,missing'), headers: auth })
+    expect(mixed.statusCode, mixed.body).toBe(200)
+    const body = mixed.json()
+    expect(body.provider.attribution).toBe('Data provided by CoinGecko')
+    expect(body.assets).toEqual([expect.objectContaining({ id: 'bitcoin', listed: true }),
+      { id: 'broken', listed: null, error: 'benchmark_upstream_unavailable', retryable: true }, { id: 'missing', listed: false }])
+    expect(body.comparison.benchmarks.map((b: { id: string }) => b.id)).toEqual(['bitcoin'])
+    expect(JSON.stringify(body)).not.toContain('fixture-key')
+
+    const allFailed = await enabled.inject({ method: 'GET', url: url(PORTFOLIO_ID, 'limited'), headers: auth })
+    expect(allFailed.statusCode).toBe(503)
+    expect(allFailed.headers['retry-after']).toBe('90')
+    expect(allFailed.json().error.code).toBe('benchmark_rate_limited')
   })
 
   it('rejects development identity configuration in production', () => {

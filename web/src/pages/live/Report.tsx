@@ -5,7 +5,8 @@
    presentation only: differences of the backend's cumulative values between two of its own points (net P&L in the
    period, realized per month, the return between month ends of its index) and the start, trough and recovery of the
    backend's drawdown series. Nothing is estimated where a point is missing. */
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import type { BenchmarkView } from './Benchmarks'
 import { TimeChart, type TimeBar } from '../../components/TimeChart'
 import { InfoTip } from '../../components/overlays'
 import { Button, Chip, Tabs, cx } from '../../components/ui'
@@ -60,21 +61,30 @@ const spct = (v: number, d = 1) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${(Math.a
 const short = (t: string) => day(t, { month: 'short', day: 'numeric' })
 type View = 'Net P&L' | 'Value' | 'Return'
 
-export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smoney, capital, winRate, onRange, custom, onReset, onMonth, statistics, summaryFoot }: {
+export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smoney, capital, winRate, onRange, custom, onReset, onMonth, statistics, summaryFoot, benchmark }: {
   rp: ReportingPerformance; pts: ReportPoint[]; priorPts: ReportPoint[] | null; compare: boolean
   money: (n: number) => string; smoney: (n: number) => string; capital: number | null
   winRate: { value: string; foot: string }; custom: boolean; onRange: (from: string, to: string) => void; onReset: () => void
   onMonth?: (m: string) => void; statistics: ReactNode; summaryFoot?: string
+  /** Benchmark selection and comparison (whole portfolio only); its series join the Return view. */
+  benchmark?: BenchmarkView | null
 }) {
   const hasPnl = pts.some((p) => p.pnl != null)
-  const [chosenView, setView] = useState<View>('Net P&L')
+  const [chosenView, setView] = useState<View>(benchmark?.selected ? 'Return' : 'Net P&L')
   const view: View = !hasPnl && chosenView === 'Net P&L' ? 'Value' : chosenView
   const [hover, setHover] = useState<string | null>(null)
+  // Adding a benchmark opens the Return view, where the comparison is drawn on one normalized scale.
+  const benchCount = useRef(benchmark?.selected ?? 0)
+  useEffect(() => { const n = benchmark?.selected ?? 0; if (n > benchCount.current) setView('Return'); benchCount.current = n }, [benchmark?.selected])
   const pnlBase = pts.find((p) => p.pnl != null)?.pnl ?? 0
   const pnl: TimePoint[] = pts.map((p) => ({ t: p.t, v: p.pnl == null ? null : p.pnl - pnlBase }))
   const value: TimePoint[] = pts.map((p) => ({ t: p.t, v: p.value }))
   const retBase = pts.find((p) => p.ret != null)?.ret ?? 0
-  const ret: TimePoint[] = pts.map((p) => ({ t: p.t, v: p.ret == null ? null : (1 + p.ret) / (1 + retBase) - 1 }))
+  const reportRet: TimePoint[] = pts.map((p) => ({ t: p.t, v: p.ret == null ? null : (1 + p.ret) / (1 + retBase) - 1 }))
+  // With a benchmark compared, the Return view draws the comparison's own portfolio series (same interval, schedule,
+  // normalization, currency and snapshot as the benchmarks and their table) instead of the report's.
+  const compared = view === 'Return' && benchmark?.portfolio ? benchmark.portfolio : null
+  const ret: TimePoint[] = compared ?? reportRet
   const dd: TimePoint[] = pts.map((p) => ({ t: p.t, v: p.dd }))
   const netPnl = change(pts, 'pnl'), realized = change(pts, 'realized'), priorNet = priorPts ? change(priorPts, 'pnl') : null
   const priorLine = compare && priorPts && priorPts.length > 1 && view === 'Net P&L'
@@ -88,7 +98,7 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
   })) : []
   const twr = rp.twr != null ? num(rp.twr) : null
   const lastRet = [...pts].reverse().find((p) => p.ret != null)
-  const twrShown = twr ?? (lastRet ? ret.find((r) => r.t === lastRet.t)?.v ?? null : null)
+  const twrShown = twr ?? (lastRet ? reportRet.find((r) => r.t === lastRet.t)?.v ?? null : null)
   const mdd = rp.maximumDrawdown != null ? num(rp.maximumDrawdown) : episodes.length ? episodes[0].depth : null
   const worst = episodes[0]
   // Trailing windows: the backend's at the cutoff, else at the latest eligible point (labelled).
@@ -104,17 +114,17 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
       <dl className="tip-kv">
         <dt>Value</dt><dd>{v == null ? 'Unavailable' : money(v)}</dd>
         <dt>Net P&amp;L in period</dt><dd>{n == null ? 'Unavailable' : smoney(n)}</dd>
-        <dt>Return</dt><dd>{r == null ? 'Unavailable' : spct(r, 2)}</dd>
+        <dt>{compared ? 'Return (comparison)' : 'Return'}</dt><dd>{r == null ? (compared ? 'Not compared' : 'Unavailable') : spct(r, 2)}</dd>
         <dt>Drawdown</dt><dd>{d == null ? 'Unavailable' : d < 0 ? spct(d, 2) : 'None'}</dd>
-      </dl></>)
+      </dl>{view === 'Return' && benchmark ? benchmark.readout(t) : null}</>)
   }
   const pctFmt = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${(Math.abs(v) * 100).toFixed(Math.abs(v) < 0.01 ? 2 : 0)}%`
   const main = view === 'Value'
     ? { series: [{ id: 'value', label: 'Portfolio value', color: 'var(--color-gain-fg)', points: value, area: 0.12 }, ...(capital != null ? [{ id: 'cap', label: 'Starting capital', color: 'var(--color-text-tertiary)', points: pts.map((p) => ({ t: p.t, v: capital })), dash: '4 4', step: true, width: 1.4 }] : [])], yFmt: (v: number) => money(v), zero: false }
     : view === 'Net P&L'
       ? { series: [{ id: 'pnl', label: 'Cumulative net P&L', color: 'var(--color-text-primary)', points: pnl }, ...(priorLine ? [{ id: 'prior', label: 'Prior period, aligned by elapsed time', color: 'var(--color-text-tertiary)', points: priorLine, dash: '4 4', width: 1.3 }] : [])], yFmt: (v: number) => smoney(v), zero: true }
-      : { series: [{ id: 'ret', label: 'Time-weighted return', color: 'var(--color-text-primary)', points: ret }], yFmt: pctFmt, zero: true }
-  const hasReturn = ret.some((p) => p.v != null)
+      : { series: [{ id: 'ret', label: benchmark?.series.length ? 'Portfolio time-weighted return' : 'Time-weighted return', color: 'var(--color-text-primary)', points: ret, width: benchmark?.series.length ? 2.4 : undefined }, ...(benchmark?.series ?? [])], yFmt: pctFmt, zero: true }
+  const hasReturn = reportRet.some((p) => p.v != null)
   const start = pts[0]?.t, end = pts.at(-1)?.t
   return (
     <div className="card perf-report" id="performance-report">
@@ -130,6 +140,7 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
           <Tabs label="Performance chart" options={(['Net P&L', 'Value', 'Return'] as View[]).filter((o) => (o === 'Net P&L' ? hasPnl : o === 'Return' ? hasReturn : true))} value={view} onChange={setView} />
           <span className="row perf-range">{custom ? <><Chip tone="accent">Selected range</Chip><Button size="sm" variant="ghost" onClick={onReset}>Reset range</Button></> : <small className="t3">Drag across the chart to analyze a range</small>}<InfoTip label="About the return measure" text={HELP.twr} /></span>
         </div>
+        {benchmark && hasReturn && <div className="perf-bench">{benchmark.control}</div>}
         {start && end ? <TimeChart label={`${main.series[0].label}, ${short(start)} to ${short(end)}`} series={main.series} bars={bars} includeZero={main.zero}
           domain={[start, end]} yFmt={main.yFmt} hover={hover} onHover={setHover} onSelect={onRange} readout={readout} h={280} />
           : <p className="unavailable">Needs at least two valuations in the period.</p>}
@@ -146,6 +157,7 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
           {main.series.map((x) => <span key={x.id}><i style={{ background: x.color }} />{x.label}</span>)}
           {bars.length > 0 && <span><i className="sq" style={{ background: 'var(--color-gain-fg)' }} />Realized by month{onMonth ? ' (select to analyze the month)' : ''}</span>}
         </div>
+        {benchmark && view === 'Return' ? benchmark.details : null}
       </div>
 
       <div className={cx('perf-sec perf-minor', episodes.length >= 2 && months.length > 0 ? 'perf-split' : 'perf-stack')}>

@@ -13,10 +13,10 @@ const scenarioBase = `(?:portfolios|simulations)/${id}/scenarios`
 const bundle = 'denomination-scenarios'
 // Reads: portfolio lists and read models, the Sample (and its Demo alias), notifications, simulation collections,
 // replays and scenarios, market and event detail, reference marks, and the catalog.
-const readRoutes = new RegExp(`^/(?:portfolios|sample|demo|providers|product-capabilities|notifications|simulations|scenario-examples/research|fx/reference|preferences/reporting`
+const readRoutes = new RegExp(`^/(?:portfolios|sample|demo|providers|product-capabilities|notifications|simulations|scenario-examples/research|fx/reference|preferences/reporting|benchmarks/search`
   + `|simulations/${id}/replays|simulations/${id}/replays/${id}|markets/${id}|markets/details|market-events/${id}|market-events/details|market-events/names|market-references|market-catalog`
   + `|market-evidence/hyperliquid|${scenarioBase}|${scenarioBase}/${id}|${scenarioBase}/${bundle}|${scenarioBase}/${bundle}/${id}`
-  + `|portfolios/${id}/(?:tracking|tracking/valuation|sources|account-sync|imports|accounting/records|accounting/position-detail|accounting/instrument-catalog|analytics/(?:exposure|performance|scope|denominations|trade-research|reporting-performance|allocation-history|resolved-positions|settlement)|analytics/underlying-stress/${id}))$`)
+  + `|portfolios/${id}/(?:tracking|tracking/valuation|sources|account-sync|imports|accounting/records|accounting/position-detail|accounting/instrument-catalog|analytics/(?:exposure|performance|scope|denominations|trade-research|reporting-performance|benchmark-comparison|allocation-history|resolved-positions|settlement)|analytics/underlying-stress/${id}))$`)
 // Writes: Sample initialization and refresh, research reads posted as JSON (reference history, aligned history,
 // market calibration), market identification, and the owner's own declarations: creating an Actual or Paper
 // portfolio, archiving or restoring it, manual accounts and records, CSV imports, record adjustments, Paper

@@ -14,7 +14,7 @@
 
 ## P1 · Improve the existing analysis
 
-- [ ] Design searchable optional CoinGecko benchmarks (unblocked; can run in parallel with onboarding) in Analytics Performance, with no default selection. Support multiple assets, aligned dates and scope, flow-adjusted portfolio returns, and valid excess return, volatility and drawdown. Verify asset identity, coverage, total-return methodology, tokenized RWA distinctions, permissions, plan entitlements, attribution and cost. Use bounded cached acquisition. Consider competition eligibility and deadlines separately from the product decision.
+- [ ] Design searchable optional CoinGecko benchmarks (implemented on `feat/coingecko-benchmarking`, in review; hosted enablement awaits the maintainer's data-use confirmation, see `backend/docs/BENCHMARKS.md`) in Analytics Performance, with no default selection. Support multiple assets, aligned dates and scope, flow-adjusted portfolio returns, and valid excess return, volatility and drawdown. Verify asset identity, coverage, total-return methodology, tokenized RWA distinctions, permissions, plan entitlements, attribution and cost. Use bounded cached acquisition. Consider competition eligibility and deadlines separately from the product decision.
 - [ ] Keep the experience USD-centric. Preserve native funding constraints, qualified FX and historical accounting. Keep native balances and reporting preferences in Portfolio Accounts or Settings where appropriate.
 - [ ] Audit trading costs and capital efficiency before extending analysis. Prioritize gross and net returns, actual fees, entries and exits, holding periods, turnover and liquidity. Historical slippage requires eligible contemporaneous execution reference evidence.
 
