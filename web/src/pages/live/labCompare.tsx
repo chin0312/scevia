@@ -32,7 +32,7 @@ type Load = { v: Evaluation | null; error: string | null; changes: number; instr
 /** The rows of the detailed comparison: the Fixture's metrics, read from the backend's figures. */
 const ROWS: { key: string; label: string; tone: 'up' | 'down' | 'neutral'; info: string; get: (M: Metrics, side: 'A' | 'B') => number | null }[] = [
   { key: 'cash', label: 'Cash', tone: 'neutral', info: 'Buying spends cash and selling returns it: a transfer, not a gain. Includes any added capital.', get: (M, s) => M[s].cash },
-  { key: 'positionsValue', label: 'Positions at mark', tone: 'neutral', info: 'Shares × frozen reference price. Unavailable when a position has no reference price.', get: (M, s) => M[s].positionsValue },
+  { key: 'positionsValue', label: 'Positions at mark', tone: 'neutral', info: 'Shares × frozen reference price. Not shown unless every position has a reference price.', get: (M, s) => M[s].positionsValue },
   { key: 'total', label: 'Value at mark', tone: 'up', info: 'Cash + positions at mark. A trade at your assumed price changes this only by the gap to the mark, plus fees.', get: (M, s) => M[s].total },
   { key: 'committed', label: 'Capital committed', tone: 'neutral', info: 'Cost basis of open positions, including acquisition fees.', get: (M, s) => M[s].committed },
   { key: 'events', label: 'Events held', tone: 'neutral', info: 'Distinct events with open positions.', get: (M, s) => M[s].events },
@@ -214,7 +214,7 @@ export function CompareView({ root, others = [], draft, actual, info, onOpen, on
         </div>
       </section>}
       {showDeployment && <section className="report-sec" id="c-deploy" aria-labelledby="c-deploy-h">
-        <div className="report-h"><div><h3 id="c-deploy-h">Capital deployment</h3><p>Value at reference marks: positions vs. cash</p></div></div>
+        <div className="report-h"><div><h3 id="c-deploy-h">Capital deployment</h3><p>Share of each scenario’s value at reference marks: positions vs. cash</p></div></div>
         <div>
           <StackBars label="Positions and cash by scenario" rows={cols.map((x) => {
             const pv = x.M.A.positionsValue, cash = x.M.A.cash
@@ -261,7 +261,7 @@ export function CompareView({ root, others = [], draft, actual, info, onOpen, on
                 })}
               </tr>
             ))}
-            <tr><th scope="row" className="sticky" style={{ fontWeight: 'var(--font-weight-regular)' }}>Value change, % of own start <InfoTip text="The backend’s normalized change: ending value against the starting value plus added capital. Unavailable when a scenario is short of cash or its start is zero or unknown." /></th>
+            <tr><th scope="row" className="sticky" style={{ fontWeight: 'var(--font-weight-regular)' }}>Value change, % of own start <InfoTip text="The backend’s normalized change: ending value against the starting value plus added capital. Shown only when every scenario is funded and has a positive starting value." /></th>
               {cols.map((x) => <td key={x.key} className={cx('r', x.key === DRAFT && 'is-active')}>{x.actual ? <span className="t3">—</span> : x.M.normalized == null ? <span className="t3">—</span> : `${x.M.normalized > 0 ? '+' : x.M.normalized < 0 ? '−' : ''}${Math.abs(x.M.normalized * 100).toFixed(2)}%`}</td>)}</tr>
           </tbody>
         </table>

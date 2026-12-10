@@ -63,7 +63,7 @@ export default function LiveOverview() {
   useHashScroll()
   const live = useLive()
   const { snapshot } = useActiveWorkspace()
-  const { settings } = useSettings()
+  const { settings, update: updateSettings } = useSettings()
   const paper = snapshot.summary.mode === 'paper'
   const { all, whole, venue, sel: venueSel, scope, scopes, control } = useScope(live)
   const rep = useReportingValuation(live)
@@ -72,8 +72,8 @@ export default function LiveOverview() {
   const asset = scope?.asset ?? null
   const inScope = useMemo(() => (all ? scopes : scope ? [scope] : []), [all, scopes, scope])
   const start = snapshot.historyStart
-  const money = (d: string | number | null | undefined) => { const n = typeof d === 'number' ? d : num(d); return n == null ? 'Unavailable' : whole ? reporting(n, cur) : native(String(n), asset!) }
-  const smoney = (d: string | number | null | undefined) => { const n = typeof d === 'number' ? d : num(d); return n == null ? 'Unavailable' : `${n > 0 ? '+' : ''}${money(n)}` }
+  const money = (d: string | number | null | undefined) => { const n = typeof d === 'number' ? d : num(d); return n == null ? '—' : whole ? reporting(n, cur) : native(String(n), asset!) }
+  const smoney = (d: string | number | null | undefined) => { const n = typeof d === 'number' ? d : num(d); return n == null ? '—' : `${n > 0 ? '+' : ''}${money(n)}` }
 
   // Period and the consolidated performance (value and tracked P&L per point) for it, and for the whole history.
   const [chosen, setPeriod] = useState<Period>(settings.defaultPeriod)
@@ -259,15 +259,15 @@ export default function LiveOverview() {
                   <div style={{ marginTop: 'var(--space-2)' }}>
                     {tab === 'Net P&L' && periodPnl != null ? <HeroFigure value={periodPnl} currency={cur} exact />
                       : heroValue != null ? <HeroFigure value={num(heroValue)!} currency={whole ? cur : asset!} exact />
-                      : <div className="hero-fig t3" role="status">{rep.loading ? '…' : 'Unavailable'}</div>}
-                    {tab === 'Value' && whole && heroValue == null && !rep.loading && missingRefs.length > 0 && <p className="stale" role="status">No {cur} reference for {missingRefs.join(', ')}, so the value of all assets in {cur} is unavailable.{live.denominations.ok && <> Native: {live.denominations.value.groups.map((g) => (g.value == null ? `${g.asset} unavailable` : native(g.value, g.asset))).join(', ')}.</>}</p>}
+                      : <div className="hero-fig t3" role="status">{rep.loading ? '…' : '—'}</div>}
+                    {whole && total == null && !rep.loading && missingRefs.length > 0 && <p className="stale" role="status">No qualified {cur} reference for {joinList(missingRefs)}, so the whole portfolio can’t be valued or its P&amp;L measured in {cur}.{live.denominations.ok && <> Native: {live.denominations.value.groups.flatMap((g) => (g.value == null ? [] : [native(g.value, g.asset)])).join(', ')}.</>}{cur !== 'USD' && <> <button type="button" className="link" onClick={() => updateSettings({ reportingCurrency: 'USD' })}>Report in USD</button></>}</p>}
                   </div>
                   <div className="hero-sub">
                     {periodPnl != null && <Delta tone={periodPnl > 0 ? 'gain' : periodPnl < 0 ? 'loss' : 'flat'}>{periodPnl >= 0 ? '▲' : '▼'} {smoney(periodPnl)}</Delta>}
                     <span>{periodPnl != null ? `${period} net P&L. ` : ''}{allTimePnl != null && whole ? <>All time {smoney(allTimePnl)}{capital != null ? <> on {money(capital)} {paper ? 'virtual capital' : 'starting capital'}</> : ''}.</> : !whole && nativeTotal != null ? `${asset}, valued ${instant(v.asOf)}.` : null}</span>
                   </div>
                   {tab === 'Value' && staleMarks > 0 && <p className="stale">{count(staleMarks, 'holding')} without a current mark</p>}
-                  {whole && total == null && known != null && <p className="stale" role="status">Known subtotal: {missingRefs.length ? `no ${cur} reference for ${joinList(missingRefs)}` : 'some amounts couldn’t be valued'}.</p>}
+                  {whole && total == null && known != null && !missingRefs.length && <p className="stale" role="status">Known subtotal: some amounts couldn’t be valued.</p>}
                   {rep.moved && <p className="stale" role="status">The figures changed since this page loaded. Refresh to read them together.</p>}
                 </div>
                 {tab === 'Value' && whole && capital != null && <div style={{ marginTop: 'var(--space-6)' }}><Legend items={[{ label: 'Portfolio value', color: 'var(--color-gain-fg)', kind: 'ln' }, { label: paper ? 'Virtual capital' : 'Starting capital', kind: 'dash' }]} /></div>}
@@ -309,11 +309,11 @@ export default function LiveOverview() {
             foot={realized?.unavailablePositions ? `${count(realized.unavailablePositions, 'position')} not included` : closed.length ? `${count(closed.length, 'closed position')}, after fees` : 'No closed positions yet'} />
           <Tile label="Unrealized P&L" info="Open positions at mark price minus cost basis. Cost basis includes fees paid on those purchases, so unrealized P&L is after acquisition fees." value={lifetime.loading ? '…' : smoney(whole && total == null ? null : completePnl(unrealized))} tone={tone(whole && total == null ? null : completePnl(unrealized))}
             foot={unrealized?.unavailablePositions ? `${count(unrealized.unavailablePositions, 'position')} without a mark` : `${count(held.length, 'open position')}, after purchase fees`} />
-          <Tile label="Capital committed" info="Cost basis of open positions, including purchase fees: what you’d lose if every open contract resolved against you." value={committedTotal != null ? money(committedTotal) : committed.loading ? '…' : 'Unavailable'}
+          <Tile label="Capital committed" info="Cost basis of open positions, including purchase fees: what you’d lose if every open contract resolved against you." value={committedTotal != null ? money(committedTotal) : committed.loading ? '…' : '—'}
             foot={committedShare != null ? `${fmtRatio({ unit: 'ratio', value: committedShare }, 0)} of portfolio value` : committed.error ?? undefined} />
-          <Tile label={paper ? 'Virtual cash' : 'Cash'} info="Cash per account from the backend’s accounting; in the whole portfolio, the reported value minus the marked value of open positions." value={cashValue != null ? money(cashValue) : lifetime.loading ? '…' : 'Unavailable'}
-            foot={<>{cashRows.map((c) => `${venueName(c.venue)} ${c.balance == null ? 'unknown' : native(c.balance, c.asset, 0)}`).join(', ')} <button type="button" className="link" onClick={() => setBalances(true)}>By account</button></>} />
-          <Tile label="Win rate" info="Resolved positions that settled in your favour ÷ all resolved positions (early exits excluded). Small samples are noisy." value={resolved.value ? (resolved.value.winRate == null ? 'No data' : fmtRatio({ unit: 'ratio', value: resolved.value.winRate }, 0)) : resolved.loading ? '…' : 'Unavailable'}
+          <Tile label={paper ? 'Virtual cash' : 'Cash'} info="Cash per account from the backend’s accounting; in the whole portfolio, the reported value minus the marked value of open positions." value={cashValue != null ? money(cashValue) : lifetime.loading ? '…' : '—'}
+            foot={<>{cashRows.map((c) => `${venueName(c.venue)} ${c.balance == null ? '—' : native(c.balance, c.asset, 0)}`).join(', ')} <button type="button" className="link" onClick={() => setBalances(true)}>By account</button></>} />
+          <Tile label="Win rate" info="Resolved positions that settled in your favour ÷ all resolved positions (early exits excluded). Small samples are noisy." value={resolved.value ? (resolved.value.winRate == null ? 'No data' : fmtRatio({ unit: 'ratio', value: resolved.value.winRate }, 0)) : resolved.loading ? '…' : '—'}
             foot={resolved.value ? (resolved.value.eligibleCount ? `${resolved.value.wins} of ${count(resolved.value.eligibleCount, 'resolved trade')}` : 'No resolved trades yet') : resolved.error ?? undefined} />
         </div>
 
@@ -386,14 +386,14 @@ export default function LiveOverview() {
                       <td className="r">{h.quantity}</td>
                       <td className="r"><span className="t3">{entry == null ? '—' : contract(entry, places, '').trim()}</span> → {h.mark == null ? <span className="t3">No price</span> : contract(h.mark, places, '').trim()}{h.markStatus === 'stale' && <small className="stale" style={{ display: 'block' }}>as of {day(h.markAt, { month: 'short', day: 'numeric' })}</small>}</td>
                       <td className="r t2">{basisNative(x) == null ? <span className="t3">Unknown</span> : sgn(basisNative(x)).replace('+', '')}</td>
-                      <td className="r">{h.marketValue == null ? <span className="t3">Unavailable</span> : native(h.marketValue, h.asset)}</td>
+                      <td className="r">{h.marketValue == null ? <span className="t3">No current mark</span> : native(h.marketValue, h.asset)}</td>
                       <td className={cx('r', (num(pnl) ?? 0) < 0 ? 'loss' : (num(pnl) ?? 0) > 0 ? 'gain' : undefined)}>{pnl == null ? <span className="t3">—</span> : sgn(num(pnl))}</td>
                       <td className="r t2">{w == null ? '—' : fmtRatio({ unit: 'ratio', value: w })}</td>
                       <td>{p ? <div className="row">
                         <span className="loss" style={{ width: 52, textAlign: 'right', fontSize: 'var(--font-size-xs)' }}>{sgn(p.lose)}</span>
                         <div className="payoff" aria-hidden="true"><div className="n"><i style={{ width: wpx(p.lose) }} /></div><div className="z" /><div className="p"><i style={{ width: wpx(p.win) }} /></div></div>
                         <span className="gain" style={{ fontSize: 'var(--font-size-xs)' }}>{sgn(p.win)}</span>
-                      </div> : <span className="t3" title="No verified settlement rule for this market">Unverified</span>}</td>
+                      </div> : <span className="t3" title="No reviewed settlement rule for this market" aria-label="No reviewed settlement rule">—</span>}</td>
                       <td className="t2 nowrap">{d?.resolvesAt ? day(d.resolvesAt, Date.parse(d.resolvesAt) - Date.parse(v.asOf) > 300 * DAY ? { month: "short", year: "numeric" } : { month: "short", day: "numeric" }) : <span className="t3">No date</span>}</td>
                       <td className="r"><span className="row-act" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}><LiveHoldingActions manual={manualAccounts.has(h.account)} h={{ account: h.account, instrument: h.instrument, venue: h.venue, asset: h.asset, title: d?.title ?? null, market: d?.market ?? null, event: d?.event ?? null, outcome: d?.outcome ?? null, resolvesAt: d?.resolvesAt ?? null }} /></span></td>
                     </tr>

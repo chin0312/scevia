@@ -19,7 +19,7 @@ import { BundleCompare } from './BundleCompare'
 import { contract, instant, native, num, pricePlaces } from './common'
 
 /** A backend ratio (decimal string) as a signed percentage; unavailable stays unavailable. */
-export const pct = (d: string | null) => { const n = num(d); return n == null ? 'Unavailable' : `${n > 0 ? '+' : ''}${(n * 100).toFixed(2)}%` }
+export const pct = (d: string | null) => { const n = num(d); return n == null ? '—' : `${n > 0 ? '+' : ''}${(n * 100).toFixed(2)}%` }
 export function errorText(e: unknown) {
   const code = e instanceof BackendError ? e.code : ''
   if (/baseline_preview_(expired|unavailable)/.test(code)) return 'The frozen baseline expired. Recapture it to continue.'
@@ -30,7 +30,7 @@ export function errorText(e: unknown) {
 }
 
 const COVERAGE: Record<string, string> = { complete_selected_model: 'every position covered', supported_subset: 'positions with reviewed rules only', confirmed_no_open_exposure: 'no open positions', unavailable_or_supported_subset: 'some positions have no reviewed settlement rule' }
-const range = (w: string | null, b: string | null, asset: string) => (w == null || b == null ? 'Unavailable' : `${native(w, asset)} to ${native(b, asset)}`)
+const range = (w: string | null, b: string | null, asset: string) => (w == null || b == null ? '—' : `${native(w, asset)} to ${native(b, asset)}`)
 export function ResultView({ r, asset, name }: { r: Evaluation; asset: string; name: (id: string) => string }) {
   const b = r.bridge, short = r.funding.filter((f) => f.shortfall && f.shortfall !== '0')
   const cond = r.settlement.conditional, ver = r.settlement.verified
@@ -40,7 +40,7 @@ export function ResultView({ r, asset, name }: { r: Evaluation; asset: string; n
     <div className="tiles">
       <Tile label="Starting value" value={native(b.startingValue, asset)} />
       <Tile label="Ending value" value={native(b.endingValue, asset)} foot={b.endingValue == null ? 'Needs every fee and mark' : undefined} />
-      <Tile label="Fees" value={b.fees == null ? 'Unknown' : native(b.fees, asset)} />
+      <Tile label="Fees" value={b.fees == null ? 'Not set' : native(b.fees, asset)} />
       <Tile label="Change" value={pct(b.normalizedChange)} foot={b.normalizedChange == null ? 'Needs a funded draft with known values' : undefined} />
     </div>
     <dl className="kv">
@@ -54,7 +54,7 @@ export function ResultView({ r, asset, name }: { r: Evaluation; asset: string; n
     {short.length > 0 && <p className="t2">Shortfall: {short.map((f) => native(f.shortfall, asset)).join(', ')}</p>}
     {r.positions.length > 0 && <div className="dt-wrap"><table className="dt">
       <thead><tr><th scope="col">Position</th><th scope="col" className="r">Before</th><th scope="col" className="r">After</th><th scope="col" className="r">Mark</th><th scope="col" className="r">Value</th><th scope="col" className="r">Unrealized</th></tr></thead>
-      <tbody>{r.positions.map((p) => <tr key={p.bucket + p.instrument}><td>{name(p.instrument)}</td><td className="r tnum">{p.initialQuantity == null ? '—' : num(p.initialQuantity)}</td><td className="r tnum">{p.quantity == null ? 'Unknown' : num(p.quantity)}</td>
+      <tbody>{r.positions.map((p) => <tr key={p.bucket + p.instrument}><td>{name(p.instrument)}</td><td className="r tnum">{p.initialQuantity == null ? '—' : num(p.initialQuantity)}</td><td className="r tnum">{p.quantity == null ? '—' : num(p.quantity)}</td>
         <td className="r">{p.mark == null ? 'No mark' : contract(p.mark, pricePlaces(p.mark), asset)}</td><td className="r">{native(p.value, asset)}</td><td className="r">{native(p.unrealized, asset)}</td></tr>)}</tbody>
     </table></div>}
   </>)
@@ -68,7 +68,7 @@ function CompareView({ c }: { c: Comparison }) {
     {differ.length > 0 ? <Callout tone="warn" icon="alert">These scenarios differ in: {differ.map(([, l]) => l.toLowerCase()).join(', ')}. Compare their figures with that in mind.</Callout> : <Callout icon="info">These scenarios share their asset, baseline and assumptions.</Callout>}
     <div className="dt-wrap"><table className="dt">
       <thead><tr><th scope="col">Scenario</th><th scope="col">Status</th><th scope="col" className="r">Ending value</th><th scope="col" className="r">Fees</th><th scope="col" className="r">Change</th></tr></thead>
-      <tbody>{c.items.map((i) => <tr key={i.id}><td>{i.name}</td><td className="t2">{STATUS[i.result.status] ?? i.result.status}</td><td className="r">{native(i.result.bridge.endingValue, i.result.asset)}</td><td className="r">{i.result.bridge.fees == null ? 'Unknown' : native(i.result.bridge.fees, i.result.asset)}</td>
+      <tbody>{c.items.map((i) => <tr key={i.id}><td>{i.name}</td><td className="t2">{STATUS[i.result.status] ?? i.result.status}</td><td className="r">{native(i.result.bridge.endingValue, i.result.asset)}</td><td className="r">{i.result.bridge.fees == null ? 'Not set' : native(i.result.bridge.fees, i.result.asset)}</td>
         <td className="r">{pct(i.result.bridge.normalizedChange)}</td></tr>)}</tbody>
     </table></div>
   </>)
@@ -81,12 +81,12 @@ export function DenominationView({ d }: { d: DenominationResult }) {
       <Tile label={`Starting value (${cur})`} value={native(d.startingValue, cur)} />
       <Tile label={`Ending value (${cur})`} value={native(d.endingValue, cur)} />
       <Tile label="Investment gain" value={native(d.investmentGain, cur)} />
-      <Tile label="Fees" value={d.fees == null ? 'Unknown' : native(d.fees, cur)} />
+      <Tile label="Fees" value={d.fees == null ? 'Not set' : native(d.fees, cur)} />
     </div>
     <div className="dt-wrap"><table className="dt">
       <thead><tr><th scope="col">Asset</th><th scope="col">Status</th><th scope="col" className="r">Ending value (native)</th><th scope="col" className="r">Rate to {cur}</th></tr></thead>
       <tbody>{d.components.map((c) => { const r = d.rates.find((x) => x.asset === c.asset)
-        return <tr key={c.asset}><td>{c.asset}</td><td className="t2">{STATUS[c.status] ?? c.status}</td><td className="r">{native(c.bridge.endingValue, c.asset)}</td><td className="r tnum">{r?.rate ?? 'Unavailable'}</td></tr> })}</tbody>
+        return <tr key={c.asset}><td>{c.asset}</td><td className="t2">{STATUS[c.status] ?? c.status}</td><td className="r">{native(c.bridge.endingValue, c.asset)}</td><td className="r tnum">{r?.rate ?? '—'}</td></tr> })}</tbody>
     </table></div>
     <p className="t3">Each asset is calculated in its own currency and converted at the reference rates shown. {d.jointSettlement ? 'A joint settlement range across assets isn’t available; see each asset’s own scenario.' : ''}</p>
   </>)

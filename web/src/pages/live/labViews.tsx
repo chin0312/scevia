@@ -48,7 +48,7 @@ function Row({ c, info, held, mark, op, mode, error, selected, onSelect, onChang
   const title = info?.title ?? 'Unnamed market', side = info?.outcome?.toUpperCase() ?? null, venue = info?.venue ?? 'polymarket'
   const delta = num(op?.delta ?? null)
   const act = delta == null ? ['—', 'none'] : delta < -1e-9 ? (num(c.target) === 0 && mode === 'Shares' ? ['Exit', 'exit'] : [`Sell ${qty(String(-delta))}`, 'sell']) : delta > 1e-9 ? [`Buy ${qty(String(delta))}`, 'buy'] : ['No change', 'none']
-  const fee = op?.feeStatus === 'unavailable' || (op && op.feeAmount == null) ? <span className="stale" title="Fee unknown: set a fee in the assumptions">Unknown</span>
+  const fee = op?.feeStatus === 'unavailable' || (op && op.feeAmount == null) ? <span className="stale" title="No fee assumption: set a fee in the assumptions">Not set</span>
     : op?.feeStatus === 'excluded' ? <span className="t3">Excluded</span> : op ? native(op.feeAmount, asset) : '—'
   const incomplete = !c.target.trim() || !c.price.trim()
   return (
@@ -128,8 +128,8 @@ export function PositionsCard({ changes, info, baseline, result, mode, onMode, e
 
 /* ── Build: cash and value ────────────────────────────────── */
 const Line = ({ l, v, tone, sub }: { l: ReactNode; v: ReactNode; tone?: string; sub?: boolean }) => <div className={cx('bs-line', sub && 'sub')}><span>{l}</span><span className={cx('r', tone)}>{v}</span></div>
-const rangeOf = (r: Range | undefined, asset: string) => (r?.worst == null || r.best == null ? 'Unavailable' : `${native(r.worst, asset)} – ${native(r.best, asset)}`)
-export const changePct = (d: string | null) => { const n = num(d); return n == null ? 'n/a' : Math.abs(n) < 0.00005 ? '—' : `${n > 0 ? '+' : '−'}${Math.abs(n * 100).toFixed(2)}%` }
+const rangeOf = (r: Range | undefined, asset: string) => (r?.worst == null || r.best == null ? '—' : `${native(r.worst, asset)} – ${native(r.best, asset)}`)
+export const changePct = (d: string | null) => { const n = num(d); return n == null ? '—' : Math.abs(n) < 0.00005 ? '—' : `${n > 0 ? '+' : '−'}${Math.abs(n * 100).toFixed(2)}%` }
 
 export function CashValue({ r, busy, error, asset, venueOf, onAnalyze, onCover, onRetry }: { r: Evaluation | null; busy: boolean; error: string | null; onRetry?: () => void; asset: string; venueOf: (bucket: string) => string; onAnalyze: () => void; onCover: (bucket: string, amount: string) => void }) {
   const f = r?.funding ?? []
@@ -146,7 +146,7 @@ export function CashValue({ r, busy, error, asset, venueOf, onAnalyze, onCover, 
           {n0(r.bridge.addedCapital) > 0 && <Line sub l="incl. added capital" v={native(r.bridge.addedCapital, asset)} />}
           <Line l="Purchases" v={buys != null && n0(buys) ? `−${native(buys, asset)}` : native(buys, asset)} />
           <Line l="Sales" v={sells != null && n0(sells) ? `+${native(sells, asset)}` : native(sells, asset)} />
-          <Line l={<>Est. fees{r.bridge.fees == null && <span className="stale"> unknown</span>}</>} v={r.bridge.fees == null ? 'Unknown' : n0(r.bridge.fees) ? `−${native(String(Math.abs(n0(r.bridge.fees))), asset)}` : native('0', asset)} />
+          <Line l={<>Est. fees{r.bridge.fees == null && <span className="stale"> not set</span>}</>} v={r.bridge.fees == null ? '—' : n0(r.bridge.fees) ? `−${native(String(Math.abs(n0(r.bridge.fees))), asset)}` : native('0', asset)} />
           <Line l={<b>Cash after trades</b>} v={<b>{native(end, asset)}</b>} tone={n0(end) < 0 ? 'loss' : undefined} />
           {f.length > 1 && f.map((x) => <Line key={x.bucket} sub l={venueName(venueOf(x.bucket))} v={native(x.endingCash, asset)} tone={n0(x.endingCash) < 0 ? 'loss' : undefined} />)}
           {short.length > 0 && <div className="bs-warn" role="status"><Icon name="alert" size={14} /><span><b>Funding shortfall.</b> Needs {short.map((x) => `${native(x.nativeShortfall ?? x.shortfall, assetOfId(x.bucket) ?? asset)} more on ${venueName(venueOf(x.bucket))}`).join(' and ')}. Cash isn’t moved between venues and nothing is borrowed.
