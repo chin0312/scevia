@@ -42,7 +42,7 @@ Every figure explains how it is calculated. Positions, events and the trades beh
 ## New since 1 Dec 2026: portfolio benchmarks with CoinGecko
 
 > Built for the Long Tail hackathon (Trading & Financial Markets track) as a new, clearly separate feature of an
-> existing project. Everything else in this README predates it. Technical detail: [`backend/docs/BENCHMARKS.md`](backend/docs/BENCHMARKS.md).
+> existing project, developed on 10–11 Dec 2026 in [PR #25](https://github.com/chin0312/scevia/pull/25). Everything else in this README predates it. Technical detail: [`backend/docs/BENCHMARKS.md`](backend/docs/BENCHMARKS.md).
 
 **What it does.** In Analytics → Performance → Return, *Compare with an asset* searches CoinGecko and compares the
 portfolio's time-weighted return with the price return of up to four assets — Bitcoin, Solana, or tokenized stocks
@@ -61,9 +61,9 @@ is the identity, so assets sharing a ticker stay distinct), `/coins/{id}` identi
 - For each report date (period opening, each UTC day end, the cutoff) the price is the latest hourly observation at or
   before it, at most two hours old. No later price, interpolation or zero-filling is ever used; a missing price is a gap.
 - An asset without a price at the start or end is not compared, and Scevia offers a common interval only when one
-  genuinely resolves it. A complete loss shows −100%, distinct from "no price".
+  genuinely resolves it. A portfolio complete loss shows −100%, distinct from "no price"; a zero provider price is treated as no price.
 - 429s honour `Retry-After`; 4xx rejections aren't retried; one asset's failure never discards the others.
-- Calls are bounded (in-process limit and a separate durable budget), and every view shows
+- Calls are bounded (an in-process limit everywhere, plus a separate durable budget outside the public demo), and every view shows
   "Data provided by [CoinGecko](https://www.coingecko.com/en/api)". No raw price data is exported.
 
 ### How Solana is used
@@ -94,7 +94,7 @@ Hosted activation is separate (`HOSTED_COINGECKO_BENCHMARK_AUTHORIZED=YES`) and 
 2. *(0:30)* Analytics → Performance: time-weighted return, drawdown.
 3. *(0:50)* *Compare with an asset*: search "btc" — several assets share BTC; pick Bitcoin by its CoinGecko id. Add Solana and SP500 xStock (tokenized stock label).
 4. *(1:30)* Hover the chart: portfolio and benchmarks on the same dates; the table's return, excess (pp) and drawdown.
-5. *(2:00)* Add SpaceX xStock over a long period: it has no opening price; *Compare Jun 13 – …* moves to the common interval.
+5. *(2:00)* Add SpaceX xStock over a long period: it has no opening price; *Try Jun 13 – …* suggests a period, which Scevia checks again for every asset.
 6. *(2:30)* Attribution, read-only design, and how gaps and provider limits are handled.
 
 Screenshots: add 2–4 captures of steps 3–5 under `docs/` before submitting.

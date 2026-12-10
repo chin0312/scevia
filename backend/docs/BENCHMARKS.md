@@ -66,7 +66,7 @@ price per comparison date (used for reconciliation) appears only inside the comp
   - A malformed, non-JSON or oversized body is `benchmark_upstream_invalid` (502), never a crash or a silent empty series.
   - Failures are never cached.
 - **Per-asset failure.** Each asset is read independently. If one fails, the others are still compared; the failed one is returned as `{ id, listed: null, error, retryable }` with a top-level `retryAfterSeconds`. Only when every asset fails does the route answer 503 (retryable) or 502. The web client doesn't reuse such a partial response, so *Try again* refetches even for the pinned hosted Sample.
-- **Call limits.** An in-process limit of 60 calls per minute and 3,000 per UTC day applies in every mode. Where the database is writable, a separate durable budget (`coingecko_benchmarks`: 60 per minute, 3,000 per day, 60,000 per month) is reserved as well, so benchmarks can't exhaust the shared `coingecko` budget used for FX and underlying references. The public read-only demo can't record a durable budget, so there only the in-process limit applies.
+- **Call limits.** An in-process limit of 60 calls per minute and 3,000 per UTC day applies in every mode. Outside the public demo, each call also reserves a separate durable budget (`coingecko_benchmarks`: 60 per minute, 3,000 per day, 60,000 per month), so benchmarks can't exhaust the shared `coingecko` budget used for FX and underlying references. With `AUTH_MODE=public_demo` (the hosted read-only demo) no durable budget is reserved at all (`http/app.ts`): only the in-process limits apply, per process, and they reset on restart. Benchmark calls in the demo therefore never touch the FX or underlying budgets, but they aren't counted towards any monthly total either.
 - **What isn't durable.** The in-process limit and caches live in one Node process. They reset on restart and are not shared across replicas; the deployment is a single replica, and no Redis or paid service is used. Scaling out would multiply the in-process limit by the replica count, so it must be revisited before that.
 - **Worst case.** A cold comparison of 4 assets over 366 days: 4 × (1 identity + 6 windows) = 28 first attempts, and at most 3 attempts each, so 84 calls. Searches add at most 3 calls each. Against the plan's 500 per minute, the 60-per-minute limit caps a burst well below it.
 
@@ -90,7 +90,7 @@ See [METHODOLOGY.md](../../docs/METHODOLOGY.md#benchmark-comparison). In summary
 - **Portfolio.** Its time-weighted index, rebased to the comparison start.
 - **Statistics.** Return, excess return in percentage points, and maximum drawdown from the prior peak. Annualized volatility is shown only with at least 30 consecutive UTC-day intervals.
 - **Coverage.** `compared`, `missing_opening` (with `suggestedFrom` only when a later start is priced through the end), `missing_ending` (with `suggestedThrough`), `no_observations` and `not_compared` (portfolio return unavailable). First and last observations are those inside the interval. Gaps stay gaps.
-- **Edge cases.** Zero is a valid level (−100% is distinct from unavailable); non-finite and negative values are missing; a non-positive opening portfolio index makes the comparison unavailable; no NaN or Infinity is ever emitted.
+- **Edge cases.** A zero *portfolio* index is a valid level (a complete loss, −100%, distinct from unavailable); a non-positive opening portfolio index makes the comparison unavailable. A zero, negative or non-finite *CoinGecko price* is not a qualified observation (`cleanPrices()` drops it), so that date is a gap rather than a −100% benchmark return. No NaN or Infinity is ever emitted.
 
 ## Authorization and deployment
 
@@ -134,7 +134,7 @@ These are local loopback measurements, not Railway performance.
   - Bitcoin −25.656%;
   - Solana −10.081%;
   - SP500 xStock −2.419%.
-- `spacex-xstocks` was reported as missing its opening price (then `insufficient_history`, now `missing_opening`), first observation 2026-06-12 17:00. The UI's *Compare from Jun 13* produced a common comparison over Jun 13 – Dec 8.
+- `spacex-xstocks` was reported as missing its opening price (then `insufficient_history`, now `missing_opening`), first observation 2026-06-12 17:00. The UI's suggested period (*Try Jun 13 – Dec 8*, re-checked by the backend) produced a comparison of all selected assets over Jun 13 – Dec 8.
 
 **Reconciliation**
 
@@ -174,7 +174,7 @@ These rules were checked on the [official listing](https://superteam.fun/earn/li
 
 **How this feature meets it**
 
-- It is a separate feature, built 10 Dec 2026 on its own branch and PR.
+- It is a separate feature, developed on 10–11 Dec 2026 (after the 1 Dec start) on its own branch `feat/coingecko-benchmarking` and PR #25; no earlier commit contains it.
 - CoinGecko search, identity and hourly history drive the comparison.
 - Its attribution is shown.
 - Its numbers reconcile to the provider and to the portfolio engine (see Acceptance evidence above).

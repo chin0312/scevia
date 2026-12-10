@@ -471,7 +471,10 @@ The Performance report can compare the portfolio with up to four CoinGecko-liste
   - `missing_ending`: no eligible price at the end. The last in-period observation is returned, and `suggestedThrough` is the latest report date after the opening with a price, when one exists.
   - `compared`: prices at both ends. Intermediate dates without a price stay gaps (`observed` < `scheduled`).
   - For several assets, the UI offers one common interval: the latest suggested start and the earliest suggested end, only when the start precedes the end, clamped to the portfolio's history. The backend checks the new interval again.
-- **Values.** A price or index must be finite and non-negative. Zero is valid (a complete loss shows −100%, distinct from unavailable). NaN, infinities and negative values are discarded as missing. A non-finite result is never emitted.
+- **Values.** Portfolio index and benchmark price are treated differently.
+  - *Portfolio index:* finite and non-negative. Zero is a valid level: a complete loss shows −100%, distinct from unavailable. A negative or non-finite index is missing.
+  - *Benchmark price:* only a finite, strictly positive CoinGecko price is an observation. A zero price can't be told apart from a provider data error, so it is dropped like a negative or non-finite one, and that date becomes a gap (or a missing opening or ending). A benchmark therefore never shows −100% from a zero price.
+  - A non-finite result is never emitted.
 - **Currency.** Benchmarks are priced by CoinGecko in the report's currency (USD, EUR or GBP). Both series then include that currency's moves.
 - **Statistics.** All are computed on the same schedule. Each is withheld with its own reason (`observation_gaps`, `insufficient_duration`, `complete_loss`).
   - *Return* is the change between the first and last points.

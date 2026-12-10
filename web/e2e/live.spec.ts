@@ -752,8 +752,9 @@ test('Analytics: benchmarks are requested only once selected, compared on the re
   await dialog.getByRole('listitem', { name: /CoinGecko ID late-coin/ }).click()
   await expect(page.getByText(/has no price at the start of this period; its first price in the period is Dec 4, 2026, 22:00 UTC/)).toBeVisible()
   await expect(table.getByRole('row', { name: /Late Coin/ })).toHaveCount(0)
-  // The recovery offers the later common start the backend established.
-  await expect(page.getByRole('button', { name: /^Compare Dec 5 – / })).toBeVisible()
+  // The recovery offers a candidate period from the backend's hint; it is checked again, not guaranteed.
+  await expect(page.getByRole('button', { name: /^Try Dec 5 – / })).toBeVisible()
+  await expect(page.getByText(/Every selected asset is checked again for it/)).toBeVisible()
   await page.getByRole('button', { name: 'Remove Late Coin (BTC) benchmark' }).click()
   await expect(page.getByText(/has no price at the start/)).toHaveCount(0)
   // One asset's provider failure leaves the others compared and offers a retry.
@@ -773,9 +774,18 @@ test('Analytics: benchmarks are requested only once selected, compared on the re
   await expect(table.getByRole('row', { name: /Bitcoin \(BTC\)/ })).toContainText('−10.00%')
 })
 
-test('Analytics: without the benchmark capability there is no benchmark control', async ({ page }) => {
-  await backend(page)
+test('Analytics: without the benchmark capability there is no benchmark control, and a stored selection requests nothing', async ({ page }) => {
+  // A selection kept from earlier in the session must not trigger a comparison while the capability is off.
+  await page.addInitScript(() => {
+    for (let i = 0; i < sessionStorage.length; i++) if (sessionStorage.key(i)?.startsWith('scevia-benchmarks:')) return
+    const seed = JSON.stringify([{ id: 'bitcoin', slot: 0, name: 'Bitcoin', symbol: 'BTC' }])
+    const orig = Storage.prototype.getItem
+    Storage.prototype.getItem = function (k: string) { return k.startsWith('scevia-benchmarks:') ? orig.call(this, k) ?? seed : orig.call(this, k) }
+  })
+  const calls = await backend(page)
   await openDemo(page, '/analytics')
   await expect(page.locator('#returns svg').first()).toBeVisible()
   await expect(page.getByRole('button', { name: /Compare with an asset|Add benchmark/ })).toHaveCount(0)
+  await page.waitForTimeout(500)
+  expect(calls.filter((c) => c.includes('benchmark'))).toEqual([])
 })

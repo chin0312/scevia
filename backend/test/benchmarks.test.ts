@@ -386,3 +386,17 @@ describe('CoinGecko reliability', () => {
     expect(transport.mock.calls.length).toBe(before + 1)
   })
 })
+
+describe('zero benchmark prices', () => {
+  const flat = (from: string, to: string, p = 10) => hourly(from, to, () => p)
+  const open5 = ['1', '1', '1', '1', '1']
+  it('treats a zero CoinGecko price as no observation: a gap in the middle, a missing ending at the end, never −100%', () => {
+    const zeroMid = flat('2026-11-01T00:00Z', '2026-11-04T10:00Z').map(([t, p]): [number, number] => [t, t > Date.parse('2026-11-02T20:00Z') && t <= Date.parse('2026-11-03T00:00Z') ? 0 : p])
+    const mid = compareBenchmarks(pts(T, open5), [{ id: 'z', prices: zeroMid }], OBSERVATION_TOLERANCE_MS).benchmarks[0]!
+    expect(mid).toMatchObject({ status: 'compared', observed: 4, scheduled: 5, return: '0', maximumDrawdownReason: 'observation_gaps' })
+    expect(mid.points[2]).toMatchObject({ value: null, price: null })
+    const zeroEnd = flat('2026-11-01T00:00Z', '2026-11-04T10:00Z').map(([t, p]): [number, number] => [t, t >= Date.parse('2026-11-04T07:00Z') ? 0 : p])
+    const end = compareBenchmarks(pts(T, open5), [{ id: 'z', prices: zeroEnd }], OBSERVATION_TOLERANCE_MS).benchmarks[0]!
+    expect(end).toMatchObject({ status: 'missing_ending', return: null, lastObservation: '2026-11-04T06:00:00.000Z' })
+  })
+})

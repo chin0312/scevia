@@ -76,7 +76,8 @@ export function useBenchmarks({ portfolioId, from, to, currency, whole, onRange,
   const update = (f: (xs: Selected[]) => Selected[]) => setState((s) => { const next = f(s.sel); writeStored(storeKey(s.portfolioId), next); return { ...s, sel: next } })
   const ids = sel.map((x) => x.id)
   const [picking, setPicking] = useState(false)
-  const key = whole && from && ids.length ? JSON.stringify(['bench', portfolioId, from, to, currency, ids]) : null
+  // Nothing is requested until the capability is confirmed, even with a selection restored from this session.
+  const key = offer?.enabled === true && whole && from && ids.length ? JSON.stringify(['bench', portfolioId, from, to, currency, ids]) : null
   const r = useRead(key, () => readBenchmarkComparison(portfolioId, { from: from!, asOf: to, currency, ids }))
   const c = r.value
   if (!offer?.enabled) return null
@@ -121,8 +122,9 @@ export function useBenchmarks({ portfolioId, from, to, currency, whole, onRange,
     </span>
 
   const notCompared = ok ? ids.map(rowOf).filter((x): x is BenchmarkRow => !!x && x.status !== 'compared') : c ? ids.map(rowOf).filter((x): x is BenchmarkRow => !!x && (x.status === 'error' || x.status === 'not_listed')) : []
-  // One common interval that resolves every asset with a recovery hint: the latest suggested start and the earliest
-  // suggested end, offered only when the start precedes the end. The backend checks the new interval again.
+  // A candidate interval from the assets' recovery hints: the latest suggested start and the earliest suggested end,
+  // offered only when the start precedes the end. It isn't a guarantee: each hint was established against the current
+  // period, so the backend checks every selected asset at both ends of the new interval again.
   const recoverFrom = notCompared.filter((x) => x.status === 'missing_opening' && x.suggestedFrom).map((x) => x.suggestedFrom!).sort().at(-1) ?? null
   const recoverTo = notCompared.filter((x) => x.status === 'missing_ending' && x.suggestedThrough).map((x) => x.suggestedThrough!.slice(0, 10)).sort()[0] ?? null
   const fromDay = recoverFrom ?? from?.slice(0, 10) ?? null, toDay = recoverTo ?? to.slice(0, 10)
@@ -152,8 +154,8 @@ export function useBenchmarks({ portfolioId, from, to, currency, whole, onRange,
           <b>{label(x.id)}</b> {note(x)}<button type="button" className="link" onClick={() => remove(x.id)}>Remove it</button>
         </p>))}
       {recover && <p className="bm-note"><button type="button" className="link" onClick={() => onRange(recover.from, recover.to)}>
-        Compare {shortDay(recover.from + 'T00:00:00Z')} – {shortDay(recover.to + 'T00:00:00Z')}</button>
-        <span className="t3">: the common interval where {notCompared.filter((x) => (x.status === 'missing_opening' && x.suggestedFrom) || (x.status === 'missing_ending' && x.suggestedThrough)).length > 1 ? 'these assets have' : 'this asset has'} prices at both ends.</span></p>}
+        Try {shortDay(recover.from + 'T00:00:00Z')} – {shortDay(recover.to + 'T00:00:00Z')}</button>
+        <span className="t3">: a comparison period suggested by {notCompared.filter((x) => (x.status === 'missing_opening' && x.suggestedFrom) || (x.status === 'missing_ending' && x.suggestedThrough)).length > 1 ? 'these assets’' : 'this asset’s'} prices. Every selected asset is checked again for it.</span></p>}
       {ok && compared.length > 0 && <BenchmarkTable c={c} ids={compared} label={label} colorOf={colorOf} />}
     </div>)
 
