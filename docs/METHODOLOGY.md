@@ -450,3 +450,5 @@ See the [product roadmap](PRODUCT_ROADMAP.md) for delivery priorities and [Issue
 ### Current platform value and reporting P&L
 
 Overview uses the tracking valuation's account totals at its stated cutoff for current platform value. It sums only complete account totals of the displayed native denomination. Historical performance can use carried reference prices under its own methodology, so the last chart point can differ from that current value. A converted tracked P&L subtotal excludes positions with missing conversion evidence and carries that missing coverage. Overview reports a whole-scope P&L only when every contributing amount is covered. A genuine complete zero remains zero.
+
+When the selected reporting currency has no qualified reference for a held asset, Overview shows no whole-portfolio value or P&L in that currency. A known subtotal of zero is not a zero result. Native amounts stay visible, and Overview offers USD reporting as the recovery. A complete zero with full conversion coverage stays zero.
