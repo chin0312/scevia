@@ -293,7 +293,12 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
   let sampleId: string | null = null
   let readOnlyDemo: Promise<boolean> | undefined
   const isReadOnlyDemo = () => readOnlyDemo ??= request('product-capabilities').then(
-    (value) => (value as { readOnlyDemo?: boolean } | null)?.readOnlyDemo === true,
+    (value) => {
+      // A malformed answer is an error, never "not read-only": it must not grant owner controls.
+      const flag = (value as { readOnlyDemo?: unknown } | null)?.readOnlyDemo
+      if (typeof flag !== 'boolean') throw new BackendError('invalid_response', 'invalid_product_capabilities')
+      return flag
+    },
     (error: unknown) => { readOnlyDemo = undefined; throw error },
   )
   const summaries = async (): Promise<WorkspaceSummary[]> => {

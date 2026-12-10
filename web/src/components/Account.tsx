@@ -16,7 +16,8 @@ export function AccountMenu({ onPrivacy }: { onPrivacy: () => void }) {
   // Identity comes from the environment's authentication (a private workspace) or there is none (the public demo and
   // the bundled fixture). No sign-in control is shown where none works.
   const head = access === 'owner' ? { t: 'Private workspace', s: 'Portfolios and records are kept by the Scevia service' }
-    : access === 'public' ? { t: 'Guest', s: 'Public demo. Nothing you do here is saved' } : { t: 'Guest', s: 'Your workspace is kept in this tab' }
+    : access === 'public' ? { t: 'Guest', s: 'Public demo. Nothing you do here is saved' }
+    : access === 'unverified' ? { t: 'Workspace', s: 'Access couldn’t be confirmed. Changes are paused' } : { t: 'Guest', s: 'Your workspace is kept in this tab' }
   return (
     <Menu label="Account" width={280} trigger={(t) => <button type="button" className="avatar" aria-label="Account" {...t}><Icon name="user" size={16} /></button>}>
       {(close) => (<>

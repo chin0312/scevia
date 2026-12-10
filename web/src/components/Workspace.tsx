@@ -180,7 +180,7 @@ export function CreatePaperPortfolio({ onClose, create }: { onClose: () => void;
 }
 
 /** Name a new portfolio. Its sources (wallets, accounts, CSV files, manual records) are added afterwards. */
-export function CreatePortfolio({ onClose, create }: { onClose: () => void; create: (name: string) => Promise<void> }) {
+export function CreatePortfolio({ onClose, create }: { onClose: () => void; create: (name: string) => Promise<unknown> }) {
   const [name, setName] = useState('')
   const [state, setState] = useState<'idle' | 'saving' | 'failed'>('idle')
   const toast = useToast()

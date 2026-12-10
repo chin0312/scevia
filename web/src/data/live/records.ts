@@ -109,7 +109,7 @@ export interface ManualEvent {
    *  ever derived from a total basis here. */
   openingAcquisitionNotional?: string; openingAcquisitionFees?: string
 }
-export interface ManualRecordRequest { accountId: string; clientId: string; instrumentId?: string; event: ManualEvent }
+export interface ManualRecordRequest { accountId: string; clientId: string; instrumentId?: string; /** Declares a new account's zero opening with its first deposit. */ startsEmpty?: boolean; event: ManualEvent }
 export async function addManualRecord(portfolioId: string, req: ManualRecordRequest, transport: typeof fetch = fetch): Promise<{ key: string; batchId: string }> {
   const r = await backendRequest(`${base(portfolioId)}/accounting/manual-records`, req, transport)
   if (!isObj(r) || !s(r.key) || !s(r.batchId)) throw new ContractError('manual_record')

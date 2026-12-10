@@ -1,23 +1,23 @@
 /* First use inside the shell: two independent journeys, no wizard.
-   - PortfolioStart (no portfolio selected): track your own portfolio (create, then connect, import or add records),
-     a Paper portfolio, the labelled Sample, or research in Scenario Lab without any portfolio. A public read-only
-     visitor is offered only what works there (the Sample and Scenario Lab).
-   - EmptyPortfolio (an Actual portfolio without records yet): the ways to add its first records. Never a zero-filled
-     dashboard.
-   - ConnectWallet: a read-only public wallet on a venue this environment has authorized, then its first sync. A failed
-     sync is stated with a retry; it is never reported as connected data.
+   - PortfolioStart (no portfolio selected): one primary action, Add account (AddAccount creates the first portfolio
+     when the account is confirmed), then Scenario Lab research, the labelled Sample and a Paper portfolio. An empty
+     portfolio can still be created explicitly. A public read-only visitor is offered only the Sample and Scenario Lab.
+   - EmptyPortfolio (an Actual portfolio whose ledger has no records yet): what is actually going on, from its accounts
+     and their latest synchronization: no sources yet, history still being read, an interrupted sync with a retry, or
+     accounts with no activity. Never a zero-filled dashboard.
    Nothing here creates records, initializes the Sample or changes a scenario on its own. */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { DEMO_ID } from '../data/workspace'
 import { FAILURE_TEXT, failureKind } from '../data/liveWorkspace'
-import { WALLET_NAME, availableWallets, registerWallet, syncAccount, validAddress, type RegisteredWallet, type SyncResult, type WalletVenue } from '../data/live/sources'
+import { WALLET_NAME, availableWallets, latestSyncs, syncAccount, type AccountSync, type WalletVenue } from '../data/live/sources'
+import { listAccounts, type FinancialAccount } from '../data/live/records'
 import { VENUE_OF } from '../data/live/marketCatalog'
 import { useActiveWorkspace } from '../lib/workspaceContext'
 import { joinList } from '../lib/text'
 import { AddTransaction, RECORDS_CHANGED, type TxPreset } from './AddTransaction'
+import { AddAccount } from './AddAccount'
 import { Icon } from './Icon'
-import { Modal, useToast } from './overlays'
 import { Button, Callout, cx } from './ui'
 import { PlatformBadge } from './PlatformLogo'
 import { CreatePaperPortfolio, CreatePortfolio } from './Workspace'
@@ -36,36 +36,35 @@ export function PortfolioStart() {
   const nav = useNavigate()
   const { pathname } = useLocation()
   const { list, select, create, createPaper } = useActiveWorkspace()
-  const [creating, setCreating] = useState<'actual' | 'paper' | null>(null)
+  const [creating, setCreating] = useState<'actual' | 'paper' | 'account' | null>(null)
   const page = pageOf(pathname)
   const owner = !!create
+  const wallets = useConnectableWallets(owner)
   const sample = list.some((x) => x.id === DEMO_ID)
   // Archived portfolios still exist; they are reached from the portfolio menu and are never opened automatically.
   const archived = list.filter((x) => (x.mode === 'actual' || x.mode === 'paper') && x.archivedAt).length
+  const automatic = wallets.length ? `${joinList(wallets.map((w) => WALLET_NAME[w]))} automatically, ` : ''
   return (
     <main className="ws-start" aria-labelledby="ws-start-h">
       <section className="page-head">
         <div>
           <div className="caps"><span className="accent">{page}</span></div>
-          <h1 id="ws-start-h">{owner ? 'Start with a portfolio, or research without one' : 'Explore Scevia'}</h1>
+          <h1 id="ws-start-h">{owner ? 'Track your prediction-market portfolio' : 'Explore Scevia'}</h1>
           <p className="t2 lab-intro">{owner
-            ? `${page} analyzes a portfolio’s records. Add your own, try a paper portfolio, look around the Sample, or go straight to Scenario Lab.`
+            ? `${page} analyzes your positions once an account is added. You can also research in Scenario Lab, look around the Sample, or start a paper portfolio.`
             : `${page} analyzes a portfolio’s records. Look around the Sample portfolio, or research hypothetical portfolios in Scenario Lab.`}</p>
         </div>
       </section>
-      <div className={cx('start-grid', owner && 'four')}>
-        {owner && <section className="start-card" aria-labelledby="start-track">
-          <div className="start-ic"><Icon name="db" size={18} /></div>
-          <h2 id="start-track">Track your portfolio</h2>
-          <p className="t2">Create a portfolio, then add its records: a read-only public wallet where available, a CSV file, or holdings and transactions you enter.</p>
-          <Button variant="primary" icon="plus" onClick={() => setCreating('actual')}>Create portfolio</Button>
-        </section>}
-        {owner && createPaper && <section className="start-card" aria-labelledby="start-paper">
-          <div className="start-ic"><Icon name="layers" size={18} /></div>
-          <h2 id="start-paper">Paper portfolio</h2>
-          <p className="t2">Virtual funding on real markets, tracked forward from a date you choose. It never joins your actual figures.</p>
-          <Button icon="layers" onClick={() => setCreating('paper')}>Create paper portfolio</Button>
-        </section>}
+      {owner && <section className="start-card start-hero" aria-labelledby="start-track">
+        <div className="start-ic"><Icon name="link" size={18} /></div>
+        <h2 id="start-track">Add your first account</h2>
+        <p className="t2">Add {automatic}Kalshi and other venues from a CSV file, or enter holdings yourself. Read-only: Scevia never asks for a private key or seed phrase. Your first portfolio is created when you confirm.</p>
+        <div className="row start-hero-actions">
+          <Button variant="primary" icon="plus" onClick={() => setCreating('account')}>Add account</Button>
+          <button type="button" className="link" onClick={() => setCreating('actual')}>or create an empty portfolio</button>
+        </div>
+      </section>}
+      <div className={cx('start-grid', owner && createPaper && sample && 'three')}>
         <section className="start-card" aria-labelledby="start-lab">
           <div className="start-ic"><Icon name="flask" size={18} /></div>
           <h2 id="start-lab">Research in Scenario Lab</h2>
@@ -78,122 +77,128 @@ export function PortfolioStart() {
           <p className="t2">Hypothetical holdings on real markets, labelled Sample throughout. Nothing is added to your own portfolios.</p>
           <Button icon="spark" onClick={() => select(DEMO_ID)}>Open Sample portfolio</Button>
         </section>}
+        {owner && createPaper && <section className="start-card" aria-labelledby="start-paper">
+          <div className="start-ic"><Icon name="layers" size={18} /></div>
+          <h2 id="start-paper">Paper portfolio</h2>
+          <p className="t2">Virtual funding on real markets, tracked forward from a date you choose. It never joins your actual figures.</p>
+          <Button icon="layers" onClick={() => setCreating('paper')}>Create paper portfolio</Button>
+        </section>}
       </div>
       {archived > 0 && <p className="t3 ws-start-note">{archived === 1 ? 'One archived portfolio is' : `${archived} archived portfolios are`} listed in the portfolio menu, where it can be restored.</p>}
+      {creating === 'account' && <AddAccount wallets={wallets} onClose={() => setCreating(null)} />}
       {creating === 'actual' && create && <CreatePortfolio onClose={() => setCreating(null)} create={create} />}
       {creating === 'paper' && createPaper && <CreatePaperPortfolio onClose={() => setCreating(null)} create={createPaper} />}
     </main>
   )
 }
 
-/** Whether the selected Actual portfolio has nothing to analyze yet: no holdings and no cash in its valuation. */
+/** Whether the selected Actual portfolio's ledger has nothing to analyze yet: no holdings and no cash in its
+ *  valuation. Any financial record (a trade, a deposit, a settlement, a declared opening) creates a cash or holding
+ *  line, so a portfolio with history but no open positions, a fully closed one, or one with a legitimate zero cash
+ *  balance is not empty and keeps its pages. What an empty portfolio is waiting for is decided by EmptyPortfolio. */
 export function useEmptyActual(): boolean {
   const { snapshot: s } = useActiveWorkspace()
   const v = s.live?.valuation
   return s.summary.mode === 'actual' && !!v && v.holdings.length === 0 && v.cash.length === 0
 }
 
-/** An Actual portfolio without records: how to add its first ones, on Overview, Analytics and Risk. */
+type Sources = { state: 'loading' } | { state: 'error'; text: string } | { state: 'ready'; accounts: FinancialAccount[]; syncs: Map<string, AccountSync> }
+/** What an empty Actual portfolio is waiting for. Two reads (its accounts and their latest runs), only in this state. */
+export type EmptyStage = 'loading' | 'error' | 'no_sources' | 'reading' | 'interrupted' | 'no_activity' | 'awaiting_records'
+export function emptyStage(src: Sources): EmptyStage {
+  if (src.state !== 'ready') return src.state
+  const tracked = src.accounts.filter((a) => a.kind === 'public_wallet' || a.kind === 'authenticated_account')
+  if (!src.accounts.length) return 'no_sources'
+  const syncs = tracked.map((a) => src.syncs.get(a.id))
+  if (syncs.some((x) => x?.state === 'running' || x?.continues)) return 'reading'
+  if (syncs.some((x) => x?.state === 'failed' || x?.state === 'partial')) return 'interrupted'
+  if (tracked.length && syncs.every((x) => x?.state === 'complete') && tracked.length === src.accounts.length) return 'no_activity'
+  return 'awaiting_records'
+}
+
+/** An Actual portfolio without records: what it is waiting for, and how to add records. */
 export function EmptyPortfolio() {
   const nav = useNavigate()
-  const { pathname } = useLocation()
-  const { snapshot: s, create } = useActiveWorkspace()
-  const wallets = useConnectableWallets(!!create && !s.summary.archivedAt)
+  const location = useLocation()
+  const { snapshot: s, create, refresh } = useActiveWorkspace()
+  const archived = !!s.summary.archivedAt
+  const owner = !!create && !archived
+  const wallets = useConnectableWallets(owner)
   const [adding, setAdding] = useState<TxPreset | null>(null)
   const [connecting, setConnecting] = useState(false)
-  const page = pageOf(pathname)
-  const accounts = s.summary.accountCount ?? 0
-  const archived = !!s.summary.archivedAt
+  const [src, setSrc] = useState<Sources>({ state: 'loading' })
+  const [tick, setTick] = useState(0)
+  const [syncing, setSyncing] = useState<string | null>(null)
+  const page = pageOf(location.pathname)
+  const id = s.live?.portfolioId
+  useEffect(() => {
+    if (!id) return
+    let on = true
+    Promise.all([listAccounts(id), latestSyncs(id)])
+      .then(([accounts, syncs]) => on && setSrc({ state: 'ready', accounts, syncs }), (e: unknown) => on && setSrc({ state: 'error', text: FAILURE_TEXT[failureKind(e)] }))
+    return () => { on = false }
+  }, [id, tick])
+  useEffect(() => { const h = () => setTick((t) => t + 1); window.addEventListener(RECORDS_CHANGED, h); return () => window.removeEventListener(RECORDS_CHANGED, h) }, [])
+  const stage = emptyStage(src)
+  // While history is being read in the background, check again every 20 s (at most 15 times) and reload the figures.
+  const polls = useRef(0)
+  useEffect(() => {
+    if (stage !== 'reading' || polls.current >= 15) return
+    const t = setTimeout(() => { polls.current++; setTick((n) => n + 1); void refresh() }, 20_000)
+    return () => clearTimeout(t)
+  }, [stage, tick, refresh])
+  const retry = async (a: FinancialAccount) => {
+    if (syncing) return
+    setSyncing(a.id)
+    try { await syncAccount(a.id) } catch { /* the run's own status is read back below */ }
+    setSyncing(null); setTick((n) => n + 1); void refresh()
+  }
+  const ready = src.state === 'ready' ? src : null
+  const tracked = ready?.accounts.filter((a) => a.kind === 'public_wallet' || a.kind === 'authenticated_account') ?? []
+  const n = ready?.accounts.length ?? 0
+  const heading: Record<EmptyStage, [string, string]> = {
+    loading: ['Add the first records', `${page} appears once this portfolio has records.`],
+    error: ['Add the first records', `${page} appears once this portfolio has records.`],
+    no_sources: ['Add the first account', `${page} appears once this portfolio has records. Add an account, or enter holdings yourself.`],
+    reading: ['Reading investment history', `Scevia is reading ${n === 1 ? 'this account’s' : 'these accounts’'} records. ${page} appears as they arrive; you can leave this page.`],
+    interrupted: ['Synchronization interrupted', `${n === 1 ? 'The account is' : 'The accounts are'} added, but reading records didn’t finish. Try again; nothing is added twice.`],
+    no_activity: ['No investment activity yet', `${n === 1 ? 'The account has' : 'The accounts have'} no positions or trades. Scevia keeps tracking ${n === 1 ? 'it' : 'them'}; ${page} appears when activity does.`],
+    awaiting_records: ['Waiting for the first records', `${n === 1 ? 'One account is' : `${n} accounts are`} in this portfolio, with no records yet. Add them from a file or by hand.`],
+  }
+  const [title, text] = archived ? ['Add the first records', 'This portfolio is archived. Restore it from the portfolio menu to add records.'] : heading[stage]
   return (
     <main className="ws-start" aria-labelledby="ws-empty-h">
       <section className="page-head">
         <div>
           <div className="caps"><span className="accent">{page}</span> · {s.summary.name}</div>
-          <h1 id="ws-empty-h">{accounts > 0 ? 'Waiting for the first records' : 'Add the first records'}</h1>
-          <p className="t2 lab-intro">{archived ? 'This portfolio is archived. Restore it from the portfolio menu to add records.'
-            : accounts > 0 ? `${accounts === 1 ? 'One account is' : `${accounts} accounts are`} in this portfolio, with no holdings or cash recorded yet. ${page} appears once records arrive.`
-              : `${page} appears once this portfolio has records. Choose how to add them; you can combine methods later.`}</p>
+          <h1 id="ws-empty-h">{title}</h1>
+          <p className="t2 lab-intro">{text}</p>
         </div>
       </section>
-      {!archived && <div className={cx('start-grid', wallets.length > 0 && 'three')}>
-        {wallets.length > 0 && <section className="start-card" aria-labelledby="empty-wallet">
-          <div className="start-ic"><Icon name="link" size={18} /></div>
-          <h2 id="empty-wallet">Connect a public wallet</h2>
-          <p className="t2">Read-only tracking of a public address on {joinList(wallets.map((w) => WALLET_NAME[w]))}. Scevia never asks for a private key or seed phrase.</p>
-          <Button variant="primary" icon="link" onClick={() => setConnecting(true)}>Connect wallet</Button>
-        </section>}
-        <section className="start-card" aria-labelledby="empty-import">
-          <div className="start-ic"><Icon name="download" size={18} /></div>
-          <h2 id="empty-import">Import a CSV file</h2>
-          <p className="t2">Preview the file’s rows and issues, then confirm. Nothing is saved before you confirm.</p>
-          <Button variant={wallets.length ? undefined : 'primary'} icon="download" onClick={() => nav('/portfolio/imports')}>Import CSV</Button>
-        </section>
-        <section className="start-card" aria-labelledby="empty-manual">
-          <div className="start-ic"><Icon name="plus" size={18} /></div>
-          <h2 id="empty-manual">Enter records</h2>
-          <p className="t2">Add a current holding, or <button type="button" className="link" onClick={() => setAdding({ intent: 'transaction' })}>record a transaction</button> (buy, sell, deposit, withdrawal or fee). Each is reviewed before it’s saved.</p>
-          <Button icon="plus" onClick={() => setAdding({ intent: 'holding' })}>Add holding</Button>
-        </section>
-      </div>}
+      {src.state === 'error' && <Callout tone="warn" icon="alert">This portfolio’s accounts couldn’t be read. {src.text} <button type="button" className="link" onClick={() => setTick((t) => t + 1)}>Try again</button></Callout>}
+      {tracked.length > 0 && <ul className="aa-status-list" aria-label="Accounts">
+        {tracked.map((a) => {
+          const sync = ready!.syncs.get(a.id)
+          const state = !sync ? 'Not read yet' : sync.state === 'running' || sync.continues ? 'Reading history…' : sync.state === 'complete' ? `No activity found · checked ${day(sync.at)}` : 'Interrupted'
+          return <li key={a.id} className="aa-status">
+            <PlatformBadge p={VENUE_OF[a.venue] ?? a.venue} size={20} /><span className="aa-status-t"><b>{a.label}</b><small className="t3">{state}</small></span>
+            {owner && (!sync || sync.state === 'failed' || (sync.state === 'partial' && !sync.continues)) && <Button size="sm" icon="reset" disabled={syncing !== null} onClick={() => void retry(a)}>{syncing === a.id ? 'Reading…' : sync ? 'Try again' : 'Read records'}</Button>}
+          </li>
+        })}
+      </ul>}
+      {owner && stage !== 'loading' && <section className="start-card start-hero" aria-labelledby="empty-add">
+        <div className="start-ic"><Icon name="link" size={18} /></div>
+        <h2 id="empty-add">{n ? 'Add another account' : 'Add an account'}</h2>
+        <p className="t2">{wallets.length ? `${joinList(wallets.map((w) => WALLET_NAME[w]))} accounts are read automatically. ` : ''}Kalshi and other venues are added from a CSV file. Nothing is saved before you confirm.</p>
+        <div className="row start-hero-actions">
+          <Button variant={stage === 'no_sources' || stage === 'awaiting_records' ? 'primary' : undefined} icon="plus" onClick={() => setConnecting(true)}>Add account</Button>
+          <Button variant="ghost" icon="download" onClick={() => nav('/portfolio/imports')}>Import CSV</Button>
+          <Button variant="ghost" icon="edit" onClick={() => setAdding({ intent: 'holding' })}>Add holding</Button>
+        </div>
+      </section>}
       {adding && <AddTransaction preset={adding} onClose={() => setAdding(null)} />}
-      {connecting && s.live && <ConnectWallet portfolioId={s.live.portfolioId} wallets={wallets} onClose={() => setConnecting(false)} />}
+      {connecting && <AddAccount wallets={wallets} current={s.summary} onClose={() => setConnecting(false)} onManual={() => setAdding({ intent: 'holding' })} />}
     </main>
   )
 }
-
-type Step = { state: 'idle' } | { state: 'registering' } | { state: 'syncing'; account: RegisteredWallet } | { state: 'synced'; account: RegisteredWallet; result: SyncResult }
-  | { state: 'sync_failed'; account: RegisteredWallet; text: string } | { state: 'failed'; text: string }
-
-/** Registers a read-only public wallet, then runs its first bounded sync. Each step reports its own outcome. */
-export function ConnectWallet({ portfolioId, wallets, onClose }: { portfolioId: string; wallets: WalletVenue[]; onClose: () => void }) {
-  const { refresh } = useActiveWorkspace()
-  const toast = useToast()
-  const [venue, setVenue] = useState<WalletVenue>(wallets[0])
-  const [address, setAddress] = useState('')
-  const [step, setStep] = useState<Step>({ state: 'idle' })
-  const busy = step.state === 'registering' || step.state === 'syncing'
-  const valid = validAddress(venue, address)
-  const sync = async (account: RegisteredWallet) => {
-    setStep({ state: 'syncing', account })
-    try {
-      const result = await syncAccount(account.id)
-      window.dispatchEvent(new Event(RECORDS_CHANGED))
-      if (result.status === 'failed') { setStep({ state: 'sync_failed', account, text: 'The venue didn’t return this wallet’s records.' }); return }
-      setStep({ state: 'synced', account, result })
-      void refresh()
-    } catch (e) { setStep({ state: 'sync_failed', account, text: FAILURE_TEXT[failureKind(e)] }) }
-  }
-  const connect = async () => {
-    if (!valid || busy) return
-    setStep({ state: 'registering' })
-    try {
-      const account = await registerWallet(portfolioId, venue, address)
-      window.dispatchEvent(new Event(RECORDS_CHANGED))
-      await sync(account)
-    } catch (e) { setStep({ state: 'failed', text: FAILURE_TEXT[failureKind(e)] }) }
-  }
-  const done = step.state === 'synced'
-  const finish = () => { if (done) toast(`Connected ${step.account.label}`); onClose() }
-  return (
-    <Modal title="Connect a public wallet" onClose={() => { if (!busy) finish() }} width={480}
-      footer={done ? <Button variant="primary" onClick={finish}>Done</Button>
-        : step.state === 'sync_failed' ? <><Button variant="ghost" onClick={onClose}>Close</Button><Button variant="primary" icon="reset" onClick={() => void sync(step.account)}>Try sync again</Button></>
-          : <><Button variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!valid || busy} onClick={() => void connect()}>{step.state === 'registering' ? 'Connecting…' : step.state === 'syncing' ? 'Syncing…' : 'Connect wallet'}</Button></>}>
-      {step.state === 'synced' || step.state === 'sync_failed' || step.state === 'syncing' ? <>
-        <p className="t2 row"><PlatformBadge p={VENUE_OF[venue] ?? venue} size={18} /> <b>{step.account.label}</b>{step.account.alreadyRegistered && <small className="t3">already in this portfolio</small>}</p>
-        {step.state === 'syncing' && <p className="t3" role="status" aria-busy="true">Reading this wallet’s records from {WALLET_NAME[venue]}…</p>}
-        {step.state === 'synced' && <p className="t2" role="status">{step.result.persisted > 0 ? `${step.result.persisted} record${step.result.persisted === 1 ? '' : 's'} received.` : 'No new records found for this wallet.'}{step.result.status === 'partial' ? ' Some records couldn’t be read yet; they’re retried on the next sync.' : ''}{step.result.unresolved > 0 ? ` ${step.result.unresolved} need review in Imports & reconciliation.` : ''}</p>}
-        {step.state === 'sync_failed' && <Callout tone="warn" icon="alert">The wallet is added, but its first sync didn’t complete. {step.text} It has no records until a sync succeeds.</Callout>}
-      </> : <form onSubmit={(e) => { e.preventDefault(); void connect() }} className="paper-form">
-        <p className="t2">Tracking is read-only: Scevia reads the public address that holds your positions. It never asks for a private key, seed phrase or trading access.</p>
-        <label className="add-field"><span className="l">Venue</span>
-          <select className="select" value={venue} disabled={busy} onChange={(e) => setVenue(e.target.value as WalletVenue)} aria-label="Venue">{wallets.map((w) => <option key={w} value={w}>{WALLET_NAME[w]}</option>)}</select></label>
-        <label className="add-field"><span className="l">Public wallet address</span>
-          <input data-autofocus className="text-input mono" autoComplete="off" spellCheck={false} maxLength={64} value={address} disabled={busy} aria-invalid={!!address && !valid} aria-label="Public wallet address"
-            placeholder={venue === 'jupiter' ? 'Solana address' : '0x…'} onChange={(e) => setAddress(e.target.value)} /></label>
-        {!!address && !valid && <small className="loss">Enter a {venue === 'jupiter' ? 'Solana' : '0x'} public address.</small>}
-        {step.state === 'failed' && <Callout tone="warn" icon="alert">The wallet wasn’t added. {step.text}</Callout>}
-      </form>}
-    </Modal>
-  )
-}
+const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })

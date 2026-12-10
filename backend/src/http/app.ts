@@ -44,6 +44,10 @@ import { nextEcbRefresh, refreshEcb } from '../fx/ecb.js'
 import { startPolymarketStream } from '../tracking/polymarket-stream.js'
 import { setTimeout as delay } from 'node:timers/promises'
 import { initializeTrackedAccounts, registerTrackingRoutes } from '../tracking/routes.js'
+import { AccountIdentityResolver, IdentityInputError } from '../providers/identity.js'
+
+/** The interactive sync route's run budget, under the server's 10 s `connectionTimeout`. */
+const INTERACTIVE_SYNC_BUDGET_MS = 7_000
 import { TrackingWorker } from '../tracking/worker.js'
 import { registerDemoRoutes } from '../demo/workspace.js'
 import { PolymarketAdapter } from '../providers/polymarket/adapter.js'
@@ -94,6 +98,7 @@ export interface AppOptions {
   database: Database
   registry?: ProviderRegistry
   marketData?: PolymarketMarketDataService
+  identity?: AccountIdentityResolver
   kalshiMarketData?: KalshiMarketDataService
   kalshiTransport?: KalshiTransport
   jupiterMarkets?: JupiterPredictionService
@@ -1222,6 +1227,26 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       return row ?? reply.code(404).send({ error: { code: 'not_found' } })
     })
 
+    // Identifies the public trading account behind a username, profile link or address, for the owner to confirm
+    // before anything is registered. Owner-only (the public demo refuses every non-computation POST), and offered only
+    // for venues whose account tracking this environment authorizes.
+    const identity = options.identity ?? new AccountIdentityResolver()
+    privateApi.post('/account-lookup', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (request, reply) => {
+      const body = z.object({ venue: z.enum(['polymarket', 'hyperliquid']), query: z.string().trim().min(1).max(300) }).strict().safeParse(request.body)
+      if (!body.success) return reply.code(422).send(errorBody(request.id, 'invalid_account_input', 'Enter a username, profile link or address.'))
+      if (options.config.authMode === 'public_demo' || (body.data.venue === 'polymarket' ? !liveAllowed : !hyperliquidAccounts)) {
+        return reply.code(422).send(errorBody(request.id, 'account_lookup_unavailable', 'Account tracking for this venue isn’t available here.'))
+      }
+      try {
+        return body.data.venue === 'polymarket' ? await identity.polymarketLookup(body.data.query) : await identity.hyperliquidLookup(body.data.query)
+      } catch (error) {
+        if (error instanceof IdentityInputError) return reply.code(422).send(errorBody(request.id, error.message, 'Check the username, profile link or address.'))
+        const code = error instanceof Error && /^identity_lookup_[a-z_]+$/.test(error.message) ? error.message : 'identity_lookup_unavailable'
+        request.log.warn({ code, kind: error instanceof Error ? error.name : 'unknown', cause: error instanceof Error && error.cause instanceof Error ? error.cause.message.slice(0, 80) : undefined }, 'Account lookup failed')
+        return reply.code(code === 'identity_lookup_rate_limited' ? 429 : 502).send(errorBody(request.id, code, 'The venue’s public directory didn’t answer. Try again, or enter the address.'))
+      }
+    })
+
     privateApi.post<{ Params: PortfolioParams; Body: { walletAddress: string; label?: string } }>(
       '/portfolios/:portfolioId/sources/polymarket',
       {
@@ -2065,7 +2090,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
             && !(options.registry && options.config.nodeEnv === 'test'))) {
           return reply.code(422).send(errorBody(request.id, 'provider_live_disabled', 'Live account synchronization is disabled.'))
         }
-        const result = await (viaPredexon ? predexonIngestion! : ingestion).syncProviderAccount(account.id, request.query.scope)
+        // An interactive read must answer before the server's 10 s connection timeout: it stops at its checkpoints
+        // and reports partial; the next run (or background tracking) continues from there.
+        const result = viaPredexon ? await predexonIngestion!.syncProviderAccount(account.id, request.query.scope)
+          : await ingestion.syncProviderAccount(account.id, request.query.scope, { budgetMs: INTERACTIVE_SYNC_BUDGET_MS })
         if (result.status === 'failed') {
           const errors = new Set(result.streams.map((stream) => stream.errorCode))
           const kalshiSetupError = account.providerCode === 'kalshi' && ['kalshi_read_scope_unverified', 'kalshi_account_scope_unverified',

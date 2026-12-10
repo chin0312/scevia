@@ -210,7 +210,9 @@ function WorkspaceOutlet() {
 
 /** The public read-only demo says so once, above every page (including the start state). */
 function ReadOnlyNotice() {
-  const { access } = useActiveWorkspace()
+  const { access, retryAccess } = useActiveWorkspace()
+  if (access === 'unverified') return <Callout tone="warn">Couldn’t confirm your access, so portfolios are read-only for now.{' '}
+    {retryAccess && <button type="button" className="link" onClick={retryAccess}>Try again</button>}</Callout>
   return access === 'public' ? <Callout>Read-only demo. You can analyze scenarios and replay historical data. Saving changes and creating portfolios are disabled.</Callout> : null
 }
 

@@ -19,7 +19,9 @@ export const NO_WORKSPACE = 'none'
 export const NO_WORKSPACE_SUMMARY: WorkspaceSummary = { id: NO_WORKSPACE, name: 'No portfolio', mode: 'actual', blurb: '', accountCount: null }
 /** Who is using the workspace: the authenticated owner (may create and connect), a public read-only visitor (the
  *  hosted demo: evaluation only), the bundled fixture without a backend, or not known yet / not reachable. */
-export type WorkspaceAccess = 'loading' | 'owner' | 'public' | 'unavailable' | 'fixture'
+/** Who the visitor is to the backend. `unverified`: the portfolios loaded but the capabilities couldn't be read (or
+ *  were malformed), so no owner control is offered until a retry confirms access. It never falls back to `owner`. */
+export type WorkspaceAccess = 'loading' | 'owner' | 'public' | 'unverified' | 'unavailable' | 'fixture'
 /** Whether this snapshot is the start state (no portfolio selected, nothing loading or failed). */
 export const isNoWorkspace = (s: WorkspaceSnapshot) => s.summary.id === NO_WORKSPACE && s.status === 'unavailable'
 const noWorkspace = (): WorkspaceSnapshot => ({ summary: NO_WORKSPACE_SUMMARY, status: 'unavailable', reason: 'none_selected', financialRevision: null, marketRevision: null, valuationAsOf: null, historyStart: null, accounts: [], streams: [], checkedAt: null, data: null })
@@ -41,13 +43,15 @@ function deepLinked(): string | null {
 interface Ctx {
   list: WorkspaceSummary[]
   access: WorkspaceAccess
+  /** Re-reads access after an `unverified` answer. */
+  retryAccess?: () => void
   snapshot: WorkspaceSnapshot
   select: (id: string) => void
   refresh: () => Promise<{ changed: boolean; failed?: boolean } | null>
   /** Result of the last refresh in this tab, for "Checked · no new data". */
   lastRefresh: { at: string; changed: boolean; failed?: boolean } | null
-  /** Create an actual portfolio and open it; absent when the service can't create portfolios. */
-  create?: (name: string) => Promise<void>
+  /** Create an actual portfolio and open it (or, with `open: false`, only list it); absent when the service can't. */
+  create?: (name: string, opts?: { open?: boolean }) => Promise<WorkspaceSummary>
   /** Rename an actual portfolio; absent when the service can't. */
   rename?: (id: string, name: string) => Promise<void>
   /** Create a Paper portfolio and open it. */
@@ -61,13 +65,22 @@ const placeholder = (s: WorkspaceSummary): WorkspaceSnapshot => ({
   summary: s, status: 'loading', reason: null, financialRevision: null, marketRevision: null, valuationAsOf: null, historyStart: null, accounts: [], streams: [], checkedAt: null, data: null,
 })
 
+/** Fail-closed: an error, or anything but an explicit `owner` / `public`, is `unverified`. */
+export async function readAccess(service: Pick<WorkspaceService, 'access'>): Promise<'owner' | 'public' | 'unverified'> {
+  if (!service.access) return 'unverified'
+  try {
+    const a: unknown = await service.access()
+    return a === 'owner' || a === 'public' ? a : 'unverified'
+  } catch { return 'unverified' }
+}
+
 const WorkspaceCtx = createContext<Ctx | null>(null)
 
 export function WorkspaceProvider({ children, service: given, autoRefreshMin = 0 }: { children: ReactNode; service?: WorkspaceService; autoRefreshMin?: number }) {
   const service = useMemo(() => given ?? (liveEnabled ? liveWorkspaceService() : bundledService()), [given])
   // The backend decides the selection once its list arrives; the bundled fixture (no backend, or the development
   // service) keeps its synchronous default.
-  const resolving = !given && liveEnabled
+  const resolving = (!given && liveEnabled) || !!given?.access
   const [list, setList] = useState<WorkspaceSummary[]>(() => resolving ? [] : [fixtureSnapshot().summary])
   const [access, setAccess] = useState<WorkspaceAccess>(resolving ? 'loading' : 'fixture')
   // The development fixture is never restored into normal navigation with the backend connected; it needs the explicit
@@ -84,6 +97,8 @@ export function WorkspaceProvider({ children, service: given, autoRefreshMin = 0
     : placeholder(stored && stored !== NO_WORKSPACE ? { id: stored, name: stored === DEMO_ID ? 'Sample portfolio' : 'Portfolio', mode: stored === DEMO_ID ? 'demo' : 'actual', blurb: '', accountCount: null } : NO_WORKSPACE_SUMMARY)))
   const [lastRefresh, setLastRefresh] = useState<Ctx['lastRefresh']>(null)
   const req = useRef(0)
+  // Access answers can arrive out of order (a retry while an earlier request is still pending); only the latest counts.
+  const accessReq = useRef(0)
   const snapRef = useRef(snapshot)
   snapRef.current = snapshot
 
@@ -105,12 +120,13 @@ export function WorkspaceProvider({ children, service: given, autoRefreshMin = 0
   // personal portfolio, else the start state. Without the backend the list only fills the selector.
   const resolve = useCallback((remembered: string | null) => {
     const n = ++req.current
+    const m = ++accessReq.current
     if (resolving) setAccess('loading')
-    const who = resolving && service.access ? service.access().catch(() => 'owner' as const) : Promise.resolve(null)
+    const who = resolving ? readAccess(service) : Promise.resolve(null)
     Promise.all([service.list(), who]).then(([l, a]) => {
       setList(l)
       if (!resolving) { if (snapRef.current.status === 'loading') load(snapRef.current.summary.id); return }
-      setAccess(a ?? 'owner')
+      if (accessReq.current === m) setAccess(a ?? 'unverified')
       if (req.current !== n) return
       const id = initialSelection(l, remembered)
       if (id === NO_WORKSPACE) { setSnapshot(noWorkspace()); return }
@@ -118,11 +134,18 @@ export function WorkspaceProvider({ children, service: given, autoRefreshMin = 0
       load(id)
     }, (e: unknown) => {
       if (!resolving) { if (snapRef.current.status === 'loading') load(snapRef.current.summary.id); return }
-      setAccess('unavailable')
+      if (accessReq.current === m) setAccess('unavailable')
       if (req.current === n) setSnapshot({ ...placeholder({ ...NO_WORKSPACE_SUMMARY, name: 'Your portfolios' }), status: 'error', reason: failureKind(e) })
     })
   }, [service, resolving, load])
   useEffect(() => { resolve(stored) }, [resolve, stored])
+  /** Asks again who the visitor is, without reloading the portfolio list or changing the selection. */
+  const retryAccess = useCallback(() => {
+    if (!resolving) return
+    const m = ++accessReq.current
+    setAccess('loading')
+    void readAccess(service).then((a) => { if (accessReq.current === m) setAccess(a) })
+  }, [service, resolving])
   // Fill in the real summary once the list arrives.
   useEffect(() => { const s = list.find((x) => x.id === snapshot.summary.id); if (s && s !== snapshot.summary && snapshot.status === 'loading') setSnapshot((c) => ({ ...c, summary: s })) }, [list, snapshot.summary, snapshot.status])
 
@@ -169,13 +192,15 @@ export function WorkspaceProvider({ children, service: given, autoRefreshMin = 0
 
   // Public visitors evaluate only: nothing that would be refused is offered.
   const writable = access === 'owner' || access === 'fixture'
-  const create = useMemo(() => (service.create && writable ? async (name: string) => {
+  const create = useMemo(() => (service.create && writable ? async (name: string, opts?: { open?: boolean }) => {
     const made = await service.create!(name)
     setList((l) => [...l.filter((x) => x.id !== made.id), made])
+    if (opts?.open === false) return made
     writeStored(WORKSPACE_KEY, made.id)
     setLastRefresh(null)
     setSnapshot(placeholder(made))
     load(made.id)
+    return made
   } : undefined), [service, load, writable])
   const rename = useMemo(() => (service.rename && writable ? async (id: string, name: string) => {
     const saved = await service.rename!(id, name)
@@ -200,7 +225,7 @@ export function WorkspaceProvider({ children, service: given, autoRefreshMin = 0
     setList((l) => l.map((x) => (x.id === id ? { ...x, archivedAt: null } : x)))
     setSnapshot((cur) => (cur.summary.id === id ? { ...cur, summary: { ...cur.summary, archivedAt: null } } : cur))
   } : undefined), [service, writable])
-  const value = useMemo(() => ({ list, access, snapshot, select, refresh, lastRefresh, create, rename, createPaper, archive, restore }), [list, access, snapshot, select, refresh, lastRefresh, create, rename, createPaper, archive, restore])
+  const value = useMemo(() => ({ list, access, retryAccess, snapshot, select, refresh, lastRefresh, create, rename, createPaper, archive, restore }), [list, access, retryAccess, snapshot, select, refresh, lastRefresh, create, rename, createPaper, archive, restore])
   return <WorkspaceCtx.Provider value={value}>{children}</WorkspaceCtx.Provider>
 }
 

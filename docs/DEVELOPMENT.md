@@ -8,7 +8,12 @@ _Last updated: 2026-11-25_
 
 - **Public release:** the Scenario Lab release (`0dc72c2`, PR #16) is live on the public read-only demo as of 2026-12-10. Configuration, Sample reconciliation and acceptance are recorded in `backend/docs/DEPLOYMENT_READINESS.md` and `backend/docs/PERFORMANCE.md`. Secure public beta and personal portfolio connectivity are not complete.
 
-- **Onboarding:** first use is native to the shell. It distinguishes no portfolio (start state), an empty Actual portfolio (first-records actions), Sample, Paper and public read-only access, and offers read-only wallet connection only where it is authorized. See `docs/ONBOARDING.md`.
+- **Onboarding and account connection:** first use is native to the shell, with *Add account* as its one primary action.
+  - It covers platform, identification (`POST /v1/account-lookup`), confirmation, portfolio creation on confirm, registration and a bounded read (7 s; continuation via the tracking worker).
+  - An empty portfolio states its sync stage.
+  - Access is fail-closed (`unverified`).
+  - A manual account can declare a zero opening with its first deposit.
+  - See `docs/ONBOARDING.md` for the provider matrix, acceptance and dependencies.
 - **Frontend:** all four modules are built (Overview, Analytics, Risk, Scenario Lab). It is a dark-only design system enforced by lint.
 - **Data:** a deterministic **sample portfolio** (`web/src/data/sample.ts`), the development `fixture` workspace, used for exploring and tests. Without the development connection there is no backend, no auth and no account connections, and the Demo portfolio reports itself unavailable. With it (`VITE_SCEVIA_NATIVE=1`, development only), backend portfolios use the same pages bound to the backend's results (see *Phase 10B* below).
 - **Workspace boundary:** `data/workspace.ts` (`WorkspaceService`, contract readers) + `lib/workspaceContext.tsx` (selected workspace, revisions, per-stream freshness, refresh). See *Workspace boundary and integration handoff* below.

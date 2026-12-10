@@ -157,6 +157,62 @@ describe('migrations and canonical persistence', () => {
     expect((await other.inject({ method: 'POST', url: `/v1/simulations/${id}/replays/evaluate`, headers, payload: {} })).statusCode).toBe(404)
   })
 
+  it('identifies a public trading account for the owner only where the venue is authorized, registering nothing', async () => {
+    const headers = { authorization: `Bearer ${TOKEN}` }
+    const lookup = { venue: 'polymarket', query: '@someone' }
+    const disabled = await createTestApp()
+    const refused = await disabled.inject({ method: 'POST', url: '/v1/account-lookup', headers, payload: lookup })
+    expect(refused.statusCode).toBe(422)
+    expect(refused.json().error.code).toBe('account_lookup_unavailable')
+    const { AccountIdentityResolver } = await import('../src/providers/identity.js')
+    const { PolymarketHttpClient } = await import('../src/providers/polymarket/http.js')
+    const proxy = '0x' + '12'.repeat(20)
+    const client = new PolymarketHttpClient((async () => new Response(JSON.stringify({ profiles: [{ proxyWallet: proxy, name: 'someone', displayUsernamePublic: true }] }),
+      { status: 200, headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch)
+    const app = await buildApp({ database, config: { ...testConfig(), polymarketLiveEnabled: true }, identity: new AccountIdentityResolver(client) })
+    openApps.push(app)
+    const before = await database.select().from(providerAccounts)
+    const found = await app.inject({ method: 'POST', url: '/v1/account-lookup', headers, payload: lookup })
+    expect(found.statusCode, found.body).toBe(200)
+    expect(found.json().candidates).toEqual([expect.objectContaining({ address: proxy, displayName: 'someone', entered: 'trading_account' })])
+    expect(await database.select().from(providerAccounts)).toHaveLength(before.length)
+    expect((await app.inject({ method: 'POST', url: '/v1/account-lookup', headers, payload: { venue: 'polymarket', query: 'a'.repeat(64) } })).statusCode).toBe(422)
+    expect((await app.inject({ method: 'POST', url: '/v1/account-lookup', headers, payload: { venue: 'hyperliquid', query: proxy } })).json().error.code).toBe('account_lookup_unavailable')
+    expect((await app.inject({ method: 'POST', url: '/v1/account-lookup', payload: lookup })).statusCode).toBe(401)
+  })
+
+  it('records a first deposit with an explicit zero opening state atomically and idempotently', async () => {
+    const fresh = crypto.randomUUID()
+    const app = await buildApp({ database, config: { ...testConfig(), devPrincipalId: fresh } })
+    openApps.push(app)
+    const headers = { authorization: `Bearer ${TOKEN}` }
+    const post = (url: string, payload: object) => app.inject({ method: 'POST', url, headers, payload })
+    const portfolio = (await post('/v1/portfolios', { name: 'First deposit' })).json().id
+    const root = '/v1/portfolios/' + portfolio
+    const account = (await post(root + '/accounting/accounts', { venue: 'kalshi', label: 'Manual' })).json().id
+    const deposit = { accountId: account, clientId: crypto.randomUUID(), startsEmpty: true,
+      event: { type: 'deposit', timestamp: '2026-11-01T12:00:00Z', asset: 'USD', amount: '250' } }
+    // Only a deposit can carry the declaration.
+    expect((await post(root + '/accounting/manual-records', { ...deposit, event: { ...deposit.event, type: 'reward' } })).statusCode).toBe(422)
+    const preview = await post(root + '/accounting/manual-records/preview', deposit)
+    expect(preview.statusCode, preview.body).toBe(200)
+    expect(preview.json().after.cash).toContainEqual(expect.objectContaining({ account, balance: '250' }))
+    const added = await post(root + '/accounting/manual-records', deposit)
+    expect(added.statusCode, added.body).toBe(200)
+    expect((await post(root + '/accounting/manual-records', deposit)).json()).toEqual(added.json()) // a retry adds nothing
+    const state = (await app.inject({ url: root + '/accounting?asOf=2026-11-02T00:00:00Z', headers })).json()
+    expect(state.cash).toContainEqual(expect.objectContaining({ account, balance: '250', opening: '0', openingState: 'declared_opening_inventory' }))
+    // Without the declaration a deposit leaves the opening, and so the balance, unknown.
+    const other = (await post(root + '/accounting/accounts', { venue: 'kalshi', label: 'Undeclared' })).json().id
+    expect((await post(root + '/accounting/manual-records', { ...deposit, accountId: other, clientId: crypto.randomUUID(), startsEmpty: undefined })).statusCode).toBe(200)
+    const undeclared = (await app.inject({ url: root + '/accounting?asOf=2026-11-02T00:00:00Z', headers })).json()
+    expect(undeclared.cash).toContainEqual(expect.objectContaining({ account: other, balance: null }))
+    // An account that already has records can't be declared empty afterwards.
+    const late = await post(root + '/accounting/manual-records', { ...deposit, accountId: other, clientId: crypto.randomUUID() })
+    expect(late.statusCode).toBe(409)
+    expect(late.json().error.code).toBe('account_already_has_records')
+  })
+
   it('evaluates, freezes and compares an independently funded historical replay using the canonical ledger', async () => {
     const app = await createTestApp()
     const another = await buildApp({ database, config: { ...testConfig(), devPrincipalId: OTHER_OWNER_ID } })
@@ -2742,6 +2798,25 @@ describe('migrations and canonical persistence', () => {
     expect(coverage?.coverageStart?.toISOString()).toBe('2026-11-24T00:00:00.000Z')
     expect(coverage?.lastAttemptStatus).toBe('complete')
     expect(coverage?.lastSuccessfulSyncAt).not.toBeNull()
+  })
+
+  it('bounds an interactive run by its budget: partial at its checkpoint, resumed by the next run', async () => {
+    const accountId = '00000000-0000-4000-8000-000000000301'
+    const cursors: (string | null)[] = []
+    const adapter = emptyFixtureAdapter('fixture-budget', async (cursor) => {
+      cursors.push(cursor)
+      if (cursor === null) return { ...emptyPage(), nextCursor: 'page-2' }
+      if (cursors.filter((c) => c === 'page-2').length === 1) await new Promise((resolve) => setTimeout(resolve, 400)) // slow page: the budget ends first
+      return emptyPage()
+    })
+    await addProviderAccount('fixture-budget', 'budget-account', accountId)
+    const service = new IngestionService(database, new ProviderRegistry([adapter]))
+    const first = await service.syncProviderAccount(accountId, 'all', { budgetMs: 150 })
+    expect(first.status).toBe('partial')
+    expect(first.streams[0]?.errorCode).toBe('sync_deadline_exceeded')
+    const second = await service.syncProviderAccount(accountId)
+    expect(second.status).toBe('complete')
+    expect(cursors).toEqual([null, 'page-2', 'page-2']) // resumed from the committed cursor, not from the start
   })
 
   it('keeps a committed pagination cursor and refuses a cursor cycle before committing the repeated page', async () => {
@@ -5387,7 +5462,8 @@ it('serves an unauthenticated public demo read-only: reads and stateless computa
   expect(listed.statusCode, listed.body).toBe(200)
   for (const [method, url, body] of [['POST', '/v1/portfolios', { name: 'Visitor' }], ['PUT', '/v1/preferences/reporting', { currency: 'EUR' }],
     ['POST', `/v1/portfolios/${PORTFOLIO_ID}/scenarios`, {}], ['POST', '/v1/demo/refresh', {}], ['POST', '/v1/demo', {}], ['POST', '/v1/sample', {}],
-    ['POST', '/v1/simulations', {}], ['POST', `/v1/simulations/${PORTFOLIO_ID}/replays`, {}], ['POST', '/v1/notifications/read-all', {}]] as const) {
+    ['POST', '/v1/simulations', {}], ['POST', `/v1/simulations/${PORTFOLIO_ID}/replays`, {}], ['POST', '/v1/notifications/read-all', {}],
+    ['POST', '/v1/account-lookup', { venue: 'polymarket', query: 'someone' }]] as const) {
     const refused = await app.inject({ method, url, payload: body })
     expect(refused.statusCode, url).toBe(403)
     expect(refused.json().error.code).toBe('read_only_demo')

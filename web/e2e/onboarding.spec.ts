@@ -1,17 +1,27 @@
 /* Native onboarding against representative backend contracts (route interception, development connection enabled):
-   the start state for a first-time owner, list failures, the public read-only demo, an empty Actual portfolio with its
-   first-records actions and read-only wallet connection (registration, failed sync, retry), returning users, deep
-   links and mobile. These verify presentation and request boundaries, not a running backend. */
+   the start state for a first-time owner, Add account (identification, confirmation, portfolio creation on confirm,
+   registration, bounded reads and their outcomes, retries that never duplicate), fail-closed access, list failures,
+   the public read-only demo, an empty Actual portfolio's sync states, returning users, deep links and mobile. These
+   verify presentation and request boundaries, not a running backend. */
 import { expect, test, type Page, type Route } from '@playwright/test'
 import * as fx from '../src/data/live/fixtures'
 
 const ACTUAL = '7d1f3a52-4c6b-4e8d-9a0f-1b2c3d4e5f60'
+const CREATED = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
 const WALLET_ACCOUNT = '5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b'
-type Opts = { portfolios?: unknown[] | 'fail'; readOnly?: boolean; wallets?: boolean; syncFails?: number }
+const PROXY = '0x' + 'ab'.repeat(20)
+const OTHER = '0x' + 'cd'.repeat(20)
+type Sync = 'complete' | 'partial' | 'empty' | 'continuing'
+type Opts = {
+  portfolios?: unknown[] | 'fail'; readOnly?: boolean; wallets?: boolean; syncFails?: number; registerFails?: number
+  /** Capabilities: answered, failing a number of times, or malformed. */ capabilities?: 'ok' | 'malformed' | number
+  sync?: Sync; accounts?: unknown[]; runs?: unknown[]
+}
 async function backend(page: Page, o: Opts = {}) {
   const calls: string[] = []
-  let syncFails = o.syncFails ?? 0
+  let syncFails = o.syncFails ?? 0, registerFails = o.registerFails ?? 0
   let listFails = o.portfolios === 'fail' ? 1 : 0
+  let capFails = typeof o.capabilities === 'number' ? o.capabilities : 0
   await page.route('**/scevia-local/v1/**', async (route: Route) => {
     const url = new URL(route.request().url()), method = route.request().method()
     const path = url.pathname.replace('/scevia-local/v1/', '')
@@ -21,19 +31,42 @@ async function backend(page: Page, o: Opts = {}) {
       if (listFails > 0) { listFails--; return reply({ error: { code: 'internal_error' } }, 500) }
       return reply({ items: o.portfolios === 'fail' ? [] : o.portfolios ?? [] })
     }
-    if (path === 'product-capabilities') return reply({ profile: o.readOnly ? 'hosted_demo' : 'local', readOnlyDemo: !!o.readOnly, portfolioModes: ['actual', 'paper', 'sample'],
-      runtime: { continuousAccountTrackingConfigured: !o.readOnly && !!o.wallets } })
+    if (path === 'portfolios' && method === 'POST') return reply({ id: CREATED, name: (route.request().postDataJSON() as { name: string }).name }, 201)
+    if (path === 'product-capabilities') {
+      if (capFails > 0) { capFails--; return reply({ error: { code: 'internal_error' } }, 500) }
+      if (o.capabilities === 'malformed') return reply({ profile: 'local' })
+      return reply({ profile: o.readOnly ? 'hosted_demo' : 'local', readOnlyDemo: !!o.readOnly, portfolioModes: ['actual', 'paper', 'sample'],
+        runtime: { continuousAccountTrackingConfigured: !o.readOnly && !!o.wallets } })
+    }
     if (path === 'providers') return reply({ items: [{ providerCode: 'polymarket', liveAccess: o.wallets ? 'enabled' : 'unavailable', accountKinds: ['public_wallet'] }],
       marketData: [{ providerCode: 'hyperliquid', actualAccountTracking: false }], jupiterPrediction: { walletTracking: 'disabled' } })
     if (path === 'sample' || path === 'demo') return reply(fx.demo)
-    if (path === `portfolios/${ACTUAL}/sources/polymarket` && method === 'POST') return reply({ id: WALLET_ACCOUNT, providerCode: 'polymarket', label: 'Polymarket 0x1234…abcd', kind: 'public_wallet', createdAt: fx.AS_OF, alreadyRegistered: false }, 201)
-    if (path === `provider-accounts/${WALLET_ACCOUNT}/sync`) {
-      if (syncFails > 0) { syncFails--; return reply({ error: { code: 'provider_unavailable' } }, 502) }
-      return reply({ providerAccountId: WALLET_ACCOUNT, status: 'complete', streams: [{ streamName: 'trades', status: 'complete', recordsPersisted: 3, unresolvedRecords: 0 }], startedAt: fx.AS_OF, finishedAt: fx.AS_OF })
+    if (path === 'account-lookup') {
+      const q = (route.request().postDataJSON() as { query: string }).query
+      if (q === 'nobody') return reply({ venue: 'polymarket', input: 'username', candidates: [] })
+      return reply({ venue: 'polymarket', input: 'username', candidates: [
+        { address: PROXY, displayName: 'household', entered: 'trading_account', enteredAddress: null, profile: 'found', createdAt: null, exact: true },
+        { address: OTHER, displayName: 'household2', entered: 'trading_account', enteredAddress: null, profile: 'found', createdAt: null, exact: false }] })
     }
-    if (path === `portfolios/${ACTUAL}/tracking/valuation`) return reply({ ...fx.valuation(), cash: [], holdings: [], reporting: { ...fx.valuation().reporting, completeValue: null, knownSubtotal: null, components: [] } })
-    if (path === `portfolios/${ACTUAL}/analytics/scope`) return reply({ asOf: fx.AS_OF, status: 'available', accounts: [] })
-    if (path === `portfolios/${ACTUAL}/analytics/denominations`) return reply({ ...fx.denominations, groups: [] })
+    if (/^portfolios\/[^/]+\/sources\/polymarket$/.test(path) && method === 'POST') {
+      if (registerFails > 0) { registerFails--; return reply({ error: { code: 'internal_error' } }, 500) }
+      return reply({ id: WALLET_ACCOUNT, providerCode: 'polymarket', label: 'Polymarket · household', kind: 'public_wallet', createdAt: fx.AS_OF, alreadyRegistered: false }, 201)
+    }
+    if (path === `provider-accounts/${WALLET_ACCOUNT}/sync`) {
+      if (syncFails > 0) { syncFails--; return reply({ error: { code: 'sync_failed' } }, 502) }
+      const sync = o.sync ?? 'complete'
+      const stream = (status: string, recordsPersisted: number, errorCode: string | null = null) => ({ streamName: 'trades', status, recordsPersisted, exactDuplicates: 0, unresolvedRecords: 0, errorCode })
+      const streams = sync === 'complete' ? [stream('complete', 3)] : sync === 'empty' ? [stream('complete', 0)]
+        : sync === 'partial' ? [stream('partial', 40, 'sync_deadline_exceeded')] : [stream('partial', 0, 'sync_deadline_exceeded')]
+      return reply({ providerAccountId: WALLET_ACCOUNT, status: sync === 'complete' || sync === 'empty' ? 'complete' : 'partial', streams, startedAt: fx.AS_OF, finishedAt: fx.AS_OF })
+    }
+    if (/^portfolios\/[^/]+\/sources$/.test(path)) return reply({ items: o.accounts ?? [] })
+    if (/^portfolios\/[^/]+\/sync-runs$/.test(path)) return reply({ items: o.runs ?? [] })
+    for (const id of [ACTUAL, CREATED]) {
+      if (path === `portfolios/${id}/tracking/valuation`) return reply({ ...fx.valuation(), cash: [], holdings: [], reporting: { ...fx.valuation().reporting, completeValue: null, knownSubtotal: null, components: [] } })
+      if (path === `portfolios/${id}/analytics/scope`) return reply({ asOf: fx.AS_OF, status: 'available', accounts: [] })
+      if (path === `portfolios/${id}/analytics/denominations`) return reply({ ...fx.denominations, groups: [] })
+    }
     if (path.endsWith('/tracking/valuation')) return reply(fx.valuation())
     if (path.endsWith('/analytics/scope')) return reply(fx.scope)
     if (path.endsWith('/analytics/denominations')) return reply(fx.denominations)
@@ -45,17 +78,23 @@ async function backend(page: Page, o: Opts = {}) {
   return calls
 }
 const actual = { id: ACTUAL, name: 'Household', mode: 'actual', providerAccountCount: 0, capabilities: { financialRecords: 'owner', sourceConnection: 'owner', archiveRestore: true } }
-const startHeading = (page: Page) => page.getByRole('heading', { level: 1, name: 'Start with a portfolio, or research without one' })
+const walletAccount = { id: WALLET_ACCOUNT, providerCode: 'polymarket', label: 'Polymarket · household', kind: 'public_wallet', disabledAt: null }
+const run = (status: string, errorCode: string | null = null) => ({ id: crypto.randomUUID(), providerAccountId: WALLET_ACCOUNT, providerCode: 'polymarket', syncName: 'trades', status,
+  startedAt: '2026-12-10T10:00:00.000Z', finishedAt: status === 'running' ? null : '2026-12-10T10:01:00.000Z', recordsPersisted: 0, exactDuplicates: 0, errorCode })
+const startHeading = (page: Page) => page.getByRole('heading', { level: 1, name: 'Track your prediction-market portfolio' })
 
-test('first-time owner: the start state on every portfolio page; the Sample is never opened or initialized by itself', async ({ page }) => {
-  const calls = await backend(page)
+test('first-time owner: one primary action on every portfolio page; the Sample is never opened or initialized by itself', async ({ page }) => {
+  const calls = await backend(page, { wallets: true })
   await page.goto('/overview')
   await expect(startHeading(page)).toBeVisible()
   const main = page.locator('main')
-  await expect(main.getByRole('button', { name: 'Create portfolio' })).toBeEnabled()
+  await expect(main.locator('.btn-primary')).toHaveCount(1)
+  await expect(main.getByRole('button', { name: 'Add account' })).toBeEnabled()
+  await expect(main.getByRole('button', { name: 'or create an empty portfolio' })).toBeEnabled()
   await expect(main.getByRole('button', { name: 'Create paper portfolio' })).toBeEnabled()
   await expect(main.getByRole('button', { name: 'Open Scenario Lab' })).toBeEnabled()
   await expect(main.getByRole('button', { name: 'Open Sample portfolio' })).toBeEnabled()
+  await expect(main).toContainText('Add Polymarket automatically')
   await expect(page.getByRole('button', { name: 'Portfolio: No portfolio' })).toBeVisible()
   await expect(page.getByRole('button', { name: /Data status/ })).toHaveCount(0) // nothing to qualify
   await expect(main).not.toContainText('$0') // never a zero-filled dashboard
@@ -66,13 +105,100 @@ test('first-time owner: the start state on every portfolio page; the Sample is n
     await expect(page.locator('main .page-head .caps')).toContainText(label)
   }
   expect(calls.filter((c) => /^(GET|POST) (sample|demo)$/.test(c))).toEqual([])
+  expect(calls.filter((c) => c.startsWith('POST '))).toEqual([]) // nothing is created by visiting
   // The Sample opens only when chosen.
   await page.getByRole('button', { name: 'Open Sample portfolio' }).click()
   await expect(page.getByRole('button', { name: /Portfolio: Sample portfolio/ })).toBeVisible()
   expect(calls.some((c) => c === 'GET sample')).toBe(true)
-  // The portfolio menu has no management links without a portfolio, and its own create actions.
   await page.reload()
   await expect(page.getByRole('button', { name: /Portfolio: Sample portfolio/ })).toBeVisible() // a returning visit resumes the choice
+})
+
+test('first-time owner: Add account identifies the account, creates the portfolio only on confirm, and a retry never duplicates', async ({ page }) => {
+  const calls = await backend(page, { wallets: true, registerFails: 1, sync: 'partial' })
+  await page.goto('/overview')
+  await page.locator('main').getByRole('button', { name: 'Add account' }).click()
+  const dlg = page.getByRole('dialog', { name: 'Add account' })
+  await expect(dlg).toContainText('never asks for a private key, seed phrase or signature')
+  await expect(dlg.getByRole('button', { name: /Kalshi/ })).toBeVisible()
+  await dlg.getByRole('button', { name: /^Polymarket/ }).click()
+  const id = page.getByRole('dialog', { name: 'Add a Polymarket account' })
+  const input = id.getByRole('textbox', { name: 'Username, profile link or address' })
+  await input.fill('abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about')
+  await expect(id.getByRole('alert')).toContainText('Never share it')
+  await input.fill('nobody')
+  await id.getByRole('button', { name: 'Continue' }).click()
+  await expect(id).toContainText('No Polymarket profile matched')
+  await input.fill('household')
+  await id.getByRole('button', { name: 'Continue' }).click()
+  await expect(id).toContainText('2 accounts match. Choose yours.')
+  await id.getByRole('button', { name: 'Continue' }).click() // nothing is chosen for the person
+  await expect(id.getByRole('radio', { checked: true })).toHaveCount(0)
+  await id.getByRole('radio', { name: /household2/ }).check()
+  await id.getByRole('button', { name: 'Continue' }).click()
+  const confirm = page.getByRole('dialog', { name: 'Confirm account' })
+  await expect(confirm).toContainText(OTHER)
+  await expect(confirm.getByRole('textbox', { name: 'Portfolio name' })).toHaveValue('My portfolio')
+  expect(calls.filter((c) => c.startsWith('POST portfolios'))).toEqual([]) // nothing persisted before confirming
+  await confirm.getByRole('button', { name: 'Add account' }).click()
+  await expect(confirm).toContainText('Nothing was added.')
+  await confirm.getByRole('button', { name: 'Add account' }).click()
+  const progress = page.getByRole('dialog', { name: 'Account added' })
+  await expect(progress).toContainText('Initial portfolio available.')
+  await expect(progress).toContainText('40 records read.')
+  expect(calls.filter((c) => c === 'POST portfolios')).toHaveLength(1) // the retry reused the portfolio it created
+  expect(calls.filter((c) => c.endsWith('/sources/polymarket'))).toHaveLength(2)
+  expect(calls.filter((c) => c.endsWith('/sync'))).toHaveLength(1)
+  await progress.getByRole('button', { name: 'View portfolio' }).click()
+  await expect(page.getByRole('button', { name: 'Portfolio: My portfolio' })).toBeVisible()
+})
+
+test('Add account: an interrupted read retries the read only; no activity is stated as such', async ({ page }) => {
+  const calls = await backend(page, { portfolios: [actual], wallets: true, syncFails: 1, sync: 'empty', accounts: [] })
+  await page.goto('/overview')
+  await expect(page.getByRole('heading', { level: 1, name: 'Add the first account' })).toBeVisible()
+  await page.locator('main').getByRole('button', { name: 'Add account' }).click()
+  await page.getByRole('dialog', { name: 'Add account' }).getByRole('button', { name: /^Polymarket/ }).click()
+  const id = page.getByRole('dialog', { name: 'Add a Polymarket account' })
+  await id.getByRole('textbox').fill('household')
+  await id.getByRole('button', { name: 'Continue' }).click()
+  await id.getByRole('radio', { name: /^household 0x/ }).check()
+  await id.getByRole('button', { name: 'Continue' }).click()
+  const confirm = page.getByRole('dialog', { name: 'Confirm account' })
+  await expect(confirm.getByRole('combobox', { name: 'Add to portfolio' })).toHaveValue(ACTUAL)
+  await confirm.getByRole('button', { name: 'Add account' }).click()
+  const result = page.getByRole('dialog', { name: 'Account added' })
+  await expect(result).toContainText('Synchronization interrupted.')
+  await result.getByRole('button', { name: 'Try again' }).click()
+  await expect(result).toContainText('No investment activity found.')
+  await expect(result).not.toContainText('synchronized')
+  expect(calls.filter((c) => c.endsWith('/sources/polymarket'))).toHaveLength(1) // a retried read never registers twice
+  expect(calls.filter((c) => c.endsWith('/sync'))).toHaveLength(2)
+  expect(calls.filter((c) => c === 'POST portfolios')).toHaveLength(0)
+  await result.getByRole('button', { name: 'Done' }).click()
+  await expect(result).toHaveCount(0)
+})
+
+test('access is fail-closed: a failed or malformed capability answer grants no owner controls until a retry confirms it', async ({ page }) => {
+  await backend(page, { capabilities: 1, wallets: true })
+  await page.goto('/overview')
+  await expect(page.getByText('Couldn’t confirm your access')).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'Explore Scevia' })).toBeVisible()
+  await expect(page.locator('main').getByRole('button', { name: /Add account|Create/ })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Portfolio: No portfolio' }).click()
+  await expect(page.getByRole('menu', { name: 'Portfolio' }).getByRole('menuitem', { name: /Create/ })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await expect(startHeading(page)).toBeVisible()
+  await expect(page.getByText('Couldn’t confirm your access')).toHaveCount(0)
+  await expect(page.locator('main').getByRole('button', { name: 'Add account' })).toBeVisible()
+})
+
+test('access is fail-closed: a malformed capability answer is never owner', async ({ page }) => {
+  await backend(page, { capabilities: 'malformed' })
+  await page.goto('/overview')
+  await expect(page.getByText('Couldn’t confirm your access')).toBeVisible()
+  await expect(page.locator('main').getByRole('button', { name: /Add account|Create/ })).toHaveCount(0)
 })
 
 test('first-time owner: Scenario Lab and Historical Replay need no portfolio', async ({ page }) => {
@@ -119,44 +245,44 @@ test('public read-only demo: only the Sample and Scenario Lab are offered; nothi
   await expect(page.getByRole('menu', { name: 'Account' }).getByRole('menuitem', { name: /Sign in/ })).toHaveCount(0)
 })
 
-test('empty Actual portfolio: first-records actions, never a zero-filled dashboard; wallet connection retries a failed sync', async ({ page }) => {
-  const calls = await backend(page, { portfolios: [actual], wallets: true, syncFails: 1 })
+test('empty Actual portfolio: states what it waits for from its accounts and their latest read, never a zero-filled dashboard', async ({ page }) => {
+  // History still being read (the run stopped at its time budget and continues).
+  await backend(page, { portfolios: [actual], wallets: true, accounts: [walletAccount], runs: [run('partial', 'sync_deadline_exceeded')] })
   await page.goto('/overview')
-  await expect(page.getByRole('heading', { level: 1, name: 'Add the first records' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Portfolio: Household' })).toBeVisible() // the first own portfolio opens
+  await expect(page.getByRole('heading', { level: 1, name: 'Reading investment history' })).toBeVisible()
+  await expect(page.locator('main')).toContainText('Reading history…')
+  await expect(page.locator('main')).not.toContainText('$0')
   for (const path of ['/analytics', '/risk']) {
     await page.goto(path)
-    await expect(page.getByRole('heading', { level: 1, name: 'Add the first records' })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: 'Reading investment history' })).toBeVisible()
   }
-  const main = page.locator('main')
-  await expect(main.getByRole('button', { name: 'Import CSV' })).toBeVisible()
-  await expect(main.getByRole('button', { name: 'Add holding' })).toBeVisible()
-  await main.getByRole('button', { name: 'Connect wallet' }).click()
-  const dlg = page.getByRole('dialog', { name: 'Connect a public wallet' })
-  await expect(dlg).toContainText('never asks for a private key, seed phrase or trading access')
-  const address = dlg.getByRole('textbox', { name: 'Public wallet address' })
-  await address.fill('abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about')
-  await expect(dlg.getByRole('button', { name: 'Connect wallet' })).toBeDisabled()
-  await address.fill('0x1234567890abcdef1234567890abcdef1234abcd')
-  await dlg.getByRole('button', { name: 'Connect wallet' }).click()
-  await expect(dlg).toContainText('The wallet is added, but its first sync didn’t complete')
-  await expect(dlg).toContainText('It has no records until a sync succeeds')
-  await dlg.getByRole('button', { name: 'Try sync again' }).click()
-  await expect(dlg).toContainText('3 records received.')
-  expect(calls.filter((c) => c.endsWith('/sources/polymarket'))).toHaveLength(1) // a retried sync never registers twice
-  expect(calls.filter((c) => c.endsWith('/sync'))).toHaveLength(2)
-  await dlg.getByRole('button', { name: 'Done' }).click()
-  await expect(dlg).toHaveCount(0)
+})
+
+test('empty Actual portfolio: an interrupted read is retried from the page without registering again', async ({ page }) => {
+  const calls = await backend(page, { portfolios: [actual], wallets: true, accounts: [walletAccount], runs: [run('failed', 'provider_unavailable')] })
+  await page.goto('/overview')
+  await expect(page.getByRole('heading', { level: 1, name: 'Synchronization interrupted' })).toBeVisible()
+  await page.locator('main').getByRole('button', { name: 'Try again' }).click()
+  await expect.poll(() => calls.filter((c) => c.endsWith('/sync')).length).toBe(1)
+  expect(calls.filter((c) => c.endsWith('/sources/polymarket'))).toHaveLength(0)
+  // The same status is in Portfolio › Accounts.
+  await page.goto('/portfolio/accounts')
+  await expect(page.locator('#accounts')).toContainText('Interrupted')
+  await expect(page.locator('#accounts').getByRole('button', { name: 'Try again' })).toBeVisible()
 })
 
 test('empty Actual portfolio without authorized wallet tracking offers CSV and manual records only', async ({ page }) => {
   await backend(page, { portfolios: [actual], wallets: false })
   await page.goto('/overview')
-  await expect(page.getByRole('heading', { level: 1, name: 'Add the first records' })).toBeVisible()
-  await expect(page.locator('main').getByRole('button', { name: 'Connect wallet' })).toHaveCount(0)
-  await page.locator('main').getByRole('button', { name: 'Import CSV' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Add the first account' })).toBeVisible()
+  await page.locator('main').getByRole('button', { name: 'Add account' }).click()
+  const dlg = page.getByRole('dialog', { name: 'Add account' })
+  await expect(dlg.getByRole('button', { name: /^Polymarket/ })).toHaveCount(0)
+  await expect(dlg.getByRole('button', { name: /Kalshi/ })).toBeVisible()
+  await dlg.getByRole('button', { name: /Another venue/ }).click()
+  await page.getByRole('dialog', { name: 'Confirm account' }).getByRole('button', { name: 'Continue to import' }).click()
   await expect(page).toHaveURL(/\/portfolio\/imports$/)
-  await expect(page.getByRole('button', { name: /Connect wallet/ })).toHaveCount(0)
 })
 
 test('returning user: a remembered portfolio resumes; one that is gone falls back to the first own portfolio; ?workspace=sample opens the Sample', async ({ page }) => {

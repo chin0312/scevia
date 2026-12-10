@@ -54,7 +54,9 @@ export class IngestionService {
     private readonly registry: ProviderRegistry,
   ) {}
 
-  async syncProviderAccount(account: string | { id: string }, scope: 'all' | 'current' | 'history' = 'all'): Promise<SyncResult> {
+  /** `budgetMs` bounds an interactive run below the default duration: it stops at its checkpoints as `partial`
+   *  (`sync_deadline_exceeded`), and the next run, or the background tracker, resumes from them. */
+  async syncProviderAccount(account: string | { id: string }, scope: 'all' | 'current' | 'history' = 'all', options: { budgetMs?: number } = {}): Promise<SyncResult> {
     const accountId = typeof account === 'string' ? account : account.id
     const storedAccount = await this.loadSyncAccount(accountId)
     const adapter = this.registry.get(storedAccount.providerCode)
@@ -63,8 +65,9 @@ export class IngestionService {
       || (scope === 'current') === (stream.snapshotSemantics.positions !== undefined || stream.snapshotSemantics.cash_balances !== undefined))
     if (streams.length === 0) throw new IngestionError('sync_scope_unavailable')
     const startedAt = new Date().toISOString()
-    const deadline = Date.now() + MAX_SYNC_DURATION_MS
-    const streamBudgetMs = Math.max(1, Math.floor(MAX_SYNC_DURATION_MS / streams.length))
+    const duration = Math.min(MAX_SYNC_DURATION_MS, options.budgetMs ?? MAX_SYNC_DURATION_MS)
+    const deadline = Date.now() + duration
+    const streamBudgetMs = Math.max(1, Math.floor(duration / streams.length))
 
     const accountCheckpointId = await this.getOrCreateCheckpoint(accountId, ACCOUNT_LOCK_NAME)
     const leaseToken = randomUUID()
@@ -410,7 +413,9 @@ export class IngestionService {
       let timeout: ReturnType<typeof setTimeout> | undefined
       try {
         const timeoutPromise = new Promise<never>((_, reject) => {
-          timeout = setTimeout(() => reject(new ProviderAdapterError('provider_page_timeout', true)), timeoutMs)
+          // Cut by the run's own budget rather than the provider's page time: the run continues later.
+          timeout = setTimeout(() => reject(timeoutMs < PAGE_TIMEOUT_MS ? new IngestionError('sync_deadline_exceeded')
+            : new ProviderAdapterError('provider_page_timeout', true)), timeoutMs)
         })
         const response = await Promise.race([
           input.adapter.fetchPage({
@@ -425,6 +430,7 @@ export class IngestionService {
         ])
         return validateProviderPage(response, input.stream)
       } catch (error) {
+        if (timeoutMs < PAGE_TIMEOUT_MS && Date.now() >= input.deadline) throw new IngestionError('sync_deadline_exceeded')
         const retryable = error instanceof ProviderAdapterError
           ? error.retryable
           : error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')

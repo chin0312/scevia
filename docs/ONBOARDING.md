@@ -1,129 +1,217 @@
-# Native onboarding and personal portfolio workflow
+# Onboarding, account connection and automatic tracking
 
-Scevia's first use happens inside the existing shell. There's no landing page, wizard, forced tutorial or forced wallet connection. There are two independent journeys:
+Scevia's first use happens inside the existing shell. There's no landing page, wizard, forced tutorial or forced connection. There are two independent journeys:
 
-- **A. Track and analyze a portfolio.** Create an Actual portfolio, then add its records. **Paper** is the virtual-capital alternative.
-- **B. Research without a portfolio.** Use Scenario Lab: an example, building from scratch, analyzing, comparing, or Historical Replay.
+- **A. Track a real portfolio.** *Add account* is the one primary action. The first portfolio is created when the first account is confirmed.
+- **B. Research without a portfolio.** Scenario Lab: the research example, building from scratch, analyzing, comparing, or Historical Replay.
 
-The **Sample** stays optional and labelled. It opens only when chosen.
+The **Sample** stays optional and labelled, and opens only when chosen. **Paper** is the virtual-capital alternative.
 
-## Workspace states
+## Acquisition priority
 
-`lib/workspaceContext.tsx` resolves the selection once the backend's portfolio list arrives.
+1. **Automatic tracking** of a public account, where this environment authorizes it.
+2. **CSV import**, for venues without automatic tracking (Kalshi) and for history that tracking can't reach.
+3. **Manual entry** of holdings and transactions.
 
-| State | How it's reached | What the portfolio pages show |
+The start state shows them in that order, with one primary action. Lab research, the Sample and Paper follow as secondary choices.
+
+## Account synchronization is not market tracking
+
+Two separate things keep a portfolio current. This distinction is durable product behavior.
+
+- **Account synchronization** discovers the account's own activity (positions, executions, fees, settlements, cash) from the venue. Only *connected* accounts have it. A CSV import or a manual entry is a snapshot of what the owner declared. It never discovers later executions, and Scevia never invents them.
+- **Market and event tracking** follows the instruments every position refers to (prices, lifecycle, resolution), whatever the source: connected, CSV or manual.
+
+A market that resolves is recorded as a resolution. Cash moves only on an observed redemption or payout (see `docs/METHODOLOGY.md`).
+
+## Add account (`components/AddAccount.tsx`)
+
+Select platform → identify the account → confirm → read records → view the portfolio.
+
+| Step | What happens | What is saved |
 |---|---|---|
-| Loading | Before the list arrives, or while a selection loads | Skeleton; the selector chip reads *Loading…* |
-| No selection / no personal portfolio | No valid remembered selection and no active Actual or Paper portfolio (`NO_WORKSPACE`) | **PortfolioStart** |
-| List failed | `GET /portfolios` fails | *Your portfolios couldn't be loaded*, with a retry. This is never the start state |
-| Empty Actual portfolio | Actual, valuation with no holdings and no cash | **EmptyPortfolio** (first-records actions) on Overview, Analytics and Risk |
-| Populated Actual / Paper | Valuation with holdings or cash | The normal pages |
-| Sample | Chosen in the start state or selector, or deep-linked with `?workspace=sample` | The Sample, labelled |
-| Load failed / Sample unavailable | Backend error | The existing error or unavailable card with a retry. Nothing is substituted |
-| Development fixture | Without the backend, or `?devWorkspaces=1` | The bundled fixture, labelled |
+| Platform | Automatic venues the environment authorizes (`connectableWallets`), then *Kalshi* (CSV), *Another venue* (CSV template) and *Enter holdings yourself* | Nothing |
+| Identify | Polymarket accepts a username, a `polymarket.com` profile link or an address. Hyperliquid takes an address and Jupiter a Solana address. `POST /v1/account-lookup` resolves Polymarket and Hyperliquid; Jupiter is checked locally. | Nothing |
+| Confirm | Shows the account Scevia will track and how the entered value relates to it. The destination is an existing Actual portfolio, or a new one (default *My portfolio*). | Nothing |
+| Add account | Creates the new portfolio (once), registers the account (`POST /portfolios/:id/sources/:venue`), then runs one bounded read (`POST /provider-accounts/:id/sync`) | Portfolio, account, records |
 
-The selection is chosen in this order:
+- **Identification never picks for the person.**
+  - Several matches are listed to choose from. A fuzzy-only search result says *No exact match*.
+  - A login wallet resolves to its Polymarket trading (proxy) account. A Hyperliquid agent (API) wallet resolves to the account it trades for. A subaccount stays the tracked account and names its master.
+  - A vault is refused.
+  - A Polymarket address with no public profile is kept as entered, with a note.
+  - Scevia never fetches a pasted URL: it parses the profile link locally.
+  - Usernames and addresses travel in request bodies, never in URLs or logs.
+- **No keys, no signatures.**
+  - A key- or seed-like value is refused before any request.
+  - A lookup or a public address doesn't prove ownership, and the confirm step says so.
+- **Retry-safe.**
+  - Nothing persists before *Add account*.
+  - A new portfolio is created once and reused by a retry.
+  - Registering an account that's already in the portfolio returns it (*Already in this portfolio*).
+  - *Try again* after an interrupted read re-reads; it never registers again.
+- **Outcomes** (`syncOutcome()`), stated as they are:
+  - *Account synchronized*: every stream complete, with records.
+  - *Initial portfolio available*: records arrived, and older history is still being read.
+  - *Reading investment history*: the bounded read ran out of time before storing anything. It continues automatically, twice at most, then in the background.
+  - *No investment activity found*: every stream complete with no records. For Hyperliquid this means no outcome-market positions or *recent* fills.
+  - *Synchronization interrupted*: with *Try again*.
+- **Close at any time.** Portfolio › Accounts shows the same status per account (*Reading history · N so far*, *Synchronized*, *Partly read*, *Interrupted*), with *Try again* / *Read records*.
+- **CSV and manual.** These choose the destination the same way, then open Portfolio › Imports or the holding entry. The portfolio is created only after *Continue*.
 
-1. A remembered selection that is still listed for this owner, or the explicitly chosen Sample or start state.
-2. Otherwise, the first active Actual portfolio.
-3. Otherwise, the first active Paper portfolio.
-4. Otherwise, the start state.
+### Bounded reads and continuation
 
-Archived portfolios are never opened automatically. A remembered id that this owner no longer has (deleted, or another owner's) falls back silently.
+- An interactive read is bounded to 7 s (`INTERACTIVE_SYNC_BUDGET_MS`), under the server's 10 s connection timeout.
+  - It stops at its committed checkpoints and reports `partial` / `sync_deadline_exceeded`.
+  - The next run resumes from those checkpoints and never starts again from the beginning.
+  - Before this bound, a long history made the request drop at 10 s with no response, although records had been stored.
+- Background continuation is the tracking worker's `account_tracking` loop.
+  - In local development it enrolls the owner's public wallets every 5 seconds (Polymarket when live access is enabled; Hyperliquid and Jupiter when authorized).
+  - Hosted environments enroll none (`continuousAccountTrackingConfigured: false`), so automatic venues aren't offered there.
+- An empty portfolio rechecks its accounts every 20 s while history is being read (15 times at most), and reloads its figures when records arrive.
 
-The Sample is never initialized just because an owner has no portfolio. Opening the start state makes no `/sample` request.
+## Provider matrix
 
-## Access
+The automatic venues are offered only when `product-capabilities.runtime.continuousAccountTrackingConfigured` is true and the environment isn't the public demo.
 
-`WorkspaceService.access()` reads `product-capabilities.readOnlyDemo`.
+| Venue | How it's added | Identification | Acquired | Continuous sync | Limits |
+|---|---|---|---|---|---|
+| Polymarket | Automatic (public wallet) | Username, profile link or address → canonical trading (proxy) account, via Gamma `public-search` / `public-profile` | Open positions, closed positions, trades, activity (including redemptions), optional pUSD balance; markets and events by canonical id | Yes, where `polymarketLiveEnabled` and tracking are configured | Needs live access. Wallet address only; no login wallets beyond profile resolution. |
+| Hyperliquid | Automatic (public account) | Address → `userRole` (agent → its account; subaccount; vault refused) | Outcome-market positions (`spotClearinghouseState`), recent fills (`userFills`, bounded) | Yes, where `hyperliquidAccountEvaluationAuthorized` | `user` doesn't prove the account exists. Fills are recent only; no perpetuals. Not authorized in this environment. |
+| Jupiter | Automatic (Solana wallet) | Address format check | Prediction-market positions, fills, payouts and lost positions (Jupiter Prediction and Helius history) | Yes, where Jupiter markets or Helius are configured | Prediction-market records only; other wallet assets are ignored |
+| Kalshi | CSV (activity export mapped in Imports) | The account named in the file | What the export contains | No (a file is a snapshot) | No credential connection is offered. There's no verified native export format to auto-detect yet. |
+| Other venues | CSV (Scevia template) or manual | — | What was declared | No | — |
 
-- **`owner`** may create (Actual, Paper), rename, archive and connect.
-- **`public`** (the hosted read-only demo) gets evaluation only. The start state offers the Sample and Scenario Lab. The selector has no create items. The read-only notice shows above every page.
-- **`fixture`** (no backend) offers no create action. Disabled "needs an account" items have been removed.
+**Capability levels:**
 
-If capabilities can't be read but the list can, the visitor is treated as `owner`; the backend still refuses any write it doesn't allow.
+- market data;
+- public account discovery (lookup);
+- historical executions;
+- current positions;
+- continuous sync;
+- authenticated access;
+- hosted authorization.
 
-## Adding records
+Each is gated separately. Authenticated (credential) access and hosted account tracking aren't enabled by this change.
 
-Each method uses the existing backend flows. There's no frontend ledger.
+## Workspace and access states
 
-- **Read-only public wallet** (**ConnectWallet**). A wallet is offered only when the environment reports it as implemented and authorized, per `data/live/sources.ts → connectableWallets`:
-  - Polymarket: `providers.items[].liveAccess === 'enabled'` with `public_wallet`.
-  - Hyperliquid: `marketData[].actualAccountTracking`.
-  - Jupiter: `jupiterPrediction.walletTracking`.
-  - All of them also need `runtime.continuousAccountTrackingConfigured`, and none is offered in the public demo.
+`lib/workspaceContext.tsx` resolves the selection once the portfolio list arrives. The selection order is:
 
-  The flow:
-  1. `POST /portfolios/:id/sources/:venue` registers the wallet.
-  2. `POST /provider-accounts/:id/sync` runs a bounded sync.
-  3. A failed sync is stated as "added, but no records until a sync succeeds", with *Try sync again*. Retrying re-runs the sync only, never the registration.
+1. a remembered selection that's still listed;
+2. the first active Actual portfolio;
+3. the first active Paper portfolio;
+4. the start state.
 
-  Scevia never asks for a private key, seed phrase or trading credential. The address must match the venue's public format.
-- **CSV.** *Import CSV* opens Portfolio › Imports (preview, then confirm).
-- **Manual.** *Add holding* or *record a transaction* opens `AddTransaction` (review, then save).
-- **Paper.** *Create paper portfolio*. Scenario-to-Paper is unchanged.
+Archived portfolios never open by themselves. The Sample is never initialized because an owner has none.
 
-The local development proxy (`web/vite.config.ts`) forwards wallet registration and sync for these three venues. It doesn't forward authenticated (credential) connections.
+**Access** (`WorkspaceAccess`) is **fail-closed**:
 
-## Independent research
+| Access | When | Offered |
+|---|---|---|
+| `owner` | `product-capabilities.readOnlyDemo === false` | Create, rename, archive, add accounts |
+| `public` | `readOnlyDemo === true` | Sample and Scenario Lab only; read-only notice |
+| `unverified` | Capabilities failed, malformed (`readOnlyDemo` not a boolean) or absent | Same as public, plus *Couldn't confirm your access … Try again*; never owner |
+| `unavailable` | The portfolio list failed | *Your portfolios couldn't be loaded* with a retry |
+| `fixture` | No backend | The labelled fixture |
 
-- Scenario Lab Home offers *Historical Replay* with or without a portfolio. Without one, Replay starts from market search only.
-- `POST /v1/simulations` now creates a first-time owner's user row on demand, as `POST /portfolios` and Paper creation already did. A new owner can therefore open the research example before having any portfolio.
-- The public demo still refuses that write. Its collection is pre-provisioned.
-- Lab financial logic is unchanged.
+- The retry re-reads access only.
+- A later access answer supersedes an earlier one, and a stale answer is ignored.
+- The backend still refuses any write it doesn't allow.
 
-## Account and Settings
+**Empty Actual portfolio** (`useEmptyActual()` + `emptyStage()`):
 
-- The Account menu shows identity only: *Private workspace* (owner), *Guest · Public demo* or *Guest*. The disabled *Sign in* placeholder was removed.
-- *Data & privacy* states that an owner's portfolios and records are kept by the Scevia service.
-- Settings is unchanged (workspace preferences only).
+- *Empty* means the ledger has no record, i.e. no holdings and no cash lines.
+- A fully closed portfolio, one with history but no open positions, or one with a legitimate zero balance isn't empty. It keeps Overview, Analytics and Risk.
+- An empty portfolio's page says what it's waiting for, from two reads made only in this state (`/sources`, `/sync-runs`):
 
-## Acceptance (2026-12-10)
+| Stage | Condition |
+|---|---|
+| *Add the first account* | No accounts |
+| *Reading investment history* | A tracked account's latest run is running or stopped at its budget |
+| *Synchronization interrupted* | A tracked account's latest run failed or stopped for another reason |
+| *No investment activity yet* | Every account is tracked and its latest run completed with nothing |
+| *Waiting for the first records* | Accounts without records or a run yet (manual or imported, or never read) |
 
-**Automated (mocked contracts).** `e2e/onboarding.spec.ts` has 8 cases:
+## Manual entry and the first deposit
 
-- first-time owner on every page, with no Sample request;
-- Lab and Replay without a portfolio;
-- list failure and retry;
-- public read-only mode;
-- empty Actual portfolio with wallet registration, a failed sync, retry, and the private-key / seed-phrase rejection;
-- no-wallet environment;
-- returning user, invalid remembered id and the `?workspace=sample` deep link;
-- mobile.
+- *Add holding* records an opening position with its known or unknown basis.
+- *Record transaction* records a buy, sell, deposit, withdrawal or fee.
+- Fees are never assumed to be zero: *Fee unknown* is explicit.
+- **First deposit.** A deposit into a **new** manual account offers an explicit checkbox: *This is the account's first deposit: it had no cash and no positions before it*.
+  - Ticked, the backend stores the zero opening and the deposit in one idempotent batch, and the balance is known.
+  - Unticked, the balance stays unknown, never zero.
+  - An account that already has records can't be declared empty (409).
 
-`src/lib/onboarding.test.ts` covers selection order and wallet gating.
+## Public demo
 
-**Real backend.** A development backend from this branch ran on a disposable copy of the staged release database, with a newly generated owner id:
+- No connection controls and no account lookup: `POST /account-lookup` is refused (403 `read_only_demo`). The route also checks the mode itself.
+- No private sync for anonymous visitors.
+- The Sample and Scenario Lab are unchanged.
 
-- **First visit:** the start state appeared. No user row, portfolio or Sample was created.
-- **Lab:** the research example (9 positions, four venues) and Historical Replay worked without a portfolio.
-- **Create portfolio:** created an empty Actual portfolio, which showed *Add the first records*.
-- **Wallet:** a Polymarket public wallet registered, and its first sync completed as partial with 0 records, reported as such.
-- **Manual deposit:** recorded. See the limitation below.
-- **CSV import:** previewed and confirmed. The imported account shows a known balance of 100 USD.
-- **Paper:** a $1,000 Paper portfolio showed its value.
-- **Sample:** `?workspace=sample` initialized it only then (32 holdings).
-- **Reload:** resumed the selection.
-- **Second new owner:** saw an empty list, got 404 for the first owner's valuation and for connecting a source to it, and had no simulation collection.
+## Acceptance (2026-12-11)
 
-**Public read-only mode.** A production build of this branch ran in `public_demo` mode on a disposable TLS copy:
+**Automated.**
 
-- *Explore Scevia* offered only the Sample and Scenario Lab.
-- The Sample showed $4,043.87 (32 holdings), unchanged.
-- `POST /portfolios`, `/portfolios/paper` and `/simulations` returned 403.
+- `e2e/onboarding.spec.ts` has 13 cases with mocked contracts:
+  - first-time owner, with one primary action and nothing created by visiting;
+  - Add account with candidate choice (none preselected), a key-like refusal, no match, portfolio created only on confirm, and a failed registration retried with a single portfolio;
+  - an interrupted read retried without re-registering, then *No investment activity found*;
+  - fail-closed access: failure then retry, and a malformed answer;
+  - Lab and Replay without a portfolio;
+  - list failure;
+  - public read-only;
+  - empty-portfolio *Reading investment history*;
+  - *Synchronization interrupted* retried from the page and shown in Accounts;
+  - CSV-only environment;
+  - returning user and deep link;
+  - mobile.
+- `src/lib/onboarding.test.ts`: selection, wallet gating, fail-closed `readAccess`, `emptyStage`, `syncOutcome`.
+- Backend:
+  - `test/identity.test.ts` (9 cases): input parsing without fetching; login wallet → proxy; no profile; several matches, exact first; directory failure; agent, subaccount and vault.
+  - `test/backend.test.ts`: lookup gating (disabled venue, owner, invalid input, unauthenticated, public demo 403); the first deposit (preview, idempotent replay, the known balance, an undeclared account's unknown balance, a late declaration refused); an interactive run bounded by its budget and resumed from its checkpoint.
 
-Screenshots (desktop 1440 px and mobile 375 px) are in `docs/onboarding/`.
+**Real backend (live acquisition).**
 
-## Remaining dependencies and limitations
+- *Setup:* a development backend from this branch, on a disposable copy of the staged release database, with a newly generated owner id.
+- *Account:* the developer's own Jupiter wallet, the only populated account authorized in this environment. Its address isn't recorded here.
+- *Results:*
+  - The first visit created nothing (0 POSTs).
+  - An invalid address was refused inline.
+  - Confirm defaulted to *My portfolio*, and no portfolio existed before confirming.
+  - *Add account* created one portfolio and one registration, then one bounded read: *Initial portfolio available*, 64 records read in 6 s, with history continuing in the background.
+  - Overview, Analytics and Risk opened, and a reload kept *My portfolio*.
+  - Portfolio › Accounts showed the account *Reading now…* while the tracker continued.
+  - Adding the same wallet again created no portfolio and no second account (one account card).
+  - Before the 7 s bound, the same read dropped at 10 s with no response while storing 126 records. That's the defect fixed here.
+- *Polymarket identification* ran against the live public directory, without registering anything:
+  - a non-Polymarket URL was refused locally;
+  - a made-up username returned fuzzy profiles, labelled *No exact match* and with none preselected;
+  - one directory call failed transiently and was reported as *didn't answer*, with a retry.
+- *First deposit:* a new Kalshi manual account with a declared first deposit of 500 USD. The preview showed 500, the valuation shows balance 500 with opening 0, a replay was identical, and a later declaration was refused (409).
 
-- **Authentication.** The hosted product has only the public read-only demo. Owner journeys need an authenticated environment:
-  - development auth on loopback;
-  - or `AUTH_MODE=external` for a private alpha.
+**Not established by this run:**
 
-  No public signup was added, and there's no identity endpoint. The Account menu can't show who is signed in.
-- **Providers.**
-  - Wallet tracking needs continuous account tracking, which is off in hosted environments by design. Hosted owners can't connect wallets until that's authorized.
-  - Hyperliquid needs `hyperliquidAccountEvaluationAuthorized`.
-  - Kalshi and other credential connections aren't offered.
-- **Opening state.** A deposit recorded into a new manual account with no declared opening state leaves that account's cash balance unknown. This is a backend accounting rule, and the figure is shown as unavailable, never zero. Adding a holding, or a CSV with `opening_cash` and `opening_inventory`, declares the opening state.
-- **Selection storage.** The selection is kept in `sessionStorage`. A new tab picks the owner's first portfolio rather than the last one used.
+- Polymarket and Hyperliquid acquisition of a populated account, which needs an authorized account or approved captured evidence. Without one, those steps are covered by mocked contracts and the existing adapter tests only.
+- Kalshi native export auto-detection.
+
+Screenshots in `docs/onboarding/`:
+
+- `add-platform` (desktop and mobile), `add-confirm` and `add-result` (real backend; the address is blurred);
+- the earlier start, public, Lab and empty-portfolio views (desktop 1440 px and mobile 375 px).
+
+Screens with the developer's positions or third parties' public profiles aren't committed.
+
+## Dependencies and limitations
+
+- **Authentication.** Owner journeys need development auth on loopback, or `AUTH_MODE=external` for a private alpha. No public signup was added.
+- **Hosted continuous account tracking** is off by design (`continuousAccountTrackingConfigured: false`). Enabling it is a maintainer decision about worker capacity, provider terms and data retention. Until then, hosted owners get CSV and manual entry only.
+- **Provider authorization:**
+  - Polymarket needs `polymarketLiveEnabled`;
+  - Hyperliquid needs `hyperliquidAccountEvaluationAuthorized`;
+  - Jupiter needs its market service or Helius.
+  - Kalshi credential connections aren't offered.
+- **Kalshi CSV.** The import maps columns explicitly (`kalshiCsvMapping`). Auto-detection waits for a verified export sample.
+- **Hyperliquid history** is bounded to recent fills.
+- **Selection storage** is per tab (`sessionStorage`).
+- **Analytics and Risk** of a portfolio whose history is still being read show the backend's coverage limits. Their wording belongs to those pages and isn't changed here.
