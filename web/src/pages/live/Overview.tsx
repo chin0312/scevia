@@ -10,7 +10,7 @@ import { LivePositionDetail, PositionLedger } from './PositionDetail'
 import { BackendRecordDetail, DataSourcesCard, TransactionHistory, useBackendRecords } from '../../components/PortfolioSidebar'
 import { LiveHoldingActions } from '../../components/HoldingActions'
 import { listAccounts } from '../../data/live/records'
-import { describeInstruments, type InstrumentInfo } from '../../data/live/instruments'
+import { readHeldInstrumentIdentities } from '../../data/live/instruments'
 import { readAllocation } from '../../data/live/allocationHistory'
 import { readAssetPerformance, readReportingPerformance, readResolved } from '../../data/live/research'
 import { scopeCash, committedShare as shareOf, completeAllocation, currentPnl, lifetimePnl, pnlOf, portfolioValue, venueValue } from './overviewFigures'
@@ -215,7 +215,7 @@ export default function LiveOverview() {
   const records = useBackendRecords(holdTab === 'Activity' ? live.portfolioId : null, 30, scopes)
   const [record, setRecord] = useState<string | null>(null)
   const [balances, setBalances] = useState(false)
-  const closedTitles = useClosedTitles(live.portfolioId, closed, v.asOf)
+  const closedTitles = useClosedTitles(live.portfolioId, closed, v.asOf, holdTab === 'Resolved')
   const [closedKey, setClosedKey] = useState<string | null>(null)
   const closedIdentity = (h: ValuedHolding) => JSON.stringify([live.portfolioId, v.asOf, h.account, h.instrument])
   const selectedClosed = closed.find((h) => closedKey === closedIdentity(h))
@@ -463,20 +463,20 @@ export default function LiveOverview() {
 const tone = (d: string | null | undefined) => { const n = num(d); return n == null ? undefined : n < 0 ? 'loss' as const : 'gain' as const }
 
 /** Catalog titles of closed holdings outside the open-position exposure response. */
-function useClosedTitles(portfolioId: string, closed: ValuedHolding[], asOf: string): Map<string, InstrumentInfo> {
+function useClosedTitles(portfolioId: string, closed: ValuedHolding[], asOf: string, visible: boolean) {
   const ids = closed.map((h) => h.instrument)
   const key = JSON.stringify([portfolioId, asOf, ids])
-  const [st, setSt] = useState<{ key: string; v: Map<string, InstrumentInfo> } | null>(null)
+  const [st, setSt] = useState<{ key: string; v: Awaited<ReturnType<typeof readHeldInstrumentIdentities>> } | null>(null)
   useEffect(() => {
-    if (!ids.length) return
+    if (!visible || !ids.length) return
     let on = true
-    describeInstruments(ids, fetch, { portfolioId, asOf, accountOf: () => null, knownHeld: (id) => ids.includes(id) })
+    readHeldInstrumentIdentities(portfolioId, ids, asOf)
       .then((v) => on && setSt({ key, v }), () => undefined)
     return () => { on = false }
-  }, [key]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [key, visible]) // eslint-disable-line react-hooks/exhaustive-deps
   return st?.key === key ? st.v : EMPTY_TITLES
 }
-const EMPTY_TITLES = new Map<string, InstrumentInfo>()
+const EMPTY_TITLES = new Map<string, { title: string | null; outcome: string | null }>()
 
 /** The portfolio's imported/manual account ids (manual records are allowed there; connected ones are reviewed). */
 function useManualAccounts(portfolioId: string): Set<string> {

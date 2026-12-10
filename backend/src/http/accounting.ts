@@ -590,7 +590,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     const { portfolioId } = request.params
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
     const query = z.object({ instruments: z.string().max(2000).transform((value) => [...new Set(value.split(','))]).pipe(z.array(z.uuid()).min(1).max(50)),
-      asOf: z.iso.datetime({ offset: true }).optional() }).strict().safeParse(request.query)
+      asOf: z.iso.datetime({ offset: true }).optional(), include: z.literal('identity').optional() }).strict().safeParse(request.query)
     if (!query.success || (query.data.asOf && Date.parse(query.data.asOf) > Date.now())) {
       return reply.code(422).send({ error: { code: 'invalid_instrument_catalog_scope' } })
     }
@@ -605,9 +605,10 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const verified = query.data.instruments.filter((instrumentId) =>
         [...state.holdings.filter((row) => row.instrument === instrumentId), ...records.filter(({ adjusted }) => adjusted.instrument === instrumentId).map((row) => row.adjusted)]
           .some((row) => keys.has(instrumentKey(row, instrumentId))))
-      const rows = verified.length ? await tx.select({ instrumentId: instruments.id, marketId: markets.id, eventId: markets.eventId }).from(instruments)
+      const rows = verified.length ? await tx.select({ instrumentId: instruments.id, marketId: markets.id, eventId: markets.eventId, title: markets.title, outcome: instruments.outcomeType }).from(instruments)
         .innerJoin(markets, eq(markets.id, instruments.marketId)).where(inArray(instruments.id, verified)) : []
-      return { asOf, items: rows.sort((a, b) => a.instrumentId.localeCompare(b.instrumentId)) }
+      return { asOf, items: rows.sort((a, b) => a.instrumentId.localeCompare(b.instrumentId)).map(({ title, outcome, ...identity }) =>
+        query.data.include === 'identity' ? { ...identity, title, outcome } : identity) }
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
   })
 

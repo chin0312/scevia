@@ -25,7 +25,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 /** Where an instrument without a reference is held: the portfolio and, per instrument, an account holding it. */
 export interface HeldIn { portfolioId: string; accountOf: (instrument: string) => string | null; marketOf?: (instrument: string) => string | null
   /** The cutoff the caller shows (the workspace valuation's); catalog identity is read at it. */
-  asOf?: string; knownHeld?: (instrument: string) => boolean }
+  asOf?: string }
 /** instrument → catalog market for instruments held or traded in a portfolio, read in batches of 50 per portfolio (one
  *  backend read instead of a position detail per instrument). Cached per portfolio and instrument; a failed batch is
  *  forgotten so a later call can retry it. */
@@ -85,7 +85,7 @@ export async function describeInstruments(ids: string[], transport: typeof fetch
   // Instruments without a reference are described through the portfolio, all at once: one catalog read per 50
   // instruments, then each distinct market (cached per tab), in parallel.
   const pending = want.filter((id) => !infos.get(id)!.title && !heldCache.has(held.portfolioId + '|' + id))
-  const lookup = pending.filter((id) => !held.marketOf?.(id) && (held.knownHeld?.(id) || held.accountOf(id)))
+  const lookup = pending.filter((id) => !held.marketOf?.(id) && held.accountOf(id))
   const catalog = lookup.length ? catalogMarkets(held.portfolioId, lookup, transport, held.asOf) : new Map<string, Promise<string | null>>()
   for (const id of pending) {
     const key = held.portfolioId + '|' + id
@@ -110,3 +110,22 @@ export function marketsFromScopes(scopes: { exposure: { ok: boolean; value?: unk
 }
 /** For tests: forget cached descriptions. */
 export const clearInstrumentCache = () => { cache.clear(); heldCache.clear(); catalogCache.clear() }
+
+/** Identity only, from the owner's recorded instruments at the visible valuation cutoff. */
+export async function readHeldInstrumentIdentities(portfolioId: string, ids: string[], asOf: string) {
+  const instruments = [...new Set(ids.filter((id) => UUID.test(id)))]
+  const batches: Promise<unknown>[] = []
+  for (let i = 0; i < instruments.length; i += 50) {
+    const params = new URLSearchParams({ instruments: instruments.slice(i, i + 50).join(','), asOf, include: 'identity' })
+    batches.push(backendRequest(`portfolios/${encodeURIComponent(portfolioId)}/accounting/instrument-catalog?${params}`))
+  }
+  const responses = await Promise.allSettled(batches)
+  return new Map(responses.flatMap((response) => {
+    const raw = response.status === 'fulfilled' ? response.value : null
+    if (!isObj(raw) || !Array.isArray(raw.items)) return []
+    return raw.items.filter(isObj).flatMap((row) => {
+      const id = s(row.instrumentId)
+      return id ? [[id, { title: s(row.title), outcome: s(row.outcome)?.toUpperCase() ?? null }] as const] : []
+    })
+  }))
+}
