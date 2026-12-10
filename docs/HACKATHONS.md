@@ -35,6 +35,15 @@ The root README retains the competition-requested [How CoinGecko API Is Used](..
 
 This is a walkthrough outline, not a claim that a video was submitted to the organizer.
 
+### Production benchmark screenshots
+
+Captured on 10 December 2026 from the public demo at https://scevia-production.up.railway.app/ after the PR #25 release (`a98083b`). The portfolio is the labelled Sample at its captured cutoff (8 December 2026, 18:52 UTC). The benchmark series and statistics are real CoinGecko prices for that period, reconciled in [`backend/docs/BENCHMARKS.md`](../backend/docs/BENCHMARKS.md#production-acceptance-10-dec-2026-httpsscevia-productionuprailwayapp).
+
+| | |
+| --- | --- |
+| ![Asset search with CoinGecko IDs](screenshots/benchmarks/1-search.jpg) | ![Portfolio return against Bitcoin, Ethereum, Solana and SP500 xStock](screenshots/benchmarks/2-comparison.jpg) |
+| ![Chart hover readout and comparative statistics](screenshots/benchmarks/3-hover-and-statistics.jpg) | ![SpaceX xStock without an opening price and the suggested comparison period](screenshots/benchmarks/4-incomplete-history-recovery.jpg) |
+
 ### Listing requirements and recorded status
 
 The track listing requests a public repository and live demo link, a demo video up to three minutes, setup instructions and an `.env.example` without real keys, short README sections on CoinGecko and Solana, two to four screenshots or GIFs, and an explanation of what an existing project built from 1 December. It also requires CoinGecko attribution wherever its data appears and disallows leaked keys or fabricated results. The root README and [`backend/.env.example`](../backend/.env.example) contain the relevant project documentation; screenshots are explicitly labelled as Sample-interface captures, not live price evidence.
