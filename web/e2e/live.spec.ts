@@ -208,7 +208,8 @@ test('Analytics: trade results grouped by the backend, exit fills paged on the s
   await expect(research.getByRole('table', { name: 'Exit fills' }).locator('tbody tr')).toHaveCount(25)
   await research.getByRole('button', { name: 'Next' }).click()
   await expect(research.getByRole('table', { name: 'Exit fills' }).locator('tbody tr')).toHaveCount(5)
-  await expect(research.getByRole('table', { name: 'Recorded executions' }).locator('tbody tr')).toHaveText(/USDC3530170.*—30/)
+  await expect(research.getByRole('table', { name: 'Recorded executions' }).locator('tbody tr')).toHaveText(/USDC3530170.*30/)
+  await expect(research.getByRole('columnheader', { name: 'Verified sell volume' })).toHaveCount(0)
   expect(calls.some((c) => c.includes('trade-research?') && c.includes('offset=25'))).toBe(true)
   // Attribution: realized results grouped by the backend's trade research, in the reporting currency.
   const attr = page.locator('#attribution')
