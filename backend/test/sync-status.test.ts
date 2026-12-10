@@ -55,4 +55,12 @@ describe('account synchronization state', () => {
     expect(at({ status: 'partial', reasonCode: 'jupiter_history_pass_in_progress' }).historyCoverage).toBe('partial')
     expect(at(undefined).historyCoverage).toBe('none')
   })
+  it('states what the current-position list covers separately from history', () => {
+    const at = (positions?: { status: string; reasonCode: string | null }) => accountSyncStatus({ now, lock: undefined,
+      checkpoints: [cp('positions', 'complete'), cp('fills', 'complete')], streams, continuation: tracked, fills: { status: 'complete', reasonCode: null }, positions })
+    // e.g. Jupiter lists only registered forecast mints: its streams complete, but current positions are partial.
+    expect(at({ status: 'partial', reasonCode: 'registered_forecast_mints_only' })).toMatchObject({ state: 'complete', historyCoverage: 'complete', currentCoverage: 'partial' })
+    expect(at({ status: 'complete', reasonCode: null }).currentCoverage).toBe('complete')
+    expect(at(undefined).currentCoverage).toBe('none')
+  })
 })

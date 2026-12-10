@@ -35,6 +35,9 @@ export interface AccountSyncStatus {
    *  `bounded` (a provider window or row limit, e.g. recent fills only), `partial` (still incomplete), `none`. */
   historyCoverage: 'complete' | 'bounded' | 'partial' | 'none'
   historyCoverageReason: string | null
+  /** What the venue's current-position list covers, from data coverage: `complete`, `partial` (e.g. only some
+   *  instruments are listed, so open positions also come from history), or `none` (not recorded). */
+  currentCoverage: 'complete' | 'partial' | 'none'
   /** Every current (positions, cash) stream completed its last run. */
   currentComplete: boolean
   /** Every history stream completed its last run (the venue's available history, not necessarily lifetime). */
@@ -54,6 +57,8 @@ export function accountSyncStatus(input: {
   continuation: { enrolled: boolean; workerRunning: boolean; nextAttemptAt: Date | null; failures: number }
   /** Stored coverage of the account's executions (`fills`), when recorded. */
   fills?: { status: string; reasonCode: string | null } | undefined
+  /** Stored coverage of the account's current positions (`positions`), when recorded. */
+  positions?: { status: string; reasonCode: string | null } | undefined
 }): AccountSyncStatus {
   const running = !!input.lock?.leaseToken && !!input.lock.leaseExpiresAt && input.lock.leaseExpiresAt > input.now
   const byName = new Map(input.checkpoints.filter((c) => c.syncName.startsWith('stream:')).map((c) => [c.syncName.slice(7), c]))
@@ -85,6 +90,7 @@ export function accountSyncStatus(input: {
     state,
     historyCoverage: !fills || fills.status === 'unavailable' ? 'none' : fills.status === 'complete' ? 'complete' : bounded ? 'bounded' : 'partial',
     historyCoverageReason: fills?.reasonCode ?? null,
+    currentCoverage: !input.positions || input.positions.status === 'unavailable' ? 'none' : input.positions.status === 'complete' ? 'complete' : 'partial',
     currentComplete: streams.filter((s) => s.kind === 'current').every((s) => s.state === 'complete'),
     historyComplete: streams.filter((s) => s.kind === 'history').every((s) => s.state === 'complete'),
     lastSuccessAt: done.at(-1) ?? null,

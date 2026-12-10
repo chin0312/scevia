@@ -106,6 +106,8 @@ export async function lookupAccount(venue: 'polymarket' | 'hyperliquid', query: 
 export type SyncState = 'never' | 'running' | 'complete' | 'continuing' | 'interrupted' | 'needs_attention'
 export interface AccountSync {
   state: SyncState
+  /** What the venue's current-position list covers; `partial` means open positions also come from history. */
+  currentCoverage: 'complete' | 'partial' | 'none'
   /** Current positions and cash were read completely in their latest run. */
   currentComplete: boolean
   /** The venue's available history was read completely (not necessarily lifetime history). */
@@ -127,7 +129,8 @@ export async function accountSync(portfolioId: string, transport: typeof fetch =
     if (typeof row?.accountId !== 'string' || !SYNC_STATES.includes(row.state as SyncState)) return []
     const c = (row.continuation ?? {}) as { active?: unknown }
     const coverage = ['complete', 'bounded', 'partial', 'none'].includes(String(row.historyCoverage)) ? row.historyCoverage as AccountSync['historyCoverage'] : 'partial'
-    return [[row.accountId, { state: row.state as SyncState, currentComplete: row.currentComplete === true, historyComplete: row.historyComplete === true, historyCoverage: coverage,
+    const current = ['complete', 'partial', 'none'].includes(String(row.currentCoverage)) ? row.currentCoverage as AccountSync['currentCoverage'] : 'none'
+    return [[row.accountId, { state: row.state as SyncState, currentCoverage: current, currentComplete: row.currentComplete === true, historyComplete: row.historyComplete === true, historyCoverage: coverage,
       lastSuccessAt: typeof row.lastSuccessAt === 'string' ? row.lastSuccessAt : null,
       recordsStored: typeof row.recordsStored === 'number' ? row.recordsStored : 0, continuing: c.active === true }] as const]
   }))

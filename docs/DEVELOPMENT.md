@@ -12,7 +12,7 @@ _Last updated: 2026-11-25_
   - It covers platform, identification (`POST /v1/account-lookup`), confirmation, portfolio creation on confirm, registration and a bounded read (7 s; continuation via the tracking worker).
   - Identity is verified again at registration and fails closed (no "as entered" bypass); Jupiter needs an on-curve Solana key.
   - Readiness comes from `GET /v1/portfolios/:id/account-sync` (stream checkpoints, lease, enrollment, coverage) and the valuation, never from a record count or recent runs. The dev proxy forwards `account-sync` (read) in place of `sync-runs`.
-  - Automatic venues are offered only when their account acquisition is accepted (`runtime.accountAcquisition.accepted`, currently Jupiter). `ACCOUNT_ACQUISITION_EVALUATION=polymarket,hyperliquid` adds a venue for local evaluation only.
+  - Automatic venues are offered only when their account acquisition is accepted (`runtime.accountAcquisition.accepted`, currently Jupiter). `ACCOUNT_ACQUISITION_EVALUATION=polymarket,hyperliquid` adds a venue for local evaluation only. The backend enforces the same policy (`providers/acquisition.ts`) at lookup, registration, interactive sync and background enrollment; the client's offer isn't the boundary.
   - An empty portfolio states its sync stage.
   - Access is fail-closed (`unverified`).
   - A manual account can declare a zero opening with its first deposit.

@@ -34,7 +34,11 @@ type Phase =
   | { at: 'result'; method: Extract<Method, { kind: 'wallet' }>; account: AccountCandidate; added: RegisteredWallet; portfolioId: string } & ReadOutcome
 
 /** What one read produced: the run's own answer, then the backend's authoritative account state and accounting. */
-export interface ReadOutcome { result: SyncResult | null; error: string | null; sync: AccountSync | null; evidence: AccountEvidence | null }
+export interface ReadOutcome { result: SyncResult | null; error: string | null
+  /** The backend's synchronization status; null when it couldn't be read (`statusFailed`). */
+  sync: AccountSync | null; statusFailed?: boolean
+  /** What accounting made of the records; null when the valuation couldn't be read (`evidenceFailed`). */
+  evidence: AccountEvidence | null; evidenceFailed?: boolean }
 
 const DEFAULT_NAME = 'My portfolio'
 const METHOD_TEXT: Record<WalletVenue, string> = {
@@ -99,6 +103,7 @@ export function AddAccount({ wallets, current, onClose, onManual }: {
   const read = async (p: Extract<Phase, { at: 'working' }>, account: RegisteredWallet, portfolioId: string) => {
     setPhase({ ...p, stage: 'reading', added: account, portfolioId })
     let result: SyncResult | null = null, error: string | null = null, sync: AccountSync | null = null, evidence: AccountEvidence | null = null
+    let statusFailed = false, evidenceFailed = false
     try {
       // A bounded read resumes from its checkpoint; a first read that ran out of time before storing anything is
       // continued automatically (twice at most) rather than asking for repeated clicks.
@@ -110,14 +115,15 @@ export function AddAccount({ wallets, current, onClose, onManual }: {
     } catch (e) { error = FAILURE_TEXT[failureKind(e)] }
     // What is usable is decided by the backend: the account's stream checkpoints and its reconstructed holdings, never
     // by how many rows the run stored.
-    try {
-      const [syncs, valuation] = await Promise.all([accountSync(portfolioId), readPortfolioValuation(portfolioId).catch(() => null)])
-      sync = syncs.get(account.id) ?? null
-      evidence = accountEvidence(valuation, account.id)
-    } catch { /* the outcome falls back to the run's own answer */ }
+    // Each read is judged on its own: a failed one is said as such, never taken as "nothing there".
+    const [syncs, valuation] = await Promise.allSettled([accountSync(portfolioId), readPortfolioValuation(portfolioId)])
+    if (syncs.status === 'fulfilled') sync = syncs.value.get(account.id) ?? null
+    else statusFailed = true
+    if (valuation.status === 'fulfilled') evidence = accountEvidence(valuation.value, account.id)
+    else evidenceFailed = true
     window.dispatchEvent(new Event(RECORDS_CHANGED))
     if (dest.kind === 'existing' && dest.id === current?.id) void refresh()
-    if (alive.current) setPhase({ at: 'result', method: p.method, account: p.account, added: account, portfolioId, result, error, sync, evidence })
+    if (alive.current) setPhase({ at: 'result', method: p.method, account: p.account, added: account, portfolioId, result, error, sync, evidence, statusFailed, evidenceFailed })
   }
   const add = async (method: Extract<Method, { kind: 'wallet' }>, account: AccountCandidate) => {
     if (working) return
@@ -302,23 +308,43 @@ const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? o
  *  never readiness, a partial read is never a complete history, and "continuing" is said only when it is true. */
 export function syncOutcome(venue: WalletVenue, o: ReadOutcome): Outcome {
   const { sync, evidence: e } = o
+  // Without the backend's status or figures, the result can't be judged: say so, never "nothing there".
+  if (o.statusFailed || o.evidenceFailed) {
+    const read = !o.error && o.result != null && o.result.status !== 'failed'
+    return { tone: 'warn', title: read ? 'Account added' : 'Synchronization interrupted', text: `${read ? 'Its records were read, but' : o.error ?? 'Reading this account’s records didn’t finish, and'} ${
+      o.evidenceFailed ? 'the portfolio’s figures' : 'its synchronization status'} couldn’t be loaded just now. Try again; nothing is added twice.`, retry: true, ready: false, complete: false }
+  }
   const state = sync?.state ?? (!o.error && o.result?.status === 'complete' ? 'complete' : 'interrupted')
-  const usable = !!e && (e.open > 0 || e.closed > 0 || e.cash === 'known')
   const reading = state === 'running' || state === 'continuing'
-  if (usable) {
-    const held = [e.open ? `${plural(e.open, 'open position')}${e.priced < e.open ? ` (${e.priced} with a current price; the rest are shown without a value)` : ''}` : null,
-      e.closed ? plural(e.closed, 'closed position') : null, e.cash === 'known' ? 'its cash balance' : null].filter(Boolean).join(', ')
+  // Supported analysis needs something valued: a priced open position, a closed position's result, or known cash.
+  // Open positions without any current price are read, but their value isn't established.
+  const valued = !!e && (e.priced > 0 || e.closed > 0 || e.cash === 'known')
+  const held = e ? [e.open ? `${plural(e.open, 'open position')}${e.priced < e.open ? e.priced ? ` (${e.priced} with a current price; the rest are shown without a value)` : '' : ''}` : null,
+    e.closed ? plural(e.closed, 'closed position') : null, e.cash === 'known' ? 'its cash balance' : null].filter(Boolean).join(', ') : ''
+  const limits = [
+    sync?.currentCoverage === 'partial' ? `${WALLET_NAME[venue]} lists only some current positions, so open positions also come from the account’s history.` : null,
+    e?.cash === 'unknown' ? 'Its cash balance isn’t reported, so it stays unknown.' : null,
+  ].filter(Boolean).join(' ')
+  const tail = limits ? ' ' + limits : ''
+  if (valued) {
     if (state === 'complete') return { tone: 'ok', title: 'Portfolio ready', text: `Read ${held}.${sync?.historyCoverage === 'bounded'
-      ? ` ${WALLET_NAME[venue]} provides ${venue === 'hyperliquid' ? 'recent fills only' : 'a limited history'}, so performance covers that period.` : ''}`, retry: false, ready: true, complete: true }
-    if (reading) return { tone: 'info', title: 'Current portfolio available', text: `Read ${held}. Older history is still being read in the background, so totals and performance cover what has been read so far.`, retry: false, ready: true, complete: false }
-    return { tone: 'warn', title: 'Current portfolio available, history incomplete', text: `Read ${held}. Part of the history couldn’t be read, so totals and performance cover what has been read so far. Try again to continue; nothing is added twice.`, retry: true, ready: true, complete: false }
+      ? ` ${WALLET_NAME[venue]} provides ${venue === 'hyperliquid' ? 'recent fills only' : 'a limited history'}, so performance covers that period.`
+      : sync?.historyCoverage === 'partial' ? ' Part of the history isn’t covered yet, so performance covers what has been read.' : ''}${tail}`, retry: false, ready: true, complete: true }
+    if (reading) return { tone: 'info', title: 'Current portfolio available', text: `Read ${held}. Older history is still being read in the background, so totals and performance cover what has been read so far.${tail}`, retry: false, ready: true, complete: false }
+    return { tone: 'warn', title: 'Current portfolio available, history incomplete', text: `Read ${held}. Part of the history couldn’t be read, so totals and performance cover what has been read so far. Try again to continue; nothing is added twice.${tail}`, retry: true, ready: true, complete: false }
+  }
+  if (e && e.open > 0) {
+    const unpriced = `Read ${plural(e.open, 'open position')}. None has a current price yet, so their value isn’t established; prices are checked automatically.`
+    if (state === 'complete') return { tone: 'info', title: 'Account synchronized', text: unpriced + tail, retry: false, ready: false, complete: true }
+    if (reading) return { tone: 'info', title: 'Reading investment history', text: `${unpriced} Older history is still being read in the background.`, retry: false, ready: false, complete: false }
   }
   if (reading) return { tone: 'info', title: 'Reading investment history', text: state === 'running'
     ? 'Scevia is reading this account now. You can close this; Portfolio › Accounts shows its progress.'
     : 'This account has a long history. Scevia keeps reading it in the background; you can close this and check Portfolio › Accounts.', retry: false, ready: false, complete: false }
   if (state === 'complete' && sync && sync.recordsStored > 0) return { tone: 'warn', title: 'Records read, nothing to value yet',
     text: `${plural(sync.recordsStored, 'record')} were read, but none matched a supported market and outcome, so there are no positions to show. They’re kept for review in Portfolio › Imports.`, retry: false, ready: false, complete: true }
-  if (state === 'complete') return { tone: 'info', title: 'No investment activity found', text: venue === 'hyperliquid'
+  // "No activity" needs the backend's own word that every stream completed; the run's answer alone isn't enough.
+  if (state === 'complete' && sync) return { tone: 'info', title: 'No investment activity found', text: venue === 'hyperliquid'
     ? 'No outcome-market positions or recent fills on this account. Scevia keeps tracking it for new activity.'
     : 'This account has no positions or trades yet. Scevia keeps tracking it for new activity.', retry: false, ready: false, complete: true }
   return { tone: 'warn', title: 'Synchronization interrupted', text: `${o.error ?? (state === 'needs_attention' ? 'The venue refused part of this account’s records.' : 'Reading this account’s records didn’t finish.')} The account is added and keeps its place in Portfolio › Accounts; try again, nothing is added twice.`, retry: true, ready: false, complete: false }

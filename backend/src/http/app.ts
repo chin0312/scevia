@@ -47,12 +47,10 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { initializeTrackedAccounts, registerTrackingRoutes } from '../tracking/routes.js'
 import { AccountIdentityResolver, IdentityInputError, verifyTrackedAccount } from '../providers/identity.js'
 import { isSolanaWallet } from '../providers/solana/public-key.js'
+import { acquisitionPolicy, governedVenue } from '../providers/acquisition.js'
 
 /** The interactive sync route's run budget, under the server's 10 s `connectionTimeout`. */
 const INTERACTIVE_SYNC_BUDGET_MS = 7_000
-/** Venues whose public-wallet acquisition passed populated live acceptance and reconciliation. Polymarket (awaiting
- *  the data-use review in backend/docs/POLYMARKET.md) and Hyperliquid (no approved populated account) aren't. */
-const ACCEPTED_ACCOUNT_ACQUISITION: readonly ('polymarket' | 'hyperliquid' | 'jupiter')[] = ['jupiter']
 import { TrackingWorker } from '../tracking/worker.js'
 import { registerDemoRoutes } from '../demo/workspace.js'
 import { PolymarketAdapter } from '../providers/polymarket/adapter.js'
@@ -391,6 +389,8 @@ export const PUBLIC_DEMO_COMPUTATIONS = [
 export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const kalshiLive = createKalshiLive(options.config, options.database, options.kalshiTransport)
   const hosted = options.config.nodeEnv === 'production' && options.config.authMode !== 'development'
+  // Which venues' public accounts may be newly or continuously acquired here: the one policy every acquisition boundary uses.
+  const acquisition = acquisitionPolicy({ hosted, publicDemo: options.config.authMode === 'public_demo', evaluation: options.config.accountAcquisitionEvaluation })
   const localMarketRuntime = options.config.nodeEnv === 'development' && ['127.0.0.1', '::1'].includes(options.config.host)
   const polygonRpc = (hosted || localMarketRuntime) && options.config.polymarketLiveEnabled ? options.config.polymarketPolygonRpc : undefined
   const hyperliquid = options.config.hyperliquidEvaluationAuthorized ? new HyperliquidOutcomes() : undefined
@@ -551,7 +551,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       // Public-wallet venues whose account acquisition passed populated acceptance with financial reconciliation
       // (docs/ONBOARDING.md, provider matrix) and so may be offered to ordinary owners; `evaluation` only to a local
       // operator who opted in. A venue in neither list is not offered for automatic connection.
-      accountAcquisition: { accepted: ACCEPTED_ACCOUNT_ACQUISITION, evaluation: options.config.accountAcquisitionEvaluation ?? [] },
+      accountAcquisition: { accepted: acquisition.accepted, evaluation: acquisition.evaluation },
       nativeMarketAcquisition: { polymarket: liveAllowed, kalshi: Boolean(kalshiLive),
         jupiter: Boolean(jupiterMarkets), hyperliquid: Boolean(hyperliquid), manifold: Boolean(manifold) },
       fxAcquisition: { ecb: Boolean(options.config.ecbReferenceAuthorized), krakenUsdc: Boolean(options.config.krakenFxAuthorized),
@@ -825,9 +825,12 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const tracking = options.config.tracking
   let solanaIngestion: SolanaWalletIngestion | undefined
   if (tracking && (hosted || options.config.nodeEnv === 'development' && ['127.0.0.1', '::1'].includes(options.config.host))) {
+    // Background enrollment follows the acquisition policy: an account of a venue that isn't accepted (or evaluated
+    // locally) keeps its stored records but isn't read again.
     const outcomeWallets = [...(hyperliquidAccounts ? ['hyperliquid'] as const : []), ...(helius || jupiterMarkets ? ['jupiter'] as const : [])]
+      .filter((venue) => acquisition.allows(venue))
     const refreshAccounts = () => hosted ? Promise.resolve([] as string[]) : initializeTrackedAccounts(options.database, options.config.devPrincipalId,
-      undefined, liveAllowed, kalshiLive?.accountId, outcomeWallets, Boolean(jupiterMarkets))
+      undefined, liveAllowed && acquisition.allows('polymarket'), kalshiLive?.accountId, outcomeWallets, Boolean(jupiterMarkets))
     const accountIds = await refreshAccounts()
     trackingRuntime.accountIds = accountIds
     solanaIngestion = solanaTransactions && jupiterMarkets ? new SolanaWalletIngestion(options.database, solanaTransactions, accountIds) : undefined
@@ -1302,10 +1305,16 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         return true
       }
     }
+    /** Refuses acquiring a venue's public accounts where the acquisition policy doesn't allow it; returns true when refused. */
+    const refuseUnaccepted = (venue: string, request: FastifyRequest, reply: FastifyReply) => {
+      if (!governedVenue(venue) || acquisition.allows(venue)) return false
+      void reply.code(403).send(errorBody(request.id, 'account_acquisition_not_accepted', 'Reading this venue’s accounts isn’t available here.'))
+      return true
+    }
     privateApi.post('/account-lookup', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (request, reply) => {
       const body = z.object({ venue: z.enum(['polymarket', 'hyperliquid']), query: z.string().trim().min(1).max(300) }).strict().safeParse(request.body)
       if (!body.success) return reply.code(422).send(errorBody(request.id, 'invalid_account_input', 'Enter a username, profile link or address.'))
-      if (options.config.authMode === 'public_demo' || (body.data.venue === 'polymarket' ? !liveAllowed : !hyperliquidAccounts)) {
+      if (options.config.authMode === 'public_demo' || !acquisition.allows(body.data.venue) || (body.data.venue === 'polymarket' ? !liveAllowed : !hyperliquidAccounts)) {
         return reply.code(422).send(errorBody(request.id, 'account_lookup_unavailable', 'Account tracking for this venue isn’t available here.'))
       }
       try {
@@ -1358,6 +1367,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         if (portfolio.archivedAt) return reply.code(409).send(errorBody(request.id, 'portfolio_archived', 'Restore the portfolio before connecting a source.'))
         if (portfolio.isPaper) return reply.code(422).send(errorBody(request.id, 'paper_connection_forbidden', 'Paper portfolios use virtual funding accounts.'))
         if (portfolio.isDemo) return reply.code(422).send(errorBody(request.id, 'demo_connection_forbidden', 'Demo workspaces only use simulated accounts.'))
+        if (refuseUnaccepted('polymarket', request, reply)) return reply
         try {
           registry.get('polymarket')
         } catch (error) {
@@ -1412,6 +1422,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       const portfolio = await getOwnedPortfolio(options.database, params.data.portfolioId, request.principalId!)
       if (!portfolio) return reply.code(404).send(errorBody(request.id, 'not_found', 'The requested resource was not found.'))
       if (!hyperliquidAccounts || portfolio.archivedAt || portfolio.isDemo || portfolio.isPaper) return reply.code(422).send(errorBody(request.id, 'hyperliquid_wallet_tracking_unavailable', 'Hyperliquid requires an authorized actual workspace.'))
+      if (refuseUnaccepted('hyperliquid', request, reply)) return reply
       const { walletAddress, label } = body.data
       if (await refuseRegistration('hyperliquid', walletAddress, request, reply)) return reply
       const fields = { id: providerAccounts.id, providerCode: providerAccounts.providerCode, label: providerAccounts.label, kind: providerAccounts.kind }
@@ -1438,6 +1449,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       if (!jupiterWalletEnabled || portfolio.archivedAt || portfolio.isDemo || portfolio.isPaper) {
         return reply.code(422).send(errorBody(request.id, 'jupiter_wallet_tracking_unavailable', 'Jupiter wallet tracking requires an authorized actual workspace.'))
       }
+      if (refuseUnaccepted('jupiter', request, reply)) return reply
       const { walletAddress, label } = body.data
       const fields = { id: providerAccounts.id, providerCode: providerAccounts.providerCode, label: providerAccounts.label, kind: providerAccounts.kind }
       const [created] = await options.database.insert(providerAccounts).values({
@@ -2127,8 +2139,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           .from(accountTracking).where(inArray(accountTracking.accountId, ids)),
         options.database.select({ account: sourceRecords.providerAccountId, records: sql<number>`count(*)::int` })
           .from(sourceRecords).where(inArray(sourceRecords.providerAccountId, ids)).groupBy(sourceRecords.providerAccountId),
-        options.database.select({ account: dataCoverage.providerAccountId, status: dataCoverage.status, reasonCode: dataCoverage.reasonCode })
-          .from(dataCoverage).where(and(inArray(dataCoverage.providerAccountId, ids), eq(dataCoverage.entityType, 'fills'))),
+        options.database.select({ account: dataCoverage.providerAccountId, entity: dataCoverage.entityType, status: dataCoverage.status, reasonCode: dataCoverage.reasonCode })
+          .from(dataCoverage).where(and(inArray(dataCoverage.providerAccountId, ids), inArray(dataCoverage.entityType, ['fills', 'positions']))),
       ]) : [[], [], [], []]
       const now = new Date()
       return { asOf: now.toISOString(), items: accounts.map((account) => {
@@ -2143,7 +2155,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         return { accountId: account.id, providerCode: account.providerCode, paused: account.disabledAt !== null,
           recordsStored: stored.find((row) => row.account === account.id)?.records ?? 0,
           ...accountSyncStatus({ now, lock: own.find((row) => row.syncName === 'portfolio-history'), checkpoints: own, streams,
-            fills: coverage.find((row) => row.account === account.id),
+            fills: coverage.find((row) => row.account === account.id && row.entity === 'fills'),
+            positions: coverage.find((row) => row.account === account.id && row.entity === 'positions'),
             continuation: { enrolled: scopes.length > 0 && account.disabledAt === null, workerRunning: trackingRuntime.running && trackingRuntime.accountIds.includes(account.id),
               nextAttemptAt: next, failures: Math.max(0, ...scopes.map((row) => row.failures)) } }) }
       }) }
@@ -2199,6 +2212,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     }, async (request, reply) => {
       const account = await getOwnedProviderAccount(options.database, request.params.accountId, request.principalId!)
       if (!account) return reply.code(404).send(errorBody(request.id, 'not_found', 'The requested resource was not found.'))
+      // Ongoing acquisition follows the same policy as new acquisition; stored records stay readable either way.
+      if (account.kind === 'public_wallet' && refuseUnaccepted(account.providerCode, request, reply)) return reply
       try {
         const viaPredexon = request.query.source === 'predexon'
         if (viaPredexon && (account.providerCode !== 'polymarket' || account.kind !== 'public_wallet' || !predexonIngestion

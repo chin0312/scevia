@@ -215,6 +215,67 @@ describe('migrations and canonical persistence', () => {
     expect(offCurve.statusCode).toBe(422)
   })
 
+  it('enforces account-acquisition acceptance at every backend boundary, whatever the client offers', async () => {
+    const owner = crypto.randomUUID()
+    const headers = { authorization: `Bearer ${TOKEN}` }
+    const { AccountIdentityResolver } = await import('../src/providers/identity.js')
+    const { JupiterPredictionService } = await import('../src/providers/jupiter/prediction.js')
+    const resolver = new AccountIdentityResolver(undefined, (async () => new Response('{"role":"user"}')) as unknown as typeof fetch)
+    // Every provider is configured; only the acquisition policy differs between these two servers.
+    const providers = { polymarketLiveEnabled: true, hyperliquidEvaluationAuthorized: true, hyperliquidAccountEvaluationAuthorized: true }
+    const jupiterMarkets = new JupiterPredictionService('fixture', (async () => new Response('{}', { status: 503 })) as unknown as typeof fetch, undefined, 0)
+    const evaluating = await buildApp({ database, identity: resolver, jupiterMarkets, config: { ...testConfig(), ...providers, devPrincipalId: owner } })
+    const ordinary = await buildApp({ database, identity: resolver, jupiterMarkets,
+      config: { ...testConfig(), ...providers, devPrincipalId: owner, accountAcquisitionEvaluation: [] } })
+    openApps.push(evaluating, ordinary)
+    const portfolio = (await ordinary.inject({ method: 'POST', url: '/v1/portfolios', headers, payload: { name: 'Acquisition' } })).json().id
+    const hyperliquidWallet = '0x' + '8d'.repeat(20)
+    // Explicit local evaluation reaches Hyperliquid; the account and what it stored belong to its owner.
+    const evaluated = await evaluating.inject({ method: 'POST', url: `/v1/portfolios/${portfolio}/sources/hyperliquid`, headers, payload: { walletAddress: hyperliquidWallet } })
+    expect(evaluated.statusCode, evaluated.body).toBe(201)
+    const capabilities = async (app: typeof ordinary) => (await app.inject({ url: '/v1/product-capabilities', headers })).json().runtime.accountAcquisition
+    expect(await capabilities(evaluating)).toEqual({ accepted: ['jupiter'], evaluation: ['polymarket', 'hyperliquid'] })
+    expect(await capabilities(ordinary)).toEqual({ accepted: ['jupiter'], evaluation: [] })
+
+    // Ordinary users: direct requests can't look up, register or read unaccepted venues.
+    for (const venue of ['polymarket', 'hyperliquid'] as const) {
+      const lookup = await ordinary.inject({ method: 'POST', url: '/v1/account-lookup', headers, payload: { venue, query: '0x' + '9e'.repeat(20) } })
+      expect(lookup.statusCode, venue).toBe(422)
+      expect(lookup.json().error.code).toBe('account_lookup_unavailable')
+      const register = await ordinary.inject({ method: 'POST', url: `/v1/portfolios/${portfolio}/sources/${venue}`, headers, payload: { walletAddress: '0x' + '9e'.repeat(20) } })
+      expect(register.statusCode, venue).toBe(403)
+      expect(register.json().error.code).toBe('account_acquisition_not_accepted')
+    }
+    const sync = await ordinary.inject({ method: 'POST', url: `/v1/provider-accounts/${evaluated.json().id}/sync`, headers, payload: {} })
+    expect(sync.statusCode).toBe(403)
+    expect(sync.json().error.code).toBe('account_acquisition_not_accepted')
+    // Gating new and ongoing acquisition removes nothing: the owner still reads the account and its status.
+    expect((await ordinary.inject({ url: `/v1/portfolios/${portfolio}/sources`, headers })).json().items
+      .map((row: { id: string }) => row.id)).toContain(evaluated.json().id)
+    const status = await ordinary.inject({ url: `/v1/portfolios/${portfolio}/account-sync`, headers })
+    expect(status.statusCode).toBe(200)
+    expect(await database.select().from(providerAccounts).where(eq(providerAccounts.id, evaluated.json().id))).toHaveLength(1)
+    // Another owner reads nothing of it.
+    const stranger = await buildApp({ database, config: { ...testConfig(), devPrincipalId: crypto.randomUUID(), accountAcquisitionEvaluation: [] } })
+    openApps.push(stranger)
+    expect((await stranger.inject({ url: `/v1/portfolios/${portfolio}/sources`, headers })).statusCode).toBe(404)
+    expect((await stranger.inject({ method: 'POST', url: `/v1/provider-accounts/${evaluated.json().id}/sync`, headers, payload: {} })).statusCode).toBe(404)
+
+    // Accepted Jupiter acquisition is permitted where Jupiter is configured.
+    const jupiter = await ordinary.inject({ method: 'POST', url: `/v1/portfolios/${portfolio}/sources/jupiter`, headers, payload: { walletAddress: '4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi' } })
+    expect(jupiter.statusCode, jupiter.body).toBe(201)
+
+    // Evaluation never applies to a hosted environment or the public demo, and isn't read outside local development.
+    const { acquisitionPolicy } = await import('../src/providers/acquisition.js')
+    expect(acquisitionPolicy({ hosted: true, publicDemo: false, evaluation: ['polymarket', 'hyperliquid'] }).allows('polymarket')).toBe(false)
+    expect(acquisitionPolicy({ hosted: true, publicDemo: false, evaluation: ['hyperliquid'] }).allows('jupiter')).toBe(true)
+    expect(acquisitionPolicy({ hosted: false, publicDemo: true, evaluation: ['polymarket'] }).allows('jupiter')).toBe(false)
+    expect(acquisitionPolicy({ hosted: false, publicDemo: false, evaluation: ['polymarket'] }).allows('polymarket')).toBe(true)
+    const env = { DATABASE_URL: 'postgresql://localhost/scevia_test', DEV_AUTH_TOKEN: TOKEN, DEV_PRINCIPAL_ID: OWNER_ID, ACCOUNT_ACQUISITION_EVALUATION: 'polymarket,hyperliquid' }
+    expect(loadConfig({ ...env, NODE_ENV: 'development', HOST: '127.0.0.1' }).accountAcquisitionEvaluation).toEqual(['polymarket', 'hyperliquid'])
+    expect(loadConfig({ ...env, NODE_ENV: 'test', HOST: '127.0.0.1' }).accountAcquisitionEvaluation).toEqual([])
+  })
+
   it('creates a first portfolio and registers its account exactly once when responses are lost and the request repeats', async () => {
     const owner = crypto.randomUUID()
     const app = await buildApp({ database, config: { ...testConfig(), devPrincipalId: owner, hyperliquidEvaluationAuthorized: true, hyperliquidAccountEvaluationAuthorized: true },
@@ -4097,6 +4158,9 @@ function testConfig(): ServerConfig {
     devAuthToken: TOKEN,
     devPrincipalId: OWNER_ID,
     corsOrigins: ['http://localhost:5173'],
+    // The adapter suites exercise Polymarket and Hyperliquid accounts as local evaluation; the acquisition-policy
+    // tests turn this off to show ordinary users can't acquire them.
+    accountAcquisitionEvaluation: ['polymarket', 'hyperliquid'],
   }
 }
 
@@ -5748,7 +5812,9 @@ it('serves an unauthenticated public demo read-only: reads and stateless computa
   for (const [method, url, body] of [['POST', '/v1/portfolios', { name: 'Visitor' }], ['PUT', '/v1/preferences/reporting', { currency: 'EUR' }],
     ['POST', `/v1/portfolios/${PORTFOLIO_ID}/scenarios`, {}], ['POST', '/v1/demo/refresh', {}], ['POST', '/v1/demo', {}], ['POST', '/v1/sample', {}],
     ['POST', '/v1/simulations', {}], ['POST', `/v1/simulations/${PORTFOLIO_ID}/replays`, {}], ['POST', '/v1/notifications/read-all', {}],
-    ['POST', '/v1/account-lookup', { venue: 'polymarket', query: 'someone' }]] as const) {
+    ['POST', '/v1/account-lookup', { venue: 'polymarket', query: 'someone' }],
+    ['POST', `/v1/portfolios/${PORTFOLIO_ID}/sources/jupiter`, { walletAddress: '4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi' }],
+    ['POST', `/v1/provider-accounts/${crypto.randomUUID()}/sync`, {}]] as const) {
     const refused = await app.inject({ method, url, payload: body })
     expect(refused.statusCode, url).toBe(403)
     expect(refused.json().error.code).toBe('read_only_demo')

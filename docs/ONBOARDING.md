@@ -67,18 +67,26 @@ Select platform → identify the account → confirm → read records → view t
 
 The result is computed from two backend reads after the bounded run:
 
-- `GET /portfolios/:id/account-sync`: per account, its stream checkpoints (each stream's last outcome, resume cursor and error), the account lock's lease, background enrollment, stored record count and execution coverage. It returns `state` (`never`, `running`, `complete`, `continuing`, `interrupted`, `needs_attention`), `currentComplete`, `historyComplete`, `historyCoverage` (`complete`, `bounded`, `partial`, `none`) and `continuation` (`ingestion/status.ts`). A stream left `running` without a live lease is *interrupted*; *continuing* is reported only when the worker actually has the account enrolled and running, and not after five background attempts without a complete run.
+- `GET /portfolios/:id/account-sync`: per account, its stream checkpoints (each stream's last outcome, resume cursor and error), the account lock's lease, background enrollment, stored record count and execution coverage. It returns `state` (`never`, `running`, `complete`, `continuing`, `interrupted`, `needs_attention`), `currentComplete`, `historyComplete`, `historyCoverage` (`complete`, `bounded`, `partial`, `none`), `currentCoverage` (what the venue's current-position list covers) and `continuation` (`ingestion/status.ts`). A stream left `running` without a live lease is *interrupted*; *continuing* is reported only when the worker actually has the account enrolled and running, and not after five background attempts without a complete run.
 - `GET /portfolios/:id/tracking/valuation`: what is usable for the account (open, priced and closed positions; cash known or unknown).
+
+The two reads are judged separately. If either fails, the result says which couldn't be loaded and offers *Try again*; it never concludes that the account is empty.
+
+*Valued* means at least one of: a priced open position, a closed position's result, or a known cash balance. Account synchronization and supported analysis are different things: open positions without any current price are synchronized, but nothing is valued yet.
 
 | Title | Condition |
 |---|---|
-| *Portfolio ready* | Usable positions or cash, and every stream complete. Adds *recent fills only* / *a limited history* when the venue's history is bounded. |
-| *Current portfolio available* | Usable positions or cash; history still being read in the background |
-| *Current portfolio available, history incomplete* | Usable positions or cash; history stopped and isn't continuing (*Try again*) |
-| *Reading investment history* | Nothing usable yet; reading now or continuing |
+| *Portfolio ready* | Valued, and every stream complete. It adds *recent fills only* / *a limited history* when coverage is bounded and *Part of the history isn't covered* when it's partial; a history claim appears only when its coverage is recorded. |
+| *Current portfolio available* | Valued; history is still being read in the background |
+| *Current portfolio available, history incomplete* | Valued; history stopped and isn't continuing (*Try again*) |
+| *Account synchronized* | Every stream complete, open positions read, but none has a current price yet |
+| *Reading investment history* | Nothing valued yet; reading now or continuing |
 | *Records read, nothing to value yet* | Complete, records stored, nothing maps to a supported market and outcome |
-| *No investment activity found* | Complete with no records |
+| *No investment activity found* | The backend reports every stream complete with no records (never inferred from the run alone) |
+| *Account added* | The records were read, but the status or the figures couldn't be loaded (*Try again*) |
 | *Synchronization interrupted* | Stopped, not continuing (*Try again*) |
+
+Every valued state also says when the venue lists only some current positions (open positions then come partly from history) and when the cash balance isn't reported. Neither withholds the analysis. A fully closed account's realized results count as valued.
 
 A stored record count is never readiness. The progress list's last step reads *Current portfolio available* until the history is read, and *Portfolio ready* only after.
 
@@ -103,6 +111,19 @@ Automatic venues are offered only when all of these hold:
 - `continuousAccountTrackingConfigured` is true;
 - the venue's own access is configured;
 - the venue's **account acquisition is accepted**, i.e. listed in `product-capabilities.runtime.accountAcquisition.accepted`, or in `evaluation` for a local evaluation (`ACCOUNT_ACQUISITION_EVALUATION`, development only).
+
+**Enforced by the backend, not the client** (`providers/acquisition.ts`). One policy covers every boundary that reads a venue's account data on an owner's behalf:
+
+| Boundary | Unaccepted venue |
+|---|---|
+| `POST /account-lookup` | 422 `account_lookup_unavailable` |
+| `POST /portfolios/:id/sources/:venue` (new acquisition) | 403 `account_acquisition_not_accepted` |
+| `POST /provider-accounts/:id/sync` (ongoing acquisition, public wallets) | 403 `account_acquisition_not_accepted` |
+| Background `account_tracking` enrollment | Not enrolled |
+
+- Evaluation is parsed only in local development (loopback host). The policy also ignores it in a hosted environment and in the public demo. It never replaces a venue's own access configuration.
+- Reading stored records is separate: an account registered earlier (for example during evaluation) keeps its records, its source entry and its status for its owner, and nothing is deleted. Other owners still get 404.
+- The public demo refuses every mutation and synchronization (403 `read_only_demo`).
 
 | Venue | Acquisition | Identification | Acquired | Status |
 |---|---|---|---|---|
@@ -186,6 +207,7 @@ Archived portfolios never open by themselves. The Sample is never initialized be
   - The background read completed (510 records); a repeat read stored 0 new and 0 duplicates.
   - Reconciliation: 277 fills, all distinct and finalized, 2026-08-19 → 2026-12-06; 71 settlements; 0 replay discrepancies. Fills and settlements coverage complete; positions coverage partial (registered forecast mints only); cash unavailable (not provided by the venue, so the balance is unknown, never zero). Basis and realized P&L known for 163 of 163 positions.
   - One residual: a reconstructed open position (10.26 shares on a Jupiter-intermediated Polymarket market recorded as resolved without a resolution or payout record) has no mark and is shown without a value. It isn't closed or paid out by assumption.
+  - **Scope of this acceptance.** Acquired fills and settlements are complete. Current positions are partial (`registered_forecast_mints_only`), so open positions also come from history. The cash balance is unknown. This isn't proof of complete account-wide inventory or cash coverage.
 - *Polymarket identification* against the live public directory, without registering anything: unknown profile (404) and malformed links refused; a transient failure reported as *didn't answer* with a retry.
 - *CSV market tracking.* A Kalshi-venue CSV with a real catalog instrument (`canonical_instrument_id`; 2027 Pro Basketball Finals, Oklahoma City YES): preview reconstructed 4 events with 0 discrepancies; confirm; the identical reimport returned the same confirmed batch (nothing added). Cash 96.95 USD after the buy and fee.
 - *Manual holding.* An opening position of 5 San Antonio YES at a 1.25 USD basis on a new manual account: the preview matched; a repeated confirm returned the same record key.
@@ -193,12 +215,30 @@ Archived portfolios never open by themselves. The Sample is never initialized be
 - *Pages.* Overview showed both positions with entry → price, value and unrealized P&L, the known subtotal (the manual account's cash is undeclared, so the complete value isn't established), and Platform allocation (100% Kalshi, 2.13 USD). Position detail showed basis, marked value, lifecycle and schedule. Risk showed 4.30 USD committed, 2.13 USD at current prices, and settlement outcomes across the event's 3 feasible combinations.
 - *Settlement.* No market reached settlement during the run. The ledger test covers it: a terminal reference without settlement evidence keeps the holding unvalued and invents no payout; settlement evidence moves it to a pending entitlement, still without a redemption.
 
+**Gate (after enforcement, same backend):**
+
+- `product-capabilities` reported `accepted: ["jupiter"]` with no evaluation.
+- With Polymarket live access configured, a direct Polymarket registration got 403 `account_acquisition_not_accepted`, and lookups for both gated venues got 422.
+- The Jupiter add-account result stated the partial position list and the unknown cash.
+
 **Not established:**
 
 - Polymarket and Hyperliquid acquisition of a populated account (blocked as stated in the matrix).
 - Kalshi native export auto-detection (needs a verified export sample from a real account: the exact header row and one row each of a trade, a fee, a settlement and a deposit).
 
 Screenshots in `docs/onboarding/` (desktop 1440 px and mobile 375 px): `add-platform`, `add-confirm` and `add-result` (real backend; the wallet is replaced by *Your Solana wallet*), and the start, public, Lab and empty-portfolio views. Screens with the developer's positions or third parties' public profiles aren't committed.
+
+## Follow-ups (tracked in #17)
+
+- **Polymarket:** account-data permission review, then populated-account acceptance.
+- **Hyperliquid:** authorization, then populated-account acceptance.
+- **Kalshi:** native export mapping once a verified sample exists.
+- **Jupiter data quality:** the outstanding settlement evidence for the retained, unvalued position, and current-inventory coverage beyond registered forecast mints.
+- **Hosted release:** authentication, worker capacity, provider permissions, privacy, retention and credential lifecycle.
+- **Risk event identity** (Competitive Feature Parity and Portfolio Quality workstream):
+  - count distinct canonical events, not markets;
+  - use the canonical event identity and title;
+  - keep the Risk header, event exposure and detailed analysis consistent.
 
 ## Dependencies and limitations
 

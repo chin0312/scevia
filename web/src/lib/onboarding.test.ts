@@ -5,7 +5,7 @@ import type { Valuation } from '../data/live/contracts'
 import { BackendError } from '../data/liveWorkspace'
 import { NO_WORKSPACE, initialSelection, readAccess } from './workspaceContext'
 import { emptyStage, syncLine } from '../components/PortfolioStart'
-import { identityRefusal, syncOutcome } from '../components/AddAccount'
+import { identityRefusal, syncOutcome, type ReadOutcome } from '../components/AddAccount'
 import type { AccountSync, SyncResult } from '../data/live/sources'
 import type { FinancialAccount } from '../data/live/records'
 
@@ -109,7 +109,7 @@ describe('what an empty Actual portfolio is waiting for', () => {
 })
 
 const sync = (state: AccountSync['state'], o: Partial<AccountSync> = {}): AccountSync =>
-  ({ state, currentComplete: state === 'complete', historyComplete: state === 'complete', historyCoverage: state === 'complete' ? 'complete' : 'partial', lastSuccessAt: '2026-12-10T00:00:00Z', recordsStored: 0, continuing: state === 'continuing', ...o })
+  ({ state, currentCoverage: 'complete', currentComplete: state === 'complete', historyComplete: state === 'complete', historyCoverage: state === 'complete' ? 'complete' : 'partial', lastSuccessAt: '2026-12-10T00:00:00Z', recordsStored: 0, continuing: state === 'continuing', ...o })
 
 describe('first-sync outcome (from backend checkpoints and accounting, never a row count)', () => {
   const run = (o: Partial<SyncResult> = {}): SyncResult => ({ status: 'complete', persisted: 0, known: 0, unresolved: 0, continues: false, ...o })
@@ -136,6 +136,33 @@ describe('first-sync outcome (from backend checkpoints and accounting, never a r
     expect(out(sync('needs_attention'), ev())).toMatchObject({ title: 'Synchronization interrupted', retry: true })
     // A positive run count with an unknown cash bucket only is not a portfolio.
     expect(out(sync('complete', { recordsStored: 5 }), ev({ cash: 'unknown' }), run({ persisted: 5 })).ready).toBe(false)
+  })
+  it('separates a synchronized account from supported analysis, and states each coverage limit', () => {
+    // Open positions with no eligible price anywhere: synchronized, but nothing valued, so never "ready".
+    expect(out(sync('complete'), ev({ open: 3 }))).toMatchObject({ title: 'Account synchronized', ready: false, complete: true })
+    expect(out(sync('complete'), ev({ open: 3 })).text).toContain('None has a current price')
+    expect(out(sync('continuing'), ev({ open: 3 }))).toMatchObject({ title: 'Reading investment history', ready: false })
+    // Some priced, some not: ready, with the unpriced ones named.
+    expect(out(sync('complete'), ev({ open: 3, priced: 2 }))).toMatchObject({ title: 'Portfolio ready', ready: true })
+    // A partial current-position list and unknown cash are stated, without withholding the analysis.
+    const limited = syncOutcome('jupiter', { result: run(), error: null, sync: sync('complete', { currentCoverage: 'partial' }), evidence: ev({ open: 1, closed: 160, cash: 'unknown' }) })
+    expect(limited).toMatchObject({ title: 'Portfolio ready', ready: true })
+    expect(limited.text).toContain('lists only some current positions')
+    expect(limited.text).toContain('cash balance isn’t reported')
+    // History claims follow coverage: bounded is said as bounded, partial as partial, complete says nothing more.
+    expect(out(sync('complete', { historyCoverage: 'partial' }), ev({ closed: 2 })).text).toContain('Part of the history isn’t covered')
+    expect(out(sync('complete'), ev({ closed: 2 })).text).not.toMatch(/history|limited/)
+    // Fully closed: its realized results are analysis.
+    expect(out(sync('complete'), ev({ closed: 4 }))).toMatchObject({ title: 'Portfolio ready', ready: true })
+  })
+  it('never calls an account empty when its status or figures couldn’t be read', () => {
+    const failed = (o: Partial<ReadOutcome>) => syncOutcome('jupiter', { result: run(), error: null, sync: null, evidence: null, ...o })
+    expect(failed({ evidenceFailed: true, sync: sync('complete') })).toMatchObject({ title: 'Account added', retry: true, ready: false })
+    expect(failed({ evidenceFailed: true, sync: sync('complete') }).text).toContain('figures couldn’t be loaded')
+    expect(failed({ statusFailed: true, evidence: ev() })).toMatchObject({ title: 'Account added', retry: true })
+    expect(failed({ statusFailed: true, evidence: ev() }).text).toContain('synchronization status couldn’t be loaded')
+    expect(failed({ statusFailed: true, evidenceFailed: true, result: null, error: 'Scevia couldn’t be reached.' })).toMatchObject({ title: 'Synchronization interrupted', retry: true })
+    for (const o of [{ evidenceFailed: true, sync: sync('complete') }, { statusFailed: true, evidence: ev() }]) expect(failed(o).title).not.toBe('No investment activity found')
   })
   it('counts an account’s own holdings and cash from the valuation', () => {
     const h = (account: string, quantity: string, marketValue: string | null) => ({ account, quantity, marketValue }) as Valuation['holdings'][number]
