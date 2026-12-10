@@ -164,3 +164,10 @@
 .paper-funding { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: var(--space-2); }
 .paper-funding .row { gap: var(--space-2); }
 .paper-funding .text-input { flex: 1; min-width: 0; }
+
+/* ── First use and empty portfolio (PortfolioStart, EmptyPortfolio) ── */
+.ws-start { max-width: var(--layout-content-max); width: 100%; margin: 0 auto; }
+@media (min-width: 900px) { .ws-start { padding-left: var(--space-8); } }
+.start-grid.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@container page (max-width: 720px) { .start-grid.four { grid-template-columns: minmax(0, 1fr); } }
+.ws-start-note { margin: 0; }

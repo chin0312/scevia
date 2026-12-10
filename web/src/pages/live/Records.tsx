@@ -10,6 +10,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { NavLink, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Icon } from '../../components/Icon'
+import { ConnectWallet, useConnectableWallets } from '../../components/PortfolioStart'
 import { AddTransaction, RECORDS_CHANGED, useHoldingEntry, useTransactionEntry, type TxPreset } from '../../components/AddTransaction'
 import { BackendRecordDetail } from '../../components/PortfolioSidebar'
 import { day, num } from '../../lib/format'
@@ -34,12 +35,15 @@ const venueOf = (v: string) => VENUE_OF[v] ?? v
 export default function LiveRecords() {
   const { section } = useParams()
   const s = SECTIONS.some((x) => x.id === section) ? section! : 'unsupported'
-  const { snapshot, rename } = useActiveWorkspace()
+  const { snapshot, rename, create } = useActiveWorkspace()
   const entry = useTransactionEntry()
   const holding = useHoldingEntry()
   const [adding, setAdding] = useState<TxPreset | null>(null)
   const [renaming, setRenaming] = useState(false)
   const actual = snapshot.summary.mode === 'actual'
+  // Read-only public wallets, only where this environment has authorized them and the owner can add sources.
+  const wallets = useConnectableWallets(actual && !!create && !snapshot.summary.archivedAt)
+  const [connecting, setConnecting] = useState(false)
   const title = SECTIONS.find((x) => x.id === s)?.label ?? 'Portfolio'
   return (
     <div className="shell">
@@ -52,6 +56,7 @@ export default function LiveRecords() {
           <div><div className="caps"><span className="accent">Portfolio</span> · {snapshot.summary.name}</div><h1>{title}</h1></div>
           <div className="actions">
             {actual && rename && <Button variant="ghost" onClick={() => setRenaming(true)}>Rename portfolio…</Button>}
+            {wallets.length > 0 && <Button variant="ghost" icon="link" onClick={() => setConnecting(true)}>Connect wallet…</Button>}
             {holding.ok && <Button variant="ghost" icon="plus" onClick={() => setAdding({ intent: 'holding' })}>Add holding…</Button>}
             {entry.ok && <Button icon="plus" onClick={() => setAdding({ intent: 'transaction' })}>Record transaction…</Button>}
           </div>
@@ -65,6 +70,7 @@ export default function LiveRecords() {
         {s === 'unsupported' && <Callout icon="info">Data coverage for this portfolio is shown in Overview’s data status. Transactions, Accounts and Imports are available here.</Callout>}
       </main>
       {adding && <AddTransaction preset={adding} onClose={() => setAdding(null)} />}
+      {connecting && snapshot.live && <ConnectWallet portfolioId={snapshot.live.portfolioId} wallets={wallets} onClose={() => setConnecting(false)} />}
       {renaming && rename && <RenameDialog title="Rename portfolio" label="Portfolio name" max={120} value={snapshot.summary.name} onClose={() => setRenaming(false)}
         save={(name) => rename(snapshot.summary.id, name)} />}
     </div>
@@ -228,7 +234,7 @@ function Accounts({ portfolioId, editable, live }: { portfolioId: string; editab
       <div className="card-b acct-grid" aria-busy={res.state === 'loading'}>
         {res.state === 'loading' && [0, 1, 2].map((i) => <div key={i} className="skeleton" style={{ height: 'var(--space-12)' }} />)}
         {res.state === 'error' && <div className="empty" role="status"><p>Accounts couldn’t be loaded. {res.error}</p><button type="button" className="link" onClick={reload}>Try again</button></div>}
-        {res.state === 'ready' && res.value.length === 0 && <div className="empty"><p>No accounts yet. Record a transaction to create a manual account.</p></div>}
+        {res.state === 'ready' && res.value.length === 0 && <div className="empty"><p>No accounts yet. Record a transaction to create a manual account{editable ? ', import a CSV file, or connect a public wallet where available' : ''}.</p></div>}
         {res.state === 'ready' && res.value.map((a: FinancialAccount) => {
           const cash = live?.valuation.cash.filter((c) => c.account === a.id) ?? []
           const opening = cash.map((c) => c.openingInventoryAt).filter(Boolean).sort()[0] ?? null

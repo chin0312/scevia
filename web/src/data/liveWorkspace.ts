@@ -464,7 +464,8 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
     return { ...snapshot, live: { ...live, denominations, scopes } }
   }
   return {
-    list: () => summaries().catch(() => [DEMO_SUMMARY, ...(devRequested() ? [DEV_FIXTURE_SUMMARY] : [])]), load: (id, publish) => load(id, false, publish),
+    list: summaries, load: (id, publish) => load(id, false, publish),
+    async access() { return (await isReadOnlyDemo()) ? 'public' : 'owner' },
     async create(name) {
       const r = await request('portfolios', { name }) as { id?: unknown; name?: unknown }
       if (typeof r?.id !== 'string' || typeof r.name !== 'string') throw new BackendError('invalid_response', 'invalid_portfolio')

@@ -138,6 +138,25 @@ afterAll(async () => {
 })
 
 describe('migrations and canonical persistence', () => {
+  it('lets a first-time owner without a portfolio create their independent simulation collection, owner-scoped', async () => {
+    const fresh = crypto.randomUUID()
+    const first = await buildApp({ database, config: { ...testConfig(), devPrincipalId: fresh } })
+    openApps.push(first)
+    const headers = { authorization: `Bearer ${TOKEN}` }
+    expect((await first.inject({ url: '/v1/portfolios', headers })).json().items).toEqual([])
+    expect((await first.inject({ url: '/v1/simulations', headers })).json()).toEqual({ collection: null })
+    const created = await first.inject({ method: 'POST', url: '/v1/simulations', headers })
+    expect(created.statusCode, created.body).toBe(200)
+    const id = created.json().collection.id
+    expect((await first.inject({ method: 'POST', url: '/v1/simulations', headers })).json()).toEqual({ collection: { id } })
+    // The collection is not a portfolio: the owner still has none, and nothing else was created for them.
+    expect((await first.inject({ url: '/v1/portfolios', headers })).json().items).toEqual([])
+    const other = await buildApp({ database, config: { ...testConfig(), devPrincipalId: OTHER_OWNER_ID } })
+    openApps.push(other)
+    expect((await other.inject({ url: '/v1/simulations', headers })).json().collection?.id).not.toBe(id)
+    expect((await other.inject({ method: 'POST', url: `/v1/simulations/${id}/replays/evaluate`, headers, payload: {} })).statusCode).toBe(404)
+  })
+
   it('evaluates, freezes and compares an independently funded historical replay using the canonical ledger', async () => {
     const app = await createTestApp()
     const another = await buildApp({ database, config: { ...testConfig(), devPrincipalId: OTHER_OWNER_ID } })

@@ -87,7 +87,10 @@ export interface RecordsSeed { accounts: import('./sampleRecords').WorkspaceAcco
 export interface RefreshResult { snapshot: WorkspaceSnapshot; changed: boolean }
 
 export interface WorkspaceService {
+  /** The owner's portfolios. A failure rejects: it is never reported as an empty list. */
   list(): Promise<WorkspaceSummary[]>
+  /** Whether this visitor may create and connect portfolios (`owner`) or only evaluate (`public`, the read-only demo). */
+  access?(): Promise<'owner' | 'public'>
   load(id: string, publish?: (snapshot: WorkspaceSnapshot) => void): Promise<WorkspaceSnapshot>
   /** Ask the source for newer data. `changed` is true only when a revision moved. */
   refresh(current: WorkspaceSnapshot): Promise<RefreshResult>
