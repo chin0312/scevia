@@ -252,3 +252,7 @@ disconnects (499), to 0%. The earlier 4- and 8-session results are staging measu
 
 Cold Overview still took 14.5 s to settle despite showing the captured value after 2.3 s. The FX display,
 platform valuation methodology, shared rate-limit and read-only UI limitations above remain open.
+
+## PR #16 integration
+
+Baseline sources and deployed results above remain unchanged. The main integration retains the snapshot/envelope cache, frontend coalescing and cancellation semantics, market metadata batches, compression and capture cutoff. Compare the integrated revision to the PR #15 rollout with the same sanitized evidence, cutoff, database, browser, configured rate budgets and local network, using one, four and eight reviewers. Measure first figure, settle time, API bytes and status counts, and check research variants in addition to Overview, Analytics and Risk. No equivalent one/four/eight comparison has been recorded for PR #16 yet. Issue #20 remains open.

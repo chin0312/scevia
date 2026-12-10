@@ -71,3 +71,9 @@ The local connected Lab resolved the versioned cross-venue example at 2026-12-09
 Compare offers only supported bases and omits charts when their input coverage is incomplete. Missing authoritative normalized change is withheld. Negative cash stays signed in the underlying result and does not appear as a zero segment in capital deployment.
 
 A public deployment requires an operator-provisioned simulation collection belonging to the public demo owner, plus the approved catalog and archived reference evidence for the example. Public saving stays disabled.
+
+## Integrated main acceptance checkpoint
+
+The integration branch retains batched market/event metadata and public snapshot handling from PR #15. Native Scenario Lab now routes independently of portfolio readiness. The fixed archived example cannot silently switch to present prices, and a failed variant evaluation can be retried without replacing the draft. Analyze and Compare withhold complete inventory metrics when quantities are missing. Replay in public mode uses the operator-provisioned independent collection and hides saving and saved-replay management.
+
+For isolated public verification, migrate and restore an approved sanitized Sample archive to a disposable PostgreSQL database. Set the public demo principal to the prepared owner, pre-provision that owner's simulation-only collection through the local initialization workflow, and verify the authorized canonical nine-market archive before serving. Use the public demo profile from the deployment runbook, with provider acquisition disabled and database TLS verification enabled for hosted infrastructure. Verify public writes fail and that an unrelated owned collection is inaccessible. The dated reference may require evidence beyond the earlier 47-market production export. No production import or deployment was performed by this integration.

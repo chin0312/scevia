@@ -1,13 +1,14 @@
 # Post-deployment product roadmap
 
-[Issue #2](https://github.com/chin0312/scevia/issues/2) remains the acceptance record for Phases 0–11. The public read-only demo is reachable. Secure self-service access to private portfolios has separate Phase 11 requirements. PR #1 is merged. PR #14 remains open as an onboarding reference. PR #15 tracks hosted performance and PR #16 tracks Scenario Lab.
+[Issue #2](https://github.com/chin0312/scevia/issues/2) remains the acceptance record for Phases 0–11. The public read-only demo is reachable. Secure self-service access to private portfolios has separate Phase 11 requirements. PR #1 is merged. PR #14 remains open as an onboarding reference. PR #15 merged and deployed. PR #22 merged the deployment evidence. PR #16 integrates current main and remains open. Issues #18–21 track release defects and operational follow-up.
 
 [Follow-up issue #17](https://github.com/chin0312/scevia/issues/17) tracks the work below.
 
 ## P0 · Core product and activation
 
 - [ ] Complete Scenario Lab in PR #16. Validate portfolio and independent Build, Analyze and Compare, frozen references, saved drafts, and read-only public example provisioning.
-- [ ] Complete hosted performance in PR #15. Compare equivalent browser workloads and verify progressive loading, request reuse, refresh, resource usage and financial parity.
+- [x] Ship hosted performance in PR #15 and record rollout in PR #22.
+- [ ] Complete integrated financial and hosted acceptance, including Issues #18–21. Issue #20 remains open for comparable browser measurements and production observation.
 - [ ] Start onboarding in a separate PR after Scenario Lab acceptance. Review PR #14 for reusable work. Let users research examples or start from scratch before connecting a portfolio. Make Sample optional. Give Overview, Analytics and Risk actionable empty states. Keep Sample records separate from personal portfolios.
 - [ ] Complete authorized read-only personal portfolio connections and reconciliation. Support connected, manual, imported and Paper portfolios. Treat CSV and manual records as first-class sources. Preserve provider permissions, owner isolation and the data lifecycle.
 
@@ -29,3 +30,15 @@
 ## Outside the current scope
 
 A separate Opportunity Cost module duplicates Benchmarking. Generic wallet intelligence, net-worth management, trading execution, custody, AI forecasting and tax reporting are out of scope. Routine stablecoin risk dashboards, market regimes and factor models are deferred. Revisit collateral P&L only when materiality is demonstrated. Underlying research belongs in existing contextual detail, without a standalone crypto-only module.
+
+## Competitive parity and portfolio quality
+
+Audit actual frontend workflows and backend evidence before expanding scope. Use PredictFolio, Polymarket Analytics, Polydata and PolyHelper to investigate prediction-market trader workflows, Portfolio Visualizer for investment analysis, and getquin and Delta for everyday tracking. Record verified observations, source links, user value, dependencies and acceptance criteria. Classify candidates as verified, needing refinement, supported but not exposed, requiring implementation, or outside scope. Competitor presence alone does not establish demand.
+
+1. **Portfolio fundamentals.** Reconcile value and P&L, open and closed positions, execution history, fees, trading volume, distinct markets, win/loss statistics and category/platform results. Distinguish outcome wins, profitable exit fills and profitable closed position episodes. Include verified held-to-settlement results and exclude transfers and duplicate records from volume.
+2. **Professional analytics.** Improve existing reporting, flow-adjusted returns, benchmarks, attribution, cohorts, calibration, trading costs and capital efficiency. Prefer meaningful covered populations to more charts.
+3. **Scevia differentiation.** Build cross-venue consolidation, event overlap and joint risk, independent research, scenario simulation and historical replay on trustworthy portfolio fundamentals.
+
+Evaluate a Daily P&L Calendar within Analytics. Define the timezone and distinguish realized P&L from net P&L. Choose realized-only if valuation and flow evidence cannot support net P&L. Missing days stay missing. Use existing Position details for execution markers, position lifecycle and remaining basis, entry/exit prices, fees, holding period, settlement and qualified risk. Reference observations are distinct from executions, and slippage requires contemporaneous evidence. Apply the product quality standard globally to Overview, Analytics, Risk, Records, Position details, Replay and shared controls.
+
+After PR #16 merges, Benchmarking may proceed alongside Onboarding if dependencies and file ownership are independent. Evaluate later benchmarking extensions for aligned owner-selected portfolios or accounts, such as venue versus combined or Actual versus Paper. Reuse Analytics Performance, with comparable coverage and normalization. Public trader rankings, copy trading and whale tracking remain out of scope.

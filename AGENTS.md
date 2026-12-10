@@ -30,7 +30,7 @@ App: `web/` (Vite + React + TS). Run `npm run dev` in `web/`. Current state, lim
 ## Numbers
 - Every figure comes from `web/src/lib/finance.ts`, which reads data only via `web/src/data/portfolio.ts`. Never hard-code a metric, summary sentence or insight in a page, and never import `data/sample.ts` directly.
 - Changing a calculation means updating `docs/METHODOLOGY.md` and the tests in the same change.
-- If a metric can't be computed honestly (small sample, no prior period), show it as unavailable.
+- If evidence does not support a metric, omit it or narrow it to a meaningful covered scope. Keep material gaps and the next useful action visible.
 
 ## Copy
 - No development-stage wording in the UI. Sample data is labelled "Sample portfolio". Unavailable actions are disabled or removed, never simulated (see `PRODUCT.md`).
@@ -43,3 +43,7 @@ App: `web/` (Vite + React + TS). Run `npm run dev` in `web/`. Current state, lim
 
 ## Product quality gate
 Fix incomplete capabilities at the source, narrow them to a trustworthy scope, or remove the UI and corresponding controls and section links. Preserve provenance, evidence limits and actionable recovery. Never fill absent financial values with zero or present incomplete totals as complete. Use Fixture for design and the backend for live calculations. See [the product roadmap](docs/PRODUCT_ROADMAP.md).
+
+## Git and release workflow
+
+Fetch and verify current main and review active PRs before changing shared files. Use a separate branch and PR for each independent implementation. Continue the existing PR for revisions to its scope. Coordinate overlapping edits with their owners. Never push feature work straight to main or force-push a shared branch without explicit approval. Merge and deploy only with explicit maintainer authorization. Integrate current main, rerun the required checks and reconcile the PR, roadmap and issue status before requesting review. Record remaining limitations. Mocked tests and screenshots alone do not establish end-to-end financial or release acceptance.
