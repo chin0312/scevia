@@ -62,6 +62,7 @@ export interface ValuedHolding {
   venue: string; account: string; asset: string; instrument: string; quantity: Dec; basis: Dec | null; mark: Dec | null; markAt: string | null
   marketValue: Dec | null; referenceMarketValue: Dec | null; markStatus: string; valuationQualification: string; quantityStatus: string; basisAvailability: string
   tracked: TrackedPerformance | null
+  pendingQuantity?: Dec | null
 }
 export interface ReportingBlock { currency: string; completeValue: Dec | null; knownSubtotal: Dec | null; components: ReportingComponent[] }
 export interface Valuation {
@@ -115,7 +116,7 @@ export function readValuation(raw: unknown): Valuation {
       if (!isObj(h) || typeof h.instrument !== 'string') return []
       const f = `holdings[${i}]`
       return [{ venue: str(h.venue, f + '.venue'), account: str(h.account, f + '.account'), asset: str(h.asset, f + '.asset'), instrument: h.instrument,
-        quantity: optDec(h.quantity, f + '.quantity') ?? '0', basis: optDec(h.basis, f + '.basis'), mark: optDec(h.mark, f + '.mark'), markAt: optStr(h.markAt),
+        quantity: dec(h.quantity, f + '.quantity'), pendingQuantity: optDec(h.pendingQuantity, f + '.pendingQuantity'), basis: optDec(h.basis, f + '.basis'), mark: optDec(h.mark, f + '.mark'), markAt: optStr(h.markAt),
         marketValue: optDec(h.marketValue, f + '.marketValue'), referenceMarketValue: optDec(h.referenceMarketValue, f + '.referenceMarketValue'),
         markStatus: optStr(h.markStatus) ?? 'unavailable', valuationQualification: optStr(h.valuationQualification) ?? 'unavailable',
         quantityStatus: optStr(h.quantityStatus) ?? 'unknown', basisAvailability: optStr(h.basisAvailability) ?? 'unavailable', tracked: readTracked(h.trackedPerformance) }]

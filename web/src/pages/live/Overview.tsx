@@ -6,7 +6,7 @@
    positions); rows stay in their own settlement asset and are never summed here. */
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { LivePositionDetail } from './PositionDetail'
+import { LivePositionDetail, PositionLedger } from './PositionDetail'
 import { BackendRecordDetail, DataSourcesCard, TransactionHistory, useBackendRecords } from '../../components/PortfolioSidebar'
 import { LiveHoldingActions } from '../../components/HoldingActions'
 import { listAccounts } from '../../data/live/records'
@@ -91,7 +91,7 @@ export default function LiveOverview() {
   }), [inScope, v.holdings])
   const events = useBareEventNames(held.map((x) => ({ title: x.d?.title ?? null, event: x.d?.event ?? null, venue: x.d?.venue ?? null })))
   const title = (d: InstrumentRow | null) => heldTitle(d?.title, d?.event ? events.get(d.event) : null) ?? 'Unnamed market'
-  const closed = useMemo(() => v.holdings.filter((h) => (!asset || all || h.asset === asset) && (!venue || h.venue === venue) && num(h.quantity) === 0 && h.tracked?.netRealized != null), [v.holdings, asset, all, venue])
+  const closed = useMemo(() => v.holdings.filter((h) => (!asset || all || h.asset === asset) && (!venue || h.venue === venue) && num(h.quantity) === 0 && num(h.pendingQuantity) === 0 && h.quantityStatus !== 'partial'), [v.holdings, asset, all, venue])
   const exposures = inScope.flatMap((sc) => (sc.exposure.ok ? [{ sc, e: sc.exposure.value }] : []))
   const exposureFailures = inScope.filter((sc) => !sc.exposure.ok)
   const staleMarks = held.filter((x) => x.h.markStatus === 'stale' || x.h.mark == null).length
@@ -216,6 +216,10 @@ export default function LiveOverview() {
   const [record, setRecord] = useState<string | null>(null)
   const [balances, setBalances] = useState(false)
   const closedTitles = useClosedTitles(live.portfolioId, closed, v.asOf)
+  const [closedKey, setClosedKey] = useState<string | null>(null)
+  const closedIdentity = (h: ValuedHolding) => JSON.stringify([live.portfolioId, v.asOf, h.account, h.instrument])
+  const selectedClosed = closed.find((h) => closedKey === closedIdentity(h))
+  const closedTitle = (h: ValuedHolding) => marketTitle(closedTitles.get(h.instrument)?.title) ?? 'Position history'
   const select = (key: string) => setSel((c) => (c?.by === allocBy && c.key === key ? null : { by: allocBy, key }))
   const showInHoldings = () => { setHoldTab('Open positions'); scrollToSection('holdings') }
   const selSlice = sel && sel.by === allocBy ? slices.find((x) => x.key === sel.key) ?? null : null
@@ -358,7 +362,7 @@ export default function LiveOverview() {
         <Card id="holdings" flush>
           <div className="card-h">
             <Tabs label="Holdings view" options={['Open positions', 'Resolved', 'Activity'] as const} value={holdTab} onChange={setHoldTab}
-              render={(o) => (o === 'Open positions' ? `Open positions (${held.length})` : o === 'Resolved' ? 'Recently closed' : o)} />
+              render={(o) => (o === 'Open positions' ? `Open positions (${held.length})` : o === 'Resolved' ? 'Closed positions' : o)} />
             {holdTab === 'Open positions' && categories.length > 1 && <Pills label="Category" options={['All categories', ...categories]} value={sel?.by === 'Category' ? categories.find((c) => c.toLowerCase() === sel.key.toLowerCase()) ?? 'All categories' : 'All categories'}
               onChange={(c) => setSel(c === 'All categories' ? (sel?.by === 'Platform' ? sel : null) : { by: 'Category', key: c })} />}
           </div>
@@ -369,7 +373,7 @@ export default function LiveOverview() {
               <tbody>
                 {rows.length === 0 && <tr><td colSpan={11}><div className="empty"><p>{held.length ? 'No open positions match this filter.' : 'No open positions.'}</p>{held.length > 0 && <button type="button" className="link" onClick={() => setSel(null)}>Clear filters</button>}</div></td></tr>}
                 {rows.map((x) => {
-                  const { h, d } = x, t = h.tracked, pnl = t?.netUnrealized ?? t?.grossUnrealized ?? null, p = payoffOf(x), w = weightOf(x)
+                  const { h, d } = x, t = h.tracked, pnl = t?.netUnrealized ?? null, p = payoffOf(x), w = weightOf(x)
                   const entry = t?.averageFeeInclusiveBasis ?? t?.averageExecutionPrice ?? null, places = pricePlaces(entry, h.mark)
                   const wpx = (n: number) => `${Math.min((Math.abs(n) / maxPay) * 100, 100)}%`
                   return (
@@ -398,17 +402,14 @@ export default function LiveOverview() {
           </>}
           {holdTab === 'Resolved' && (closed.length === 0 ? <div className="card-b"><div className="empty"><p>No closed positions yet.</p></div></div> : (
             <div className="dt-wrap"><table className="dt">
-              <thead><tr><th scope="col">Market</th><th scope="col">Side</th><th scope="col">Outcome</th><th scope="col" className="r">Entry</th><th scope="col" className="r">Cost</th><th scope="col" className="r">Fees</th><th scope="col" className="r">Net P&amp;L</th></tr></thead>
+              <thead><tr><th scope="col">Market</th><th scope="col">Side</th><th scope="col" className="r">Gross realized</th><th scope="col" className="r">Net realized</th></tr></thead>
               <tbody>{closed.map((h) => {
                 const info = closedTitles.get(h.instrument), r = num(h.tracked?.netRealized)
                 return (
                   <tr key={h.account + h.instrument}>
-                    <td className="mkt"><div className="mk"><PlatformBadge p={h.venue} /><div><b>{marketTitle(info?.title) ?? 'Unnamed market'}</b><small>{venueName(h.venue)}</small></div></div></td>
+                    <td className="mkt"><div className="mk"><PlatformBadge p={h.venue} /><div><button type="button" className="link" onClick={() => setClosedKey(closedIdentity(h))}>{closedTitle(h)}</button><small>{venueName(h.venue)}</small></div></div></td>
                     <td>{isSide(info?.outcome) ? <SideChip side={info.outcome} /> : <span className="t3">—</span>}</td>
-                    <td><Chip tone={info?.lifecycle === 'resolved' ? undefined : 'info'}>{info?.lifecycle === 'resolved' ? 'Resolved' : 'Closed early'}</Chip></td>
-                    <td className="r">{h.tracked?.averageExecutionPrice == null ? '—' : contract(h.tracked.averageExecutionPrice, pricePlaces(h.tracked.averageExecutionPrice), '').trim()}</td>
-                    <td className="r t2">{h.tracked?.feeInclusiveBasis == null ? '—' : native(h.tracked.feeInclusiveBasis, h.asset)}</td>
-                    <td className="r t3">{h.tracked?.acquisitionFees == null ? '—' : native(h.tracked.acquisitionFees, h.asset)}</td>
+                    <td className="r">{h.tracked?.grossRealized == null ? '—' : native(h.tracked.grossRealized, h.asset)}</td>
                     <td className={cx('r', (r ?? 0) < 0 ? 'loss' : (r ?? 0) > 0 ? 'gain' : undefined)}>{r == null ? '—' : `${sgn(r)} ${h.asset}`}</td>
                   </tr>
                 )
@@ -425,6 +426,11 @@ export default function LiveOverview() {
                 : <div aria-busy="true" aria-label="Loading activity">{[0, 1, 2].map((i) => <div key={i} className="skeleton tx-skel" />)}</div>}
               {record && records.state === 'ready' && (() => { const r = records.items.find((x) => x.key === record); return r ? <BackendRecordDetail r={r} title={records.titles.get(r.values.instrument ?? '')?.title ?? null} onClose={() => setRecord(null)} /> : null })()}
             </div>
+          )}
+          {selectedClosed && holdTab === 'Resolved' && (
+            <Drawer title={closedTitle(selectedClosed)} sub={venueName(selectedClosed.venue) + ' · Closed inventory'} onClose={() => setClosedKey(null)} size="research">
+              <PositionLedger portfolioId={live.portfolioId} instrument={selectedClosed.instrument} account={selectedClosed.account} asset={selectedClosed.asset} asOf={v.asOf} />
+            </Drawer>
           )}
           {deep && deep.scope.exposure.ok && <LivePositionDetail id={deep.id} exp={deep.scope.exposure.value} asset={deep.scope.asset} onClose={() => setDeep(null)} />}
         </Card>
@@ -456,15 +462,15 @@ export default function LiveOverview() {
 
 const tone = (d: string | null | undefined) => { const n = num(d); return n == null ? undefined : n < 0 ? 'loss' as const : 'gain' as const }
 
-/** Titles and lifecycle of closed holdings (not in the exposure, which lists open positions). */
+/** Catalog titles of closed holdings outside the open-position exposure response. */
 function useClosedTitles(portfolioId: string, closed: ValuedHolding[], asOf: string): Map<string, InstrumentInfo> {
   const ids = closed.map((h) => h.instrument)
-  const key = portfolioId + '|' + ids.join(',')
+  const key = JSON.stringify([portfolioId, asOf, ids])
   const [st, setSt] = useState<{ key: string; v: Map<string, InstrumentInfo> } | null>(null)
   useEffect(() => {
     if (!ids.length) return
     let on = true
-    describeInstruments(ids, fetch, { portfolioId, asOf, accountOf: (i) => closed.find((h) => h.instrument === i)?.account ?? null })
+    describeInstruments(ids, fetch, { portfolioId, asOf, accountOf: () => null, knownHeld: (id) => ids.includes(id) })
       .then((v) => on && setSt({ key, v }), () => undefined)
     return () => { on = false }
   }, [key]) // eslint-disable-line react-hooks/exhaustive-deps

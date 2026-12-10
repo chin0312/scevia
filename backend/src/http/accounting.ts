@@ -1134,6 +1134,25 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       if (!accounts) return reply.code(422).send({ error: { code: 'invalid_analytics_scope' } })
       const selected = analyticalContext(input, accounts, asOf, query.asset ?? '', query.venue)
       const state = replayAccounting(selected.evidence, asOf)
+      // Keep execution activity independent of the exit-fill research cohort and pagination.
+      const postedExecutions = new Set(state.ledger.filter((leg) => leg.quantityDelta !== '0').map((leg) => leg.eventId))
+      const executionTotals = new Map<string, { buys: number; sells: number; missingBuyNotional: number; missingSellNotional: number; buyVolume: Decimal; sellVolume: Decimal }>()
+      if (!query.side && !query.category && !query.region && !query.liquidityRole) {
+        for (const row of state.events) {
+          if ((row.type !== 'buy' && row.type !== 'sell') || row.timestamp <= from ||
+            (query.asset && row.asset !== query.asset) || !postedExecutions.has(row.economicId)) continue
+          const total = executionTotals.get(row.asset) ?? { buys: 0, sells: 0, missingBuyNotional: 0, missingSellNotional: 0,
+            buyVolume: new AnalyticalDecimal(0), sellVolume: new AnalyticalDecimal(0) }
+          if (row.type === 'buy') total.buys++
+          else total.sells++
+          if (row.verifiedNotional == null) {
+            if (row.type === 'buy') total.missingBuyNotional++
+            else total.missingSellNotional++
+          } else if (row.type === 'buy') total.buyVolume = total.buyVolume.plus(row.verifiedNotional)
+          else total.sellVolume = total.sellVolume.plus(row.verifiedNotional)
+          executionTotals.set(row.asset, total)
+        }
+      }
       const exits = state.events.filter((row) => row.type === 'sell' && row.timestamp > from && (!query.asset || row.asset === query.asset))
       if (query.currency && (input.truncated || input.tracking.truncated || exits.length > 2000)) {
         return reply.code(422).send({ error: { code: 'trade_research_reporting_limit' } })
@@ -1253,6 +1272,10 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         holdingDuration: { methodology: 'quantity_weighted_acquisition_age_under_proportional_inventory_release',
           available: rows.filter((row) => row.meanAcquisitionAgeMs !== null).length,
           unavailable: rows.filter((row) => row.meanAcquisitionAgeMs === null).length },
+        executionActivity: [...executionTotals.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([asset, row]) => ({
+          asset, buys: row.buys, sells: row.sells, missingBuyNotional: row.missingBuyNotional, missingSellNotional: row.missingSellNotional,
+          verifiedBuyVolume: row.buyVolume.toFixed(), verifiedSellVolume: row.sellVolume.toFixed(),
+        })),
         cohortBoundaries: 'inclusive_lower_exclusive_upper',
         evidenceRevision: selected.context.evidenceRevision, availability: input.truncated ? 'work_limit' : 'available_evidence',
         distribution: { basis: 'net_realized_exit_fills', gains: gains.length, losses: losses.length,

@@ -4665,6 +4665,8 @@ it('tracks catalog-backed manual records and derives exact posted exit-fill rese
   }), headers })
   expect(translated.statusCode, translated.body).toBe(200)
   expect(translated.json()).toMatchObject({ asset: null, reportingCurrency: 'EUR',
+    executionActivity: [{ asset: 'USD', buys: 0, sells: 1, missingBuyNotional: 0, missingSellNotional: 1,
+      verifiedBuyVolume: '0', verifiedSellVolume: '0' }],
     groups: [{ knownNetRealized: '0.00426' }], items: [{ asset: 'USD', realized: '0.005325',
       reporting: { netRealized: '0.00426', reference: { rate: '0.8' } } }] })
 })

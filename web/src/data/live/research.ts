@@ -30,6 +30,7 @@ export interface ExitFill { id: string; at: string; venue: string; asset: string
   liquidityRole: 'maker' | 'taker' | 'unknown' }
 export interface ResearchGroupRow { id: string | null; secondaryId: string | null; sampleCount: number; eligibleCount: number; winningCount: number; excludedCount: number; winRate: string | null; knownNetRealized: string | null }
 export interface TradeResearch { from: string; asOf: string; sampleCount: number; postedCount: number; missingBasis: number; missingFee: number; availability: string; groups: ResearchGroupRow[]; items: ExitFill[]; total: number; offset: number; limit: number
+  executionActivity: { asset: string; buys: number; sells: number; missingBuyNotional: number; missingSellNotional: number; verifiedBuyVolume: string; verifiedSellVolume: string }[]
   methodology: string | null; cohortBoundaries: string | null; evidenceRevision: string | null
   holdingDuration: { methodology: string | null; available: number; unavailable: number } | null
   distribution: { basis: string | null; gains: number; losses: number; breakeven: number; unavailable: number } | null
@@ -63,6 +64,13 @@ export async function readTradeResearch(portfolioId: string, q: { asset: string 
     groups: arr(r.groups).map((g) => ({ id: s(g.id), secondaryId: s(g.secondaryId), sampleCount: cnt(g.sampleCount, 'groups.sampleCount'), eligibleCount: cnt(g.eligibleCount, 'groups.eligibleCount'), winningCount: cnt(g.winningCount, 'groups.winningCount'), excludedCount: cnt(g.excludedCount, 'groups.excludedCount'), winRate: s(g.winRate), knownNetRealized: s(g.knownNetRealized) })),
     items: fills(r.items),
     total: cnt(pg.total, 'pagination.total'), offset: cnt(pg.offset ?? q.offset, 'pagination.offset'), limit: optCnt(pg.limit) ?? q.limit,
+    executionActivity: arr(r.executionActivity).map((row) => {
+      const asset = s(row.asset), buy = s(row.verifiedBuyVolume), sell = s(row.verifiedSellVolume)
+      if (!asset || buy == null || sell == null) throw new ContractError('trade_research.executionActivity')
+      return { asset, buys: cnt(row.buys, 'executionActivity.buys'), sells: cnt(row.sells, 'executionActivity.sells'),
+        missingBuyNotional: cnt(row.missingBuyNotional, 'executionActivity.missingBuyNotional'),
+        missingSellNotional: cnt(row.missingSellNotional, 'executionActivity.missingSellNotional'), verifiedBuyVolume: buy, verifiedSellVolume: sell }
+    }),
     methodology: s(r.methodology), cohortBoundaries: s(r.cohortBoundaries), evidenceRevision: s(r.evidenceRevision),
     holdingDuration: hd && optCnt(hd.available) != null && optCnt(hd.unavailable) != null ? { methodology: s(hd.methodology), available: optCnt(hd.available)!, unavailable: optCnt(hd.unavailable)! } : null,
     distribution: dist && [dist.gains, dist.losses, dist.breakeven, dist.unavailable].every((x) => optCnt(x) != null) ? { basis: s(dist.basis), gains: dist.gains as number, losses: dist.losses as number, breakeven: dist.breakeven as number, unavailable: dist.unavailable as number } : null,

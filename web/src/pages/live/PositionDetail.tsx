@@ -95,25 +95,26 @@ function useClassification(portfolioId: string, i: InstrumentRow | undefined, as
   return c
 }
 /** The position's own ledger transactions from the backend's canonical position detail (account + instrument). */
-function PositionLedger({ portfolioId, instrument, account, asset }: { portfolioId: string; instrument: string; account: string; asset: string }) {
+export function PositionLedger({ portfolioId, instrument, account, asset, asOf }: { portfolioId: string; instrument: string; account: string; asset: string; asOf: string }) {
   const [st, setSt] = useState<PositionTransactions | 'error' | null>(null)
   useEffect(() => {
     let live = true
     setSt(null)
-    readLivePositionTransactions(portfolioId, instrument, account).then((r) => live && setSt(r), () => live && setSt('error'))
+    readLivePositionTransactions(portfolioId, instrument, account, fetch, asOf).then((r) => live && setSt(r), () => live && setSt('error'))
     return () => { live = false }
-  }, [portfolioId, instrument, account])
+  }, [portfolioId, instrument, account, asOf])
   if (st === null) return <div className="skeleton" style={{ height: 96 }} aria-busy="true" />
   if (st === 'error') return <p className="unavailable">This position’s transactions couldn’t be read from the backend.</p>
   if (!st.items.length) return <p className="t3 dd-note">No recorded transactions for this position.</p>
   return <>
     <div className="dt-wrap"><table className="dt compact" aria-label="Position transactions">
-      <thead><tr><th scope="col">Date</th><th scope="col">Type</th><th scope="col" className="r">Quantity</th><th scope="col" className="r">Price</th><th scope="col" className="r">Fee</th></tr></thead>
+      <thead><tr><th scope="col">Date</th><th scope="col">Type</th><th scope="col" className="r">Quantity</th><th scope="col" className="r">Price</th><th scope="col" className="r">Amount</th><th scope="col" className="r">Fee</th></tr></thead>
       <tbody>{st.items.map((x) => <tr key={x.key} className={x.inclusion !== 'included' ? 't3' : undefined}>
         <td>{x.timestamp ? instant(x.timestamp) : 'Unavailable'}</td>
         <td>{x.type ? x.type.replaceAll('_', ' ') : 'Unknown'}{x.hypothetical ? <small className="t3"> hypothetical</small> : null}{x.inclusion !== 'included' ? <small className="t3"> {x.inclusion.replaceAll('_', ' ')}</small> : null}</td>
         <td className="r num">{x.quantity ?? '—'}</td><td className="r num">{x.price ?? '—'}</td>
-        <td className="r num">{x.fee == null ? 'Unknown' : native(x.fee, x.asset ?? asset)}</td></tr>)}</tbody>
+        <td className="r num">{x.amount == null ? '—' : native(x.amount, x.asset ?? asset)}</td>
+        <td className="r num">{x.fee == null ? <span aria-label="Fee not recorded">—</span> : native(x.fee, x.asset ?? asset)}</td></tr>)}</tbody>
     </table></div>
     <p className="t3 dd-note">{count(st.total, 'transaction')} in the ledger{st.total > st.items.length ? `, the latest ${st.items.length} shown` : ''}, reconstructed {instant(st.asOf)}.{st.mode === 'sample' ? ' Sample executions are hypothetical, at recorded reference prices.' : ''}</p>
   </>
@@ -185,7 +186,7 @@ export function LivePositionDetail({ id, exp, asset, onClose, onBack }: { id: st
       { label: 'Average execution price', value: t.averageExecutionPrice ?? 'Unavailable' },
       { label: 'Acquisition fees', value: native(t.acquisitionFees, asset) },
     ], body: <p className="t3 dd-note">Tracked results of the selected inventory on this account and instrument. Unknown fees leave the after-fee figures unavailable.</p> },
-    transactions: { body: <PositionLedger portfolioId={portfolioId} instrument={i.instrument} account={i.account} asset={asset} /> },
+    transactions: { body: <PositionLedger portfolioId={portfolioId} instrument={i.instrument} account={i.account} asset={asset} asOf={exp.asOf} /> },
     market: { facts: [
       { label: 'Mark', value: i.mark ?? 'Unavailable', foot: i.markStatus === 'stale' ? 'stale reference' : undefined },
       { label: 'Marked at', value: i.markAt ? instant(i.markAt) : 'Unavailable' },

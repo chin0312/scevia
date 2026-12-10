@@ -25,7 +25,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 /** Where an instrument without a reference is held: the portfolio and, per instrument, an account holding it. */
 export interface HeldIn { portfolioId: string; accountOf: (instrument: string) => string | null; marketOf?: (instrument: string) => string | null
   /** The cutoff the caller shows (the workspace valuation's); catalog identity is read at it. */
-  asOf?: string }
+  asOf?: string; knownHeld?: (instrument: string) => boolean }
 /** instrument → catalog market for instruments held or traded in a portfolio, read in batches of 50 per portfolio (one
  *  backend read instead of a position detail per instrument). Cached per portfolio and instrument; a failed batch is
  *  forgotten so a later call can retry it. */
@@ -85,7 +85,7 @@ export async function describeInstruments(ids: string[], transport: typeof fetch
   // Instruments without a reference are described through the portfolio, all at once: one catalog read per 50
   // instruments, then each distinct market (cached per tab), in parallel.
   const pending = want.filter((id) => !infos.get(id)!.title && !heldCache.has(held.portfolioId + '|' + id))
-  const lookup = pending.filter((id) => !held.marketOf?.(id) && held.accountOf(id))
+  const lookup = pending.filter((id) => !held.marketOf?.(id) && (held.knownHeld?.(id) || held.accountOf(id)))
   const catalog = lookup.length ? catalogMarkets(held.portfolioId, lookup, transport, held.asOf) : new Map<string, Promise<string | null>>()
   for (const id of pending) {
     const key = held.portfolioId + '|' + id

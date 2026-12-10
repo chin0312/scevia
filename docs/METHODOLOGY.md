@@ -482,3 +482,11 @@ The Performance report can compare the portfolio with up to four CoinGecko-liste
   - *Maximum drawdown* is the lowest `level / prior peak − 1` within the interval. It is reported only for a series observed at every point (otherwise `observation_gaps`).
   - *Annualized volatility* is the sample standard deviation (n − 1) of simple returns between consecutive UTC day ends, × √365 (crypto assets trade every calendar day, so the 365-day convention is used for every series). It is reported per series with at least 30 such intervals (otherwise `insufficient_duration`), only for a series observed at every point, and not after a level of zero, where the next daily return is undefined (`complete_loss`).
 - **Not provided.** Beta, factor models, risk-adjusted rankings, hypothetical dollar opportunity cost and attribution against a benchmark are not provided.
+
+### Recorded execution activity
+
+Trade Results counts unique replay-posted buys and sells from the selected evidence, after deduplication and decisions, for the same accounts, venue, asset and interval as the report (start exclusive, cutoff inclusive). Deposits, transfers, settlements, declarations of opening inventory, and unposted observations do not count. The report is independent of exit-fill pagination and is scoped to recorded evidence.
+
+Verified buy and sell volume sum only explicit verified execution notionals, separately by settlement asset. Declared and price-times-quantity notionals do not enter these sums. The display counts excluded records and omits the side’s volume when executions exist but none have verified notional. No reporting FX or fee adjustment is applied. Exit-fill gains and losses, closed inventory and verified settlement remain distinct populations.
+
+Closed inventory identifies a flat account and instrument with no pending quantity at the valuation cutoff, including rows without a supported net result. It is a current snapshot of inventory rather than a count of historical episodes. The position records show observed settlement and redemption separately at the same cutoff.

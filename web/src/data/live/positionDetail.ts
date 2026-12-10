@@ -26,8 +26,9 @@ export function readPositionTransactions(raw: unknown): PositionTransactions {
         amount: s(o.amount), fee: s(o.fee), asset: s(o.asset), hypothetical: (s(o.id) ?? '').startsWith('simulation:') }] : [] }) }
 }
 
-export function readLivePositionTransactions(portfolioId: string, instrumentId: string, account: string, t: typeof fetch = fetch) {
+export function readLivePositionTransactions(portfolioId: string, instrumentId: string, account: string, t: typeof fetch = fetch, asOf?: string) {
   const q = new URLSearchParams({ instrumentId, account, limit: '50' })
+  if (asOf) q.set('asOf', asOf)
   return backendRequest(`portfolios/${encodeURIComponent(portfolioId)}/accounting/position-detail?${q}`, undefined, t).then(readPositionTransactions)
 }
 

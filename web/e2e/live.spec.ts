@@ -135,6 +135,7 @@ test('Analytics: trade results grouped by the backend, exit fills paged on the s
       const off = Number(q.get('offset')), lim = Number(q.get('limit'))
       return { body: { from: q.get('from'), asOf: q.get('asOf'), asset: 'USDC', groupBy: q.get('groupBy'), availability: 'available_evidence', sampleCount: 30, postedCount: 30, missingBasis: 3, missingFee: 30,
         groups: [{ id: q.get('groupBy') === 'venue' ? 'hyperliquid' : '0.25_to_0.50', secondaryId: q.get('secondaryGroupBy') === 'outcome' ? 'yes' : null, sampleCount: 30, eligibleCount: 27, winningCount: 27, excludedCount: 3, winRate: '1', knownNetRealized: '5.4' }],
+        executionActivity: [{ asset: 'USDC', buys: 35, sells: 30, missingBuyNotional: 0, missingSellNotional: 30, verifiedBuyVolume: '170', verifiedSellVolume: '0' }],
         pagination: { offset: off, limit: lim, total: 30 }, items: all.slice(off, off + lim) } }
     }
     if (path.endsWith('/analytics/resolved-positions')) return { body: { sampleCount: 6, eligibleCount: 5, excludedCount: 1, wins: q.get('side') === 'no' ? 1 : 3, resolutionWinRate: q.get('side') === 'no' ? '0.2' : '0.6', items: [] } }
@@ -176,6 +177,7 @@ test('Analytics: trade results grouped by the backend, exit fills paged on the s
   await expect(research.getByRole('table', { name: 'Exit fills' }).locator('tbody tr')).toHaveCount(25)
   await research.getByRole('button', { name: 'Next' }).click()
   await expect(research.getByRole('table', { name: 'Exit fills' }).locator('tbody tr')).toHaveCount(5)
+  await expect(research.getByRole('table', { name: 'Recorded executions' }).locator('tbody tr')).toHaveText(/USDC3530170.*—30/)
   expect(calls.some((c) => c.includes('trade-research?') && c.includes('offset=25'))).toBe(true)
   // Attribution: realized results grouped by the backend's trade research, in the reporting currency.
   const attr = page.locator('#attribution')

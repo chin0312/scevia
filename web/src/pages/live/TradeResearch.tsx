@@ -186,7 +186,22 @@ function Results({ q, asset }: { q: Q; asset: string }) {
   const act = useMemo(() => cur?.v?.dailyExitActivity ?? [], [cur])
   const top = Math.max(1, ...act.map((a) => a.exits))
   const list = (xs: ExitFill[]) => <ol className="plain-list res-top">{xs.map((i) => <li key={i.id}>{i.title ?? 'Unnamed instrument'}{i.outcome && <small className="t3"> {i.outcome.toUpperCase()}</small>} <span className={cx('tnum', (num(i.realized) ?? 0) >= 0 ? 'gain' : 'loss')}>{native(i.realized, i.asset ?? asset)}</span> <small className="t3">{day(i.at)}</small></li>)}</ol>
-  return <Loading cur={cur} retry={retry}>{(r) => <>
+  return <>
+    {!!cur?.v?.executionActivity.length && <div className="card-b">
+      <h4 className="comp-h">Recorded executions</h4>
+      <p className="t3">Posted buys and sells in the selected period. Volume includes only verified notionals and stays in the settlement asset.</p>
+      <div className="dt-wrap"><table className="dt" aria-label="Recorded executions">
+        <thead><tr><th scope="col">Asset</th><th scope="col" className="r">Buys</th><th scope="col" className="r">Sells</th><th scope="col" className="r">Verified buy volume</th><th scope="col" className="r">Verified sell volume</th><th scope="col" className="r">Executions excluded from volume</th></tr></thead>
+        <tbody>{cur.v.executionActivity.map((row) => <tr key={row.asset}>
+          <th scope="row">{row.asset}</th><td className="r">{row.buys}</td><td className="r">{row.sells}</td>
+          <td className="r">{(row.buys === 0 || row.missingBuyNotional < row.buys) ? native(row.verifiedBuyVolume, row.asset) : '—'}</td>
+          <td className="r">{(row.sells === 0 || row.missingSellNotional < row.sells) ? native(row.verifiedSellVolume, row.asset) : '—'}</td>
+          <td className="r">{row.missingBuyNotional + row.missingSellNotional}</td>
+        </tr>)}</tbody>
+      </table></div>
+      {cur.v.availability === 'work_limit' && <p role="status" className="t3">The backend read covers only part of this period.</p>}
+    </div>}
+    <Loading cur={cur} retry={retry}>{(r) => <>
     <div className="card-b">
       <div className="tiles">
         <Tile label="Exit fills" value={String(r.sampleCount)} foot={`${r.postedCount} posted to the ledger`} />
@@ -216,6 +231,7 @@ function Results({ q, asset }: { q: Q; asset: string }) {
     <div className="foot"><span>{count(r.total, 'exit fill')}, page {page + 1} of {pages}</span>
       <span className="row"><Button size="sm" variant="ghost" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>Previous</Button><Button size="sm" variant="ghost" disabled={page >= pages - 1} onClick={() => setPage((p) => p + 1)}>Next</Button></span></div>
   </>}</Loading>
+  </>
 }
 
 /** Positions held to settlement, from the backend's resolved-positions population (never mixed with exit fills). The
