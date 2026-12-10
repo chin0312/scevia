@@ -452,3 +452,24 @@ See the [product roadmap](PRODUCT_ROADMAP.md) for delivery priorities and [Issue
 Overview uses the tracking valuation's account totals at its stated cutoff for current platform value. It sums only complete account totals of the displayed native denomination. Historical performance can use carried reference prices under its own methodology, so the last chart point can differ from that current value. A converted tracked P&L subtotal excludes positions with missing conversion evidence and carries that missing coverage. Overview reports a whole-scope P&L only when every contributing amount is covered. A genuine complete zero remains zero.
 
 When the selected reporting currency has no qualified reference for a held asset, Overview shows no whole-portfolio value or P&L in that currency. A known subtotal of zero is not a zero result. Native amounts stay visible, and Overview offers USD reporting as the recovery. A complete zero with full conversion coverage stays zero.
+
+## Benchmark comparison
+
+The Performance report can compare the portfolio with up to four CoinGecko-listed assets (`backend/src/benchmarks/compare.ts`; technical detail in `backend/docs/BENCHMARKS.md`). Figures come from the backend.
+
+- **What is compared.**
+  - Portfolio: the consolidated reporting-currency time-weighted return index, the same computation as the report. Deposits and withdrawals are not counted as performance.
+  - Benchmark: the asset's **price return**, `price(t) / price(start) − 1`. No dividends, distributions or yield are included. A tokenized stock or ETF is its listed token, not the traditional security.
+- **Rebasing.** The portfolio's cumulative index is rebased to the comparison start, `index(t) / index(start) − 1`. Cumulative percentages are never subtracted.
+- **Schedule and time zone.** All calendar cutoffs are UTC. The observation dates are the report's own points: the period opening instant, each UTC day end (23:59:59.999Z) and the cutoff.
+- **Benchmark observation for a date.** The latest CoinGecko hourly price at or before that instant, at most two hours old. A later observation is never used. A date without one is a gap: it is not interpolated and not zero.
+- **Effective interval.** The interval runs from the period opening to the latest point where the portfolio's return is eligible. Every series uses the same interval.
+  - If an asset has no eligible price at the opening, it is not compared. Its first observation is shown, with the choice of a later common start or another asset.
+  - A missing ending price is handled the same way.
+- **Currency.** Benchmarks are priced by CoinGecko in the report's currency (USD, EUR or GBP). Both series then include that currency's moves.
+- **Statistics.** All are computed on the same schedule.
+  - *Return* is the change between the first and last points.
+  - *Portfolio excess* is the portfolio's return minus the benchmark's, in percentage points. It is not alpha.
+  - *Maximum drawdown* is the lowest `level / prior peak − 1` within the interval. It is reported only for a series observed at every point.
+  - *Annualized volatility* is the sample standard deviation (n − 1) of simple returns between consecutive UTC day ends, × √365. It is reported only with at least 30 such intervals for every series.
+- **Not provided.** Beta, factor models, risk-adjusted rankings, hypothetical dollar opportunity cost and attribution against a benchmark are not provided.

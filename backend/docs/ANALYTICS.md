@@ -9,6 +9,7 @@ All paths require the existing owner credential and start with `/v1/portfolios/{
 | Route | Parameters and outputs |
 | --- | --- |
 | GET `/analytics/performance` | Required `asset`, `from` and `asOf` as ISO timestamps with offsets. Optional `venue`, `accounts` as comma-separated account identifiers and `sampling=daily\|weekly\|monthly`. Returns endpoint values, cash-flow boundaries, P&L bridge, returns, history, attribution and trading activity. |
+| GET `/analytics/benchmark-comparison` | Required `from`, `asOf` and `ids` (1–4 CoinGecko ids); optional `currency` (USD, EUR or GBP). Returns the consolidated TWR rebased to the comparison start, each asset's aligned price return, excess return, drawdown and eligible volatility, with per-date observations. See [BENCHMARKS.md](BENCHMARKS.md). |
 | GET `/analytics/scope` | Discover owned venue/account pairs and evidence asset codes. A truncated input is labeled partial. |
 | POST `/analytics/conditional-settlement` | Provide `venue`, `account`, `asset`, `asOf`, distinct `yes` and `no` instrument IDs and decimal `unitPayout`. Returns an isolated user-declared calculation over existing selected quantities. |
 | GET `/analytics/exposure` | Required `asset` and `asOf`; optional `venue` and `accounts`. Returns instrument/event exposure, concentration and allocation, payout scenarios, feasible joint extrema and constituent contributions, pending entitlements and the known resolution timeline. |

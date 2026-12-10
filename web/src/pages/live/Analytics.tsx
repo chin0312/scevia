@@ -18,7 +18,8 @@ import { AllAssetsComposition } from './Composition'
 import { periodCovered, periodStart } from './Consolidated'
 import { LiveAttribution } from './Attribution'
 import { LivePerformanceReport, change, reportPoints, type ReportPoint } from './Report'
-import { LiveNotices, Unavailable, day, native, num, reporting, useLive, useRead, useScope } from './common'
+import { useBenchmarks } from './Benchmarks'
+import { ALL_ASSETS, LiveNotices, Unavailable, day, native, num, reporting, setScopeChoice, useLive, useRead, useScope } from './common'
 
 const RAIL: RailSection[] = [
   { id: 'performance', label: 'Performance', icon: 'trend', children: [{ id: 'highlights', label: 'Summary' }, { id: 'returns', label: 'P&L, value and return' }, { id: 'drawdowns', label: 'Monthly and drawdowns' }, { id: 'metrics', label: 'Statistics' }] },
@@ -81,6 +82,9 @@ export default function LiveAnalytics() {
   const tqPrior = { ...tq, asOf: prior?.to ?? asOf, from: prior?.from ?? asOf }
   const exitsPrior = useRead(compare && prior ? JSON.stringify(['attr', live.portfolioId, tqPrior]) : null, () => readTradeResearch(live.portfolioId, tqPrior))
 
+  // Benchmarks follow the report's period and currency; the selection survives a change of period.
+  const benchmark = useBenchmarks({ portfolioId: live.portfolioId, from: range.from, to: range.to, currency, whole,
+    onRange: (f, t) => setPeriod({ start: f < first ? first : f, end: t > today ? today : t }), onWhole: () => setScopeChoice(live.portfolioId, ALL_ASSETS) })
   const netPnl = change(pts, 'pnl'), realized = change(pts, 'realized'), fees = change(pts, 'fees')
   const unrealized = netPnl != null && realized != null ? netPnl - realized : null
   const priorNet = priorPts ? change(priorPts, 'pnl') : null
@@ -131,7 +135,7 @@ export default function LiveAnalytics() {
                 winRate={{ value: resolved.value ? winRate(resolved.value) : resolved.loading ? '…' : 'Unavailable', foot: resolved.value ? `${count(resolved.value.eligibleCount, 'resolved position')}${resolved.value.eligibleCount < 30 ? '. Limited sample size' : ''}` : '' }}
                 custom={isCustom(period)} onRange={(f, t) => setPeriod({ start: f < first ? first : f, end: t > today ? today : t })} onReset={() => setPeriod(lastPreset.current)}
                 onMonth={(m) => setPeriod({ start: `${m}-01` < first ? first : `${m}-01`, end: (() => { const e = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).toISOString().slice(0, 10); return e > today ? today : e })() })}
-                statistics={statistics} />}
+                statistics={statistics} benchmark={benchmark} />}
         </section>
 
         <section className="anchor" aria-label="Portfolio composition">

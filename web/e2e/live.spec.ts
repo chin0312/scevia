@@ -709,3 +709,56 @@ test('Scenario Lab without any portfolio: the native research example opens, ana
   await expect(page.getByRole('button', { name: /^Data status/ })).toHaveCount(0)
   await expect(page.getByText(/Unavailable|Unclassified|Unknown/)).toHaveCount(0)
 })
+
+test('Analytics: benchmarks are requested only once selected, compared on the report’s dates, and an asset without history is offered a later start', async ({ page }) => {
+  const twr = ['0', '0.005', '-0.0078']
+  const withReturn = () => { const r = reportingPerformance('USD'); return { ...r, twr: '-0.0078', twrUnavailableReason: null, history: r.history.map((p, i) => ({ ...p, twr: twr[i], index: String(1 + Number(twr[i])) })) } }
+  const point = (asOf: string, value: string | null, price: string | null) => ({ asOf, value, price, observedAt: price ? asOf.slice(0, 11) + '23:00:00.000Z' : null })
+  const days = ['2026-12-04', '2026-12-05', '2026-12-06'].map((d) => `${d}T23:59:59.999Z`)
+  const calls = await backend(page, (path, q) => {
+    if (path === 'product-capabilities') return { body: { readOnlyDemo: false, benchmarks: { provider: 'coingecko', enabled: true, maxAssets: 4 } } }
+    if (path.endsWith('/analytics/reporting-performance')) return { body: withReturn() }
+    if (path === 'benchmarks/search') return { body: { items: q.get('q') ? [{ id: 'bitcoin', name: 'Bitcoin', symbol: 'BTC', marketCapRank: 1 }, { id: 'late-coin', name: 'Late Coin', symbol: 'BTC', marketCapRank: null }] : [{ id: 'bitcoin', name: 'Bitcoin', symbol: 'BTC', marketCapRank: 1 }] } }
+    if (path.endsWith('/analytics/benchmark-comparison')) {
+      const ids = q.get('ids')!.split(',')
+      return { body: { currency: 'USD', assets: ids.map((id) => ({ id, name: id === 'bitcoin' ? 'Bitcoin' : 'Late Coin', symbol: 'BTC', marketCapRank: null, tokenized: [], listed: true })),
+        comparison: { status: 'compared', start: days[0], end: days[2], schedule: days, volatilityConvention: { minimumIntervals: 30 },
+          portfolio: { return: '-0.0078', maximumDrawdown: '-0.0128', volatility: null, points: days.map((t, i) => ({ asOf: t, value: twr[i] })) },
+          benchmarks: ids.map((id) => (id === 'bitcoin'
+            ? { id, status: 'compared', firstObservation: days[0], return: '-0.1', excessReturn: '0.0922', maximumDrawdown: '-0.12', volatility: null, points: days.map((t, i) => point(t, ['0', '0.02', '-0.1'][i]!, ['100', '102', '90'][i]!)) }
+            : { id, status: 'insufficient_history', firstObservation: '2026-12-05T10:00:00.000Z', return: null, excessReturn: null, maximumDrawdown: null, volatility: null, points: days.map((t) => point(t, null, null)) })) } } }
+    }
+    return undefined
+  })
+  await openDemo(page, '/analytics')
+  const open = page.getByRole('button', { name: 'Compare with an asset' })
+  await expect(open).toBeVisible()
+  expect(calls.some((c) => c.includes('benchmark'))).toBe(false)
+  await open.click()
+  const dialog = page.getByRole('dialog', { name: 'Compare with an asset' })
+  await expect(dialog.getByText('Largest by market capitalization')).toBeVisible()
+  await dialog.getByRole('searchbox', { name: 'Search assets' }).fill('btc')
+  // Two assets share a symbol; each shows its CoinGecko id.
+  await expect(dialog.getByRole('listitem', { name: /CoinGecko ID late-coin/ })).toBeVisible()
+  await dialog.getByRole('listitem', { name: 'Bitcoin, BTC, CoinGecko ID bitcoin' }).click()
+  await expect(page.getByRole('tab', { name: 'Return' })).toHaveAttribute('aria-selected', 'true')
+  const table = page.getByRole('table', { name: /Portfolio and benchmarks/ })
+  await expect(table.getByRole('row', { name: /Bitcoin \(BTC\)/ })).toContainText('−10.00%')
+  await expect(table.getByRole('row', { name: /Bitcoin \(BTC\)/ })).toContainText('+9.22 pp')
+  await expect(table.getByRole('row', { name: /^Portfolio/ })).toContainText('−0.78%')
+  await page.getByRole('button', { name: 'Add benchmark' }).click()
+  await dialog.getByRole('searchbox', { name: 'Search assets' }).fill('late')
+  await dialog.getByRole('listitem', { name: /CoinGecko ID late-coin/ }).click()
+  await expect(page.getByText(/has prices from Dec 5, 2026, after this period starts/)).toBeVisible()
+  await expect(table.getByRole('row', { name: /Late Coin/ })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Remove Late Coin (BTC) benchmark' }).click()
+  await expect(page.getByText(/after this period starts/)).toHaveCount(0)
+  expect(calls.filter((c) => c.includes('benchmark-comparison')).every((c) => /currency=USD/.test(c))).toBe(true)
+})
+
+test('Analytics: without the benchmark capability there is no benchmark control', async ({ page }) => {
+  await backend(page)
+  await openDemo(page, '/analytics')
+  await expect(page.locator('#returns svg').first()).toBeVisible()
+  await expect(page.getByRole('button', { name: /Compare with an asset|Add benchmark/ })).toHaveCount(0)
+})

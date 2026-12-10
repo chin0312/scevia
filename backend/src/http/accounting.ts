@@ -41,6 +41,8 @@ import { determine, positionPayoffs, stressScenario, underlyingAssets } from '..
 import { reviewedEventClassifications, underlyingMarketMappings, underlyingStressRuns } from '../db/schema.js'
 import { reviewedEventsByMarket } from '../tracking/reviewed-classification.js'
 import { keyOf, markReusable, SingleFlight, snapshotClock } from './read-cache.js'
+import { BENCHMARK_LIMIT, BenchmarkUpstreamError, OBSERVATION_TOLERANCE_MS, benchmarkCurrency, benchmarkId, type BenchmarkData } from '../benchmarks/coingecko.js'
+import { compareBenchmarks } from '../benchmarks/compare.js'
 
 const prepareHistoricalProjection = profiled('projection_prepare', prepareHistoricalProjectionRaw)
 const consolidatePerformance = profiled('fx_consolidate', consolidatePerformanceRaw)
@@ -96,7 +98,8 @@ function concurrentWrite(error: unknown): boolean {
 
 
 export function registerAccountingRoutes(app: FastifyInstance, database: Database, resolvePublic?: (url: string, type: import('../scenarios/public-market.js').PublicSelection['assetIdType'], assetId?: string) => Promise<unknown>,
-  stress?: { coingecko: CoinGeckoAccess; budget?: { reserve(provider: string, units?: number): Promise<void> } }, refreshPaperMarket?: RefreshPaperMarket, publicDemoCapturedValuation = false) {
+  stress?: { coingecko: CoinGeckoAccess; budget?: { reserve(provider: string, units?: number): Promise<void> } }, refreshPaperMarket?: RefreshPaperMarket, publicDemoCapturedValuation = false,
+  benchmarks?: BenchmarkData) {
   const allocationProjections = new Map<string, { expires: number; project: ReturnType<typeof prepareHistoricalProjection> }>()
   async function owned(portfolioId: string, ownerId: string) {
     const [row] = await database.select({ id: portfolios.id }).from(portfolios)
@@ -1518,6 +1521,47 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     return { metadata, rules, effective, reported }
   }
 
+  /** The consolidated reporting-currency performance used by the Performance report and its benchmark comparison. One
+   *  computation serves both: results are kept per owner, portfolio, period, currency, evidence mode and the database
+   *  snapshot of the reading transaction, so a different snapshot (any commit in between) is computed afresh. */
+  const reportingMemo = new Map<string, Promise<ReturnType<typeof consolidatePerformance>>>()
+  type ReportingPreference = { currency: string | null; fiatSource: string | null; stablecoinSource: string | null } | undefined
+  async function evaluateReporting(tx: Parameters<Parameters<Database['transaction']>[0]>[0], portfolioId: string, from: string, asOf: string,
+    currency: string, evidenceMode: z.infer<typeof fxEvidenceMode>, preference: ReportingPreference) {
+    const clock = await snapshotClock(tx, true)
+    const key = clock ? JSON.stringify([portfolioId, from, asOf, currency, evidenceMode, preference, clock]) : null
+    const memo = key ? reportingMemo.get(key) : undefined
+    if (memo) { reportingMemo.delete(key!); reportingMemo.set(key!, memo); return memo }
+    const run = (async () => {
+      const input = await loadEvidence(portfolioId, asOf, undefined, tx, undefined, undefined, from,
+        evidenceMode === 'retrospective')
+      if (input.truncated || input.tracking.truncated) throw new Error('analytics_replay_limit')
+      const assetScope = (row: { venue: string; account: string; asset: string | null }) => JSON.stringify([row.venue, row.account, row.asset])
+      const reconstructed = new Set(input.evidence.filter(({ observation }) =>
+        ['opening_cash', 'opening_inventory', 'opening_position'].includes(observation.type)).map(({ observation }) => assetScope(observation)))
+      const assets = [...new Set(input.evidence.map(({ observation }) => observation.asset))].sort()
+      const supported = ['USD', 'USDC', 'PUSD', 'JUPUSD']
+      const observedOnly = [...input.positions, ...input.balances].some((row) => !reconstructed.has(assetScope(row)))
+      const unsupported = observedOnly || hasUnrepresentedAccounts(input, asOf) || assets.some((asset) => !supported.includes(asset))
+      const knowledge = evidenceMode === 'knowledge'
+        ? await financialKnowledge(tx, portfolioId, input.rawEvidence, from) : []
+      const financialKnown = (point: string) => !knowledge.some((row) => row.effective <= point && row.known > point)
+      const financialPeriodKnown = (point: string) => !knowledge.some(({ effective, known }) =>
+        effective <= point && known > (effective > from ? effective : from))
+      return consolidatePerformance(input.evidence, await loadFx(tx, from, asOf, { assets, currency, mode: evidenceMode,
+        cutoffs: fxAnchors(input.evidence.map(({ observation }) => observation)
+          .filter((row) => ['deposit', 'withdrawal'].includes(row.type) && row.timestamp > from && row.timestamp <= asOf)
+          .map((row) => row.timestamp)) }),
+        assets.filter((asset) => supported.includes(asset)), currency, from, asOf, evidenceMode, unsupported, financialKnown, preference, financialPeriodKnown)
+    })()
+    if (key) {
+      reportingMemo.set(key, run)
+      run.catch(() => reportingMemo.delete(key))
+      while (reportingMemo.size > 8) reportingMemo.delete(reportingMemo.keys().next().value!)
+    }
+    return run
+  }
+
   app.get<{ Params: { portfolioId: string } }>(prefix + '/analytics/reporting-performance',
     { schema: { ...auth, params: portfolioParams } }, async (request, reply) => {
       const { portfolioId } = request.params
@@ -1543,28 +1587,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         const [preference] = await tx.select({ currency: users.reportingCurrency, fiatSource: users.fiatReferenceSource, stablecoinSource: users.stablecoinReferenceSource }).from(users)
           .where(eq(users.id, request.principalId!)).limit(1)
         const currency = query.data.currency ?? preference?.currency ?? 'USD'
-        const evaluate = async (from: string, asOf: string) => {
-          const input = await loadEvidence(portfolioId, asOf, undefined, tx, undefined, undefined, from,
-            query.data.evidenceMode === 'retrospective')
-          if (input.truncated || input.tracking.truncated) throw new Error('analytics_replay_limit')
-          const assetScope = (row: { venue: string; account: string; asset: string | null }) => JSON.stringify([row.venue, row.account, row.asset])
-          const reconstructed = new Set(input.evidence.filter(({ observation }) =>
-            ['opening_cash', 'opening_inventory', 'opening_position'].includes(observation.type)).map(({ observation }) => assetScope(observation)))
-          const assets = [...new Set(input.evidence.map(({ observation }) => observation.asset))].sort()
-          const supported = ['USD', 'USDC', 'PUSD', 'JUPUSD']
-          const observedOnly = [...input.positions, ...input.balances].some((row) => !reconstructed.has(assetScope(row)))
-          const unsupported = observedOnly || hasUnrepresentedAccounts(input, asOf) || assets.some((asset) => !supported.includes(asset))
-          const knowledge = query.data.evidenceMode === 'knowledge'
-            ? await financialKnowledge(tx, portfolioId, input.rawEvidence, from) : []
-          const financialKnown = (point: string) => !knowledge.some((row) => row.effective <= point && row.known > point)
-          const financialPeriodKnown = (point: string) => !knowledge.some(({ effective, known }) =>
-            effective <= point && known > (effective > from ? effective : from))
-          return consolidatePerformance(input.evidence, await loadFx(tx, from, asOf, { assets, currency, mode: query.data.evidenceMode,
-            cutoffs: fxAnchors(input.evidence.map(({ observation }) => observation)
-              .filter((row) => ['deposit', 'withdrawal'].includes(row.type) && row.timestamp > from && row.timestamp <= asOf)
-              .map((row) => row.timestamp)) }),
-            assets.filter((asset) => supported.includes(asset)), currency, from, asOf, query.data.evidenceMode, unsupported, financialKnown, preference, financialPeriodKnown)
-        }
+        const evaluate = (from: string, asOf: string) => evaluateReporting(tx, portfolioId, from, asOf, currency, query.data.evidenceMode, preference)
         try {
           const current = await evaluate(from, asOf)
           if (!comparison) return current
@@ -1583,6 +1606,61 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           throw error
         }
       }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+    })
+
+  // Benchmark comparison: the same consolidated performance as the report, against CoinGecko price returns on the
+  // report's own observation schedule (see benchmarks/compare.ts). Not in the read cache: the provider series of a
+  // window still in progress can change without a database commit.
+  app.get<{ Params: { portfolioId: string } }>(prefix + '/analytics/benchmark-comparison',
+    { schema: { ...auth, params: portfolioParams }, config: { rateLimit: { max: 30, timeWindow: '1 minute', hook: 'preHandler' } } }, async (request, reply) => {
+      if (!benchmarks) return reply.code(404).send({ error: { code: 'benchmarks_disabled' } })
+      const { portfolioId } = request.params
+      if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
+      const query = z.object({ from: z.iso.datetime({ offset: true }), asOf: z.iso.datetime({ offset: true }),
+        currency: benchmarkCurrency.optional(), ids: z.string().max(4 * 101) }).strict().safeParse(request.query)
+      const ids = query.success ? query.data.ids.split(',') : []
+      if (!query.success || !ids.length || ids.length > BENCHMARK_LIMIT || new Set(ids).size !== ids.length || ids.some((id) => !benchmarkId.safeParse(id).success)) {
+        return reply.code(422).send({ error: { code: 'invalid_benchmark_request' } })
+      }
+      const from = new Date(query.data.from).toISOString()
+      const asOf = new Date(query.data.asOf).toISOString()
+      if (from >= asOf || Date.parse(asOf) - Date.parse(from) >= 366 * 86_400_000 || Date.parse(asOf) > Date.now()) {
+        return reply.code(422).send({ error: { code: 'invalid_analytics_range' } })
+      }
+      let portfolio: Awaited<ReturnType<typeof evaluateReporting>>
+      let currency: z.infer<typeof benchmarkCurrency>
+      try {
+        ({ portfolio, currency } = await database.transaction(async (tx) => {
+          const [preference] = await tx.select({ currency: users.reportingCurrency, fiatSource: users.fiatReferenceSource, stablecoinSource: users.stablecoinReferenceSource }).from(users)
+            .where(eq(users.id, request.principalId!)).limit(1)
+          const chosen = benchmarkCurrency.safeParse(query.data.currency ?? preference?.currency ?? 'USD').data ?? 'USD'
+          return { portfolio: await evaluateReporting(tx, portfolioId, from, asOf, chosen, 'retrospective', preference), currency: chosen }
+        }, { isolationLevel: 'repeatable read', accessMode: 'read only' }))
+      } catch (error) {
+        if (error instanceof Error && error.message === 'analytics_replay_limit') return reply.code(422).send({ error: { code: error.message } })
+        throw error
+      }
+      try {
+        const assets = await Promise.all(ids.map((id) => benchmarks.asset(id)))
+        const listed = ids.filter((_, i) => assets[i])
+        const histories = await Promise.all(listed.map((id) => benchmarks.history(id, currency, Date.parse(from), Date.parse(asOf))))
+        const comparison = compareBenchmarks(portfolio.history.map((p) => ({ asOf: p.asOf, eligible: p.eligible, index: p.index })),
+          listed.map((id, i) => ({ id, prices: histories[i]! })), OBSERVATION_TOLERANCE_MS)
+        return {
+          currency, from, asOf,
+          provider: { name: 'CoinGecko', series: 'market_chart_range_hourly', observation: 'latest_at_or_before_point', toleranceMs: OBSERVATION_TOLERANCE_MS,
+            measure: 'price_return' },
+          portfolioMethodology: portfolio.methodology, portfolioTwr: portfolio.twr, portfolioMaximumDrawdown: portfolio.maximumDrawdown,
+          assets: ids.map((id, i) => (assets[i] ? { ...assets[i]!, listed: true } : { id, listed: false })),
+          comparison,
+        }
+      } catch (error) {
+        if (error instanceof BenchmarkUpstreamError) {
+          if (error.retryAfterSeconds) reply.header('retry-after', String(Math.ceil(error.retryAfterSeconds)))
+          return reply.code(503).send({ error: { code: error.code } })
+        }
+        throw error
+      }
     })
 
   async function loadExposureInputs(tx: AccountingRead, portfolioId: string, asOf: string, asset: string,

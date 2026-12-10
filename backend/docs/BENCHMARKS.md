@@ -1,0 +1,180 @@
+# Portfolio benchmarks (CoinGecko)
+
+The Performance report in Analytics can compare the portfolio's time-weighted return with the price return of up to
+four CoinGecko-listed assets, including tokenized stocks and other tokenized assets. This document covers the data
+flow, provider usage, calculation, limits, authorization and acceptance evidence. The calculation rules are also in
+[METHODOLOGY.md](../../docs/METHODOLOGY.md#benchmark-comparison).
+
+Introduced in the `feat/coingecko-benchmarking` PR (December 2026). Everything else in Scevia predates it:
+cross-platform ledger replay, consolidated TWR, drawdown, Scenario Lab, Historical Replay, and Solana
+(Jupiter prediction markets and JUPUSD) support. CoinGecko is not a source of ledger data or settlement evidence.
+Before this feature, it was used only for stablecoin FX references and underlying context.
+
+## Data flow
+
+```
+Browser ──GET /v1/benchmarks/search?q=──────────────► BenchmarkData.search ──► CoinGecko /search (cached 10 min)
+        ──GET /v1/portfolios/:id/analytics/benchmark-comparison?from&asOf&currency&ids
+              │ owner check, validation
+              ├─ evaluateReporting()  ◄── the same consolidated TWR computation as /analytics/reporting-performance
+              │                          (memoized per portfolio, period, currency and database snapshot)
+              ├─ BenchmarkData.asset(id)    ──► CoinGecko /coins/{id} (identity, categories; cached 24 h)
+              ├─ BenchmarkData.history(id)  ──► CoinGecko /coins/{id}/market_chart/range in 90-day windows
+              └─ compareBenchmarks()  (pure, benchmarks/compare.ts)
+```
+
+The API key stays on the server. It is sent only in the `x-cg-pro-api-key` (or Demo) header to fixed CoinGecko paths,
+and never appears in a URL, a log line, a response or the bundle. The client never supplies an upstream URL.
+
+## CoinGecko endpoints, verified 10 Dec 2026
+
+Probes used the configured Pro credential. `/key` reported 500 requests per minute and 500,000 monthly credits.
+
+| Endpoint | Use | Verified behaviour |
+| --- | --- | --- |
+| `GET /search?query=` | Asset search | Returns `coins` (with `id`, `name`, `symbol` and `market_cap_rank`) plus `rwas`, `exchanges`, `categories` and `nfts`. Only `coins` are used. `rwas` entries such as "Gold" (XAU) or "SPDR Gold Shares" (GLD) are reference listings of the traditional asset, not tradable tokens, and have no market chart. |
+| `GET /coins/markets?order=market_cap_desc&per_page=8` | Suggestions when the query is empty | Dynamic, so no list is hard-coded. |
+| `GET /coins/{id}` (no tickers, market, community or developer data) | Identity and categories | For example, `nvidia-xstock` reports categories "Tokenized Assets" and "Tokenized Stocks". An unknown id returns 404 `coin not found`. |
+| `GET /coins/{id}/market_chart/range?vs_currency=&from=&to=` | Price history | A window of 90 days or less returns hourly points (3,600 s apart), including past windows such as Dec 2025 to Mar 2026. Without `interval`, longer windows return daily points at 00:00 UTC. `usd`, `eur` and `gbp` are supported. A listing's history starts at its first trade, for example `sp500-xstock` on 2025-07-01 and `spacex-xstocks` on 2026-06-12 at 17:00. |
+
+Each call counted as one credit: 10 probe calls moved the account counter by 8, and 5 reconciliation calls by 5.
+
+**Data-use terms.** The paid plans require visible attribution: "Data provided by CoinGecko", linked to
+https://www.coingecko.com/en/api ([API terms](https://www.coingecko.com/en/api_terms)). The table and the search dialog
+show it. The terms forbid redistributing or syndicating raw API data. Scevia shows derived returns, and the observed
+price per comparison date (used for reconciliation) appears only inside the comparison, with no export.
+
+## Asset identity
+
+- Identity is the CoinGecko `id`, never the ticker. Search results show the id, so assets that share a symbol stay distinct (`BTC` matches `bitcoin`, `bitget-wrapped-btc`, `ebtc-2`…). Ids must match `^[a-z0-9][a-z0-9._-]{0,99}$`.
+- A tokenized instrument keeps its listed name ("NVIDIA xStock", "SP500 xStock"). It is labelled *Tokenized stock* or *Tokenized asset* only when CoinGecko lists it in a `Tokenized …` category. It is never renamed to its underlying security.
+- The comparison is a price return. Dividends, distributions, yield and redemption are not modelled, and the token's tracking of its underlying is not assumed.
+
+## Historical acquisition and caching
+
+- **History windows.** History is read in fixed 90-day windows aligned to the Unix epoch, so every window is hourly.
+  - A window that ended more than two hours ago is immutable and is cached for 24 hours.
+  - The current window is cached for 10 minutes.
+  - A year-long comparison needs at most five windows per asset.
+- **Shared caches.** Searches (200 entries), asset identities (1,000) and history windows (240, about 8 MB) are bounded LRUs. They hold public market data shared by every viewer, and no owner or portfolio state enters their keys.
+- **Owner-specific data.** The portfolio series is owner data. It is memoized per portfolio, period, currency, evidence mode and PostgreSQL snapshot of the reading transaction, with at most 8 entries. The Performance report and the benchmark comparison share one computation. Any commit changes the snapshot, so a result never outlives the data it was computed from. The comparison response is not stored in the HTTP read cache, because a window that is still in progress can change without a database commit.
+- **Coalescing.** Identical upstream reads in flight are coalesced, so concurrent viewers share one call.
+- **Retries.** A 429, a 5xx, a timeout (8 s) or a network failure is retried twice with backoff (0.5 s, then 1.5 s). A 429 waits for its `Retry-After`, capped at 5 s. A final 429 returns `503 benchmark_rate_limited` with `Retry-After`, and other failures return `503 benchmark_upstream_unavailable`. Failures are never cached. Responses are size-limited.
+- **Call limits.** An in-process limit of 60 calls per minute and 3,000 per UTC day applies in every mode. Where the database is writable, the durable shared provider budget (`coingecko`: 250 per minute, 300,000 per month) is reserved as well. The public read-only demo can't record that budget, which is why the in-process limit exists.
+
+## Validation and limits
+
+- Search query: 1–50 characters, trimmed.
+- Comparison:
+  - 1–4 unique ids;
+  - `from` before `asOf`, at most 366 days apart;
+  - `asOf` not in the future;
+  - currency `USD`, `EUR` or `GBP`.
+- Rate limits: 60 searches and 30 comparisons per minute per client.
+- Four assets: five lines (the portfolio plus four) stay distinguishable with the categorical data colors. A cold year-long comparison then costs at most 4 × (1 identity + 5 windows) = 24 calls.
+
+## Calculation
+
+See [METHODOLOGY.md](../../docs/METHODOLOGY.md#benchmark-comparison). In summary:
+
+- **Schedule.** The report's own points: the period opening, each UTC day end and the cutoff.
+- **Benchmark price.** The latest hourly observation at or before each point, no more than two hours old, with no later observation and no interpolation.
+- **Portfolio.** Its time-weighted index, rebased to the comparison start.
+- **Statistics.** Return, excess return in percentage points, and maximum drawdown from the prior peak. Annualized volatility is shown only with at least 30 consecutive UTC-day intervals.
+- **Coverage.** An asset without a price at the opening is not compared. Its first observation is returned, so the UI can offer a later common start.
+
+## Authorization and deployment
+
+| Variable | Effect |
+| --- | --- |
+| `COINGECKO_BENCHMARK_AUTHORIZED=YES` | Local development: enables benchmarks with the configured CoinGecko key (Pro if set, else Demo). |
+| `HOSTED_COINGECKO_BENCHMARK_AUTHORIZED=YES` | Hosted (including the public read-only demo): enables benchmarks. |
+
+When neither is set, `product-capabilities.benchmarks.enabled` is false and the routes return 404 `benchmarks_disabled`.
+The UI then shows no benchmark control at all, so there is never a broken button.
+
+**Deployment prerequisite.** Before setting `HOSTED_COINGECKO_BENCHMARK_AUTHORIZED=YES` on the production service, the
+maintainer must confirm two things:
+
+- that the plan covering the configured key permits display in the hosted product (commercial plans do, with attribution);
+- that the expected volume fits the plan.
+
+Production configuration is unchanged by this PR.
+
+**Public demo.** Benchmarks are analytical and persist nothing, so they are GET routes allowed in the read-only demo. The captured Sample's `asOf` is the comparison end, so no benchmark price after the captured cutoff is used.
+
+## Acceptance evidence (10 Dec 2026, local hosted-demo configuration, staging copy of the production database)
+
+These are local loopback measurements, not Railway performance.
+
+**Sample, 1M** (2026-11-08 18:52:12.112Z → 2026-12-08 18:52:12.112Z, USD)
+
+- Portfolio comparison return: −0.11454%. It is identical to `/analytics/reporting-performance` `twr`.
+- Portfolio maximum drawdown: −0.86437%. It is identical to the report's.
+- Benchmark returns:
+  - Bitcoin −38.047%;
+  - Ethereum −36.009%;
+  - NVIDIA xStock −29.799% (Tokenized Stocks).
+- The last prices were observed at 18:00 UTC, before the 18:52 cutoff.
+- 32 schedule points. Volatility was withheld (fewer than 30 full days).
+
+**Sample, from 2026-06-09**
+
+- Portfolio +0.97477% and drawdown −0.966%. Both are identical to the report.
+- Benchmark returns:
+  - Bitcoin −25.656%;
+  - Solana −10.081%;
+  - SP500 xStock −2.419%.
+- `spacex-xstocks` was reported as `insufficient_history`, first observation 2026-06-12 17:00. The UI's *Compare from Jun 13* produced a common comparison over Jun 13 – Dec 8.
+
+**Reconciliation**
+
+- For Bitcoin and SP500 xStock, the prices used at the opening, at Sep 6 23:59:59.999 and at the cutoff equal CoinGecko's raw `market_chart/range` values exactly.
+- Each was the latest observation at or before its point.
+- A recomputation of Bitcoin's return matched the backend to 16 significant digits.
+
+**Requests and caching**
+
+- A cold comparison of four assets from Jun 9 took 2.75 s, including the portfolio computation. Repeated, it took 0.02 s, served from the shared windows and the snapshot memo.
+- Response size: 132 KB for 4 assets over 184 points, and 21 KB for 3 assets over 32 points.
+- With no benchmark selected, the page makes no benchmark request (only `product-capabilities`, once).
+
+**Browser checks**
+
+- Search, adding one and then three assets, Return view, hover readout, removal, 1M and 3M presets, custom range from the recovery action.
+- An upstream failure followed by *Try again*.
+- A 390 px mobile layout without page overflow.
+
+## Long Tail hackathon readiness (Trading & Financial Markets)
+
+These rules were checked on the [official listing](https://superteam.fun/earn/listing/long-tail-trading-and-financial-markets-with-coingecko-data/) on 10 Dec 2026.
+
+**What the listing requires**
+
+- An existing project qualifies only with "a new, clearly separate feature built from 1 Dec", and the README must describe it.
+- CoinGecko API data must be a core part of the product, and the project must use Solana meaningfully.
+- CoinGecko data must be attributed wherever it is shown.
+- The submission needs:
+  - a public repository;
+  - a live app or demo link;
+  - a demo video of up to 3 minutes;
+  - README sections "How CoinGecko API is used" and "How Solana is used", with screenshots;
+  - an `.env.example` without real keys.
+- Leaked keys or fabricated results disqualify an entry.
+- The track's lens: "are the numbers right, and is the risk handled?"
+
+**How this feature meets it**
+
+- It is a separate feature, built 10 Dec 2026 on its own branch and PR.
+- CoinGecko search, identity and hourly history drive the comparison.
+- Its attribution is shown.
+- Its numbers reconcile to the provider and to the portfolio engine (see Acceptance evidence above).
+- Solana use predates the feature and is genuine: Jupiter prediction-market positions, with JUPUSD valued from CoinGecko's exact Solana token reference. Tokenized stocks such as xStocks can be benchmarks.
+
+**Not yet verified or done (not submitted)**
+
+- Repository visibility.
+- The Excluded Countries List.
+- The exact submission deadline: the listing metadata says 15 Dec 2026 at 23:59 UTC, but the page doesn't state one.
+- Whether the maintainer's existing CoinGecko plan, rather than the free hackathon key, is acceptable.
+- The README sections and the demo video.

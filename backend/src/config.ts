@@ -74,6 +74,8 @@ export interface ServerConfig extends DatabaseConfig {
   dflowMetadata?: { storage: boolean; walletInventory: boolean; heliusKey?: string }
   coingeckoPusdKey?: CoinGeckoAccess
   coingeckoJupUsdKey?: CoinGeckoAccess
+  /** Public CoinGecko asset search and price history for portfolio benchmarks (shared, not owner data). */
+  coingeckoBenchmarkKey?: CoinGeckoAccess
   fxReferenceRetentionDays?: number
   polymarketResolutionRpcAuthorized?: boolean
   polymarketStreamAuthorized?: boolean
@@ -214,6 +216,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     } : {}),
     ...(allows('COINGECKO_PUSD_REFERENCE_AUTHORIZED', 'HOSTED_COINGECKO_JUPUSD_FX_AUTHORIZED') ? {
       coingeckoJupUsdKey: authorizedCoinGecko(),
+    } : {}),
+    ...(allows('COINGECKO_BENCHMARK_AUTHORIZED', 'HOSTED_COINGECKO_BENCHMARK_AUTHORIZED') ? {
+      coingeckoBenchmarkKey: authorizedCoinGecko(),
     } : {}),
     jupiterExecutionFeedAuthorized: hosted ? hostedJupiter && env.HOSTED_JUPITER_EXECUTION_FEED_AUTHORIZED === 'YES' : localDevelopment,
     historicalReplayMaxDays: z.coerce.number().int().min(1).max(365).parse(env.HISTORICAL_REPLAY_MAX_DAYS ?? '365'),
