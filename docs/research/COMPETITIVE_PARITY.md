@@ -29,3 +29,10 @@ A means satisfactory, B needs refinement, C has backend evidence with incomplete
 ## Deferred definitions and dependencies
 
 Verified execution volume needs posted buy/sell notionals, excluding duplicate records and non-executions. Native amounts stay separate and qualified reporting FX belongs at execution time. An episode starts with a known opening and ends at the next authoritative flat transition per account and instrument. Partial exits contribute to that episode, and reopening starts another. Unknown openings cannot establish duration or return. Profit factor requires positive eligible results divided by absolute eligible losses and is omitted with no eligible losses. Daily realized P&L needs eligible posted results, an explicit timezone and fee, settlement and FX rules. Daily equity change can include external flows. Turnover requires a complete time-aligned denominator. No new provider, World API or secure-release work is included.
+
+## Implemented and verified on the sanitized Sample
+
+- Overview keeps closed inventory visible without net P&L and opens the existing ledger table at the captured cutoff for the selected account and instrument. The sanitized Sample reconciled to $4,045.68 and 33 open holdings, with 13 flat positions.
+- The six-month read reported 58 posted buys and 38 posted sells. Counts per asset (buys / sells) were JUPUSD 11 / 4, USD 24 / 21, and USDC 23 / 13. The 38 sells reconciled to the posted exit-fill count across the full page range. None of these Sample records had an explicit verified execution notional. The UI suppressed both volume amounts and reported exclusions.
+- The browser opened the closed ledger at 1920, 1440, 1024, 768 and 390 pixels. The same run visited Records, Trade Results and Risk against the PostgreSQL staging copy. This establishes the Sample experience and does not establish live provider coverage.
+- Initial workspace request shape is preserved. The analysis response gains a compact breakdown by asset computed from ledger replay already performed by Trade Results. A position ledger request is made when the user opens a detail. Production latency was not measured.

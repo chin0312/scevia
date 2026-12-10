@@ -407,7 +407,7 @@ export default function LiveOverview() {
                 const info = closedTitles.get(h.instrument), r = num(h.tracked?.netRealized)
                 return (
                   <tr key={h.account + h.instrument}>
-                    <td className="mkt"><div className="mk"><PlatformBadge p={h.venue} /><div><button type="button" className="link" onClick={() => setClosedKey(closedIdentity(h))}>{closedTitle(h)}</button><small>{venueName(h.venue)}</small></div></div></td>
+                    <td className="mkt"><div className="mk"><PlatformBadge p={h.venue} /><div><button type="button" className="link" onClick={() => setClosedKey(closedIdentity(h))}>{closedTitle(h)}</button><small style={{ display: 'block' }}>{venueName(h.venue)}</small></div></div></td>
                     <td>{isSide(info?.outcome) ? <SideChip side={info.outcome} /> : <span className="t3">—</span>}</td>
                     <td className="r">{h.tracked?.grossRealized == null ? '—' : native(h.tracked.grossRealized, h.asset)}</td>
                     <td className={cx('r', (r ?? 0) < 0 ? 'loss' : (r ?? 0) > 0 ? 'gain' : undefined)}>{r == null ? '—' : `${sgn(r)} ${h.asset}`}</td>
