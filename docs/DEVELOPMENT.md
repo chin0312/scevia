@@ -6,7 +6,7 @@ _Last updated: 2026-11-25_
 
 ## Current state
 
-- **Public release:** the Scenario Lab release (`0dc72c2`, PR #16) is live on the public read-only demo as of 2026-12-10. Configuration, Sample reconciliation and acceptance are recorded in `backend/docs/DEPLOYMENT_READINESS.md` and `backend/docs/PERFORMANCE.md`. Secure public beta and personal portfolio connectivity are not complete.
+- **Public release:** the public read-only demo runs PR #25 (`a98083b`, CoinGecko benchmarking) on top of the Scenario Lab release (`0dc72c2`, PR #16), both deployed on 2026-12-10. Configuration, Sample reconciliation and acceptance are recorded in `backend/docs/DEPLOYMENT_READINESS.md`, `backend/docs/PERFORMANCE.md` and `backend/docs/BENCHMARKS.md`. Secure public beta and personal portfolio connectivity are not complete; see `docs/PRODUCT_ROADMAP.md`.
 
 - **Frontend:** all four modules are built (Overview, Analytics, Risk, Scenario Lab). It is a dark-only design system enforced by lint.
 - **Data:** a deterministic **sample portfolio** (`web/src/data/sample.ts`), the development `fixture` workspace, used for exploring and tests. Without the development connection there is no backend, no auth and no account connections, and the Demo portfolio reports itself unavailable. With it (`VITE_SCEVIA_NATIVE=1`, development only), backend portfolios use the same pages bound to the backend's results (see *Phase 10B* below).
@@ -195,7 +195,7 @@ The backend scenario engine becomes the authority for integrated scenario result
 
 ## Workspace boundary and integration handoff (roadmap Issue #2, Phases 0–11)
 
-Backend Phases 1–6 (PRs #3–#8) and the Phase 7 continuous-tracking foundation (PR #9, `02c3248`) are merged on `main`; see `backend/docs/PHASE7_HANDOFF.md`, `CONTINUOUS_TRACKING.md` and `DATA_ACQUISITION_STRATEGY.md`. Roadmap (Issue #2): **Phase 7** Real Data & Continuous Portfolio Tracking Foundation (technical foundation merged; real-data and financial acceptance outstanding), **Phase 8** Historical Replay Engine, **Phase 9** Real Data Acquisition & Validation, **Phase 10** Unified Product Integration & Internal QA, **Phase 11** Secure Release & Free Public Beta. This frontend is not formally integrated; formal integration (Phase 10) requires the Phase 9 real-data acceptance gate, not only mocked or synthetic backend results.
+Backend Phases 1–6 (PRs #3–#8) and the Phase 7 continuous-tracking foundation (PR #9, `02c3248`) are merged on `main`; see `backend/docs/PHASE7_HANDOFF.md`, `CONTINUOUS_TRACKING.md` and `DATA_ACQUISITION_STRATEGY.md`. Roadmap (Issue #2): **Phase 7** Real Data & Continuous Portfolio Tracking Foundation (technical foundation merged; real-data and financial acceptance outstanding), **Phase 8** Historical Replay Engine, **Phase 9** Real Data Acquisition & Validation, **Phase 10** Unified Product Integration & Internal QA, **Phase 11** Secure Release & Free Public Beta. Formal frontend integration happened when PR #1 merged on 2026-12-08 (`e3a5b3d`); Phase 9 provider and populated-account acceptance remains open, and current status lives in `docs/PRODUCT_ROADMAP.md`. The rest of this section is the original integration handoff.
 
 ### Workspace isolation (implemented)
 

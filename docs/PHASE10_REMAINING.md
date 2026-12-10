@@ -2,6 +2,8 @@
 
 Status as of December 9, 2026 (Singapore). The final demo gate is still open.
 
+> Historical record. PR #1 merged on 2026-12-08 UTC (`e3a5b3d`) shortly after this freeze, and later releases are recorded in `docs/PRODUCT_ROADMAP.md`. The steps below are kept as written.
+
 ## Verified
 
 - Backend and frontend build, typecheck, lint and local regression suites passed before the final documentation pass. The latest local frontend run passed 388 unit checks and all 160 browser regressions after the Paper transition fix. The previous local backend run passed 255 tests. The latest remote checks are recorded in PR #1.

@@ -1,6 +1,6 @@
 # Railway deployment preparation
 
-Use one application service and one persistent PostgreSQL service. No service has been provisioned.
+Use one application service and one persistent PostgreSQL service. Both are provisioned on Railway and serve the public read-only demo; the release records below describe each deployment. Sections written before provisioning are kept as the original preparation guidance.
 
 ## Service settings after the frontend merge
 
