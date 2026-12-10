@@ -665,7 +665,9 @@ button.hist-b:not(:disabled):hover { filter: brightness(1.15); }
 .bm-chip.compared { color: var(--color-text-primary); }
 .bm-chip.unsupported, .bm-chip.error { border-color: var(--color-warn-fg); }
 .bm-chip i, .bm-key i { display: inline-block; width: 12px; height: 3px; border-radius: var(--radius-pill); }
+.bm-chip i { box-sizing: border-box; border: 1px solid transparent; }
 .bm-chip .icon-btn { width: var(--space-6); height: var(--space-6); }
+.bm-cov { display: block; }
 .bm-details { display: grid; gap: var(--space-2); margin-top: var(--space-3); }
 .bm-note { font-size: var(--font-size-sm); color: var(--color-text-secondary); }
 .bm-table caption { text-align: left; caption-side: top; padding-bottom: var(--space-2); font-size: var(--font-size-xs); }

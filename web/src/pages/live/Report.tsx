@@ -80,7 +80,11 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
   const pnl: TimePoint[] = pts.map((p) => ({ t: p.t, v: p.pnl == null ? null : p.pnl - pnlBase }))
   const value: TimePoint[] = pts.map((p) => ({ t: p.t, v: p.value }))
   const retBase = pts.find((p) => p.ret != null)?.ret ?? 0
-  const ret: TimePoint[] = pts.map((p) => ({ t: p.t, v: p.ret == null ? null : (1 + p.ret) / (1 + retBase) - 1 }))
+  const reportRet: TimePoint[] = pts.map((p) => ({ t: p.t, v: p.ret == null ? null : (1 + p.ret) / (1 + retBase) - 1 }))
+  // With a benchmark compared, the Return view draws the comparison's own portfolio series (same interval, schedule,
+  // normalization, currency and snapshot as the benchmarks and their table) instead of the report's.
+  const compared = view === 'Return' && benchmark?.portfolio ? benchmark.portfolio : null
+  const ret: TimePoint[] = compared ?? reportRet
   const dd: TimePoint[] = pts.map((p) => ({ t: p.t, v: p.dd }))
   const netPnl = change(pts, 'pnl'), realized = change(pts, 'realized'), priorNet = priorPts ? change(priorPts, 'pnl') : null
   const priorLine = compare && priorPts && priorPts.length > 1 && view === 'Net P&L'
@@ -94,7 +98,7 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
   })) : []
   const twr = rp.twr != null ? num(rp.twr) : null
   const lastRet = [...pts].reverse().find((p) => p.ret != null)
-  const twrShown = twr ?? (lastRet ? ret.find((r) => r.t === lastRet.t)?.v ?? null : null)
+  const twrShown = twr ?? (lastRet ? reportRet.find((r) => r.t === lastRet.t)?.v ?? null : null)
   const mdd = rp.maximumDrawdown != null ? num(rp.maximumDrawdown) : episodes.length ? episodes[0].depth : null
   const worst = episodes[0]
   // Trailing windows: the backend's at the cutoff, else at the latest eligible point (labelled).
@@ -110,7 +114,7 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
       <dl className="tip-kv">
         <dt>Value</dt><dd>{v == null ? 'Unavailable' : money(v)}</dd>
         <dt>Net P&amp;L in period</dt><dd>{n == null ? 'Unavailable' : smoney(n)}</dd>
-        <dt>Return</dt><dd>{r == null ? 'Unavailable' : spct(r, 2)}</dd>
+        <dt>{compared ? 'Return (comparison)' : 'Return'}</dt><dd>{r == null ? (compared ? 'Not compared' : 'Unavailable') : spct(r, 2)}</dd>
         <dt>Drawdown</dt><dd>{d == null ? 'Unavailable' : d < 0 ? spct(d, 2) : 'None'}</dd>
       </dl>{view === 'Return' && benchmark ? benchmark.readout(t) : null}</>)
   }
@@ -120,7 +124,7 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
     : view === 'Net P&L'
       ? { series: [{ id: 'pnl', label: 'Cumulative net P&L', color: 'var(--color-text-primary)', points: pnl }, ...(priorLine ? [{ id: 'prior', label: 'Prior period, aligned by elapsed time', color: 'var(--color-text-tertiary)', points: priorLine, dash: '4 4', width: 1.3 }] : [])], yFmt: (v: number) => smoney(v), zero: true }
       : { series: [{ id: 'ret', label: benchmark?.series.length ? 'Portfolio time-weighted return' : 'Time-weighted return', color: 'var(--color-text-primary)', points: ret, width: benchmark?.series.length ? 2.4 : undefined }, ...(benchmark?.series ?? [])], yFmt: pctFmt, zero: true }
-  const hasReturn = ret.some((p) => p.v != null)
+  const hasReturn = reportRet.some((p) => p.v != null)
   const start = pts[0]?.t, end = pts.at(-1)?.t
   return (
     <div className="card perf-report" id="performance-report">

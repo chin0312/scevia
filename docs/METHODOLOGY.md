@@ -463,13 +463,19 @@ The Performance report can compare the portfolio with up to four CoinGecko-liste
 - **Rebasing.** The portfolio's cumulative index is rebased to the comparison start, `index(t) / index(start) − 1`. Cumulative percentages are never subtracted.
 - **Schedule and time zone.** All calendar cutoffs are UTC. The observation dates are the report's own points: the period opening instant, each UTC day end (23:59:59.999Z) and the cutoff.
 - **Benchmark observation for a date.** The latest CoinGecko hourly price at or before that instant, at most two hours old. A later observation is never used. A date without one is a gap: it is not interpolated and not zero.
-- **Effective interval.** The interval runs from the period opening to the latest point where the portfolio's return is eligible. Every series uses the same interval.
-  - If an asset has no eligible price at the opening, it is not compared. Its first observation is shown, with the choice of a later common start or another asset.
-  - A missing ending price is handled the same way.
+- **Effective interval.** The interval runs from the period opening to the latest point where the portfolio's return is eligible. Every series uses the same interval. When that point precedes the cutoff, the response carries both (`end`, `requestedEnd`) and the UI states the effective end. With benchmarks shown, the Return chart, its hover readout and the table all use the comparison's own portfolio series, so they share the interval, schedule, normalization, currency and database snapshot.
+- **Portfolio availability.** The comparison is unavailable (`portfolio_return_unavailable`) when the opening point isn't eligible, when no later point is eligible, or when the opening index isn't positive (returns from it are undefined). Each case has its own reason.
+- **Coverage statuses.** Only observations inside the interval (from the opening minus the two-hour tolerance to the end) count; cached provider data outside it is ignored.
+  - `no_observations`: no observation inside the interval.
+  - `missing_opening`: no eligible price at the opening. The first in-period observation is returned. A later start (`suggestedFrom`, the next UTC midnight after that observation) is offered only if that midnight and the end are both priced and the date precedes the end date.
+  - `missing_ending`: no eligible price at the end. The last in-period observation is returned, and `suggestedThrough` is the latest report date after the opening with a price, when one exists.
+  - `compared`: prices at both ends. Intermediate dates without a price stay gaps (`observed` < `scheduled`).
+  - For several assets, the UI offers one common interval: the latest suggested start and the earliest suggested end, only when the start precedes the end, clamped to the portfolio's history. The backend checks the new interval again.
+- **Values.** A price or index must be finite and non-negative. Zero is valid (a complete loss shows −100%, distinct from unavailable). NaN, infinities and negative values are discarded as missing. A non-finite result is never emitted.
 - **Currency.** Benchmarks are priced by CoinGecko in the report's currency (USD, EUR or GBP). Both series then include that currency's moves.
-- **Statistics.** All are computed on the same schedule.
+- **Statistics.** All are computed on the same schedule. Each is withheld with its own reason (`observation_gaps`, `insufficient_duration`, `complete_loss`).
   - *Return* is the change between the first and last points.
   - *Portfolio excess* is the portfolio's return minus the benchmark's, in percentage points. It is not alpha.
-  - *Maximum drawdown* is the lowest `level / prior peak − 1` within the interval. It is reported only for a series observed at every point.
-  - *Annualized volatility* is the sample standard deviation (n − 1) of simple returns between consecutive UTC day ends, × √365. It is reported only with at least 30 such intervals for every series.
+  - *Maximum drawdown* is the lowest `level / prior peak − 1` within the interval. It is reported only for a series observed at every point (otherwise `observation_gaps`).
+  - *Annualized volatility* is the sample standard deviation (n − 1) of simple returns between consecutive UTC day ends, × √365 (crypto assets trade every calendar day, so the 365-day convention is used for every series). It is reported per series with at least 30 such intervals (otherwise `insufficient_duration`), only for a series observed at every point, and not after a level of zero, where the next daily return is undefined (`complete_loss`).
 - **Not provided.** Beta, factor models, risk-adjusted rankings, hypothetical dollar opportunity cost and attribution against a benchmark are not provided.

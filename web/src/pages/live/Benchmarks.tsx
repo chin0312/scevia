@@ -6,21 +6,53 @@ import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Modal, InfoTip } from '../../components/overlays'
 import { Button, Chip, cx } from '../../components/ui'
 import type { TimeSeries } from '../../components/TimeChart'
-import { benchmarksOffered, readBenchmarkComparison, searchBenchmarks, type BenchmarkComparison, type BenchmarkHit, type BenchmarkRow } from '../../data/live/benchmarks'
+import type { TimePoint } from '../../lib/timescale'
+import { readStored, writeStored } from '../../lib/storage'
+import { benchmarksOffered, readBenchmarkComparison, searchBenchmarks, type BenchmarkComparison, type BenchmarkHit, type BenchmarkRow, type StatReason } from '../../data/live/benchmarks'
 import { FAILURE_TEXT, failureKind } from '../../data/liveWorkspace'
-import { day, useRead } from './common'
+import { day, instant, useRead } from './common'
 
-/** Series colors for benchmarks, in selection order. The portfolio keeps the primary text color. */
+/** Series colors by slot. A benchmark keeps its slot (and color) while selected; a new one takes the lowest free slot.
+ *  The portfolio keeps the primary text color and the widest line. */
 const BENCHMARK_COLORS = ['var(--color-data-1)', 'var(--color-data-4)', 'var(--color-data-3)', 'var(--color-data-5)']
 const spct = (v: number, d = 2) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${(Math.abs(v) * 100).toFixed(d)}%`
 const pp = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${(Math.abs(v) * 100).toFixed(2)} pp`
-const nextDay = (t: string) => new Date(Date.parse(t.slice(0, 10) + 'T00:00:00Z') + 86_400_000).toISOString().slice(0, 10)
+const longDay = (t: string) => day(t, { month: 'short', day: 'numeric', year: 'numeric' })
+const shortDay = (t: string) => day(t, { month: 'short', day: 'numeric' })
+
+/** A selected benchmark: its CoinGecko id, color slot and the listing it was picked from (for labels while loading). */
+interface Selected { id: string; slot: number; name: string; symbol: string }
+const ID = /^[a-z0-9][a-z0-9._-]{0,99}$/
+const storeKey = (portfolioId: string) => `scevia-benchmarks:${portfolioId}`
+/** The stored selection of one portfolio, validated: unknown shapes, duplicate ids or slots are dropped. */
+function loadSelection(portfolioId: string, max = BENCHMARK_COLORS.length): Selected[] {
+  return readStored<Selected[]>(storeKey(portfolioId), [], (raw) => {
+    if (!Array.isArray(raw)) return null
+    const out: Selected[] = []
+    for (const x of raw) {
+      if (!x || typeof x !== 'object') continue
+      const { id, slot, name, symbol } = x as Record<string, unknown>
+      if (typeof id !== 'string' || !ID.test(id) || typeof slot !== 'number' || !Number.isInteger(slot) || slot < 0 || slot >= BENCHMARK_COLORS.length) continue
+      if (out.some((o) => o.id === id || o.slot === slot) || out.length >= max) continue
+      out.push({ id, slot, name: typeof name === 'string' ? name.slice(0, 120) : id, symbol: typeof symbol === 'string' ? symbol.slice(0, 24) : '' })
+    }
+    return out
+  })
+}
+const freeSlot = (xs: Selected[]) => { for (let i = 0; i < BENCHMARK_COLORS.length; i++) if (!xs.some((x) => x.slot === i)) return i; return -1 }
+
+const REASON_SHORT: Record<Exclude<StatReason, null>, string> = { observation_gaps: 'Price gaps', insufficient_duration: 'Too short', complete_loss: 'After total loss' }
+const reasonLong = (r: StatReason, min: number) => (r === 'observation_gaps' ? 'Some dates of the period have no price, so this would be incomplete.'
+  : r === 'insufficient_duration' ? `Needs at least ${min} consecutive full days.` : r === 'complete_loss' ? 'Daily returns after a level of zero are undefined.' : '')
 
 export interface BenchmarkView {
   /** Selection control for the chart toolbar. */
   control: ReactNode
   /** Compared benchmarks' return series (backend values), for the Return chart. */
   series: TimeSeries[]
+  /** The portfolio's return series of the same comparison (backend values over the effective interval), when at
+   *  least one benchmark is compared. The Return chart and its readout use it in place of the report's series. */
+  portfolio: TimePoint[] | null
   /** Statistics and notices under the chart; null when nothing is selected. */
   details: ReactNode
   /** Benchmark returns at an instant, for the chart readout. */
@@ -29,38 +61,50 @@ export interface BenchmarkView {
   selected: number
 }
 
-/** Selection and comparison for the whole-portfolio report. Nothing is requested until an asset is selected. */
+/** Selection and comparison for the whole-portfolio report. Nothing is requested until an asset is selected. The
+ *  selection is kept per portfolio for the browser session, so it survives period changes and revisits. */
 export function useBenchmarks({ portfolioId, from, to, currency, whole, onRange, onWhole }: {
   portfolioId: string; from: string | null; to: string; currency: string; whole: boolean
   onRange: (from: string, to: string) => void; onWhole: () => void
 }): BenchmarkView | null {
   const [offer, setOffer] = useState<{ enabled: boolean; maxAssets: number } | null>(null)
   useEffect(() => { let on = true; void benchmarksOffered().then((o) => on && setOffer(o)); return () => { on = false } }, [])
-  const [ids, setIds] = useState<string[]>([])
-  const [names, setNames] = useState<Record<string, BenchmarkHit>>({})
+  const [state, setState] = useState(() => ({ portfolioId, sel: loadSelection(portfolioId) }))
+  // Another portfolio: its own selection (never the previous portfolio's).
+  if (state.portfolioId !== portfolioId) setState({ portfolioId, sel: loadSelection(portfolioId) })
+  const sel = state.portfolioId === portfolioId ? state.sel : []
+  const update = (f: (xs: Selected[]) => Selected[]) => setState((s) => { const next = f(s.sel); writeStored(storeKey(s.portfolioId), next); return { ...s, sel: next } })
+  const ids = sel.map((x) => x.id)
   const [picking, setPicking] = useState(false)
   const key = whole && from && ids.length ? JSON.stringify(['bench', portfolioId, from, to, currency, ids]) : null
   const r = useRead(key, () => readBenchmarkComparison(portfolioId, { from: from!, asOf: to, currency, ids }))
   const c = r.value
-  const rowOf = (id: string) => c?.rows.find((x) => x.id === id) ?? null
   if (!offer?.enabled) return null
-  const max = offer.maxAssets
-  const remove = (id: string) => setIds((xs) => xs.filter((x) => x !== id))
-  const add = (h: BenchmarkHit) => { setNames((n) => ({ ...n, [h.id]: h })); setIds((xs) => (xs.includes(h.id) || xs.length >= max ? xs : [...xs, h.id])); setPicking(false) }
-  const compared = ids.filter((id) => rowOf(id)?.status === 'compared' && c?.status === 'compared')
-  const colorOf = (id: string) => BENCHMARK_COLORS[ids.indexOf(id) % BENCHMARK_COLORS.length]!
-  const label = (id: string) => { const a = rowOf(id)?.asset ?? names[id]; return a ? `${a.name} (${a.symbol})` : id }
+  const max = Math.min(offer.maxAssets, BENCHMARK_COLORS.length)
+  const rowOf = (id: string) => c?.rows.find((x) => x.id === id) ?? null
+  const remove = (id: string) => update((xs) => xs.filter((x) => x.id !== id))
+  const add = (h: BenchmarkHit) => {
+    update((xs) => { const slot = freeSlot(xs); return xs.some((x) => x.id === h.id) || xs.length >= max || slot < 0 ? xs : [...xs, { id: h.id, slot, name: h.name, symbol: h.symbol }] })
+    setPicking(false)
+  }
+  const ok = c?.status === 'compared'
+  const compared = ok ? ids.filter((id) => rowOf(id)?.status === 'compared') : []
+  const colorOf = (id: string) => BENCHMARK_COLORS[sel.find((x) => x.id === id)?.slot ?? 0]!
+  const label = (id: string) => { const a = rowOf(id)?.asset ?? sel.find((x) => x.id === id); return a && a.symbol ? `${a.name} (${a.symbol.toUpperCase()})` : a?.name ?? id }
   const series: TimeSeries[] = compared.map((id) => ({ id: 'bm-' + id, label: `${label(id)} price return`, color: colorOf(id), width: 1.4,
     points: rowOf(id)!.points.map((p) => ({ t: p.t, v: p.value })) }))
+  const portfolio = c && compared.length ? c.portfolio.points.map((p) => ({ t: p.t, v: p.value })) : null
 
-  const chips = ids.map((id) => {
-    const row = r.loading && !rowOf(id) ? null : rowOf(id)
-    const state = r.error && !row ? 'error' : !row ? 'checking' : row.status === 'compared' && c?.status === 'compared' ? 'compared' : 'unsupported'
+  const chips = sel.map(({ id }) => {
+    const row = rowOf(id)
+    const state = r.loading ? 'checking' : r.error || row?.status === 'error' ? 'error' : row?.status === 'compared' && ok ? 'compared' : row ? 'unsupported' : 'idle'
     return (
       <span key={id} className={cx('bm-chip', state)}>
-        {state === 'compared' ? <i style={{ background: colorOf(id) }} aria-hidden="true" /> : null}
+        <i style={{ background: state === 'compared' ? colorOf(id) : 'transparent', borderColor: colorOf(id) }} aria-hidden="true" />
         <span>{label(id)}</span>
         {state === 'checking' && <small className="t3" aria-live="polite">Checking history…</small>}
+        {state === 'unsupported' && <small className="t3">Not compared</small>}
+        {state === 'error' && <small className="t3">Couldn’t load</small>}
         {row?.asset?.tokenized.length ? <Chip tone="info">Tokenized</Chip> : null}
         <button type="button" className="icon-btn" aria-label={`Remove ${label(id)} benchmark`} onClick={() => remove(id)}>×</button>
       </span>)
@@ -72,56 +116,90 @@ export function useBenchmarks({ portfolioId, from, to, currency, whole, onRange,
       {chips}
       <Button size="sm" variant="ghost" icon="compare" disabled={ids.length >= max} title={ids.length >= max ? `Up to ${max} benchmarks at a time` : undefined} onClick={() => setPicking(true)}>
         {ids.length ? 'Add benchmark' : 'Compare with an asset'}</Button>
-      {ids.length > 1 && <button type="button" className="link" onClick={() => setIds([])}>Clear</button>}
+      {ids.length > 1 && <button type="button" className="link" onClick={() => update(() => [])}>Clear</button>}
       {picking && <BenchmarkPicker selected={ids} max={max} onPick={add} onClose={() => setPicking(false)} />}
     </span>
 
-  const unsupported = c ? ids.map(rowOf).filter((x): x is BenchmarkRow => !!x && x.status !== 'compared') : []
+  const notCompared = ok ? ids.map(rowOf).filter((x): x is BenchmarkRow => !!x && x.status !== 'compared') : c ? ids.map(rowOf).filter((x): x is BenchmarkRow => !!x && (x.status === 'error' || x.status === 'not_listed')) : []
+  // One common interval that resolves every asset with a recovery hint: the latest suggested start and the earliest
+  // suggested end, offered only when the start precedes the end. The backend checks the new interval again.
+  const recoverFrom = notCompared.filter((x) => x.status === 'missing_opening' && x.suggestedFrom).map((x) => x.suggestedFrom!).sort().at(-1) ?? null
+  const recoverTo = notCompared.filter((x) => x.status === 'missing_ending' && x.suggestedThrough).map((x) => x.suggestedThrough!.slice(0, 10)).sort()[0] ?? null
+  const fromDay = recoverFrom ?? from?.slice(0, 10) ?? null, toDay = recoverTo ?? to.slice(0, 10)
+  const recover = (recoverFrom || recoverTo) && fromDay && fromDay < toDay ? { from: fromDay, to: toDay } : null
+  const note = (x: BenchmarkRow): ReactNode => {
+    switch (x.status) {
+      case 'missing_opening': return x.firstObservation ? <>has no price at the start of this period; its first price in the period is {instant(x.firstObservation)}.{x.suggestedFrom ? '' : ' No later start in this period has prices through its end.'} </> : <>has no price at the start of this period. </>
+      case 'missing_ending': return <>has no price at the end of this period{x.lastObservation ? <>; its last price is {instant(x.lastObservation)}</> : null}.{x.suggestedThrough ? '' : ' No shorter interval has prices at both ends.'} </>
+      case 'no_observations': return <>has no prices in this period. </>
+      case 'not_listed': return <>isn’t listed by CoinGecko. </>
+      case 'error': return <>couldn’t be loaded from CoinGecko. {x.retryable ? <><button type="button" className="link" onClick={r.retry}>Try again</button>{c?.retryAfterSeconds && c.retryAfterSeconds > 5 ? ` in about ${Math.ceil(c.retryAfterSeconds)} seconds` : ''}. </> : null}</>
+      default: return null
+    }
+  }
+  const portfolioReason = c?.portfolioReason === 'nonpositive_opening_index' ? 'The portfolio’s return index isn’t positive at the start of this period, so returns from it are undefined.'
+    : c?.portfolioReason === 'no_eligible_point_after_opening' ? 'The portfolio’s time-weighted return has no eligible point after the start of this period.'
+      : 'The portfolio’s time-weighted return isn’t available from the start of this period.'
   const details = !whole || !ids.length ? null : (
     <div className="bm-details" aria-live="polite">
+      {r.loading && <p className="t3" role="status">Checking prices over this period…</p>}
       {r.error && <p className="unavailable" role="status">Benchmark prices couldn’t be loaded. {r.error} <button type="button" className="link" onClick={r.retry}>Try again</button></p>}
-      {c?.status === 'portfolio_return_unavailable' && <p className="unavailable" role="status">The portfolio’s time-weighted return isn’t available from the start of this period, so it can’t be compared. Choose another period.</p>}
-      {unsupported.map((x) => (
+      {c?.status === 'portfolio_return_unavailable' && <p className="unavailable" role="status">{portfolioReason} It can’t be compared. Choose another period.</p>}
+      {ok && c.end && c.requestedEnd && c.end < c.requestedEnd && <p className="t3" role="status">
+        Compared through {instant(c.end)}, the latest point with an eligible portfolio return. The period runs to {instant(c.requestedEnd)}.</p>}
+      {notCompared.map((x) => (
         <p key={x.id} className="bm-note" role="status">
-          <b>{label(x.id)}</b>{' '}
-          {x.status === 'insufficient_history' && x.firstObservation
-            ? <>has prices from {day(x.firstObservation, { month: 'short', day: 'numeric', year: 'numeric' })}, after this period starts. <button type="button" className="link" onClick={() => onRange(nextDay(x.firstObservation!), to.slice(0, 10))}>Compare from {day(nextDay(x.firstObservation) + 'T00:00:00Z', { month: 'short', day: 'numeric' })}</button> or </>
-            : x.status === 'not_listed' ? <>isn’t listed by CoinGecko. </> : <>has no prices for this period. </>}
-          <button type="button" className="link" onClick={() => remove(x.id)}>remove it</button>{x.status === 'insufficient_history' ? '.' : ' and choose another asset.'}
+          <b>{label(x.id)}</b> {note(x)}<button type="button" className="link" onClick={() => remove(x.id)}>Remove it</button>
         </p>))}
-      {c?.status === 'compared' && compared.length > 0 && <BenchmarkTable c={c} ids={compared} label={label} colorOf={colorOf} />}
+      {recover && <p className="bm-note"><button type="button" className="link" onClick={() => onRange(recover.from, recover.to)}>
+        Compare {shortDay(recover.from + 'T00:00:00Z')} – {shortDay(recover.to + 'T00:00:00Z')}</button>
+        <span className="t3">: the common interval where {notCompared.filter((x) => (x.status === 'missing_opening' && x.suggestedFrom) || (x.status === 'missing_ending' && x.suggestedThrough)).length > 1 ? 'these assets have' : 'this asset has'} prices at both ends.</span></p>}
+      {ok && compared.length > 0 && <BenchmarkTable c={c} ids={compared} label={label} colorOf={colorOf} />}
     </div>)
 
   const readout = (t: string) => (compared.length ? <dl className="tip-kv">{compared.map((id) => {
-    const v = rowOf(id)!.points.find((p) => p.t === t)?.value
-    return <Fragment key={id}><dt>{rowOf(id)?.asset?.symbol ?? id}</dt><dd>{v == null ? 'No price' : spct(v)}</dd></Fragment>
+    const v = rowOf(id)!.points.find((p) => p.t === t)
+    const text = v ? (v.value == null ? 'No price' : spct(v.value)) : c?.end && t > c.end ? 'After comparison end' : 'No price'
+    return <Fragment key={id}><dt>{rowOf(id)?.asset?.symbol ?? id}</dt><dd>{text}</dd></Fragment>
   })}</dl> : null)
-  return { control, series, details, readout, selected: ids.length }
+  return { control, series, portfolio, details, readout, selected: ids.length }
+}
+
+function StatCell({ value, reason, min, fmt }: { value: number | null; reason: StatReason; min: number; fmt: (v: number) => string }) {
+  if (value != null) return <td className="r">{fmt(value)}</td>
+  return <td className="r t3" title={reasonLong(reason, min)}>{reason ? REASON_SHORT[reason] : '—'}<span className="sr-only">. {reasonLong(reason, min)}</span></td>
 }
 
 function BenchmarkTable({ c, ids, label, colorOf }: { c: BenchmarkComparison; ids: string[]; label: (id: string) => string; colorOf: (id: string) => string }) {
   const rows = ids.map((id) => c.rows.find((x) => x.id === id)!)
-  const showVol = c.portfolio.volatility != null && rows.every((x) => x.volatility != null)
-  const showDd = c.portfolio.maxDrawdown != null
-  const range = c.start && c.end ? `${day(c.start, { month: 'short', day: 'numeric', year: 'numeric' })} – ${day(c.end, { month: 'short', day: 'numeric', year: 'numeric' })}` : ''
+  const all = [c.portfolio, ...rows]
+  // Volatility needs 30 full days for every series; when none qualifies for the same reason, one note replaces the column.
+  const anyVol = all.some((x) => x.volatility != null)
+  const shared = !anyVol && all.every((x) => x.volatilityReason === all[0]!.volatilityReason) ? all[0]!.volatilityReason : null
+  const showVol = anyVol || !shared
+  const dd = (v: number) => (v < 0 ? spct(v) : 'None')
+  const vol = (v: number) => spct(v, 1).replace('+', '')
+  const range = c.start && c.end ? `${longDay(c.start)} – ${longDay(c.end)}` : ''
   return (
     <div className="dt-wrap">
       <table className="dt compact bm-table" aria-label={`Portfolio and benchmarks, ${range}`}>
-        <caption className="t3">{range}, in {c.currency} <InfoTip label="About benchmark comparison" text="Portfolio: time-weighted return, so deposits and withdrawals don’t count as performance. Benchmarks: CoinGecko price return (no dividends or yield), using the latest hourly price at or before each date of the report. Excess return is the portfolio’s return minus the benchmark’s, in percentage points." /></caption>
-        <thead><tr><th scope="col">Series</th><th scope="col" className="r">Return</th><th scope="col" className="r">Portfolio excess</th>{showDd && <th scope="col" className="r">Max drawdown</th>}{showVol && <th scope="col" className="r">Volatility (ann.)</th>}</tr></thead>
+        <caption className="t3">{range}, in {c.currency} <InfoTip label="About benchmark comparison" text="Portfolio: time-weighted return, so deposits and withdrawals don’t count as performance. Benchmarks: CoinGecko price return (no dividends, distributions or yield; a tokenized stock is the token, not the underlying share), using the latest hourly price at or before each date of the report, at most two hours earlier. Excess return is the portfolio’s return minus the benchmark’s, in percentage points. Volatility is annualized over 365 days from consecutive daily returns." /></caption>
+        <thead><tr><th scope="col">Series</th><th scope="col" className="r">Return</th><th scope="col" className="r">Portfolio excess</th><th scope="col" className="r">Max drawdown</th>{showVol && <th scope="col" className="r">Volatility (ann.)</th>}</tr></thead>
         <tbody>
           <tr><td><span className="bm-key"><i style={{ background: 'var(--color-text-primary)' }} aria-hidden="true" /><b>Portfolio</b></span></td>
             <td className={cx('r', (c.portfolio.ret ?? 0) > 0 && 'gain', (c.portfolio.ret ?? 0) < 0 && 'loss')}>{c.portfolio.ret == null ? '—' : spct(c.portfolio.ret)}</td><td className="r t3">—</td>
-            {showDd && <td className="r">{c.portfolio.maxDrawdown! < 0 ? spct(c.portfolio.maxDrawdown!) : 'None'}</td>}{showVol && <td className="r">{spct(c.portfolio.volatility!, 1).replace('+', '')}</td>}</tr>
+            <StatCell value={c.portfolio.maxDrawdown} reason={c.portfolio.maxDrawdownReason} min={c.minimumIntervals} fmt={dd} />
+            {showVol && <StatCell value={c.portfolio.volatility} reason={c.portfolio.volatilityReason} min={c.minimumIntervals} fmt={vol} />}</tr>
           {rows.map((x) => (
-            <tr key={x.id}><td><span className="bm-key"><i style={{ background: colorOf(x.id) }} aria-hidden="true" />{label(x.id)}{x.asset?.tokenized.length ? <Chip tone="info">{x.asset.tokenized.includes('Tokenized Stocks') ? 'Tokenized stock' : 'Tokenized asset'}</Chip> : null}</span></td>
+            <tr key={x.id}><td><span className="bm-key"><i style={{ background: colorOf(x.id) }} aria-hidden="true" />{label(x.id)}{x.asset?.tokenized.length ? <Chip tone="info">{x.asset.tokenized.includes('Tokenized Stocks') ? 'Tokenized stock' : 'Tokenized asset'}</Chip> : null}</span>
+              {x.observed < x.scheduled && <small className="t3 bm-cov">Prices on {x.observed} of {x.scheduled} dates</small>}</td>
               <td className={cx('r', (x.ret ?? 0) > 0 && 'gain', (x.ret ?? 0) < 0 && 'loss')}>{x.ret == null ? '—' : spct(x.ret)}</td>
               <td className={cx('r', (x.excess ?? 0) > 0 && 'gain', (x.excess ?? 0) < 0 && 'loss')}>{x.excess == null ? '—' : pp(x.excess)}</td>
-              {showDd && <td className="r">{x.maxDrawdown == null ? <span className="t3" title="Some dates have no price">—</span> : x.maxDrawdown < 0 ? spct(x.maxDrawdown) : 'None'}</td>}
-              {showVol && <td className="r">{spct(x.volatility!, 1).replace('+', '')}</td>}</tr>))}
+              <StatCell value={x.maxDrawdown} reason={x.maxDrawdownReason} min={c.minimumIntervals} fmt={dd} />
+              {showVol && <StatCell value={x.volatility} reason={x.volatilityReason} min={c.minimumIntervals} fmt={vol} />}</tr>))}
         </tbody>
       </table>
-      {!showVol && <p className="t3">Volatility is shown for periods with at least {c.minimumIntervals} full days.</p>}
+      {!showVol && <p className="t3">Volatility: {reasonLong(shared, c.minimumIntervals)}</p>}
       <p className="t3 bm-attr">Data provided by <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">CoinGecko</a></p>
     </div>)
 }

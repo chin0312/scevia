@@ -1107,7 +1107,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       } catch (error) {
         if (error instanceof BenchmarkUpstreamError) {
           if (error.retryAfterSeconds) reply.header('retry-after', String(Math.ceil(error.retryAfterSeconds)))
-          return reply.code(503).send(errorBody(request.id, error.code, 'Asset search is temporarily unavailable.'))
+          return reply.code(error.retryable ? 503 : 502).send(errorBody(request.id, error.code, 'Asset search is temporarily unavailable.'))
         }
         throw error
       }

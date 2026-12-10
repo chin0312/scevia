@@ -55,12 +55,20 @@ price per comparison date (used for reconciliation) appears only inside the comp
 - **History windows.** History is read in fixed 90-day windows aligned to the Unix epoch, so every window is hourly.
   - A window that ended more than two hours ago is immutable and is cached for 24 hours.
   - The current window is cached for 10 minutes.
-  - A year-long comparison needs at most five windows per asset.
-- **Shared caches.** Searches (200 entries), asset identities (1,000) and history windows (240, about 8 MB) are bounded LRUs. They hold public market data shared by every viewer, and no owner or portfolio state enters their keys.
+  - A 366-day comparison (plus the two-hour tolerance) touches at most `MAX_WINDOWS_PER_ASSET` = 6 windows per asset, when it starts just before a window boundary.
+- **Shared caches.** Searches (200 entries), asset identities (1,000) and history windows (400 entries and 8 MB, measured as packed `Float64Array` bytes, 16 bytes a point) are bounded LRUs. Expired entries are dropped on read; when the window in progress expires under concurrent readers, the coalescing map lets exactly one refresh reach CoinGecko (tested). They hold public market data shared by every viewer, and no owner or portfolio state enters their keys.
 - **Owner-specific data.** The portfolio series is owner data. It is memoized per portfolio, period, currency, evidence mode and PostgreSQL snapshot of the reading transaction, with at most 8 entries. The Performance report and the benchmark comparison share one computation. Any commit changes the snapshot, so a result never outlives the data it was computed from. The comparison response is not stored in the HTTP read cache, because a window that is still in progress can change without a database commit.
-- **Coalescing.** Identical upstream reads in flight are coalesced, so concurrent viewers share one call.
-- **Retries.** A 429, a 5xx, a timeout (8 s) or a network failure is retried twice with backoff (0.5 s, then 1.5 s). A 429 waits for its `Retry-After`, capped at 5 s. A final 429 returns `503 benchmark_rate_limited` with `Retry-After`, and other failures return `503 benchmark_upstream_unavailable`. Failures are never cached. Responses are size-limited.
-- **Call limits.** An in-process limit of 60 calls per minute and 3,000 per UTC day applies in every mode. Where the database is writable, the durable shared provider budget (`coingecko`: 250 per minute, 300,000 per month) is reserved as well. The public read-only demo can't record that budget, which is why the in-process limit exists.
+- **Coalescing and concurrency.** Identical upstream reads in flight are coalesced, so concurrent viewers share one call. At most 4 upstream calls run at once (`MAX_CONCURRENT`), and at most 64 distinct reads may be outstanding (`MAX_OUTSTANDING`); beyond that a request fails fast with `benchmark_busy` (retryable) instead of queueing without bound.
+- **Retries.**
+  - A 5xx, a timeout (8 s) or a network failure is retried twice with backoff (0.5 s, then 1.5 s).
+  - A 429 is retried only after its `Retry-After` (default 2 s). If CoinGecko asks for more than 5 s, the request isn't held open: it returns `503 benchmark_rate_limited` with that `Retry-After` (capped at 3,600 s), and the UI offers *Try again*.
+  - 400, 401, 403 and 422 are permanent (`benchmark_upstream_rejected`, 502) and never retried. 404 means the asset isn't listed.
+  - A malformed, non-JSON or oversized body is `benchmark_upstream_invalid` (502), never a crash or a silent empty series.
+  - Failures are never cached.
+- **Per-asset failure.** Each asset is read independently. If one fails, the others are still compared; the failed one is returned as `{ id, listed: null, error, retryable }` with a top-level `retryAfterSeconds`. Only when every asset fails does the route answer 503 (retryable) or 502. The web client doesn't reuse such a partial response, so *Try again* refetches even for the pinned hosted Sample.
+- **Call limits.** An in-process limit of 60 calls per minute and 3,000 per UTC day applies in every mode. Where the database is writable, a separate durable budget (`coingecko_benchmarks`: 60 per minute, 3,000 per day, 60,000 per month) is reserved as well, so benchmarks can't exhaust the shared `coingecko` budget used for FX and underlying references. The public read-only demo can't record a durable budget, so there only the in-process limit applies.
+- **What isn't durable.** The in-process limit and caches live in one Node process. They reset on restart and are not shared across replicas; the deployment is a single replica, and no Redis or paid service is used. Scaling out would multiply the in-process limit by the replica count, so it must be revisited before that.
+- **Worst case.** A cold comparison of 4 assets over 366 days: 4 × (1 identity + 6 windows) = 28 first attempts, and at most 3 attempts each, so 84 calls. Searches add at most 3 calls each. Against the plan's 500 per minute, the 60-per-minute limit caps a burst well below it.
 
 ## Validation and limits
 
@@ -71,7 +79,7 @@ price per comparison date (used for reconciliation) appears only inside the comp
   - `asOf` not in the future;
   - currency `USD`, `EUR` or `GBP`.
 - Rate limits: 60 searches and 30 comparisons per minute per client.
-- Four assets: five lines (the portfolio plus four) stay distinguishable with the categorical data colors. A cold year-long comparison then costs at most 4 × (1 identity + 5 windows) = 24 calls.
+- Four assets: five lines (the portfolio plus four) stay distinguishable with the categorical data colors. Each asset keeps its color slot while selected. A cold year-long comparison costs at most 28 calls (84 with every retry).
 
 ## Calculation
 
@@ -81,7 +89,8 @@ See [METHODOLOGY.md](../../docs/METHODOLOGY.md#benchmark-comparison). In summary
 - **Benchmark price.** The latest hourly observation at or before each point, no more than two hours old, with no later observation and no interpolation.
 - **Portfolio.** Its time-weighted index, rebased to the comparison start.
 - **Statistics.** Return, excess return in percentage points, and maximum drawdown from the prior peak. Annualized volatility is shown only with at least 30 consecutive UTC-day intervals.
-- **Coverage.** An asset without a price at the opening is not compared. Its first observation is returned, so the UI can offer a later common start.
+- **Coverage.** `compared`, `missing_opening` (with `suggestedFrom` only when a later start is priced through the end), `missing_ending` (with `suggestedThrough`), `no_observations` and `not_compared` (portfolio return unavailable). First and last observations are those inside the interval. Gaps stay gaps.
+- **Edge cases.** Zero is a valid level (−100% is distinct from unavailable); non-finite and negative values are missing; a non-positive opening portfolio index makes the comparison unavailable; no NaN or Infinity is ever emitted.
 
 ## Authorization and deployment
 
@@ -125,7 +134,7 @@ These are local loopback measurements, not Railway performance.
   - Bitcoin −25.656%;
   - Solana −10.081%;
   - SP500 xStock −2.419%.
-- `spacex-xstocks` was reported as `insufficient_history`, first observation 2026-06-12 17:00. The UI's *Compare from Jun 13* produced a common comparison over Jun 13 – Dec 8.
+- `spacex-xstocks` was reported as missing its opening price (then `insufficient_history`, now `missing_opening`), first observation 2026-06-12 17:00. The UI's *Compare from Jun 13* produced a common comparison over Jun 13 – Dec 8.
 
 **Reconciliation**
 
@@ -171,10 +180,14 @@ These rules were checked on the [official listing](https://superteam.fun/earn/li
 - Its numbers reconcile to the provider and to the portfolio engine (see Acceptance evidence above).
 - Solana use predates the feature and is genuine: Jupiter prediction-market positions, with JUPUSD valued from CoinGecko's exact Solana token reference. Tokenized stocks such as xStocks can be benchmarks.
 
-**Not yet verified or done (not submitted)**
+**Verified on the official listing (11 Dec 2026)**
 
-- Repository visibility.
-- The Excluded Countries List.
-- The exact submission deadline: the listing metadata says 15 Dec 2026 at 23:59 UTC, but the page doesn't state one.
-- Whether the maintainer's existing CoinGecko plan, rather than the free hackathon key, is acceptable.
-- The README sections and the demo video.
+- The page states no explicit submission deadline ("before the deadline"). Its dated items: key access form by 12 Dec 23:59 UTC, winners announced 22 Dec 2026, key access ends 31 Dec 2026. The listing metadata seen on 10 Dec said submissions close 15 Dec 2026 23:59 UTC; treat that as unconfirmed until the submission form shows it.
+- Judging: usefulness, CoinGecko data at work, execution (runs from the README), Solana integration, design and demo ("a clear 3-minute story").
+- The repository is public.
+
+**Unresolved (not claimed)**
+
+- Regional eligibility under CoinGecko's Excluded Countries List: for the entrant to confirm.
+- Whether the maintainer's existing paid CoinGecko plan, rather than the free hackathon key, is acceptable: the listing doesn't say. Either way the key stays server-side.
+- The demo video and screenshots: to be recorded by the maintainer (the 3-minute sequence is in the README). Nothing has been submitted.

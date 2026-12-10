@@ -1640,26 +1640,37 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         if (error instanceof Error && error.message === 'analytics_replay_limit') return reply.code(422).send({ error: { code: error.message } })
         throw error
       }
-      try {
-        const assets = await Promise.all(ids.map((id) => benchmarks.asset(id)))
-        const listed = ids.filter((_, i) => assets[i])
-        const histories = await Promise.all(listed.map((id) => benchmarks.history(id, currency, Date.parse(from), Date.parse(asOf))))
-        const comparison = compareBenchmarks(portfolio.history.map((p) => ({ asOf: p.asOf, eligible: p.eligible, index: p.index })),
-          listed.map((id, i) => ({ id, prices: histories[i]! })), OBSERVATION_TOLERANCE_MS)
-        return {
-          currency, from, asOf,
-          provider: { name: 'CoinGecko', series: 'market_chart_range_hourly', observation: 'latest_at_or_before_point', toleranceMs: OBSERVATION_TOLERANCE_MS,
-            measure: 'price_return' },
-          portfolioMethodology: portfolio.methodology, portfolioTwr: portfolio.twr, portfolioMaximumDrawdown: portfolio.maximumDrawdown,
-          assets: ids.map((id, i) => (assets[i] ? { ...assets[i]!, listed: true } : { id, listed: false })),
-          comparison,
+      // Each asset is read on its own: one asset's provider failure doesn't discard the others.
+      const settled = await Promise.all(ids.map(async (id) => {
+        try {
+          const asset = await benchmarks.asset(id)
+          if (!asset) return { id, asset: null, prices: null, error: null }
+          return { id, asset, prices: await benchmarks.history(id, currency, Date.parse(from), Date.parse(asOf)), error: null }
+        } catch (error) {
+          if (error instanceof BenchmarkUpstreamError) return { id, asset: null, prices: null, error }
+          throw error
         }
-      } catch (error) {
-        if (error instanceof BenchmarkUpstreamError) {
-          if (error.retryAfterSeconds) reply.header('retry-after', String(Math.ceil(error.retryAfterSeconds)))
-          return reply.code(503).send({ error: { code: error.code } })
-        }
-        throw error
+      }))
+      const failed = settled.filter((x) => x.error)
+      if (failed.length === ids.length) {
+        // Nothing to show: the whole request is retryable (or not) as its first failure says.
+        const error = failed[0]!.error!
+        if (error.retryAfterSeconds) reply.header('retry-after', String(Math.ceil(error.retryAfterSeconds)))
+        return reply.code(error.retryable ? 503 : 502).send({ error: { code: error.code } })
+      }
+      const listed = settled.filter((x) => x.prices)
+      const comparison = compareBenchmarks(portfolio.history.map((p) => ({ asOf: p.asOf, eligible: p.eligible, index: p.index })),
+        listed.map((x) => ({ id: x.id, prices: x.prices! })), OBSERVATION_TOLERANCE_MS)
+      const retryAfter = Math.max(0, ...failed.map((x) => x.error!.retryAfterSeconds ?? 0))
+      return {
+        currency, from, asOf,
+        provider: { name: 'CoinGecko', attribution: 'Data provided by CoinGecko', series: 'market_chart_range_hourly', observation: 'latest_at_or_before_point',
+          toleranceMs: OBSERVATION_TOLERANCE_MS, measure: 'price_return' },
+        portfolioMethodology: portfolio.methodology, portfolioTwr: portfolio.twr, portfolioMaximumDrawdown: portfolio.maximumDrawdown,
+        assets: settled.map((x) => (x.asset ? { ...x.asset, listed: true }
+          : x.error ? { id: x.id, listed: null, error: x.error.code, retryable: x.error.retryable } : { id: x.id, listed: false })),
+        ...(failed.length ? { retryAfterSeconds: retryAfter || null } : {}),
+        comparison,
       }
     })
 
