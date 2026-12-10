@@ -6,6 +6,8 @@ _Last updated: 2026-11-25_
 
 ## Current state
 
+- **Public release:** the Scenario Lab release (`0dc72c2`, PR #16) is live on the public read-only demo as of 2026-12-10. Configuration, Sample reconciliation and acceptance are recorded in `backend/docs/DEPLOYMENT_READINESS.md` and `backend/docs/PERFORMANCE.md`. Secure public beta and personal portfolio connectivity are not complete.
+
 - **Frontend:** all four modules are built (Overview, Analytics, Risk, Scenario Lab). It is a dark-only design system enforced by lint.
 - **Data:** a deterministic **sample portfolio** (`web/src/data/sample.ts`), the development `fixture` workspace, used for exploring and tests. Without the development connection there is no backend, no auth and no account connections, and the Demo portfolio reports itself unavailable. With it (`VITE_SCEVIA_NATIVE=1`, development only), backend portfolios use the same pages bound to the backend's results (see *Phase 10B* below).
 - **Workspace boundary:** `data/workspace.ts` (`WorkspaceService`, contract readers) + `lib/workspaceContext.tsx` (selected workspace, revisions, per-stream freshness, refresh). See *Workspace boundary and integration handoff* below.

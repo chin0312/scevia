@@ -1,20 +1,20 @@
 # Post-deployment product roadmap
 
-[Issue #2](https://github.com/chin0312/scevia/issues/2) remains the acceptance record for Phases 0–11. The public read-only demo is reachable. Secure self-service access to private portfolios has separate Phase 11 requirements. PR #1 is merged. PR #14 remains open as an onboarding reference. PR #15 merged and deployed. PR #22 merged the deployment evidence. PR #16 integrates current main and remains open. Issues #18–21 track release defects and operational follow-up.
+[Issue #2](https://github.com/chin0312/scevia/issues/2) remains the acceptance record for Phases 0–11. The public read-only demo is reachable. Secure self-service access to private portfolios has separate Phase 11 requirements. PR #1 is merged. PR #14 remains open as an onboarding reference. PR #15 merged and deployed. PR #22 merged the deployment evidence. PR #16 (Scenario Lab) merged as `0dc72c2` and was deployed to the public demo on 2026-12-10 after production acceptance. Issues #18, #19 and #21 are closed. Issue #20 stays open for the shared proxy rate limit and continued production observation.
 
 [Follow-up issue #17](https://github.com/chin0312/scevia/issues/17) tracks the work below.
 
 ## P0 · Core product and activation
 
-- [ ] Complete Scenario Lab in PR #16. Validate portfolio and independent Build, Analyze and Compare, frozen references, saved drafts, and read-only public example provisioning.
+- [x] Complete Scenario Lab in PR #16. Released 2026-12-10 (`0dc72c2`). Portfolio and independent Build, Analyze and Compare, frozen references, the research example with three variants, Replay and read-only public provisioning passed production acceptance at desktop and mobile widths.
 - [x] Ship hosted performance in PR #15 and record rollout in PR #22.
-- [ ] Complete integrated financial and hosted acceptance, including Issues #18–21. Issue #20 remains open for comparable browser measurements and production observation.
-- [ ] Start onboarding in a separate PR after Scenario Lab acceptance. Review PR #14 for reusable work. Let users research examples or start from scratch before connecting a portfolio. Make Sample optional. Give Overview, Analytics and Risk actionable empty states. Keep Sample records separate from personal portfolios.
+- [x] Complete integrated financial and hosted acceptance, including Issues #18, #19 and #21. Issue #20 remains open for the shared proxy rate limit and continued production observation.
+- [ ] Start onboarding in a separate PR (unblocked by the Scenario Lab release; can run in parallel with benchmarking). Review PR #14 for reusable work. Let users research examples or start from scratch before connecting a portfolio. Make Sample optional. Give Overview, Analytics and Risk actionable empty states. Keep Sample records separate from personal portfolios.
 - [ ] Complete authorized read-only personal portfolio connections and reconciliation. Support connected, manual, imported and Paper portfolios. Treat CSV and manual records as first-class sources. Preserve provider permissions, owner isolation and the data lifecycle.
 
 ## P1 · Improve the existing analysis
 
-- [ ] Design searchable optional CoinGecko benchmarks in Analytics Performance, with no default selection. Support multiple assets, aligned dates and scope, flow-adjusted portfolio returns, and valid excess return, volatility and drawdown. Verify asset identity, coverage, total-return methodology, tokenized RWA distinctions, permissions, plan entitlements, attribution and cost. Use bounded cached acquisition. Consider competition eligibility and deadlines separately from the product decision.
+- [ ] Design searchable optional CoinGecko benchmarks (unblocked; can run in parallel with onboarding) in Analytics Performance, with no default selection. Support multiple assets, aligned dates and scope, flow-adjusted portfolio returns, and valid excess return, volatility and drawdown. Verify asset identity, coverage, total-return methodology, tokenized RWA distinctions, permissions, plan entitlements, attribution and cost. Use bounded cached acquisition. Consider competition eligibility and deadlines separately from the product decision.
 - [ ] Keep the experience USD-centric. Preserve native funding constraints, qualified FX and historical accounting. Keep native balances and reporting preferences in Portfolio Accounts or Settings where appropriate.
 - [ ] Audit trading costs and capital efficiency before extending analysis. Prioritize gross and net returns, actual fees, entries and exits, holding periods, turnover and liquidity. Historical slippage requires eligible contemporaneous execution reference evidence.
 
