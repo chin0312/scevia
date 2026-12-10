@@ -240,4 +240,4 @@ These rules were checked on the [official listing](https://superteam.fun/earn/li
 
 - Regional eligibility under CoinGecko's Excluded Countries List: for the entrant to confirm.
 - Whether the maintainer's existing paid CoinGecko plan, rather than the free hackathon key, is acceptable: the listing doesn't say. Either way the key stays server-side.
-- The demo video: to be recorded by the maintainer from the production sequence in the README. Screenshots from production are in `docs/screenshots/benchmarks/`. Nothing has been submitted.
+- The demo video: to be recorded by the maintainer from the sequence in `docs/HACKATHONS.md`. Screenshots from production are in `docs/screenshots/benchmarks/` and shown there. Nothing has been submitted.
