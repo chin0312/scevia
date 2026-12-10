@@ -46,7 +46,7 @@ const REASON: Record<string, string> = {
   history_starts_after_period_start: 'The history starts after the period’s opening.',
   eligible_cash_flow_schedule_or_unique_bounded_root_missing: 'The external flows don’t give a single bounded rate.',
 }
-export const reasonText = (code: string | null) => (code ? REASON[code] ?? code.replaceAll('_', ' ') : 'Unavailable.')
+export const reasonText = (code: string | null) => (code ? REASON[code] ?? code.replaceAll('_', ' ') : 'Not enough evidence for this view.')
 export const QUALITY: Record<Quality, string> = { unavailable: 'Unavailable', carry_forward_reference_estimate: 'Estimate', reconstructed_selected_value: 'Reconstructed' }
 export const QUALITY_HELP: Record<Quality, string> = {
   unavailable: 'No valuation for this point.',
@@ -59,7 +59,10 @@ export const QualityChip = ({ q }: { q: Quality | null }) => (q === 'carry_forwa
 export function Unavailable<T>({ r, what }: { r: Outcome<T>; what: string }) {
   if (r.ok) return null
   if (r.code === 'loading_scope') return <p className="unavailable" role="status">Loading {what.toLowerCase()}…</p>
-  return <p className="unavailable" role="status">{what} unavailable. {r.kind === 'not_eligible' ? reasonText(r.code) : FAILURE_TEXT[r.kind]} <span className="mono">{r.kind === 'not_eligible' ? '' : r.code}</span></p>
+  // The evidence doesn't support this view: say why. A failure: say what couldn't load and what to do; the backend's
+  // code stays available to support (title), not in the sentence.
+  if (r.kind === 'not_eligible') return <p className="unavailable" role="status">{what}: {reasonText(r.code)}</p>
+  return <p className="unavailable" role="status" title={r.code}>Couldn’t load {what.toLowerCase()}. {FAILURE_TEXT[r.kind]}</p>
 }
 
 /** One backend read keyed by its inputs: a result for another key is never shown, and `retry` reads again. */

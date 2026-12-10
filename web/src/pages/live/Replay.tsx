@@ -49,7 +49,7 @@ const dec = (v: string) => { const p = parseDecimal(v, 8); return p.ok ? (p as {
 const DIMENSION: Record<string, string> = { period: 'Same period', reporting: 'Same reporting currency', methodology: 'Same methodology', fees: 'Same fee assumptions', sharedEvidence: 'No shared evidence changed', grid: 'Common valuation dates', coverage: 'Complete coverage' }
 const REASON: Record<string, string> = {
   missing_execution_reference: 'no reference price near that date', entry_not_constructed: 'its entry wasn’t constructed', missing_trading_window: 'the market’s trading window isn’t verified',
-  insufficient_cash: 'not enough cash in its account', outside_window: 'outside the replay window', unknown_hypothetical_fee: 'fee unknown', assumed_trading_window: 'trading window assumed',
+  insufficient_cash: 'not enough cash in its account', outside_window: 'outside the replay window', unknown_hypothetical_fee: 'no fee set', assumed_trading_window: 'trading window assumed',
 }
 const reason = (c: string) => REASON[c] ?? c.replace(/^replay_/, '').replaceAll('_', ' ')
 const errText = (e: unknown) => {
@@ -267,7 +267,7 @@ function ReplayResult({ s, d, title }: { s: ReplaySummary; d: ReplayDetail; titl
           yFmt={(v) => v.toLocaleString('en-US', { maximumFractionDigits: 0 })}
           readout={(t) => { const h = d.history.find((x) => x.asOf === t); return h && <><div className="t3">{instant(t)}</div><b>{h.value != null ? native(String(h.value), s.currency) : `Known part ${native(h.known == null ? null : String(h.known), s.currency)}`}</b>{h.quality && <div className="t3">{h.quality.replaceAll('_', ' ')}</div>}</> }} />
       : <p className="unavailable">Needs at least two valued dates.</p>}
-    {!complete && d.history.length > 1 && <p className="t3">The complete value is unavailable on these dates; the dashed line is only the part with known values.</p>}
+    {!complete && d.history.length > 1 && <p className="t3">Some positions have no reference price on these dates, so the dashed line covers only the positions with one.</p>}
     <h4 className="comp-h">Funding</h4>
     <div className="dt-wrap"><table className="dt compact"><thead><tr><th scope="col">Account</th><th scope="col" className="r">Starting capital</th><th scope="col" className="r">Lowest known cash</th><th scope="col" className="r">Closing cash</th></tr></thead>
       <tbody>{d.funding.map((b) => <tr key={b.id}><td>{venueName(b.venue)} {b.asset}</td><td className="r">{native(b.capital, b.asset)}</td><td className="r">{native(b.minimumKnownCash, b.asset)}</td><td className="r">{b.closingCash == null ? '—' : native(b.closingCash, b.asset)}</td></tr>)}</tbody></table></div>

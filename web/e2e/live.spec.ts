@@ -269,7 +269,7 @@ test('failures: each result fails on its own, named, and never falls back to Sam
     : path.endsWith('/analytics/performance') ? { status: 422, body: { error: { code: 'analytics_range_limit' } } } : undefined))
   await openDemo(page)
   await expect(page.locator('.hero-fig')).toHaveText('$99.21USD') // the valuation still shows
-  await expect(page.locator('#allocation')).toContainText('Allocation unavailable. The backend couldn’t calculate this.')
+  await expect(page.locator('#allocation')).toContainText('Couldn’t load allocation. Scevia couldn’t calculate this just now. Try again')
   await expect(page.locator('main')).not.toContainText('Sample')
 })
 
@@ -281,7 +281,7 @@ test('failures: authorization and invalid responses are named, not shown as empt
   await page.unrouteAll()
   await backend(page, (path) => (path.endsWith('/tracking/valuation') ? { body: { asOf: 1 } } : undefined))
   await page.getByRole('button', { name: 'Try again' }).click()
-  await expect(page.locator('.ws-state-card')).toContainText('returned a response Scevia couldn’t read')
+  await expect(page.locator('.ws-state-card')).toContainText('received a response it couldn’t read')
 })
 
 test('refresh: a failed refresh keeps the previous backend result, labelled as not refreshed', async ({ page }) => {
@@ -637,7 +637,7 @@ test('Scenario Lab without any portfolio: the native research example opens, ana
   const example = { id: 'cross-venue-research', version: 'test', name: 'Cross-venue research example', referenceDate: '2026-12-09T16:00:00.000Z', complete: true,
     capital: { hyperliquid: '300' },
     markets: [{ key: 'a', provider: 'hyperliquid', nativeMarket: '1', instrument: A, asset: 'USDC', category: 'Crypto' }, { key: 'b', provider: 'hyperliquid', nativeMarket: '2', instrument: B, asset: 'USDC', category: 'Sports' }],
-    variants: [{ id: 'balanced', name: 'Balanced', description: '', amounts: { a: '100', b: '100' } }, { id: 'tilt', name: 'Crypto tilt', description: '', amounts: { a: '200', b: '0' } }] }
+    variants: [{ id: 'balanced', name: 'Balanced', description: '', amounts: { a: '100', b: '100' } }, { id: 'tilt', name: 'Crypto tilt with a deliberately long research variant name', description: '', amounts: { a: '200', b: '0' } }] }
   const baselines: { mode?: string; asOf?: string }[] = []
   let failVariants = true
   // One evaluation per request: each purchase buys at the frozen mark and is held at that mark.
@@ -650,6 +650,8 @@ test('Scenario Lab without any portfolio: the native research example opens, ana
       operations: ops.map((o) => ({ instrument: o.instrument, delta: String(Number(o.amount) / 0.5), feeStatus: 'excluded', feeAmount: '0', realized: '0' })), positions,
       settlement: { verified: { coverage: 'complete_selected_scope', cashInclusive: { worst: String(300 - spent), best: String(300 + spent) }, result: { status: 'exact' } }, conditional: {} },
       additionalCapitalRequired: '0', knownAdditionalCapitalRequired: '0' }],
+      jointSettlement: { before: { status: 'exact', reason: null, worst: '300', best: '300', payoutWorst: '0', payoutBest: '0', cash: '300' },
+        verified: { status: 'exact', reason: null, worst: String(300 - spent), best: String(300 + spent * 400), payoutWorst: '0', payoutBest: String(spent * 401), cash: String(300 - spent) } },
       reporting: { currency: 'USD', startingValue: '300', endingValue: '300', investmentGain: '0', fees: '0', references: { USDC: { rate: '1' } } } }
   }
   await backend(page, (path, _q, method) => {
@@ -684,8 +686,25 @@ test('Scenario Lab without any portfolio: the native research example opens, ana
   failVariants = false
   await page.getByRole('button', { name: 'Try again' }).click()
   const pick = page.getByRole('region', { name: 'Scenarios to compare' })
-  await expect(pick.getByLabel('Include Crypto tilt in the comparison')).toBeChecked()
+  await expect(pick.getByLabel('Include Crypto tilt with a deliberately long research variant name in the comparison')).toBeChecked()
   await expect(page.getByRole('heading', { name: 'Capital deployment' })).toBeVisible()
+  // Settlement range labels: names, worst and best values never overlap at desktop, narrow desktop and phone widths.
+  for (const width of [1440, 1024, 390]) {
+    await page.setViewportSize({ width, height: 900 })
+    const chart = page.locator('#c-range svg')
+    await expect(chart).toBeVisible()
+    const overlaps = await chart.evaluate((svg) => svg.querySelectorAll('g[opacity]').length && [...svg.querySelectorAll('g[opacity]')].flatMap((g) => {
+      const name = g.querySelector('text.name') as SVGTextElement, clip = name.getAttribute('clip-path')
+      const nameBox = name.getBoundingClientRect()
+      const right = clip ? Math.min(nameBox.right, svg.querySelector(clip.slice(4, -1) + ' rect')!.getBoundingClientRect().right) : nameBox.right
+      const labels = [...g.querySelectorAll('text.lbl')].map((t) => t.getBoundingClientRect())
+      const sameLine = (b: DOMRect) => b.bottom > nameBox.top + 1 && b.top < nameBox.bottom - 1
+      return [...labels.filter((b) => sameLine(b) && b.left < right - 1), ...labels.filter((b, i) => labels.some((c, j) => j > i && b.left < c.right && c.left < b.right && b.top < c.bottom && c.top < b.bottom))]
+        .map((b) => `${Math.round(b.left)}<${Math.round(right)}`)
+    }))
+    expect(overlaps, `width ${width}`).toEqual([])
+  }
+  await page.setViewportSize({ width: 1280, height: 900 })
   // No placeholder states anywhere on the page, including the shell (no portfolio means no data status to report).
   await expect(page.getByRole('button', { name: /^Data status/ })).toHaveCount(0)
   await expect(page.getByText(/Unavailable|Unclassified|Unknown/)).toHaveCount(0)

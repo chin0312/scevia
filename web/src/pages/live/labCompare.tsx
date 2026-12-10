@@ -261,8 +261,8 @@ export function CompareView({ root, others = [], draft, actual, info, onOpen, on
                 })}
               </tr>
             ))}
-            <tr><th scope="row" className="sticky" style={{ fontWeight: 'var(--font-weight-regular)' }}>Value change, % of own start <InfoTip text="The backend’s normalized change: ending value against the starting value plus added capital. Shown only when every scenario is funded and has a positive starting value." /></th>
-              {cols.map((x) => <td key={x.key} className={cx('r', x.key === DRAFT && 'is-active')}>{x.actual ? <span className="t3">—</span> : x.M.normalized == null ? <span className="t3">—</span> : `${x.M.normalized > 0 ? '+' : x.M.normalized < 0 ? '−' : ''}${Math.abs(x.M.normalized * 100).toFixed(2)}%`}</td>)}</tr>
+            {cols.every((x) => x.actual || x.M.normalized != null) && cols.some((x) => !x.actual) && <tr><th scope="row" className="sticky" style={{ fontWeight: 'var(--font-weight-regular)' }}>Value change, % of own start <InfoTip text="The backend’s normalized change: ending value against the starting value plus added capital. Shown only when every scenario is funded and has a positive starting value." /></th>
+              {cols.map((x) => <td key={x.key} className={cx('r', x.key === DRAFT && 'is-active')}>{x.actual || x.M.normalized == null ? <span className="t3" aria-label="Not applicable to the start">—</span> : `${x.M.normalized > 0 ? '+' : x.M.normalized < 0 ? '−' : ''}${Math.abs(x.M.normalized * 100).toFixed(2)}%`}</td>)}</tr>}
           </tbody>
         </table>
       </div>

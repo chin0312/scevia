@@ -415,6 +415,48 @@ describe('migrations and canonical persistence', () => {
     expect((await single()).json()).toMatchObject({ error: { code: 'financial_knowledge_time_unavailable' } })
   })
 
+  // Issue #19: a platform's current value is the tracking valuation's complete account values at its cutoff. A carried
+  // reference stays a reference value, a missing mark leaves the account unvalued, and nothing is filled in.
+  const trackedAccounts = async (marks: Record<string, string | null>, staleY = false) => {
+    const app = await createTestApp()
+    const headers = { authorization: `Bearer ${TOKEN}` }
+    const prefix = `/v1/portfolios/${PORTFOLIO_ID}`
+    const now = Date.now(), at = (ms: number) => new Date(ms).toISOString()
+    const row = (account: string, id: string, t: string, type: string, rest: string) => `import,${account},${id},${t},,${type},${rest}`
+    const accounts = { a1: 'X', a2: 'Y', a3: 'Z' }
+    const csv = ['venue,account,id,timestamp,sequence,type,instrument,asset,quantity,price,amount,fee,fee_asset,coverage_through',
+      ...Object.entries(accounts).flatMap(([a, i]) => [
+        row(a, 'c', '2025-01-01T00:00:00Z', 'opening_cash', ',USD,,,100,,,'), row(a, 'i', '2025-01-01T00:00:00Z', 'opening_inventory', ',USD,,,,,,'),
+        row(a, 'h', '2025-01-01T00:00:00Z', 'history_complete', `,USD,,,,,,${at(now + 60_000)}`),
+        row(a, 'b', '2025-01-01T01:00:00Z', 'buy', `${i},USD,10,0.4,,0,USD,`),
+        ...(marks[i] == null ? [] : [row(a, 'm', i === 'Y' && staleY ? '2025-01-01T02:00:00Z' : at(now - 60_000), 'mark', `${i},USD,,${marks[i]},,,,`)]),
+      ]),
+    ].join('\n')
+    const preview = await app.inject({ method: 'POST', url: prefix + '/imports/preview', headers, payload: { csv } })
+    expect(preview.statusCode, preview.body).toBe(200)
+    const { batchId, reviewRevision } = preview.json()
+    expect((await app.inject({ method: 'POST', url: prefix + '/imports/' + batchId + '/confirm?reviewRevision=' + reviewRevision, headers })).statusCode).toBe(200)
+    const v = (await app.inject({ method: 'GET', url: prefix + '/tracking/valuation', headers })).json()
+    return { v, account: (a: string) => v.cash.find((c: { account: string }) => c.account === a) }
+  }
+
+  it('values every account of a platform at current eligible marks and reconciles the reporting value (Issue #19)', async () => {
+    const { v, account } = await trackedAccounts({ X: '0.5', Y: '0.3', Z: '0.4' })
+    expect([account('a1').portfolioValue, account('a2').portfolioValue, account('a3').portfolioValue]).toEqual(['101', '99', '100'])
+    expect(v.holdings.map((h: { markStatus: string }) => h.markStatus)).toEqual(['estimated', 'estimated', 'estimated']) // an imported mark is a current estimate
+    // The platform value Overview shows (the sum of its accounts) is the tracking response's complete value.
+    expect(v.reporting.completeValue).toBe('300')
+  })
+
+  it('keeps a carried reference and a missing mark out of the current platform value (Issue #19)', async () => {
+    const { v, account } = await trackedAccounts({ X: '0.5', Y: '0.3', Z: null }, true)
+    expect(account('a1').portfolioValue).toBe('101') // current eligible mark
+    expect(account('a2')).toMatchObject({ portfolioValue: null, referencePortfolioValue: '99' }) // carried forward: a reference, not current value
+    expect(account('a3')).toMatchObject({ portfolioValue: null, referencePortfolioValue: null }) // no mark at all
+    expect(v.holdings.map((h: { markStatus: string }) => h.markStatus)).toEqual(['estimated', 'stale', 'unavailable'])
+    expect(v.reporting).toMatchObject({ completeValue: null, coverage: 'partial_or_unavailable' })
+  })
+
   it('loads daily FX once and keeps stablecoin assumptions, eligibility and fiat cross rates explicit', async () => {
     const date = new Date().toISOString().slice(0, 10)
     const ecb = async () => new Response(`<Cube time='${date}'><Cube currency='USD' rate='1.25'/><Cube currency='SGD' rate='1.5'/></Cube>`)
