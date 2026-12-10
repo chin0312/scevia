@@ -88,16 +88,21 @@ return is a difference in percentage points, not alpha. See [`docs/METHODOLOGY.m
 
 Hosted activation is separate (`HOSTED_COINGECKO_BENCHMARK_AUTHORIZED=YES`) and is a maintainer decision.
 
-### 3-minute demo
+### 3-minute demo (production: https://scevia-production.up.railway.app/)
 
-1. *(0:00)* Overview of the Sample portfolio: positions across Polymarket, Kalshi and Jupiter on Solana.
-2. *(0:30)* Analytics → Performance: time-weighted return, drawdown.
-3. *(0:50)* *Compare with an asset*: search "btc" — several assets share BTC; pick Bitcoin by its CoinGecko id. Add Solana and SP500 xStock (tokenized stock label).
-4. *(1:30)* Hover the chart: portfolio and benchmarks on the same dates; the table's return, excess (pp) and drawdown.
-5. *(2:00)* Add SpaceX xStock over a long period: it has no opening price; *Try Jun 13 – …* suggests a period, which Scevia checks again for every asset.
-6. *(2:30)* Attribution, read-only design, and how gaps and provider limits are handled.
+The new feature is the benchmark comparison. The prediction-market ledger, Solana/Jupiter support and Scenario Lab predate it.
 
-Screenshots: add 2–4 captures of steps 3–5 under `docs/` before submitting.
+1. *(0:00–0:25)* Overview of the Sample portfolio: 32 positions across Polymarket, Kalshi, Jupiter (Solana) and Hyperliquid. Existing infrastructure.
+2. *(0:25–0:45)* Analytics → Performance → Return: time-weighted return and drawdown. Nothing is compared by default.
+3. *(0:45–1:20)* **New:** *Compare with an asset* → search "btc": several listings share BTC, each with its CoinGecko ID. Add Bitcoin, Ethereum, Solana and SP500 xStock (labelled tokenized).
+4. *(1:20–1:55)* Hover the chart: the portfolio and every benchmark on the same dates; the table's return, excess in percentage points, drawdown and volatility; "Data provided by CoinGecko".
+5. *(1:55–2:30)* Add SpaceX xStock on 6M: no price at the start, so it isn't compared. *Try Jun 13 – Dec 8* is re-checked and compares every asset.
+6. *(2:30–3:00)* Switch to EUR: the portfolio return has no FX reference, so nothing is fabricated. Close on read-only access, server-side keys and bounded provider calls.
+
+| | |
+| --- | --- |
+| ![Asset search](docs/screenshots/benchmarks/1-search.jpg) | ![Comparison](docs/screenshots/benchmarks/2-comparison.jpg) |
+| ![Hover and statistics](docs/screenshots/benchmarks/3-hover-and-statistics.jpg) | ![Incomplete-history recovery](docs/screenshots/benchmarks/4-incomplete-history-recovery.jpg) |
 
 ## Tech stack
 

@@ -154,6 +154,56 @@ These are local loopback measurements, not Railway performance.
 - An upstream failure followed by *Try again*.
 - A 390 px mobile layout without page overflow.
 
+## Production acceptance (10 Dec 2026, https://scevia-production.up.railway.app/)
+
+Deployed commit `a98083b` (PR #25), benchmarks enabled (`product-capabilities.benchmarks.enabled = true`, 4 assets). Release record: `DEPLOYMENT_READINESS.md`.
+
+**Baseline unchanged.** The active Sample (`4314020a…`, captured 2026-12-08 18:52:12.112Z, valuation revision `a68148a1…`) has the same `tracking/valuation` and 6M `reporting-performance` responses, byte for byte, before and after the deploy: $4,043.87, 32 open positions (Polymarket 5, Kalshi 11, Jupiter 9, Hyperliquid 7).
+
+**Financial reconciliation (production API, real CoinGecko).**
+
+| Period, currency | Portfolio vs Performance report | Benchmarks (return, excess) |
+| --- | --- | --- |
+| 6M (Jun 9 18:52 → Dec 8 18:52), USD | +0.97499%, equal to report TWR; max drawdown −0.96633% equal; 184/184 points equal to the rebased report index (max difference 1.1e-16) | BTC −23.955% (+24.93 pp), ETH −13.124%, SOL −7.266%, SP500 xStock −1.664% (Tokenized ETF categories); volatility BTC 48.1%, ETH 59.3%, SOL 64.8%, SPYX 16.2%, portfolio 2.0% |
+| 1M, USD | −0.15919%, equal; 32/32 points (max difference 5.5e-17) | BTC −38.047%, SOL −32.559%, NVIDIA xStock −29.799% (Tokenized Stocks); volatility withheld (`insufficient_duration`) |
+| 6M with SpaceX xStock, USD | as above | SpaceX xStock `missing_opening`, first in-period price 2026-06-12 17:00, `suggestedFrom` 2026-06-13; in the UI *Try Jun 13 – Dec 8* was re-checked and compared all four assets (SpaceX xStock −20.05%, Tokenized stock) |
+| 1M, EUR | unavailable (`opening_not_eligible`); the report itself is unavailable (`fx_reference_missing`) | `not_compared`; no EUR figure is produced |
+
+- Raw prices: for BTC and ETH (6M) and BTC and SOL (1M), the prices at the opening, the middle date and the cutoff equal CoinGecko's raw `market_chart/range` values exactly (12 of 12). Each is the latest observation at or before its date (the last at 18:00, before the 18:52 cutoff). Recomputed returns match the backend to 15+ significant digits.
+- Hover readout on Nov 24 23:59 UTC (portfolio +0.63%, BTC −2.85%, ETH +2.53%, SOL +7.92%, SPYX −2.36%) equals the API's points.
+
+**Browser acceptance (production, HTTPS).**
+
+- Analytics opens with no benchmark selected and no benchmark request.
+- Search is dynamic; "btc" lists Bitcoin, Bitget Wrapped BTC, eBTC… each with its CoinGecko ID.
+- BTC, ETH, SOL and SP500 xStock were added; the chart, hover and table agree with the API; the tokenized label is shown.
+- The selection survived 6M → 1M, Overview → Analytics and a reload. Colours stayed in their slots when ETH was removed and SpaceX xStock added.
+- EUR: the comparison states the portfolio return isn't available; no benchmark figure is shown. Back to USD restored the comparison.
+- Desktop and 375 px mobile (no page overflow; the table scrolls in its container). Attribution "Data provided by CoinGecko" is visible under the table and in search.
+- Regression: Overview, all four venue filters, Analytics, Risk, portfolio-based Scenario Lab (Build, Analyze), the Cross-venue research example (Build, Analyze, Compare with its three variants), Historical Replay, and read-only enforcement (`POST /v1/portfolios` → 403 `read_only_demo`). Owner isolation: another portfolio → 404; invalid ids → 422.
+
+**Performance and reliability (production, modest workload).**
+
+- Comparison: cold 0.66–1.22 s from the client (server 0.35–3.4 s, the slowest including a cold year-scale window fill); repeated 0.2–0.26 s from the client (server 3–62 ms).
+- Search: 0.47–0.64 s cold, 0.26–0.33 s repeated (server 1–5 ms when cached).
+- Requests since the deploy (17:36–17:43 UTC log window): 268, of which 21 comparisons and 13 searches; no 5xx, no 429, no upstream errors, no warning or error log lines. The only non-2xx were the intended 403, 404 and 422.
+- CoinGecko credits: 802 → 865 for the whole acceptance, including 12 direct raw-price checks, so about 50 upstream calls by the production app for 4 comparison scenarios, the browser journey and searches. Durable budget: not reserved in the public demo; the in-process limits (60 per minute, 3,000 per day) apply.
+- Resources: CPU average 0.055 vCPU, peak 0.25 vCPU; memory average 425 MB, peak 455 MB of 8 GB (before the deploy, mostly idle: 257 MB average, 365 MB peak). Overall service p95 370 ms over the hour. Memory is within limits; continue observing it under Issue #20.
+
+**Screenshots (production, actual results):** `docs/screenshots/benchmarks/`
+1. `1-search.jpg`: asset search with identifiable listings.
+2. `2-comparison.jpg`: portfolio return against BTC, ETH, SOL and SP500 xStock.
+3. `3-hover-and-statistics.jpg`: chart, hover readout and comparative statistics.
+4. `4-incomplete-history-recovery.jpg`: SpaceX xStock without an opening price and the *Try Jun 13 – Dec 8* candidate period.
+
+**Remaining limitations.**
+- Whole portfolio only; price return only (no dividends or yield; a tokenized stock is the token, not the share).
+- EUR and GBP comparisons need the report's FX reference at the opening, which the current Sample lacks.
+- In-process limits and caches are per process and reset on restart; no durable budget is recorded in the public demo.
+- The attribution links to the CoinGecko API page; the attribution guide pairs "Data provided by CoinGecko" with `https://www.coingecko.com`. Align in a later change if required.
+- If the key is the hackathon key, access ends 31 Dec 2026: turn the hosted flag off before then unless a paid plan replaces it.
+- Scenario Lab briefly shows "This portfolio has no open positions right now" while its data loads (pre-existing, not changed by PR #25).
+
 ## Long Tail hackathon readiness (Trading & Financial Markets)
 
 These rules were checked on the [official listing](https://superteam.fun/earn/listing/long-tail-trading-and-financial-markets-with-coingecko-data/) on 10 Dec 2026.
@@ -190,4 +240,4 @@ These rules were checked on the [official listing](https://superteam.fun/earn/li
 
 - Regional eligibility under CoinGecko's Excluded Countries List: for the entrant to confirm.
 - Whether the maintainer's existing paid CoinGecko plan, rather than the free hackathon key, is acceptable: the listing doesn't say. Either way the key stays server-side.
-- The demo video and screenshots: to be recorded by the maintainer (the 3-minute sequence is in the README). Nothing has been submitted.
+- The demo video: to be recorded by the maintainer from the production sequence in the README. Screenshots from production are in `docs/screenshots/benchmarks/`. Nothing has been submitted.
