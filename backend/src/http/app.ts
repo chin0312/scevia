@@ -34,6 +34,7 @@ import { HeliusMintVerifier, solanaAddress } from '../providers/jupiter/solana.j
 import { JupiterForecastService } from '../providers/jupiter/market-data.js'
 import { JupiterPredictionService } from '../providers/jupiter/prediction.js'
 import { ProviderBudget, defaultProviderLimits } from '../providers/budget.js'
+import { BENCHMARK_LIMIT, BenchmarkData, BenchmarkUpstreamError, benchmarkQuery } from '../benchmarks/coingecko.js'
 import { registerMarketReferences } from '../tracking/market-references.js'
 import { refreshPusd, refreshStablecoin } from '../fx/coingecko.js'
 import { refreshUsdc } from '../fx/kraken.js'
@@ -98,6 +99,8 @@ export interface AppOptions {
   kalshiTransport?: KalshiTransport
   jupiterMarkets?: JupiterPredictionService
   budget?: ProviderBudget
+  /** CoinGecko benchmark data (tests inject one with a recorded transport). */
+  benchmarks?: BenchmarkData
 }
 
 interface PageQuery {
@@ -382,6 +385,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const manifold = options.config.manifoldEvaluationAuthorized ? new ManifoldMarketData() : undefined
   const sourceConfig = options.config.marketAcquisition
   const budget = options.budget ?? new ProviderBudget(options.database, defaultProviderLimits)
+  const benchmarks = options.benchmarks ?? (options.config.coingeckoBenchmarkKey ? new BenchmarkData(options.config.coingeckoBenchmarkKey,
+    // The public read-only demo can't record the durable budget; the in-process limits still apply there.
+    options.config.authMode === 'public_demo' ? {} : { budget }) : undefined)
   const prediction = sourceConfig?.prediction
     ? new PredictionClient(sourceConfig.prediction.key, new Set(sourceConfig.prediction.venues), fetch, Date.now, sourceConfig.prediction.walletAuthorized, budget) : undefined
   const predexon = sourceConfig?.predexon
@@ -536,6 +542,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         coinGeckoPusd: Boolean(options.config.coingeckoPusdKey),
         coinGeckoJupUsd: Boolean(options.config.coingeckoJupUsdKey && (hosted || jupiterMarkets)) },
     },
+    benchmarks: { provider: 'coingecko', enabled: Boolean(benchmarks), maxAssets: BENCHMARK_LIMIT },
   }))
 
   app.get('/healthz', {
@@ -1085,9 +1092,26 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         if (error instanceof PublicMarketError || error instanceof ProviderAdapterError) throw new ScenarioError(error.code)
         throw error
       }
-    } : undefined, options.config.coingeckoUnderlyingKey ? { coingecko: { proKey: options.config.coingeckoUnderlyingKey }, budget } : undefined, refreshMarketEvidence, options.config.authMode === 'public_demo' && options.config.publicDemoCapturedValuation)
+    } : undefined, options.config.coingeckoUnderlyingKey ? { coingecko: { proKey: options.config.coingeckoUnderlyingKey }, budget } : undefined, refreshMarketEvidence, options.config.authMode === 'public_demo' && options.config.publicDemoCapturedValuation, benchmarks)
     if (options.config.coingeckoUnderlyingKey) registerUnderlyingMappings(privateApi, options.database)
     registerReviewedEventClassifications(privateApi, options.database)
+
+    // Benchmark asset search: public CoinGecko listings, shared by every viewer. No query lists suggestions.
+    privateApi.get('/benchmarks/search', { config: { rateLimit: { max: 60, timeWindow: '1 minute', hook: 'preHandler' } } }, async (request, reply) => {
+      if (!benchmarks) return reply.code(404).send(errorBody(request.id, 'benchmarks_disabled', 'Benchmarks are not available.'))
+      const raw = (request.query as { q?: unknown }).q
+      const q = raw === undefined || raw === '' ? null : benchmarkQuery.safeParse(raw)
+      if (q && !q.success) return reply.code(422).send(errorBody(request.id, 'invalid_benchmark_query', 'Search with 1 to 50 characters.'))
+      try {
+        return { items: q ? await benchmarks.search(q.data!) : await benchmarks.suggestions(), suggestions: !q }
+      } catch (error) {
+        if (error instanceof BenchmarkUpstreamError) {
+          if (error.retryAfterSeconds) reply.header('retry-after', String(Math.ceil(error.retryAfterSeconds)))
+          return reply.code(error.retryable ? 503 : 502).send(errorBody(request.id, error.code, 'Asset search is temporarily unavailable.'))
+        }
+        throw error
+      }
+    })
 
     privateApi.get('/portfolios', {
       schema: {

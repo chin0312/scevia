@@ -657,3 +657,25 @@ button.hist-b:not(:disabled):hover { filter: brightness(1.15); }
 .asset-block > .perf-h.card-b { padding-bottom: 0; margin-bottom: 0; }
 .corr-window { align-items: flex-end; flex-wrap: wrap; gap: var(--space-3); }
 .corr-window label { display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--font-size-xs); color: var(--color-text-secondary); }
+
+/* Benchmarks in the Performance report (pages/live/Benchmarks.tsx). */
+.perf-bench { margin: calc(-1 * var(--space-1)) 0 var(--space-3); }
+.bm-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.bm-chip { display: inline-flex; align-items: center; gap: var(--space-1); padding: var(--space-1) var(--space-1) var(--space-1) var(--space-2); border: 1px solid var(--color-border-default); border-radius: var(--radius-pill); font-size: var(--font-size-xs); color: var(--color-text-secondary); }
+.bm-chip.compared { color: var(--color-text-primary); }
+.bm-chip.unsupported, .bm-chip.error { border-color: var(--color-warn-fg); }
+.bm-chip i, .bm-key i { display: inline-block; width: 12px; height: 3px; border-radius: var(--radius-pill); }
+.bm-chip i { box-sizing: border-box; border: 1px solid transparent; }
+.bm-chip .icon-btn { width: var(--space-6); height: var(--space-6); }
+.bm-cov { display: block; }
+.bm-details { display: grid; gap: var(--space-2); margin-top: var(--space-3); }
+.bm-note { font-size: var(--font-size-sm); color: var(--color-text-secondary); }
+.bm-table caption { text-align: left; caption-side: top; padding-bottom: var(--space-2); font-size: var(--font-size-xs); }
+.bm-key { display: inline-flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.bm-search { width: 100%; }
+.bm-results { display: grid; gap: var(--space-1); margin-top: var(--space-3); max-height: 360px; overflow-y: auto; }
+.bm-hit { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: var(--space-2) var(--space-3); border: 1px solid transparent; border-radius: var(--radius-md); background: none; color: var(--color-text-primary); text-align: left; cursor: pointer; }
+.bm-hit:hover { background: var(--color-bg-hover); }
+.bm-hit:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 1px; }
+.bm-hit:disabled, .bm-hit.on { opacity: 0.5; cursor: default; background: none; }
+.bm-attr { font-size: var(--font-size-xs); margin-top: var(--space-2); }

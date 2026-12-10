@@ -452,3 +452,33 @@ See the [product roadmap](PRODUCT_ROADMAP.md) for delivery priorities and [Issue
 Overview uses the tracking valuation's account totals at its stated cutoff for current platform value. It sums only complete account totals of the displayed native denomination. Historical performance can use carried reference prices under its own methodology, so the last chart point can differ from that current value. A converted tracked P&L subtotal excludes positions with missing conversion evidence and carries that missing coverage. Overview reports a whole-scope P&L only when every contributing amount is covered. A genuine complete zero remains zero.
 
 When the selected reporting currency has no qualified reference for a held asset, Overview shows no whole-portfolio value or P&L in that currency. A known subtotal of zero is not a zero result. Native amounts stay visible, and Overview offers USD reporting as the recovery. A complete zero with full conversion coverage stays zero.
+
+## Benchmark comparison
+
+The Performance report can compare the portfolio with up to four CoinGecko-listed assets (`backend/src/benchmarks/compare.ts`; technical detail in `backend/docs/BENCHMARKS.md`). Figures come from the backend.
+
+- **What is compared.**
+  - Portfolio: the consolidated reporting-currency time-weighted return index, the same computation as the report. Deposits and withdrawals are not counted as performance.
+  - Benchmark: the asset's **price return**, `price(t) / price(start) − 1`. No dividends, distributions or yield are included. A tokenized stock or ETF is its listed token, not the traditional security.
+- **Rebasing.** The portfolio's cumulative index is rebased to the comparison start, `index(t) / index(start) − 1`. Cumulative percentages are never subtracted.
+- **Schedule and time zone.** All calendar cutoffs are UTC. The observation dates are the report's own points: the period opening instant, each UTC day end (23:59:59.999Z) and the cutoff.
+- **Benchmark observation for a date.** The latest CoinGecko hourly price at or before that instant, at most two hours old. A later observation is never used. A date without one is a gap: it is not interpolated and not zero.
+- **Effective interval.** The interval runs from the period opening to the latest point where the portfolio's return is eligible. Every series uses the same interval. When that point precedes the cutoff, the response carries both (`end`, `requestedEnd`) and the UI states the effective end. With benchmarks shown, the Return chart, its hover readout and the table all use the comparison's own portfolio series, so they share the interval, schedule, normalization, currency and database snapshot.
+- **Portfolio availability.** The comparison is unavailable (`portfolio_return_unavailable`) when the opening point isn't eligible, when no later point is eligible, or when the opening index isn't positive (returns from it are undefined). Each case has its own reason.
+- **Coverage statuses.** Only observations inside the interval (from the opening minus the two-hour tolerance to the end) count; cached provider data outside it is ignored.
+  - `no_observations`: no observation inside the interval.
+  - `missing_opening`: no eligible price at the opening. The first in-period observation is returned. A later start (`suggestedFrom`, the next UTC midnight after that observation) is offered only if that midnight and the end are both priced and the date precedes the end date.
+  - `missing_ending`: no eligible price at the end. The last in-period observation is returned, and `suggestedThrough` is the latest report date after the opening with a price, when one exists.
+  - `compared`: prices at both ends. Intermediate dates without a price stay gaps (`observed` < `scheduled`).
+  - For several assets, the UI offers one common interval: the latest suggested start and the earliest suggested end, only when the start precedes the end, clamped to the portfolio's history. The backend checks the new interval again.
+- **Values.** Portfolio index and benchmark price are treated differently.
+  - *Portfolio index:* finite and non-negative. Zero is a valid level: a complete loss shows −100%, distinct from unavailable. A negative or non-finite index is missing.
+  - *Benchmark price:* only a finite, strictly positive CoinGecko price is an observation. A zero price can't be told apart from a provider data error, so it is dropped like a negative or non-finite one, and that date becomes a gap (or a missing opening or ending). A benchmark therefore never shows −100% from a zero price.
+  - A non-finite result is never emitted.
+- **Currency.** Benchmarks are priced by CoinGecko in the report's currency (USD, EUR or GBP). Both series then include that currency's moves.
+- **Statistics.** All are computed on the same schedule. Each is withheld with its own reason (`observation_gaps`, `insufficient_duration`, `complete_loss`).
+  - *Return* is the change between the first and last points.
+  - *Portfolio excess* is the portfolio's return minus the benchmark's, in percentage points. It is not alpha.
+  - *Maximum drawdown* is the lowest `level / prior peak − 1` within the interval. It is reported only for a series observed at every point (otherwise `observation_gaps`).
+  - *Annualized volatility* is the sample standard deviation (n − 1) of simple returns between consecutive UTC day ends, × √365 (crypto assets trade every calendar day, so the 365-day convention is used for every series). It is reported per series with at least 30 such intervals (otherwise `insufficient_duration`), only for a series observed at every point, and not after a level of zero, where the next daily return is undefined (`complete_loss`).
+- **Not provided.** Beta, factor models, risk-adjusted rankings, hypothetical dollar opportunity cost and attribution against a benchmark are not provided.

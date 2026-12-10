@@ -709,3 +709,83 @@ test('Scenario Lab without any portfolio: the native research example opens, ana
   await expect(page.getByRole('button', { name: /^Data status/ })).toHaveCount(0)
   await expect(page.getByText(/Unavailable|Unclassified|Unknown/)).toHaveCount(0)
 })
+
+test('Analytics: benchmarks are requested only once selected, compared on the report’s dates, and an asset without history is offered a later start', async ({ page }) => {
+  const twr = ['0', '0.005', '-0.0078']
+  const withReturn = () => { const r = reportingPerformance('USD'); return { ...r, twr: '-0.0078', twrUnavailableReason: null, history: r.history.map((p, i) => ({ ...p, twr: twr[i], index: String(1 + Number(twr[i])) })) } }
+  const point = (asOf: string, value: string | null, price: string | null) => ({ asOf, value, price, observedAt: price ? asOf.slice(0, 11) + '23:00:00.000Z' : null })
+  const days = ['2026-12-04', '2026-12-05', '2026-12-06'].map((d) => `${d}T23:59:59.999Z`)
+  const calls = await backend(page, (path, q) => {
+    if (path === 'product-capabilities') return { body: { readOnlyDemo: false, benchmarks: { provider: 'coingecko', enabled: true, maxAssets: 4 } } }
+    if (path.endsWith('/analytics/reporting-performance')) return { body: withReturn() }
+    if (path === 'benchmarks/search') return { body: { items: q.get('q') ? [{ id: 'bitcoin', name: 'Bitcoin', symbol: 'BTC', marketCapRank: 1 }, { id: 'late-coin', name: 'Late Coin', symbol: 'BTC', marketCapRank: null }, { id: 'flaky', name: 'Flaky', symbol: 'FLK', marketCapRank: null }] : [{ id: 'bitcoin', name: 'Bitcoin', symbol: 'BTC', marketCapRank: 1 }] } }
+    if (path.endsWith('/analytics/benchmark-comparison')) {
+      const ids = q.get('ids')!.split(',')
+      return { body: { currency: 'USD', assets: ids.map((id) => (id === 'flaky' ? { id, listed: null, error: 'benchmark_upstream_unavailable', retryable: true } : { id, name: id === 'bitcoin' ? 'Bitcoin' : 'Late Coin', symbol: 'BTC', marketCapRank: null, tokenized: [], listed: true })),
+        comparison: { status: 'compared', start: days[0], end: days[2], schedule: days, volatilityConvention: { minimumIntervals: 30 },
+          portfolio: { return: '-0.0078', maximumDrawdown: '-0.0128', volatility: null, points: days.map((t, i) => ({ asOf: t, value: twr[i] })) },
+          benchmarks: ids.map((id) => (id === 'bitcoin'
+            ? { id, status: 'compared', firstObservation: days[0], return: '-0.1', excessReturn: '0.0922', maximumDrawdown: '-0.12', volatility: null, points: days.map((t, i) => point(t, ['0', '0.02', '-0.1'][i]!, ['100', '102', '90'][i]!)) }
+            : id === 'flaky' ? null
+              : { id, status: 'missing_opening', firstObservation: '2026-12-04T22:00:00.000Z', suggestedFrom: '2026-12-05', suggestedThrough: null, return: null, excessReturn: null, maximumDrawdown: null, volatility: null, observed: 2, scheduled: 3, points: days.map((t) => point(t, null, null)) })).filter(Boolean) } } }
+    }
+    return undefined
+  })
+  await openDemo(page, '/analytics')
+  const open = page.getByRole('button', { name: 'Compare with an asset' })
+  await expect(open).toBeVisible()
+  expect(calls.some((c) => c.includes('benchmark'))).toBe(false)
+  await open.click()
+  const dialog = page.getByRole('dialog', { name: 'Compare with an asset' })
+  await expect(dialog.getByText('Largest by market capitalization')).toBeVisible()
+  await dialog.getByRole('searchbox', { name: 'Search assets' }).fill('btc')
+  // Two assets share a symbol; each shows its CoinGecko id.
+  await expect(dialog.getByRole('listitem', { name: /CoinGecko ID late-coin/ })).toBeVisible()
+  await dialog.getByRole('listitem', { name: 'Bitcoin, BTC, CoinGecko ID bitcoin' }).click()
+  await expect(page.getByRole('tab', { name: 'Return' })).toHaveAttribute('aria-selected', 'true')
+  const table = page.getByRole('table', { name: /Portfolio and benchmarks/ })
+  await expect(table.getByRole('row', { name: /Bitcoin \(BTC\)/ })).toContainText('−10.00%')
+  await expect(table.getByRole('row', { name: /Bitcoin \(BTC\)/ })).toContainText('+9.22 pp')
+  await expect(table.getByRole('row', { name: /^Portfolio/ })).toContainText('−0.78%')
+  await page.getByRole('button', { name: 'Add benchmark' }).click()
+  await dialog.getByRole('searchbox', { name: 'Search assets' }).fill('late')
+  await dialog.getByRole('listitem', { name: /CoinGecko ID late-coin/ }).click()
+  await expect(page.getByText(/has no price at the start of this period; its first price in the period is Dec 4, 2026, 22:00 UTC/)).toBeVisible()
+  await expect(table.getByRole('row', { name: /Late Coin/ })).toHaveCount(0)
+  // The recovery offers a candidate period from the backend's hint; it is checked again, not guaranteed.
+  await expect(page.getByRole('button', { name: /^Try Dec 5 – / })).toBeVisible()
+  await expect(page.getByText(/Every selected asset is checked again for it/)).toBeVisible()
+  await page.getByRole('button', { name: 'Remove Late Coin (BTC) benchmark' }).click()
+  await expect(page.getByText(/has no price at the start/)).toHaveCount(0)
+  // One asset's provider failure leaves the others compared and offers a retry.
+  await page.getByRole('button', { name: 'Add benchmark' }).click()
+  await dialog.getByRole('searchbox', { name: 'Search assets' }).fill('flaky')
+  await dialog.getByRole('listitem', { name: /CoinGecko ID flaky/ }).click()
+  await expect(page.getByText(/couldn’t be loaded from CoinGecko/)).toBeVisible()
+  await expect(table.getByRole('row', { name: /Bitcoin \(BTC\)/ })).toContainText('−10.00%')
+  const before = calls.filter((c) => c.includes('benchmark-comparison')).length
+  await page.locator('.bm-note').getByRole('button', { name: 'Try again' }).click()
+  await expect.poll(() => calls.filter((c) => c.includes('benchmark-comparison')).length).toBeGreaterThan(before)
+  await page.getByRole('button', { name: 'Remove Flaky (FLK) benchmark' }).click()
+  expect(calls.filter((c) => c.includes('benchmark-comparison')).every((c) => /currency=USD/.test(c))).toBe(true)
+  // The selection is kept for this portfolio in the browser session.
+  await page.reload()
+  await expect(page.getByRole('button', { name: 'Remove Bitcoin (BTC) benchmark' })).toBeVisible()
+  await expect(table.getByRole('row', { name: /Bitcoin \(BTC\)/ })).toContainText('−10.00%')
+})
+
+test('Analytics: without the benchmark capability there is no benchmark control, and a stored selection requests nothing', async ({ page }) => {
+  // A selection kept from earlier in the session must not trigger a comparison while the capability is off.
+  await page.addInitScript(() => {
+    for (let i = 0; i < sessionStorage.length; i++) if (sessionStorage.key(i)?.startsWith('scevia-benchmarks:')) return
+    const seed = JSON.stringify([{ id: 'bitcoin', slot: 0, name: 'Bitcoin', symbol: 'BTC' }])
+    const orig = Storage.prototype.getItem
+    Storage.prototype.getItem = function (k: string) { return k.startsWith('scevia-benchmarks:') ? orig.call(this, k) ?? seed : orig.call(this, k) }
+  })
+  const calls = await backend(page)
+  await openDemo(page, '/analytics')
+  await expect(page.locator('#returns svg').first()).toBeVisible()
+  await expect(page.getByRole('button', { name: /Compare with an asset|Add benchmark/ })).toHaveCount(0)
+  await page.waitForTimeout(500)
+  expect(calls.filter((c) => c.includes('benchmark'))).toEqual([])
+})
