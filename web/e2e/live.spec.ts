@@ -80,6 +80,37 @@ test('Overview: backend value in the reporting currency, native amounts, allocat
   expect(calls.filter((c) => c.includes('/analytics/exposure')).every((c) => c.includes('asOf=' + encodeURIComponent(fx.AS_OF)))).toBe(true)
 })
 
+test('Overview: inspect flat inventory without net results at its account and valuation cutoff', async ({ page }) => {
+  const calls = await backend(page, (path, q) => {
+    if (path.endsWith('/tracking/valuation')) {
+      const value = fx.valuation(q.get('currency') ?? 'USD')
+      const [closed, pending] = value.holdings
+      return { body: { ...value, holdings: [
+        { ...closed, quantity: '0', pendingQuantity: '0', trackedPerformance: null },
+        { ...pending, quantity: '0', pendingQuantity: '1', trackedPerformance: null },
+      ] } }
+    }
+    if (path.endsWith('/accounting/position-detail')) return { body: { asOf: fx.AS_OF, mode: 'sample',
+      transactions: { total: 1, items: [{ key: 'record-1', inclusion: 'included',
+        observation: { type: 'sell', timestamp: fx.AS_OF, asset: 'USDC', quantity: '5', price: '0.25', amount: '1.25', fee: null } }] } } }
+    return undefined
+  })
+  await openDemo(page)
+  await page.getByRole('tab', { name: 'Closed positions' }).click()
+  const rows = page.locator('#holdings tbody tr')
+  await expect(rows).toHaveCount(1)
+  await rows.getByRole('button').click()
+  const history = page.getByRole('table', { name: 'Position transactions' })
+  await expect(history).toContainText('1.25 USDC')
+  await expect(history.getByLabel('Fee not recorded')).toBeVisible()
+  const [closed] = fx.valuation('USD').holdings
+  const call = calls.find((entry) => entry.includes('position-detail?') && entry.includes('limit=50'))
+  const query = new URLSearchParams(call?.split('?')[1])
+  expect(query.get('account')).toBe(closed.account)
+  expect(query.get('instrumentId')).toBe(closed.instrument)
+  expect(query.get('asOf')).toBe(fx.AS_OF)
+})
+
 test('reporting currency: backend FX per currency, no figure or zero P&L without a reference, recovery to USD, no workspace reload', async ({ page }) => {
   const calls = await backend(page)
   await openDemo(page)
