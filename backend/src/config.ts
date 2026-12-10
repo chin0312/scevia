@@ -22,6 +22,8 @@ const serverEnvironmentSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65_535).default(3001),
   AUTH_MODE: z.enum(['development', 'external', 'public_demo']).default('development'),
   // public_demo: an unauthenticated, read-only hosted demo. Every visitor reads one pre-provisioned owner's Sample.
+  // The public Sample is valued at its authorized capture (one stable cutoff for every view); NO restores request time.
+  PUBLIC_DEMO_CAPTURED_VALUATION: z.enum(['YES', 'NO']).default('YES'),
   PUBLIC_DEMO_PRINCIPAL_ID: z.uuid().optional(),
   DEPLOYMENT_PROFILE: z.enum(['local', 'hosted_demo', 'production']).default('local'),
   DEV_AUTH_TOKEN: z.string().optional(),
@@ -81,6 +83,7 @@ export interface ServerConfig extends DatabaseConfig {
   authMode: 'development' | 'external' | 'public_demo'
   /** The owner every public-demo visitor reads as (read-only). */
   publicDemoPrincipalId?: string
+  publicDemoCapturedValuation?: boolean
   deploymentProfile?: 'local' | 'hosted_demo' | 'production'
   externalAuth?: { issuer: string; audience: string; publicKeyFile: string }
   devAuthToken?: string
@@ -245,7 +248,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     host: parsed.HOST,
     port: parsed.PORT,
     authMode: parsed.AUTH_MODE,
-    ...(publicDemo ? { publicDemoPrincipalId: parsed.PUBLIC_DEMO_PRINCIPAL_ID! } : {}),
+    ...(publicDemo ? { publicDemoPrincipalId: parsed.PUBLIC_DEMO_PRINCIPAL_ID!, publicDemoCapturedValuation: parsed.PUBLIC_DEMO_CAPTURED_VALUATION === 'YES' } : {}),
     deploymentProfile: parsed.DEPLOYMENT_PROFILE,
     ...(parsed.DEV_AUTH_TOKEN ? { devAuthToken: parsed.DEV_AUTH_TOKEN } : {}),
     ...(externalAuth ? { externalAuth: { issuer: externalAuth.EXTERNAL_AUTH_ISSUER, audience: externalAuth.EXTERNAL_AUTH_AUDIENCE,

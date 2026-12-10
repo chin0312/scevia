@@ -22,7 +22,7 @@ export default function LiveReplayPage() {
   // Holdings outside the exposure result (closed or settled) are described through the instrument lookup.
   const ids = live.valuation.holdings.map((h) => h.instrument).filter((id) => !rows.some((i) => i.instrument === id))
   const [described, setDescribed] = useState<Map<string, InstrumentInfo>>(new Map())
-  useEffect(() => { if (!ids.length) return; let on = true; describeInstruments(ids, fetch, { portfolioId: live.portfolioId, accountOf: (i) => live.valuation.holdings.find((h) => h.instrument === i)?.account ?? null }).then((m) => on && setDescribed(m), () => undefined); return () => { on = false } }, [ids.join(',')]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!ids.length) return; let on = true; describeInstruments(ids, fetch, { portfolioId: live.portfolioId, asOf: live.valuation.asOf, accountOf: (i) => live.valuation.holdings.find((h) => h.instrument === i)?.account ?? null }).then((m) => on && setDescribed(m), () => undefined); return () => { on = false } }, [ids.join(',')]) // eslint-disable-line react-hooks/exhaustive-deps
   const titles = new Map([...rows.map((i) => [i.instrument, heldTitle(i.title, i.event ? events.get(i.event) : null)] as const), ...[...described].map(([id, d]) => [id, marketTitle(d.title)] as const)])
   const markets = useMemo(() => marketsFromScopes(live.scopes), [live])
   const asset = [...live.scopes].sort((a, b) => count(b) - count(a))[0]?.asset ?? 'USDC'

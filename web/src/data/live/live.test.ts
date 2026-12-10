@@ -175,22 +175,26 @@ describe('instrument descriptions', () => {
     const M = '44444444-4444-4444-8444-444444444444', E = '55555555-5555-4555-8555-555555555555', ACC = '66666666-6666-4666-8666-666666666666'
     const { transport, sent } = fake({
       'market-references': { body: { references: [{ instrumentId: A, availability: 'unavailable' }, { instrumentId: C, availability: 'unavailable' }] } },
-      'portfolios/p/accounting/position-detail': { body: { catalog: { marketId: M, eventId: E } } },
+      'portfolios/p/accounting/instrument-catalog': { body: { items: [{ instrumentId: A, marketId: M, eventId: E }] } },
       [`markets/${M}`]: { body: { market: { id: M, providerCode: 'hyperliquid', title: 'BTC touches 55000' }, event: { id: E }, identity: { kind: 'sample_capture', nativeId: 'simulation:x' },
         outcomes: [{ id: A, outcomeType: 'yes' }, { id: B, outcomeType: 'no' }] } },
     })
     const got = await describeInstruments([A, C], transport, { portfolioId: 'p', accountOf: (id) => (id === A ? ACC : null) })
     expect(got.get(A)).toMatchObject({ title: 'BTC touches 55000', outcome: 'YES', venue: 'hyperliquid' })
     expect(got.get(C)).toMatchObject({ title: null }) // no holding account: stays unnamed, never guessed
-    expect(sent.find((x) => x.path.startsWith('portfolios/p/accounting/position-detail'))?.path).toContain(`account=${ACC}`)
+    // One catalog read for the instruments with a holding account; C (no account) is not looked up.
+    const catalogReads = sent.filter((x) => x.path.startsWith('portfolios/p/accounting/instrument-catalog'))
+    expect(catalogReads).toHaveLength(1)
+    expect(catalogReads[0].path).toContain(`instruments=${A}`)
+    expect(catalogReads[0].path).not.toContain(C)
     // Without the portfolio, the same instrument stays unnamed (no lookup through a portfolio it wasn't given).
     expect((await describeInstruments([A], transport)).get(A)?.title).toBeNull()
-    // A market the workspace already read is used directly: no position-detail request.
+    // A market the workspace already read is used directly: no catalog request.
     clearInstrumentCache()
     const before = sent.length
     const got2 = await describeInstruments([B], transport, { portfolioId: 'p', accountOf: () => ACC, marketOf: (id) => (id === B ? M : null) })
     expect(got2.get(B)).toMatchObject({ title: 'BTC touches 55000', outcome: 'NO' })
-    expect(sent.slice(before).some((x) => x.path.includes('position-detail'))).toBe(false)
+    expect(sent.slice(before).some((x) => x.path.includes('instrument-catalog'))).toBe(false)
   })
 })
 

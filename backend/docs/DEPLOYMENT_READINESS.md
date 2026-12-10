@@ -35,9 +35,10 @@ Use only approved owner-scoped Sample configuration and shared market, lifecycle
 - Every visitor reads as the pre-provisioned owner `PUBLIC_DEMO_PRINCIPAL_ID`. No external issuer is required, and `DEV_AUTH_TOKEN` is still rejected.
 - Reads are allowed. So are the non-GET routes that compute without storing anything (`PUBLIC_DEMO_COMPUTATIONS` in `src/http/app.ts`):
   - scenario baseline, evaluation and comparison;
-  - overlap, underlying stress and conditional settlement;
-  - aligned references;
-  - the Sample's own capture refresh.
+  - overlap and conditional settlement;
+  - aligned references and Historical Replay evaluation.
+- The hosted Sample is valued at its persisted authorized capture time (`PUBLIC_DEMO_CAPTURED_VALUATION`, default `YES` in `public_demo`; `NO` restores request time). Valuation returns `valuationClock: authorized_capture` and its `asOf`; every analytical read the frontend makes (performance, reporting, composition, allocation history, exposure, settlement, scenario baselines) uses that cutoff, so the public Sample has one stable snapshot. Coverage at the capture was validated on the staging copy of the approved database (47 markets, 100 trades): complete USD value, every open holding on a fresh reference, every FX leg available. Later tracker observations were checked and qualify no better, and they are not part of the capture, so the cutoff is not moved past it. Actual, Paper and independent Replay clocks are unchanged.
+- Deterministic analytical reads are reused in process under the PostgreSQL snapshot they observed (`src/http/read-cache.ts`); no Redis or other service is needed. See `PERFORMANCE.md`.
 - Every other write answers `403 read_only_demo`. The frontend shows "This public demo is read-only."
 - Set `REQUESTS_PER_MINUTE` (for example 600) so the Scenario Lab's parallel previews fit.
 - Independent scenarios (Build from scratch, the Lab's research example) need the demo owner's simulation collection, which the read-only gate can't create at request time. Provision it once with `PUBLIC_DEMO_PRINCIPAL_ID=<owner> npm run demo:provision` (idempotent). Previews and evaluations in it persist nothing; saving stays refused. Without it, the Lab says building from scratch isn't available.

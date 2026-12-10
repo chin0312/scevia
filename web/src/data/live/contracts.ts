@@ -65,6 +65,7 @@ export interface ValuedHolding {
 }
 export interface ReportingBlock { currency: string; completeValue: Dec | null; knownSubtotal: Dec | null; components: ReportingComponent[] }
 export interface Valuation {
+  valuationClock?: 'authorized_capture' | 'request_time'
   asOf: string; revision: string; financialRevision: string; marketRevision: string; fxRevision: string | null; status: string
   cash: CashBucket[]
   holdings: ValuedHolding[]
@@ -94,6 +95,7 @@ export function readValuation(raw: unknown): Valuation {
   const v = obj(raw, 'valuation')
   const r = obj(v.reporting, 'reporting')
   return {
+    valuationClock: v.valuationClock === 'authorized_capture' ? 'authorized_capture' : 'request_time',
     asOf: str(v.asOf, 'asOf'), revision: str(v.revision, 'revision'), financialRevision: str(v.financialRevision, 'financialRevision'),
     marketRevision: str(v.marketRevision, 'marketRevision'), fxRevision: optStr(v.fxRevision), status: optStr(v.status) ?? 'unknown',
     cash: arr(v.cash, 'cash').map((c, i) => {

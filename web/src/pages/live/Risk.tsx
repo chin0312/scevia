@@ -76,7 +76,7 @@ export default function LiveRisk() {
     const id = w.mode === 'demo' ? w.backendId : w.id
     return id ? [{ id, label: w.name, mode: w.mode }] : []
   }), [list])
-  const { all, whole, venue, sel, scope, scopes, control } = useScope(live)
+  const { all, whole, venue, sel, scope, scopes, control } = useScope(live, false)
   const asset = whole ? null : scope!.asset
   const asOf = live.valuation.asOf
   const shown = all ? scopes : scope ? [scope] : []

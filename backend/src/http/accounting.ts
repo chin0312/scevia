@@ -1,16 +1,16 @@
-import { allocationBases, allocationDimensions, classifyMarket, eventRegions } from '../tracking/classification.js'
+import { allocationBases, allocationDimensions, classifyMarket as classifyMarketRaw, eventRegions } from '../tracking/classification.js'
 import { readEventRelationships } from '../tracking/event-relationships.js'
 import { calibrateBinaryReferences } from '../analytics/calibration.js'
 import { corroboratePaperSettlement, latestPaperReview, paperResolutionEvidence } from '../accounting/paper-resolution.js'
-import { prepareHistoricalProjection } from '../accounting/historical-projection.js'
+import { prepareHistoricalProjection as prepareHistoricalProjectionRaw } from '../accounting/historical-projection.js'
 import { weightedOverlap } from '../analytics/overlap.js'
 import { paperBucketIdentity } from '../accounting/paper.js'
-import { consolidatePerformance } from '../fx/consolidated.js'
-import { reportingPerformance } from '../fx/performance.js'
-import { fxAnchors, fxEvidenceMode, loadFx, reportingCurrency, reportAmounts, selectRate, convertAmount } from '../fx/reference.js'
+import { consolidatePerformance as consolidatePerformanceRaw } from '../fx/consolidated.js'
+import { reportingPerformance as reportingPerformanceRaw } from '../fx/performance.js'
+import { fxAnchors, fxEvidenceMode, loadFx as loadFxRaw, reportingCurrency, reportAmounts, selectRate, convertAmount } from '../fx/reference.js'
 import { lifecycleAt, verifiedBinaryResolution } from '../tracking/lifecycle.js'
 import { nativeDemoMarkets, reconcileHoldingDemand, trackedDemoCapture } from '../tracking/demand.js'
-import { sharedTrackingEvidence } from '../tracking/evidence.js'
+import { sharedTrackingEvidence as sharedTrackingEvidenceRaw } from '../tracking/evidence.js'
 import { demoMarketAt } from '../demo/dataset.js'
 import { demoResolutionEvidence } from '../demo/resolutions.js'
 import { kalshiCsvMapping, parseMappedKalshiCsv } from '../accounting/kalshi-csv.js'
@@ -26,19 +26,32 @@ import { z } from 'zod'
 import type { Database } from '../db/client.js'
 import { financialImportBatches as batches, portfolios, providerAccounts, users, marketTracking, sharedMarketObservations, sourceRecords, fills, instruments, markets, events, reviewedBinaryRules, reviewedSettlementConstraints, portfolioAccountingDecisions as decisions } from '../db/schema.js'
 import { normalizeManualEvent, parseFinancialCsv } from '../accounting/csv.js'
-import { loadProviderEvidence } from '../accounting/provider-evidence.js'
+import { loadProviderEvidence as loadProviderEvidenceRaw } from '../accounting/provider-evidence.js'
 import type { Evidence, PortfolioDecision } from '../accounting/model.js'
 import { applyDecisions, compose, digest, potentialOverlaps, recordKey, replacementDecisions } from '../accounting/decisions.js'
 import { conditionalSettlementResponse, exposureResponse, performanceResponse } from '../analytics/contracts.js'
-import { concentration, analyzePerformance } from '../analytics/performance.js'
-import { analyzeExposure, analyzeReportedExposure, jointSettlement, type ReviewedRule } from '../analytics/exposure.js'
+import { concentration, analyzePerformance as analyzePerformanceRaw } from '../analytics/performance.js'
+import { analyzeExposure as analyzeExposureRaw, analyzeReportedExposure, jointSettlement, type ReviewedRule } from '../analytics/exposure.js'
 import { settlementRisk } from '../analytics/settlement.js'
-import { prepareAccounting, replayAccounting } from '../accounting/ledger.js'
+import { prepareAccounting, replayAccounting as replayAccountingRaw } from '../accounting/ledger.js'
+import { profiled, stage } from '../observability/profile.js'
 import { isLiveReferenceSource, liveReferenceExpired, liveReferenceWindowMs } from '../tracking/freshness.js'
 import { readUnderlyingAt, readUnderlyingReferences, type CoinGeckoAccess } from '../fx/coingecko.js'
 import { determine, positionPayoffs, stressScenario, underlyingAssets } from '../analytics/underlying-stress.js'
 import { reviewedEventClassifications, underlyingMarketMappings, underlyingStressRuns } from '../db/schema.js'
 import { reviewedEventsByMarket } from '../tracking/reviewed-classification.js'
+import { keyOf, markReusable, SingleFlight, snapshotClock } from './read-cache.js'
+
+const prepareHistoricalProjection = profiled('projection_prepare', prepareHistoricalProjectionRaw)
+const consolidatePerformance = profiled('fx_consolidate', consolidatePerformanceRaw)
+const reportingPerformance = profiled('fx_reporting', reportingPerformanceRaw)
+const loadFx = profiled('fx_load', loadFxRaw)
+const classifyMarket = profiled('classification', classifyMarketRaw)
+const sharedTrackingEvidence = profiled('evidence_tracking', sharedTrackingEvidenceRaw)
+const loadProviderEvidence = profiled('evidence_provider', loadProviderEvidenceRaw)
+const analyzePerformance = profiled('performance', analyzePerformanceRaw)
+const analyzeExposure = profiled('exposure', analyzeExposureRaw)
+const replayAccounting = profiled('replay', replayAccountingRaw)
 const lifecycleConfirmationWindowMs = liveReferenceWindowMs('lifecycle_confirmation')
 
 const uuid = { type: 'string', format: 'uuid' }
@@ -83,7 +96,8 @@ function concurrentWrite(error: unknown): boolean {
 
 
 export function registerAccountingRoutes(app: FastifyInstance, database: Database, resolvePublic?: (url: string, type: import('../scenarios/public-market.js').PublicSelection['assetIdType'], assetId?: string) => Promise<unknown>,
-  stress?: { coingecko: CoinGeckoAccess; budget?: { reserve(provider: string, units?: number): Promise<void> } }, refreshPaperMarket?: RefreshPaperMarket) {
+  stress?: { coingecko: CoinGeckoAccess; budget?: { reserve(provider: string, units?: number): Promise<void> } }, refreshPaperMarket?: RefreshPaperMarket, publicDemoCapturedValuation = false) {
+  const allocationProjections = new Map<string, { expires: number; project: ReturnType<typeof prepareHistoricalProjection> }>()
   async function owned(portfolioId: string, ownerId: string) {
     const [row] = await database.select({ id: portfolios.id }).from(portfolios)
       .where(and(eq(portfolios.id, portfolioId), eq(portfolios.ownerId, ownerId), eq(portfolios.simulationOnly, false))).limit(1)
@@ -297,10 +311,22 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     return { batchId, confirmedAt: result.confirmedAt }
   })
 
+  /* Prepared evidence is shared between requests that observe the same database snapshot (read-cache.ts): the same
+     portfolio, cutoff, account scope, tracking window and evidence mode give the same evidence, so changing a view's
+     grouping, currency or sampling never reloads it. A transaction that has written anything, an import preview and a
+     non-snapshot isolation level always read their own evidence. */
+  const sharedEvidence = new SingleFlight<Awaited<ReturnType<typeof readEvidence>>>(16, 16, 10 * 60_000)
   function loadEvidence(portfolioId: string, cutoff: string, preview?: Parameters<typeof readEvidence>[3], read?: AccountingRead, replaces?: string, accountScope?: string[], trackingFrom?: string, retrospective = false) {
-    return read ? readEvidence(read, portfolioId, cutoff, preview, replaces, accountScope, trackingFrom, retrospective)
-      : database.transaction((tx) => readEvidence(tx, portfolioId, cutoff, preview, replaces, accountScope, trackingFrom, retrospective),
-        { isolationLevel: 'repeatable read', accessMode: 'read only' })
+    return stage('evidence', () => {
+      const own = (tx: AccountingRead) => readEvidence(tx, portfolioId, cutoff, preview, replaces, accountScope, trackingFrom, retrospective)
+      const shared = async (tx: AccountingRead) => {
+        const clock = preview || replaces ? null : await snapshotClock(tx, true)
+        if (!clock) return own(tx)
+        const key = keyOf([portfolioId, cutoff, accountScope ? [...accountScope].sort() : null, trackingFrom ?? null, retrospective, clock])
+        return sharedEvidence.run(key, () => own(tx))
+      }
+      return read ? shared(read) : database.transaction(shared, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+    })
   }
 
   async function readEvidence(read: AccountingRead, portfolioId: string, cutoff: string, preview?: Pick<typeof batches.$inferSelect,
@@ -553,6 +579,35 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     return result ?? reply.code(409).send({ error: { code: 'paper_settlement_not_corroborated_or_review_stale' } })
   })
 
+  // The catalog market of several held or traded instruments at once (what a position detail's `catalog` gives for one),
+  // so lists can describe the Sample's captured instruments without a position read per row.
+  app.get<{ Params: { portfolioId: string } }>(prefix + '/accounting/instrument-catalog', {
+    schema: { ...auth, tags: ['accounting'], params: portfolioParams },
+  }, async (request, reply) => {
+    const { portfolioId } = request.params
+    if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
+    const query = z.object({ instruments: z.string().max(2000).transform((value) => [...new Set(value.split(','))]).pipe(z.array(z.uuid()).min(1).max(50)),
+      asOf: z.iso.datetime({ offset: true }).optional() }).strict().safeParse(request.query)
+    if (!query.success || (query.data.asOf && Date.parse(query.data.asOf) > Date.now())) {
+      return reply.code(422).send({ error: { code: 'invalid_instrument_catalog_scope' } })
+    }
+    const asOf = new Date(query.data.asOf ?? Date.now()).toISOString()
+    if (query.data.asOf) markReusable(request)
+    return database.transaction(async (tx) => {
+      const input = await loadEvidence(portfolioId, asOf, undefined, tx)
+      if (input.truncated || input.tracking.truncated) return reply.code(422).send({ error: { code: 'position_detail_work_limit' } })
+      const state = replayAccounting(input.evidence, asOf)
+      const keys = canonicalInstrumentKeys(input.evidence, asOf)
+      const records = input.records.filter(({ adjusted }) => adjusted.timestamp <= asOf && adjusted.type !== 'mark')
+      const verified = query.data.instruments.filter((instrumentId) =>
+        [...state.holdings.filter((row) => row.instrument === instrumentId), ...records.filter(({ adjusted }) => adjusted.instrument === instrumentId).map((row) => row.adjusted)]
+          .some((row) => keys.has(instrumentKey(row, instrumentId))))
+      const rows = verified.length ? await tx.select({ instrumentId: instruments.id, marketId: markets.id, eventId: markets.eventId }).from(instruments)
+        .innerJoin(markets, eq(markets.id, instruments.marketId)).where(inArray(instruments.id, verified)) : []
+      return { asOf, items: rows.sort((a, b) => a.instrumentId.localeCompare(b.instrumentId)) }
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+  })
+
   app.get<{ Params: { portfolioId: string } }>(prefix + '/accounting/position-detail', {
     schema: { ...auth, tags: ['accounting'], params: portfolioParams },
   }, async (request, reply) => {
@@ -567,6 +622,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     }
     const { instrumentId, account, limit, offset } = query.data
     const asOf = new Date(query.data.asOf ?? Date.now()).toISOString()
+    if (query.data.asOf) markReusable(request)
     return database.transaction(async (tx) => {
       const input = await loadEvidence(portfolioId, asOf, undefined, tx, undefined, account ? [account] : undefined)
       if (input.truncated || input.tracking.truncated) return reply.code(422).send({ error: { code: 'position_detail_work_limit' } })
@@ -1050,7 +1106,8 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
 
   const researchDimension = z.enum(['market', 'event', 'outcome', 'venue', 'account', 'entryBasisBand', 'positionSizeBand', 'preExitPositionSizeBand', 'exitQuantityBand', 'holdingDurationBand', 'entryExecutionPriceBand', 'category', 'liquidityRole', 'region', 'subcategory', 'contractType'])
   app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/trade-research', {
-    config: { rateLimit: { max: 12, timeWindow: '1 minute' } },
+    // Counted after the read cache (preHandler): a reused response computes nothing, so only computations use the budget.
+    config: { rateLimit: { max: 12, timeWindow: '1 minute', hook: 'preHandler' } },
   }, async (request, reply) => {
     const { portfolioId } = request.params
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
@@ -1869,7 +1926,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
    */
   app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/settlement', {
     schema: { ...auth, tags: ['analytics'], params: portfolioParams },
-    config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
+    config: { rateLimit: { max: 20, timeWindow: '1 minute', hook: 'preHandler' } },
   }, async (request, reply) => {
     const { portfolioId } = request.params
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
@@ -1919,7 +1976,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
   app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/allocation-history', {
     schema: { ...auth, tags: ['analytics'], params: portfolioParams },
     // One analysis page reads several groupings at one cutoff (Risk: concentration, overlap and its matrix).
-    config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
+    config: { rateLimit: { max: 30, timeWindow: '1 minute', hook: 'preHandler' } },
   }, async (request, reply) => {
     const { portfolioId } = request.params
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
@@ -2002,7 +2059,17 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         .from(users).where(eq(users.id, request.principalId!)).limit(1) : []
       const rates = scope.currency && monetary ? await loadFx(tx, selectedCutoffs[0] ?? from, selectedCutoffs.at(-1) ?? asOf,
         { assets: nativeAssets, currency: scope.currency, mode: scope.evidenceMode, cutoffs: fxAnchors(selectedCutoffs) }) : []
-      const project = from === asOf ? (cutoff: string) => replayAccounting(evidence, cutoff) : prepareHistoricalProjection(evidence)
+      const projectionKey = from !== asOf && evidence.length <= 6000
+        ? digest([request.principalId, portfolioId, from, asOf, selectedCutoffs, scope.evidenceMode, evidence])
+        : null
+      const previous = projectionKey ? allocationProjections.get(projectionKey) : undefined
+      const project = from === asOf ? (cutoff: string) => replayAccounting(evidence, cutoff)
+        : previous && previous.expires > Date.now() ? previous.project : prepareHistoricalProjection(evidence)
+      if (projectionKey && (!previous || previous.project !== project)) {
+        allocationProjections.delete(projectionKey)
+        allocationProjections.set(projectionKey, { expires: Date.now() + 30_000, project })
+        if (allocationProjections.size > 4) allocationProjections.delete(allocationProjections.keys().next().value!)
+      }
       const markedBasis = scope.basis === 'marked_value' || scope.basis === 'cash_inclusive'
       const items = selectedCutoffs.map((at) => {
         const state = project(at)
@@ -2096,7 +2163,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
   })
 
   app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/resolved-positions', {
-    schema: { ...auth, tags: ['analytics'], params: portfolioParams }, config: { rateLimit: { max: 8, timeWindow: '1 minute' } },
+    schema: { ...auth, tags: ['analytics'], params: portfolioParams }, config: { rateLimit: { max: 8, timeWindow: '1 minute', hook: 'preHandler' } },
   }, async (request, reply) => {
     const { portfolioId } = request.params
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
@@ -2618,6 +2685,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     const requested = request.query.asOf
     if (requested && !z.iso.datetime({ offset: true }).safeParse(requested).success) return reply.code(422).send({ error: { code: 'invalid_valuation_cutoff' } })
     const asOf = requested ? new Date(requested).toISOString() : new Date().toISOString()
+    if (requested && Date.parse(asOf) <= Date.now()) markReusable(request)
     const input = await loadEvidence(portfolioId, asOf)
     if (input.truncated) return reply.code(422).send({ error: { code: 'provider_evidence_limit' } })
     const result = replay(input, asOf)
@@ -2681,7 +2749,12 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     const query = z.object({ asset: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/).optional(), currency: reportingCurrency.optional() }).strict().safeParse(request.query)
     if (!query.success) return reply.code(422).send({ error: { code: 'invalid_tracking_scope' } })
     return database.transaction(async (tx) => {
-      const asOf = new Date().toISOString()
+      const now = new Date().toISOString()
+      const [sample] = publicDemoCapturedValuation ? await tx.select({ demo: portfolios.demo }).from(portfolios)
+        .where(and(eq(portfolios.id, portfolioId), eq(portfolios.ownerId, request.principalId!))).limit(1) : []
+      const approved = sample?.demo?.dataset
+      const capturedAt = approved?.evidenceKind === 'authorized_capture' && approved.capturedAt <= now ? approved.capturedAt : null
+      const asOf = capturedAt ?? now
       const input = await loadEvidence(portfolioId, asOf, undefined, tx)
       if (input.truncated || input.tracking.truncated) return reply.code(422).send({ error: { code: 'valuation_work_limit' } })
       const financial = input.evidence.filter((row) => (!row.marketReference || row.observation.terminalMarketReference || row.marketReference.method === 'catalog_presence_unverified') && row.observation.timestamp <= asOf)
@@ -2732,9 +2805,11 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const exposureDigest = exposure ? { ...exposure, context: { ...exposure.context, asOf: null } } : null
       const revision = digest([financialRevision, marketRevision, state.status, state.cash, state.holdings,
         qualified, known.revision, known.knownSubtotal, trackedHoldingsReporting, trackedGains, independentlyObserved, exposureDigest, exposure ? input.coverage : null, exposure ? input.demoCapture?.trackingCoverage : null])
+      // A Sample valued at its authorized capture depends only on stored evidence, so it is reusable under its snapshot.
+      if (capturedAt) markReusable(request)
       reply.header('etag', '"' + revision + '"').header('cache-control', 'private, no-cache')
       if (request.headers['if-none-match'] === '"' + revision + '"') return reply.code(304).send()
-      return { asOf, financialRevision, marketRevision, revision, ...result }
+      return { asOf, valuationClock: capturedAt ? 'authorized_capture' : 'request_time', financialRevision, marketRevision, revision, ...result }
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
   })
 

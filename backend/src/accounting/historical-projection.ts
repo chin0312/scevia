@@ -1,5 +1,6 @@
 import { prepareAccounting, replayAccounting, type AccountingOptions } from './ledger.js'
 import type { Evidence } from './model.js'
+import { stage } from '../observability/profile.js'
 
 const referenceKey = ({ venue, account, asset, instrument }: Evidence['observation']) =>
   JSON.stringify([venue, account, asset, instrument])
@@ -89,13 +90,14 @@ export function prepareHistoricalProjection(evidence: Evidence[], options: Accou
         const latest = rows[prefix(rows, asOf) - 1]
         return latest ? [latest] : []
       })
-      result = project(asOf, marks)
+      result = stage('projection_fast', () => project(asOf, marks))
       if (result) {
         const scopes = new Set(result.cash.map(cashKey))
         if (marks.some(({ observation }) => !scopes.has(cashKey(observation)))) result = null
       }
     }
-    const canonical = result ?? replayAccounting(evidence, asOf, false, options)
+    // Profiled: how often a cutoff needs the full canonical replay instead of the prepared prefix plus marks.
+    const canonical = result ?? stage('projection_canonical_fallback', () => replayAccounting(evidence, asOf, false, options))
     results.set(asOf, canonical)
     return canonical
   }
