@@ -9,7 +9,7 @@ The **Sample** stays optional and labelled, and opens only when chosen. **Paper*
 
 ## Acquisition priority
 
-1. **Automatic tracking** of a public account, where this environment authorizes it.
+1. **Automatic tracking** of a public account, for venues whose acquisition is accepted in this environment.
 2. **CSV import**, for venues without automatic tracking (Kalshi) and for history that tracking can't reach.
 3. **Manual entry** of holdings and transactions.
 
@@ -20,9 +20,9 @@ The start state shows them in that order, with one primary action. Lab research,
 Two separate things keep a portfolio current. This distinction is durable product behavior.
 
 - **Account synchronization** discovers the account's own activity (positions, executions, fees, settlements, cash) from the venue. Only *connected* accounts have it. A CSV import or a manual entry is a snapshot of what the owner declared. It never discovers later executions, and Scevia never invents them.
-- **Market and event tracking** follows the instruments every position refers to (prices, lifecycle, resolution), whatever the source: connected, CSV or manual.
+- **Market and event tracking** follows the instruments every position refers to (prices, lifecycle, resolution), whatever the source: connected, CSV or manual. Every open holding on a trackable catalog market enrolls an automatic watch (`reconcilePortfolioDemand`), which the worker keeps current and which survives a restart.
 
-A market that resolves is recorded as a resolution. Cash moves only on an observed redemption or payout (see `docs/METHODOLOGY.md`).
+A market that resolves is recorded as a resolution. Cash moves only on an observed redemption or payout (see `docs/METHODOLOGY.md`). A market that reaches its terminal state without verified settlement evidence leaves the holding in place, unvalued; no payout is assumed.
 
 ## Add account (`components/AddAccount.tsx`)
 
@@ -30,69 +30,89 @@ Select platform → identify the account → confirm → read records → view t
 
 | Step | What happens | What is saved |
 |---|---|---|
-| Platform | Automatic venues the environment authorizes (`connectableWallets`), then *Kalshi* (CSV), *Another venue* (CSV template) and *Enter holdings yourself* | Nothing |
-| Identify | Polymarket accepts a username, a `polymarket.com` profile link or an address. Hyperliquid takes an address and Jupiter a Solana address. `POST /v1/account-lookup` resolves Polymarket and Hyperliquid; Jupiter is checked locally. | Nothing |
+| Platform | Venues whose account acquisition is accepted here (`connectableWallets`), then *Kalshi* (CSV), *Another venue* (CSV template) and *Enter holdings yourself* | Nothing |
+| Identify | Polymarket accepts a username, a `polymarket.com` profile link or an address. Hyperliquid takes an address and Jupiter a Solana address. `POST /v1/account-lookup` resolves Polymarket and Hyperliquid; Jupiter is checked locally as an on-curve ed25519 public key. | Nothing |
 | Confirm | Shows the account Scevia will track and how the entered value relates to it. The destination is an existing Actual portfolio, or a new one (default *My portfolio*). | Nothing |
-| Add account | Creates the new portfolio (once), registers the account (`POST /portfolios/:id/sources/:venue`), then runs one bounded read (`POST /provider-accounts/:id/sync`) | Portfolio, account, records |
+| Add account | Creates the new portfolio with a client-generated id (once), registers the account (`POST /portfolios/:id/sources/:venue`), then runs one bounded read (`POST /provider-accounts/:id/sync`) | Portfolio, account, records |
 
-- **Identification never picks for the person.**
-  - Several matches are listed to choose from. A fuzzy-only search result says *No exact match*.
-  - A login wallet resolves to its Polymarket trading (proxy) account. A Hyperliquid agent (API) wallet resolves to the account it trades for. A subaccount stays the tracked account and names its master.
-  - A vault is refused.
-  - A Polymarket address with no public profile is kept as entered, with a note.
-  - Scevia never fetches a pasted URL: it parses the profile link locally.
-  - Usernames and addresses travel in request bodies, never in URLs or logs.
-- **No keys, no signatures.**
-  - A key- or seed-like value is refused before any request.
-  - A lookup or a public address doesn't prove ownership, and the confirm step says so.
-- **Retry-safe.**
-  - Nothing persists before *Add account*.
-  - A new portfolio is created once and reused by a retry.
-  - Registering an account that's already in the portfolio returns it (*Already in this portfolio*).
-  - *Try again* after an interrupted read re-reads; it never registers again.
-- **Outcomes** (`syncOutcome()`), stated as they are:
-  - *Account synchronized*: every stream complete, with records.
-  - *Initial portfolio available*: records arrived, and older history is still being read.
-  - *Reading investment history*: the bounded read ran out of time before storing anything. It continues automatically, twice at most, then in the background.
-  - *No investment activity found*: every stream complete with no records. For Hyperliquid this means no outcome-market positions or *recent* fills.
-  - *Synchronization interrupted*: with *Try again*.
-- **Close at any time.** Portfolio › Accounts shows the same status per account (*Reading history · N so far*, *Synchronized*, *Partly read*, *Interrupted*), with *Try again* / *Read records*.
-- **CSV and manual.** These choose the destination the same way, then open Portfolio › Imports or the holding entry. The portfolio is created only after *Continue*.
+### Identification (`backend/src/providers/identity.ts`)
+
+- **Identification never picks for the person.** Several matches are listed to choose from. A fuzzy-only search result says *No exact match*.
+- **Resolution.** A Polymarket login wallet resolves to its trading (proxy) account. A Hyperliquid agent (API) wallet resolves to the account it trades for. A subaccount stays the tracked account and names its master.
+- **Refusals, each with its own message** (422 unless noted):
+
+| Code | Meaning |
+|---|---|
+| `invalid_profile_url` | Not a Polymarket profile link, or malformed URL encoding |
+| `hyperliquid_account_missing` | Hyperliquid reports the address as `missing` (no account) |
+| `vault_not_supported` | A Hyperliquid vault |
+| `agent_wallet_not_trading_account` | An agent wallet registered directly instead of the account it trades for |
+| `polymarket_login_wallet` | A login wallet registered directly instead of its trading account |
+| `identity_lookup_rate_limited` (429) | The directory is rate limiting; try again shortly |
+| `identity_verification_unavailable` (503) | The directory didn't answer; nothing was added |
+
+- **Unknown Polymarket profile.** A username with no profile is *No match*. An address with no public profile (Gamma answers 404) is listed as entered, marked as having no profile: it may still be a trading account, and tracking reports whether it has activity.
+- **Enforced at registration.** `POST /portfolios/:id/sources/polymarket|hyperliquid` repeats the identity check (`verifyTrackedAccount`) and fails closed when it can't be completed. There is no "use the address as entered" bypass: a temporary failure adds nothing and offers *Try again*. Jupiter registration requires an on-curve Solana public key (`providers/solana/public-key.ts`, mirrored in `web/src/lib/solanaKey.ts`), so a program-derived or malformed address is refused before anything is created.
+- Scevia never fetches a pasted URL: it parses the profile link locally. Usernames and addresses travel in request bodies, never in URLs or logs.
+- **No keys, no signatures.** A key- or seed-like value is refused before any request. A lookup or a public address doesn't prove ownership, and the confirm step says so.
+
+### Retry safety
+
+- Nothing persists before *Add account*.
+- The first portfolio is created with a client-generated id. If the response is lost, the retry sends the same id, and `POST /portfolios` returns the existing portfolio (200, `alreadyCreated: true`) instead of creating a second one. An id owned by someone else, or a non-Actual portfolio, is a 409.
+- Registering an account that's already in the portfolio returns it (*Already in this portfolio*).
+- *Try again* after an interrupted read re-reads; it never registers again. Re-reading stores no duplicate (records are idempotent by account-scoped external id).
+
+### Readiness (`syncOutcome()`, from authoritative evidence)
+
+The result is computed from two backend reads after the bounded run:
+
+- `GET /portfolios/:id/account-sync`: per account, its stream checkpoints (each stream's last outcome, resume cursor and error), the account lock's lease, background enrollment, stored record count and execution coverage. It returns `state` (`never`, `running`, `complete`, `continuing`, `interrupted`, `needs_attention`), `currentComplete`, `historyComplete`, `historyCoverage` (`complete`, `bounded`, `partial`, `none`) and `continuation` (`ingestion/status.ts`). A stream left `running` without a live lease is *interrupted*; *continuing* is reported only when the worker actually has the account enrolled and running, and not after five background attempts without a complete run.
+- `GET /portfolios/:id/tracking/valuation`: what is usable for the account (open, priced and closed positions; cash known or unknown).
+
+| Title | Condition |
+|---|---|
+| *Portfolio ready* | Usable positions or cash, and every stream complete. Adds *recent fills only* / *a limited history* when the venue's history is bounded. |
+| *Current portfolio available* | Usable positions or cash; history still being read in the background |
+| *Current portfolio available, history incomplete* | Usable positions or cash; history stopped and isn't continuing (*Try again*) |
+| *Reading investment history* | Nothing usable yet; reading now or continuing |
+| *Records read, nothing to value yet* | Complete, records stored, nothing maps to a supported market and outcome |
+| *No investment activity found* | Complete with no records |
+| *Synchronization interrupted* | Stopped, not continuing (*Try again*) |
+
+A stored record count is never readiness. The progress list's last step reads *Current portfolio available* until the history is read, and *Portfolio ready* only after.
+
+Portfolio › Accounts shows the same status per account (`syncLine()`): *Reading history · N records so far*, *Synchronized · recent history only*, *Partly read*, *Interrupted*, with *Try again* / *Read records*.
 
 ### Bounded reads and continuation
 
 - An interactive read is bounded to 7 s (`INTERACTIVE_SYNC_BUDGET_MS`), under the server's 10 s connection timeout.
-  - It stops at its committed checkpoints and reports `partial` / `sync_deadline_exceeded`.
-  - The next run resumes from those checkpoints and never starts again from the beginning.
-  - Before this bound, a long history made the request drop at 10 s with no response, although records had been stored.
-- Background continuation is the tracking worker's `account_tracking` loop.
-  - In local development it enrolls the owner's public wallets every 5 seconds (Polymarket when live access is enabled; Hyperliquid and Jupiter when authorized).
-  - Hosted environments enroll none (`continuousAccountTrackingConfigured: false`), so automatic venues aren't offered there.
+  - Current streams (positions, cash) run first, so a long history can't starve them.
+  - Each stream gets a rolling fair share of what remains.
+  - It stops at its committed checkpoints and reports `partial` / `sync_deadline_exceeded`. The next run resumes from those checkpoints.
+- Background continuation is the tracking worker's `account_tracking` loop. A run that made progress and stopped only at its own budget is rescheduled in 5 s (`CONTINUATION_DELAY_MS`) with no failure counted. Only real failures back off.
+- A pass that a later page completes is recorded complete (an earlier page's in-progress coverage doesn't survive it). Jupiter's history read that hits its 20,000-row bound is `partial` (`jupiter_history_row_limit`), never complete.
+- Hosted environments enroll no accounts (`continuousAccountTrackingConfigured: false`), so automatic venues aren't offered there.
 - An empty portfolio rechecks its accounts every 20 s while history is being read (15 times at most), and reloads its figures when records arrive.
 
 ## Provider matrix
 
-The automatic venues are offered only when `product-capabilities.runtime.continuousAccountTrackingConfigured` is true and the environment isn't the public demo.
+Automatic venues are offered only when all of these hold:
 
-| Venue | How it's added | Identification | Acquired | Continuous sync | Limits |
-|---|---|---|---|---|---|
-| Polymarket | Automatic (public wallet) | Username, profile link or address → canonical trading (proxy) account, via Gamma `public-search` / `public-profile` | Open positions, closed positions, trades, activity (including redemptions), optional pUSD balance; markets and events by canonical id | Yes, where `polymarketLiveEnabled` and tracking are configured | Needs live access. Wallet address only; no login wallets beyond profile resolution. |
-| Hyperliquid | Automatic (public account) | Address → `userRole` (agent → its account; subaccount; vault refused) | Outcome-market positions (`spotClearinghouseState`), recent fills (`userFills`, bounded) | Yes, where `hyperliquidAccountEvaluationAuthorized` | `user` doesn't prove the account exists. Fills are recent only; no perpetuals. Not authorized in this environment. |
-| Jupiter | Automatic (Solana wallet) | Address format check | Prediction-market positions, fills, payouts and lost positions (Jupiter Prediction and Helius history) | Yes, where Jupiter markets or Helius are configured | Prediction-market records only; other wallet assets are ignored |
-| Kalshi | CSV (activity export mapped in Imports) | The account named in the file | What the export contains | No (a file is a snapshot) | No credential connection is offered. There's no verified native export format to auto-detect yet. |
-| Other venues | CSV (Scevia template) or manual | — | What was declared | No | — |
+- the environment isn't the public demo;
+- `continuousAccountTrackingConfigured` is true;
+- the venue's own access is configured;
+- the venue's **account acquisition is accepted**, i.e. listed in `product-capabilities.runtime.accountAcquisition.accepted`, or in `evaluation` for a local evaluation (`ACCOUNT_ACQUISITION_EVALUATION`, development only).
 
-**Capability levels:**
+| Venue | Acquisition | Identification | Acquired | Status |
+|---|---|---|---|---|
+| Jupiter | Automatic (Solana wallet) | On-curve public key | Prediction-market positions, fills, payouts and lost positions (Jupiter Prediction and Helius history) | **Accepted** (real-backend reconciliation below) |
+| Polymarket | Automatic (public wallet), gated | Username, profile link or address → canonical trading (proxy) account, via Gamma `public-search` / `public-profile` | Open and closed positions, trades, activity (including redemptions), optional pUSD balance | **Not offered.** Populated-account acceptance waits for the data-use and terms review (`backend/docs/POLYMARKET.md`). |
+| Hyperliquid | Automatic (public account), gated | Address → `userRole` (agent → its account; subaccount; vault and `missing` refused) | Outcome-market positions, recent fills (bounded) | **Not offered.** No approved populated account; also needs `HYPERLIQUID_ACCOUNT_EVALUATION_AUTHORIZED`. |
+| Kalshi | CSV (activity export mapped in Imports) | The account named in the file | What the export contains | Explicit column mapping. Auto-detection needs a verified native export sample. |
+| Other venues | CSV (Scevia template) or manual | — | What was declared | — |
 
-- market data;
-- public account discovery (lookup);
-- historical executions;
-- current positions;
-- continuous sync;
-- authenticated access;
-- hosted authorization.
-
-Each is gated separately. Authenticated (credential) access and hosted account tracking aren't enabled by this change.
+Authenticated (credential) access and hosted account tracking aren't enabled by this change.
 
 ## Workspace and access states
 
@@ -121,17 +141,18 @@ Archived portfolios never open by themselves. The Sample is never initialized be
 
 **Empty Actual portfolio** (`useEmptyActual()` + `emptyStage()`):
 
-- *Empty* means the ledger has no record, i.e. no holdings and no cash lines.
-- A fully closed portfolio, one with history but no open positions, or one with a legitimate zero balance isn't empty. It keeps Overview, Analytics and Risk.
-- An empty portfolio's page says what it's waiting for, from two reads made only in this state (`/sources`, `/sync-runs`):
+- *Empty* means the ledger has no record, i.e. no holdings and no cash lines. A fully closed portfolio, one with history but no open positions, or one with a legitimate zero balance isn't empty, and keeps Overview, Analytics and Risk (backend invariant test: every financial state except "no records" leaves a valuation line).
+- An empty portfolio's page says what it's waiting for, from `/sources` and `/account-sync`:
 
 | Stage | Condition |
 |---|---|
 | *Add the first account* | No accounts |
-| *Reading investment history* | A tracked account's latest run is running or stopped at its budget |
-| *Synchronization interrupted* | A tracked account's latest run failed or stopped for another reason |
-| *No investment activity yet* | Every account is tracked and its latest run completed with nothing |
-| *Waiting for the first records* | Accounts without records or a run yet (manual or imported, or never read) |
+| *Reading investment history* | A tracked account is running or continuing |
+| *Synchronization interrupted* | A tracked account stopped and isn't continuing |
+| *Records not read yet* | A tracked account has never been read |
+| *Nothing to value yet* | Records were read but none is usable |
+| *No investment activity yet* | Every account is tracked and complete with nothing |
+| *Waiting for the first records* | Manual or imported accounts without records |
 
 ## Manual entry and the first deposit
 
@@ -146,72 +167,44 @@ Archived portfolios never open by themselves. The Sample is never initialized be
 ## Public demo
 
 - No connection controls and no account lookup: `POST /account-lookup` is refused (403 `read_only_demo`). The route also checks the mode itself.
-- No private sync for anonymous visitors.
+- No private sync or portfolio mutation for anonymous visitors.
 - The Sample and Scenario Lab are unchanged.
 
-## Acceptance (2026-12-11)
+## Acceptance
 
 **Automated.**
 
-- `e2e/onboarding.spec.ts` has 13 cases with mocked contracts:
-  - first-time owner, with one primary action and nothing created by visiting;
-  - Add account with candidate choice (none preselected), a key-like refusal, no match, portfolio created only on confirm, and a failed registration retried with a single portfolio;
-  - an interrupted read retried without re-registering, then *No investment activity found*;
-  - fail-closed access: failure then retry, and a malformed answer;
-  - Lab and Replay without a portfolio;
-  - list failure;
-  - public read-only;
-  - empty-portfolio *Reading investment history*;
-  - *Synchronization interrupted* retried from the page and shown in Accounts;
-  - CSV-only environment;
-  - returning user and deep link;
-  - mobile.
-- `src/lib/onboarding.test.ts`: selection, wallet gating, fail-closed `readAccess`, `emptyStage`, `syncOutcome`.
-- Backend:
-  - `test/identity.test.ts` (9 cases): input parsing without fetching; login wallet → proxy; no profile; several matches, exact first; directory failure; agent, subaccount and vault.
-  - `test/backend.test.ts`: lookup gating (disabled venue, owner, invalid input, unauthenticated, public demo 403); the first deposit (preview, idempotent replay, the known balance, an undeclared account's unknown balance, a late declaration refused); an interactive run bounded by its budget and resumed from its checkpoint.
+- `e2e/onboarding.spec.ts`: first-time owner; Add account with candidate choice, refusals (key-like, vault, login wallet, malformed link), a directory outage with *Try again* and nothing added, a failed registration retried with one portfolio, an interrupted read retried without re-registering; current-portfolio and interrupted outcomes; empty-portfolio stages including *Records not read yet* and *Nothing to value yet*; fail-closed access; Lab and Replay without a portfolio; list failure; public read-only; CSV-only environment; returning user; mobile.
+- `src/lib/onboarding.test.ts`: selection, acquisition gating, Solana key validation, `emptyStage`, `syncLine`, `syncOutcome`, `accountEvidence`, `identityRefusal`.
+- Backend: `test/identity.test.ts` (malformed encoding, missing Hyperliquid account, every refusal, fail-closed registration, Solana on/off-curve keys); `test/sync-status.test.ts` (authoritative status); `test/backend.test.ts` (registration refusals, lost-response first portfolio, empty/closed invariant, current-first interactive reads, multi-page completion, `account-sync`, budget-cut continuation); `test/accounting.test.ts` (terminal market without settlement evidence: no payout, no cash).
 
-**Real backend (live acquisition).**
+**Real backend.** A development backend from this branch, on a disposable copy of the staged release database, with newly generated owner ids. No account identifier is recorded here.
 
-- *Setup:* a development backend from this branch, on a disposable copy of the staged release database, with a newly generated owner id.
-- *Account:* the developer's own Jupiter wallet, the only populated account authorized in this environment. Its address isn't recorded here.
-- *Results:*
-  - The first visit created nothing (0 POSTs).
-  - An invalid address was refused inline.
-  - Confirm defaulted to *My portfolio*, and no portfolio existed before confirming.
-  - *Add account* created one portfolio and one registration, then one bounded read: *Initial portfolio available*, 64 records read in 6 s, with history continuing in the background.
-  - Overview, Analytics and Risk opened, and a reload kept *My portfolio*.
-  - Portfolio › Accounts showed the account *Reading now…* while the tracker continued.
-  - Adding the same wallet again created no portfolio and no second account (one account card).
-  - Before the 7 s bound, the same read dropped at 10 s with no response while storing 126 records. That's the defect fixed here.
-- *Polymarket identification* ran against the live public directory, without registering anything:
-  - a non-Polymarket URL was refused locally;
-  - a made-up username returned fuzzy profiles, labelled *No exact match* and with none preselected;
-  - one directory call failed transiently and was reported as *didn't answer*, with a retry.
-- *First deposit:* a new Kalshi manual account with a declared first deposit of 500 USD. The preview showed 500, the valuation shows balance 500 with opening 0, a replay was identical, and a later declaration was refused (409).
+- *Jupiter (accepted).* The developer's own wallet, the only populated account authorized here.
+  - The first visit created nothing; malformed and off-curve addresses were refused before anything was created; no portfolio existed before confirming.
+  - *Add account*: one portfolio, one registration, one bounded read, *Current portfolio available* in 8 s, history continuing in the background.
+  - The background read completed (510 records); a repeat read stored 0 new and 0 duplicates.
+  - Reconciliation: 277 fills, all distinct and finalized, 2026-08-19 → 2026-12-06; 71 settlements; 0 replay discrepancies. Fills and settlements coverage complete; positions coverage partial (registered forecast mints only); cash unavailable (not provided by the venue, so the balance is unknown, never zero). Basis and realized P&L known for 163 of 163 positions.
+  - One residual: a reconstructed open position (10.26 shares on a Jupiter-intermediated Polymarket market recorded as resolved without a resolution or payout record) has no mark and is shown without a value. It isn't closed or paid out by assumption.
+- *Polymarket identification* against the live public directory, without registering anything: unknown profile (404) and malformed links refused; a transient failure reported as *didn't answer* with a retry.
+- *CSV market tracking.* A Kalshi-venue CSV with a real catalog instrument (`canonical_instrument_id`; 2027 Pro Basketball Finals, Oklahoma City YES): preview reconstructed 4 events with 0 discrepancies; confirm; the identical reimport returned the same confirmed batch (nothing added). Cash 96.95 USD after the buy and fee.
+- *Manual holding.* An opening position of 5 San Antonio YES at a 1.25 USD basis on a new manual account: the preview matched; a repeated confirm returned the same record key.
+- *Tracking.* Both markets enrolled automatic watches for the portfolio. Kalshi book midpoints valued them (0.085 and 0.255, marked within the minute), and references refreshed about every 60 s. After a backend restart, new references arrived within 70 s and the valuation was unchanged.
+- *Pages.* Overview showed both positions with entry → price, value and unrealized P&L, the known subtotal (the manual account's cash is undeclared, so the complete value isn't established), and Platform allocation (100% Kalshi, 2.13 USD). Position detail showed basis, marked value, lifecycle and schedule. Risk showed 4.30 USD committed, 2.13 USD at current prices, and settlement outcomes across the event's 3 feasible combinations.
+- *Settlement.* No market reached settlement during the run. The ledger test covers it: a terminal reference without settlement evidence keeps the holding unvalued and invents no payout; settlement evidence moves it to a pending entitlement, still without a redemption.
 
-**Not established by this run:**
+**Not established:**
 
-- Polymarket and Hyperliquid acquisition of a populated account, which needs an authorized account or approved captured evidence. Without one, those steps are covered by mocked contracts and the existing adapter tests only.
-- Kalshi native export auto-detection.
+- Polymarket and Hyperliquid acquisition of a populated account (blocked as stated in the matrix).
+- Kalshi native export auto-detection (needs a verified export sample from a real account: the exact header row and one row each of a trade, a fee, a settlement and a deposit).
 
-Screenshots in `docs/onboarding/`:
-
-- `add-platform` (desktop and mobile), `add-confirm` and `add-result` (real backend; the address is blurred);
-- the earlier start, public, Lab and empty-portfolio views (desktop 1440 px and mobile 375 px).
-
-Screens with the developer's positions or third parties' public profiles aren't committed.
+Screenshots in `docs/onboarding/` (desktop 1440 px and mobile 375 px): `add-platform`, `add-confirm` and `add-result` (real backend; the wallet is replaced by *Your Solana wallet*), and the start, public, Lab and empty-portfolio views. Screens with the developer's positions or third parties' public profiles aren't committed.
 
 ## Dependencies and limitations
 
 - **Authentication.** Owner journeys need development auth on loopback, or `AUTH_MODE=external` for a private alpha. No public signup was added.
 - **Hosted continuous account tracking** is off by design (`continuousAccountTrackingConfigured: false`). Enabling it is a maintainer decision about worker capacity, provider terms and data retention. Until then, hosted owners get CSV and manual entry only.
-- **Provider authorization:**
-  - Polymarket needs `polymarketLiveEnabled`;
-  - Hyperliquid needs `hyperliquidAccountEvaluationAuthorized`;
-  - Jupiter needs its market service or Helius.
-  - Kalshi credential connections aren't offered.
-- **Kalshi CSV.** The import maps columns explicitly (`kalshiCsvMapping`). Auto-detection waits for a verified export sample.
+- **Provider acceptance.** Polymarket waits for the data-use review; Hyperliquid for an approved populated account. Kalshi credential connections aren't offered.
 - **Hyperliquid history** is bounded to recent fills.
 - **Selection storage** is per tab (`sessionStorage`).
-- **Analytics and Risk** of a portfolio whose history is still being read show the backend's coverage limits. Their wording belongs to those pages and isn't changed here.
+- **Category allocation** needs market categories. Markets without one are counted, and the card offers the Platform grouping instead of claiming the positions have no mark.

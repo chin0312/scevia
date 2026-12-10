@@ -4,11 +4,13 @@
    steps with their own outcomes: a failed sync leaves a registered account that can be synced again, and is never
    reported as connected data. Records and accounting come from the backend's own sync. */
 import { BackendError, backendRequest } from '../liveWorkspace'
+import { readValuation, type Valuation } from './contracts'
+import { isSolanaWallet } from '../../lib/solanaKey'
 
 export const WALLET_NAME = { polymarket: 'Polymarket', hyperliquid: 'Hyperliquid', jupiter: 'Jupiter' } as const
 export type WalletVenue = keyof typeof WALLET_NAME
 
-type Product = { readOnlyDemo?: boolean; runtime?: { continuousAccountTrackingConfigured?: boolean } }
+type Product = { readOnlyDemo?: boolean; runtime?: { continuousAccountTrackingConfigured?: boolean; accountAcquisition?: { accepted?: unknown; evaluation?: unknown } } }
 type Providers = {
   items?: { providerCode?: string; accountKinds?: string[]; liveAccess?: string }[]
   marketData?: { providerCode?: string; actualAccountTracking?: boolean }[]
@@ -16,14 +18,18 @@ type Providers = {
 }
 
 /** The public-wallet venues this environment can register and keep tracking. Empty in the public demo and wherever
- *  account tracking isn't configured (hosted environments), so no method is offered that would be refused. */
+ *  account tracking isn't configured (hosted environments), so no method is offered that would be refused. A venue
+ *  is offered only once its account acquisition passed acceptance (`runtime.accountAcquisition.accepted`), or to a
+ *  local operator evaluating it (`evaluation`). */
 export function connectableWallets(product: unknown, providers: unknown): WalletVenue[] {
   const p = (product ?? {}) as Product, d = (providers ?? {}) as Providers
   if (p.readOnlyDemo === true || p.runtime?.continuousAccountTrackingConfigured !== true) return []
+  const listed = (x: unknown) => Array.isArray(x) ? x.filter((v): v is string => typeof v === 'string') : []
+  const offered = new Set([...listed(p.runtime.accountAcquisition?.accepted), ...listed(p.runtime.accountAcquisition?.evaluation)])
   const poly = Array.isArray(d.items) && d.items.some((x) => x?.providerCode === 'polymarket' && x.liveAccess === 'enabled' && !!x.accountKinds?.includes('public_wallet'))
   const hyper = Array.isArray(d.marketData) && d.marketData.some((x) => x?.providerCode === 'hyperliquid' && x.actualAccountTracking === true)
   const jupiter = typeof d.jupiterPrediction?.walletTracking === 'string' && d.jupiterPrediction.walletTracking.startsWith('positions,')
-  return [...(poly ? ['polymarket' as const] : []), ...(hyper ? ['hyperliquid' as const] : []), ...(jupiter ? ['jupiter' as const] : [])]
+  return [...(poly ? ['polymarket' as const] : []), ...(hyper ? ['hyperliquid' as const] : []), ...(jupiter ? ['jupiter' as const] : [])].filter((v) => offered.has(v))
 }
 
 let cached: Promise<WalletVenue[]> | null = null
@@ -32,10 +38,11 @@ export const availableWallets = (transport: typeof fetch = fetch) => (cached ??=
   .then(([product, providers]) => connectableWallets(product, providers), () => { cached = null; return [] }))
 export const resetAvailableWallets = () => { cached = null }
 
-/** A public address in the venue's own format (EVM for Polymarket and Hyperliquid, base58 for Solana). */
+/** A public address in the venue's own format: EVM for Polymarket and Hyperliquid; for Solana a 32-byte public key
+ *  on the ed25519 curve (a token or program account can't hold a wallet's positions). The backend checks the same. */
 export function validAddress(venue: WalletVenue, address: string) {
   const a = address.trim()
-  return venue === 'jupiter' ? /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a) && !/^1+$/.test(a) : /^0x[0-9a-fA-F]{40}$/.test(a) && !/^0x0{40}$/i.test(a)
+  return venue === 'jupiter' ? !/^1+$/.test(a) && isSolanaWallet(a) : /^0x[0-9a-fA-F]{40}$/.test(a) && !/^0x0{40}$/i.test(a)
 }
 
 export interface RegisteredWallet { id: string; label: string; alreadyRegistered: boolean }
@@ -94,25 +101,50 @@ export async function lookupAccount(venue: 'polymarket' | 'hyperliquid', query: 
       profile: c.profile === 'found' ? 'found' as const : 'none' as const, ...(typeof c.exact === 'boolean' ? { exact: c.exact } : {}) }] : [])
 }
 
-/** The latest synchronization of each provider account in a portfolio, from its recorded runs (one request). */
-export interface AccountSync { state: 'running' | 'complete' | 'partial' | 'failed'; at: string; records: number; continues: boolean }
-export async function latestSyncs(portfolioId: string, transport: typeof fetch = fetch): Promise<Map<string, AccountSync>> {
-  const r = await backendRequest(`portfolios/${encodeURIComponent(portfolioId)}/sync-runs?limit=100`, undefined, transport) as { items?: unknown }
-  if (!Array.isArray(r?.items)) throw new BackendError('invalid_response', 'invalid_sync_runs')
-  // Runs are newest first; an account's latest attempt groups its streams started within a minute of the newest one.
-  const out = new Map<string, AccountSync & { started: number }>()
-  for (const row of r.items as Record<string, unknown>[]) {
-    const id = row?.providerAccountId, started = Date.parse(String(row?.startedAt))
-    if (typeof id !== 'string' || !Number.isFinite(started)) continue
-    const status = String(row.status)
-    const runState: AccountSync['state'] = status === 'running' ? 'running' : status === 'complete' ? 'complete' : status === 'partial' ? 'partial' : 'failed'
-    const records = (typeof row.recordsPersisted === 'number' ? row.recordsPersisted : 0) + (typeof row.exactDuplicates === 'number' ? row.exactDuplicates : 0)
-    const continues = typeof row.errorCode === 'string' && SYNC_BUDGET_CODES.includes(row.errorCode)
-    const cur = out.get(id)
-    if (!cur) { out.set(id, { state: runState, at: String(row.finishedAt ?? row.startedAt), records, continues, started }); continue }
-    if (cur.started - started > 60_000) continue
-    const rank = { running: 0, failed: 1, partial: 2, complete: 3 } as const
-    out.set(id, { ...cur, state: rank[runState] < rank[cur.state] ? runState : cur.state, records: cur.records + records, continues: cur.continues || continues })
-  }
-  return new Map([...out].map(([k, { started: _s, ...v }]) => [k, v]))
+/** Each tracked account's synchronization, from the backend's stream checkpoints (`GET …/account-sync`): the latest
+ *  outcome of every stream, a run in progress, and whether background tracking really continues it. One request. */
+export type SyncState = 'never' | 'running' | 'complete' | 'continuing' | 'interrupted' | 'needs_attention'
+export interface AccountSync {
+  state: SyncState
+  /** Current positions and cash were read completely in their latest run. */
+  currentComplete: boolean
+  /** The venue's available history was read completely (not necessarily lifetime history). */
+  historyComplete: boolean
+  /** What the stored executions cover: everything the venue returns, a provider bound (e.g. recent fills only), or
+   *  still partial. Only `complete` may be described as the account's whole history. */
+  historyCoverage: 'complete' | 'bounded' | 'partial' | 'none'
+  lastSuccessAt: string | null
+  /** Provider records stored for the account, resolved or not. Not a count of usable investment records. */
+  recordsStored: number
+  /** Background tracking will run the account again by itself. */
+  continuing: boolean
 }
+const SYNC_STATES: SyncState[] = ['never', 'running', 'complete', 'continuing', 'interrupted', 'needs_attention']
+export async function accountSync(portfolioId: string, transport: typeof fetch = fetch): Promise<Map<string, AccountSync>> {
+  const r = await backendRequest(`portfolios/${encodeURIComponent(portfolioId)}/account-sync`, undefined, transport) as { items?: unknown }
+  if (!Array.isArray(r?.items)) throw new BackendError('invalid_response', 'invalid_account_sync')
+  return new Map((r.items as Record<string, unknown>[]).flatMap((row) => {
+    if (typeof row?.accountId !== 'string' || !SYNC_STATES.includes(row.state as SyncState)) return []
+    const c = (row.continuation ?? {}) as { active?: unknown }
+    const coverage = ['complete', 'bounded', 'partial', 'none'].includes(String(row.historyCoverage)) ? row.historyCoverage as AccountSync['historyCoverage'] : 'partial'
+    return [[row.accountId, { state: row.state as SyncState, currentComplete: row.currentComplete === true, historyComplete: row.historyComplete === true, historyCoverage: coverage,
+      lastSuccessAt: typeof row.lastSuccessAt === 'string' ? row.lastSuccessAt : null,
+      recordsStored: typeof row.recordsStored === 'number' ? row.recordsStored : 0, continuing: c.active === true }] as const]
+  }))
+}
+
+/** What the backend's accounting made of an account's records at the valuation cutoff: reconstructed holdings (open
+ *  and closed), how many open ones have an eligible current price, and its cash. Only these are investment records;
+ *  stored observations that didn't resolve to a canonical instrument never appear here. */
+export interface AccountEvidence { open: number; priced: number; closed: number; cash: 'known' | 'unknown' | 'none' }
+export function accountEvidence(v: Pick<Valuation, 'holdings' | 'cash'> | null, accountId: string): AccountEvidence | null {
+  if (!v) return null
+  const held = v.holdings.filter((h) => h.account === accountId)
+  const open = held.filter((h) => Number(h.quantity) > 0)
+  const cash = v.cash.filter((c) => c.account === accountId)
+  return { open: open.length, priced: open.filter((h) => h.marketValue != null).length, closed: held.length - open.length,
+    cash: cash.some((c) => c.balance != null) ? 'known' : cash.length ? 'unknown' : 'none' }
+}
+/** The portfolio's valuation, read once after a synchronization to judge what is usable. */
+export const readPortfolioValuation = async (portfolioId: string, transport: typeof fetch = fetch) =>
+  readValuation(await backendRequest(`portfolios/${encodeURIComponent(portfolioId)}/tracking/valuation`, undefined, transport))

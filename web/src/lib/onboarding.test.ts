@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { DEMO_ID, DEMO_SUMMARY, type WorkspaceSummary } from '../data/workspace'
-import { connectableWallets, validAddress } from '../data/live/sources'
+import { accountEvidence, connectableWallets, validAddress, type AccountEvidence } from '../data/live/sources'
+import type { Valuation } from '../data/live/contracts'
+import { BackendError } from '../data/liveWorkspace'
 import { NO_WORKSPACE, initialSelection, readAccess } from './workspaceContext'
-import { emptyStage } from '../components/PortfolioStart'
-import { syncOutcome } from '../components/AddAccount'
+import { emptyStage, syncLine } from '../components/PortfolioStart'
+import { identityRefusal, syncOutcome } from '../components/AddAccount'
 import type { AccountSync, SyncResult } from '../data/live/sources'
 import type { FinancialAccount } from '../data/live/records'
 
@@ -33,7 +35,7 @@ describe('initial workspace selection (native onboarding)', () => {
 })
 
 describe('connectable public wallets', () => {
-  const product = { readOnlyDemo: false, runtime: { continuousAccountTrackingConfigured: true } }
+  const product = { readOnlyDemo: false, runtime: { continuousAccountTrackingConfigured: true, accountAcquisition: { accepted: ['jupiter'], evaluation: ['polymarket', 'hyperliquid'] } } }
   const providers = {
     items: [{ providerCode: 'polymarket', liveAccess: 'enabled', accountKinds: ['public_wallet'] }, { providerCode: 'kalshi', liveAccess: 'authorized', accountKinds: ['authenticated_account'] }],
     marketData: [{ providerCode: 'hyperliquid', actualAccountTracking: true }],
@@ -42,6 +44,11 @@ describe('connectable public wallets', () => {
   it('offers only what the environment reports as implemented and authorized', () => {
     expect(connectableWallets(product, providers)).toEqual(['polymarket', 'hyperliquid', 'jupiter'])
     expect(connectableWallets(product, { items: [{ providerCode: 'polymarket', liveAccess: 'unavailable', accountKinds: ['public_wallet'] }], marketData: [{ providerCode: 'hyperliquid', actualAccountTracking: false }], jupiterPrediction: { walletTracking: 'disabled' } })).toEqual([])
+  })
+  it('offers a venue only once its acquisition passed acceptance, or to a local operator evaluating it', () => {
+    const accepted = { ...product, runtime: { ...product.runtime, accountAcquisition: { accepted: ['jupiter'], evaluation: [] } } }
+    expect(connectableWallets(accepted, providers)).toEqual(['jupiter'])
+    expect(connectableWallets({ ...product, runtime: { continuousAccountTrackingConfigured: true } }, providers)).toEqual([])
   })
   it('offers nothing in the public demo, without account tracking, or when capabilities are unknown', () => {
     expect(connectableWallets({ ...product, readOnlyDemo: true }, providers)).toEqual([])
@@ -76,30 +83,82 @@ describe('access is fail-closed', () => {
 describe('what an empty Actual portfolio is waiting for', () => {
   const wallet = (id: string): FinancialAccount => ({ id, venue: 'polymarket', label: id, kind: 'public_wallet', manual: false })
   const manual = (id: string): FinancialAccount => ({ id, venue: 'kalshi', label: id, kind: 'file_import', manual: true })
-  const sync = (state: AccountSync['state'], continues = false): AccountSync => ({ state, at: '2026-12-10T00:00:00Z', records: 0, continues })
   const ready = (accounts: FinancialAccount[], syncs: [string, AccountSync][] = []) => ({ state: 'ready' as const, accounts, syncs: new Map(syncs) })
-  it('distinguishes no sources, reading, interrupted, no activity and awaiting records', () => {
+  it('distinguishes no sources, reading, interrupted, unread, unusable, no activity and awaiting records', () => {
     expect(emptyStage({ state: 'loading' })).toBe('loading')
     expect(emptyStage(ready([]))).toBe('no_sources')
     expect(emptyStage(ready([wallet('a')], [['a', sync('running')]]))).toBe('reading')
-    expect(emptyStage(ready([wallet('a')], [['a', sync('partial', true)]]))).toBe('reading') // budget reached: continues
-    expect(emptyStage(ready([wallet('a')], [['a', sync('failed')]]))).toBe('interrupted')
+    expect(emptyStage(ready([wallet('a')], [['a', sync('continuing')]]))).toBe('reading') // background tracking really continues it
+    expect(emptyStage(ready([wallet('a')], [['a', sync('interrupted')]]))).toBe('interrupted')
+    expect(emptyStage(ready([wallet('a')], [['a', sync('needs_attention')]]))).toBe('interrupted')
     expect(emptyStage(ready([wallet('a')], [['a', sync('complete')]]))).toBe('no_activity')
-    expect(emptyStage(ready([wallet('a')]))).toBe('awaiting_records') // registered, never read
+    // Records stored but nothing reconstructed: never an empty account.
+    expect(emptyStage(ready([wallet('a')], [['a', sync('complete', { recordsStored: 7 })]]))).toBe('unusable')
+    // Registered but never read (e.g. onboarding closed first): named, with a read action.
+    expect(emptyStage(ready([wallet('a')]))).toBe('unread')
+    expect(emptyStage(ready([wallet('a')], [['a', sync('never')]]))).toBe('unread')
     expect(emptyStage(ready([wallet('a'), manual('m')], [['a', sync('complete')]]))).toBe('awaiting_records') // a manual account waits for its records
+  })
+  it('offers a read only where nothing else will run one', () => {
+    expect(syncLine(undefined).retry).toBe('read')
+    expect(syncLine(sync('continuing')).retry).toBeNull()
+    expect(syncLine(sync('running')).retry).toBeNull()
+    expect(syncLine(sync('interrupted', { currentComplete: true }))).toEqual({ text: 'History interrupted · current positions read', retry: 'retry' })
+    expect(syncLine(sync('complete')).retry).toBeNull()
   })
 })
 
-describe('first-sync outcome', () => {
-  const r = (o: Partial<SyncResult>): SyncResult => ({ status: 'complete', persisted: 0, known: 0, unresolved: 0, continues: false, ...o })
-  it('never reports an empty or partial read as synchronized', () => {
-    expect(syncOutcome('polymarket', r({ persisted: 12 }), null).title).toBe('Account synchronized')
-    expect(syncOutcome('polymarket', r({ status: 'partial', persisted: 12, continues: true }), null).title).toBe('Initial portfolio available')
-    expect(syncOutcome('polymarket', r({ status: 'partial', continues: true }), null).title).toBe('Reading investment history')
-    expect(syncOutcome('polymarket', r({}), null).title).toBe('No investment activity found')
-    expect(syncOutcome('hyperliquid', r({}), null).text).toContain('recent fills')
-    expect(syncOutcome('polymarket', r({ status: 'partial' }), null).retry).toBe(true)
-    expect(syncOutcome('polymarket', null, 'Scevia couldn’t be reached.')).toMatchObject({ title: 'Synchronization interrupted', retry: true, ready: false })
-    expect(syncOutcome('polymarket', r({ known: 40 }), null).title).toBe('Account synchronized') // a repeat read of a known account
+const sync = (state: AccountSync['state'], o: Partial<AccountSync> = {}): AccountSync =>
+  ({ state, currentComplete: state === 'complete', historyComplete: state === 'complete', historyCoverage: state === 'complete' ? 'complete' : 'partial', lastSuccessAt: '2026-12-10T00:00:00Z', recordsStored: 0, continuing: state === 'continuing', ...o })
+
+describe('first-sync outcome (from backend checkpoints and accounting, never a row count)', () => {
+  const run = (o: Partial<SyncResult> = {}): SyncResult => ({ status: 'complete', persisted: 0, known: 0, unresolved: 0, continues: false, ...o })
+  const ev = (o: Partial<AccountEvidence> = {}): AccountEvidence => ({ open: 0, priced: 0, closed: 0, cash: 'none', ...o })
+  const out = (s: AccountSync | null, e: AccountEvidence | null, result: SyncResult | null = run(), error: string | null = null) =>
+    syncOutcome('polymarket', { result, error, sync: s, evidence: e })
+  it('is ready only with reconstructed holdings or known cash, and complete only when the history is', () => {
+    expect(out(sync('complete'), ev({ open: 3, priced: 3 }))).toMatchObject({ title: 'Portfolio ready', ready: true, complete: true })
+    expect(out(sync('complete'), ev({ open: 3, priced: 1 })).text).toContain('1 with a current price')
+    expect(out(sync('complete'), ev({ closed: 4 }))).toMatchObject({ ready: true }) // fully closed: history still analyzable
+    // A provider-bounded history is said to be bounded, never complete history.
+    expect(syncOutcome('hyperliquid', { result: run(), error: null, sync: sync('complete', { historyCoverage: 'bounded' }), evidence: ev({ open: 1, priced: 1 }) }).text).toContain('recent fills only')
+    expect(syncLine(sync('complete', { historyCoverage: 'bounded' })).text).toContain('recent history only')
+    expect(out(sync('continuing', { currentComplete: true }), ev({ open: 2, priced: 2 }))).toMatchObject({ title: 'Current portfolio available', ready: true, complete: false, retry: false })
+    // No background tracking: never "still being read"; a retry continues it.
+    expect(out(sync('interrupted', { currentComplete: true }), ev({ open: 2, priced: 2 }))).toMatchObject({ title: 'Current portfolio available, history incomplete', retry: true })
+  })
+  it('never treats stored but unresolved records, or a failed read, as an account with nothing in it', () => {
+    expect(out(sync('complete', { recordsStored: 40 }), ev(), run({ persisted: 40 }))).toMatchObject({ title: 'Records read, nothing to value yet', ready: false })
+    expect(out(sync('complete'), ev())).toMatchObject({ title: 'No investment activity found', ready: false, complete: true })
+    expect(syncOutcome('hyperliquid', { result: run(), error: null, sync: sync('complete'), evidence: ev() }).text).toContain('recent fills')
+    expect(out(sync('continuing'), ev())).toMatchObject({ title: 'Reading investment history', ready: false })
+    expect(out(null, null, null, 'Scevia couldn’t be reached.')).toMatchObject({ title: 'Synchronization interrupted', retry: true, ready: false })
+    expect(out(sync('needs_attention'), ev())).toMatchObject({ title: 'Synchronization interrupted', retry: true })
+    // A positive run count with an unknown cash bucket only is not a portfolio.
+    expect(out(sync('complete', { recordsStored: 5 }), ev({ cash: 'unknown' }), run({ persisted: 5 })).ready).toBe(false)
+  })
+  it('counts an account’s own holdings and cash from the valuation', () => {
+    const h = (account: string, quantity: string, marketValue: string | null) => ({ account, quantity, marketValue }) as Valuation['holdings'][number]
+    const v = { holdings: [h('a', '2', '1.2'), h('a', '1', null), h('a', '0', '0'), h('b', '5', '3')], cash: [{ account: 'a', balance: null } as Valuation['cash'][number]] }
+    expect(accountEvidence(v, 'a')).toEqual({ open: 2, priced: 1, closed: 1, cash: 'unknown' })
+    expect(accountEvidence(null, 'a')).toBeNull()
+  })
+})
+
+describe('account identification refusals', () => {
+  it('names a refused account and never offers it as entered; a directory outage is retryable', () => {
+    const e = (code: string) => new BackendError('backend', code)
+    expect(identityRefusal(e('vault_not_supported'), 'hyperliquid')).toContain('vault')
+    expect(identityRefusal(e('agent_wallet_not_trading_account'), 'hyperliquid')).toContain('agent')
+    expect(identityRefusal(e('hyperliquid_account_missing'), 'hyperliquid')).toContain('no account')
+    expect(identityRefusal(e('polymarket_login_wallet'), 'polymarket')).toContain('login wallet')
+    expect(identityRefusal(e('identity_lookup_unavailable'), 'polymarket')).toBeNull()
+    expect(identityRefusal(new Error('network'), 'polymarket')).toBeNull()
+  })
+  it('accepts only on-curve 32-byte Solana keys, before anything is created', () => {
+    expect(validAddress('jupiter', '4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi')).toBe(true)
+    expect(validAddress('jupiter', '8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR')).toBe(false) // 32 bytes, off the curve
+    expect(validAddress('jupiter', '1111' + '4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi'.slice(4))).toBe(false)
+    expect(validAddress('jupiter', 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz')).toBe(false) // 33 bytes
   })
 })

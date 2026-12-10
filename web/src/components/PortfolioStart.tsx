@@ -10,7 +10,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { DEMO_ID } from '../data/workspace'
 import { FAILURE_TEXT, failureKind } from '../data/liveWorkspace'
-import { WALLET_NAME, availableWallets, latestSyncs, syncAccount, type AccountSync, type WalletVenue } from '../data/live/sources'
+import { WALLET_NAME, accountSync, availableWallets, syncAccount, type AccountSync, type WalletVenue } from '../data/live/sources'
 import { listAccounts, type FinancialAccount } from '../data/live/records'
 import { VENUE_OF } from '../data/live/marketCatalog'
 import { useActiveWorkspace } from '../lib/workspaceContext'
@@ -103,17 +103,31 @@ export function useEmptyActual(): boolean {
 }
 
 type Sources = { state: 'loading' } | { state: 'error'; text: string } | { state: 'ready'; accounts: FinancialAccount[]; syncs: Map<string, AccountSync> }
-/** What an empty Actual portfolio is waiting for. Two reads (its accounts and their latest runs), only in this state. */
-export type EmptyStage = 'loading' | 'error' | 'no_sources' | 'reading' | 'interrupted' | 'no_activity' | 'awaiting_records'
+/** What an empty Actual portfolio is waiting for, from its accounts and their authoritative synchronization state.
+ *  Two reads (its accounts and `account-sync`), only in this state. An account that was never read, one whose read
+ *  stopped, and one whose records didn't resolve to anything usable are each named; none is shown as an empty account. */
+export type EmptyStage = 'loading' | 'error' | 'no_sources' | 'reading' | 'interrupted' | 'unread' | 'unusable' | 'no_activity' | 'awaiting_records'
 export function emptyStage(src: Sources): EmptyStage {
   if (src.state !== 'ready') return src.state
-  const tracked = src.accounts.filter((a) => a.kind === 'public_wallet' || a.kind === 'authenticated_account')
   if (!src.accounts.length) return 'no_sources'
+  const tracked = src.accounts.filter((a) => a.kind === 'public_wallet' || a.kind === 'authenticated_account')
   const syncs = tracked.map((a) => src.syncs.get(a.id))
-  if (syncs.some((x) => x?.state === 'running' || x?.continues)) return 'reading'
-  if (syncs.some((x) => x?.state === 'failed' || x?.state === 'partial')) return 'interrupted'
-  if (tracked.length && syncs.every((x) => x?.state === 'complete') && tracked.length === src.accounts.length) return 'no_activity'
+  if (syncs.some((x) => x?.state === 'running' || x?.state === 'continuing')) return 'reading'
+  if (syncs.some((x) => x?.state === 'interrupted' || x?.state === 'needs_attention')) return 'interrupted'
+  if (syncs.some((x) => !x || x.state === 'never')) return 'unread'
+  if (syncs.some((x) => x?.state === 'complete' && x.recordsStored > 0)) return 'unusable'
+  if (tracked.length && tracked.length === src.accounts.length) return 'no_activity'
   return 'awaiting_records'
+}
+
+/** One account's line in an empty portfolio or Portfolio › Accounts. `retry` offers a read when nothing else will. */
+export function syncLine(sync: AccountSync | undefined): { text: string; retry: 'read' | 'retry' | null } {
+  if (!sync || sync.state === 'never') return { text: 'Not read yet', retry: 'read' }
+  if (sync.state === 'running') return { text: 'Reading now…', retry: null }
+  if (sync.state === 'continuing') return { text: `Reading history in the background${sync.currentComplete ? ' · current positions read' : ''}`, retry: null }
+  if (sync.state === 'complete') return { text: `Synchronized ${sync.lastSuccessAt ? day(sync.lastSuccessAt) : ''}${sync.historyCoverage === 'bounded' ? ' · recent history only' : ''}`.trim(), retry: null }
+  if (sync.state === 'needs_attention') return { text: 'The venue refused part of the records', retry: 'retry' }
+  return { text: sync.currentComplete ? 'History interrupted · current positions read' : 'Interrupted', retry: 'retry' }
 }
 
 /** An Actual portfolio without records: what it is waiting for, and how to add records. */
@@ -134,7 +148,7 @@ export function EmptyPortfolio() {
   useEffect(() => {
     if (!id) return
     let on = true
-    Promise.all([listAccounts(id), latestSyncs(id)])
+    Promise.all([listAccounts(id), accountSync(id)])
       .then(([accounts, syncs]) => on && setSrc({ state: 'ready', accounts, syncs }), (e: unknown) => on && setSrc({ state: 'error', text: FAILURE_TEXT[failureKind(e)] }))
     return () => { on = false }
   }, [id, tick])
@@ -162,6 +176,8 @@ export function EmptyPortfolio() {
     no_sources: ['Add the first account', `${page} appears once this portfolio has records. Add an account, or enter holdings yourself.`],
     reading: ['Reading investment history', `Scevia is reading ${n === 1 ? 'this account’s' : 'these accounts’'} records. ${page} appears as they arrive; you can leave this page.`],
     interrupted: ['Synchronization interrupted', `${n === 1 ? 'The account is' : 'The accounts are'} added, but reading records didn’t finish. Try again; nothing is added twice.`],
+    unread: ['Records not read yet', `${n === 1 ? 'The account is' : 'The accounts are'} added, but ${n === 1 ? 'its' : 'their'} records haven’t been read. Read them now; nothing is added twice.`],
+    unusable: ['Nothing to value yet', 'Records were read, but none matched a supported market and outcome, so there are no positions to show. They’re kept for review in Portfolio › Imports.'],
     no_activity: ['No investment activity yet', `${n === 1 ? 'The account has' : 'The accounts have'} no positions or trades. Scevia keeps tracking ${n === 1 ? 'it' : 'them'}; ${page} appears when activity does.`],
     awaiting_records: ['Waiting for the first records', `${n === 1 ? 'One account is' : `${n} accounts are`} in this portfolio, with no records yet. Add them from a file or by hand.`],
   }
@@ -179,10 +195,11 @@ export function EmptyPortfolio() {
       {tracked.length > 0 && <ul className="aa-status-list" aria-label="Accounts">
         {tracked.map((a) => {
           const sync = ready!.syncs.get(a.id)
-          const state = !sync ? 'Not read yet' : sync.state === 'running' || sync.continues ? 'Reading history…' : sync.state === 'complete' ? `No activity found · checked ${day(sync.at)}` : 'Interrupted'
+          const line = syncLine(sync)
+          const text = sync?.state === 'complete' ? sync.recordsStored ? `${sync.recordsStored} records read, none usable yet` : `No activity found${sync.lastSuccessAt ? ` · checked ${day(sync.lastSuccessAt)}` : ''}` : line.text
           return <li key={a.id} className="aa-status">
-            <PlatformBadge p={VENUE_OF[a.venue] ?? a.venue} size={20} /><span className="aa-status-t"><b>{a.label}</b><small className="t3">{state}</small></span>
-            {owner && (!sync || sync.state === 'failed' || (sync.state === 'partial' && !sync.continues)) && <Button size="sm" icon="reset" disabled={syncing !== null} onClick={() => void retry(a)}>{syncing === a.id ? 'Reading…' : sync ? 'Try again' : 'Read records'}</Button>}
+            <PlatformBadge p={VENUE_OF[a.venue] ?? a.venue} size={20} /><span className="aa-status-t"><b>{a.label}</b><small className="t3">{text}</small></span>
+            {owner && line.retry && <Button size="sm" icon="reset" disabled={syncing !== null} onClick={() => void retry(a)}>{syncing === a.id ? 'Reading…' : line.retry === 'read' ? 'Read records' : 'Try again'}</Button>}
           </li>
         })}
       </ul>}
@@ -201,4 +218,4 @@ export function EmptyPortfolio() {
     </main>
   )
 }
-const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+function day(iso: string) { return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) }

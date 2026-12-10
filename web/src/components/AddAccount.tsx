@@ -15,7 +15,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { FAILURE_TEXT, failureKind, BackendError } from '../data/liveWorkspace'
 import { VENUE_OF } from '../data/live/marketCatalog'
-import { WALLET_NAME, lookupAccount, registerWallet, syncAccount, validAddress, type AccountCandidate, type RegisteredWallet, type SyncResult, type WalletVenue } from '../data/live/sources'
+import { WALLET_NAME, accountEvidence, accountSync, lookupAccount, readPortfolioValuation, registerWallet, syncAccount, validAddress, type AccountCandidate, type AccountEvidence, type AccountSync, type RegisteredWallet, type SyncResult, type WalletVenue } from '../data/live/sources'
 import type { WorkspaceSummary } from '../data/workspace'
 import { useActiveWorkspace } from '../lib/workspaceContext'
 import { RECORDS_CHANGED } from './AddTransaction'
@@ -30,8 +30,11 @@ type Phase =
   | { at: 'platform' }
   | { at: 'identify'; method: Extract<Method, { kind: 'wallet' }> }
   | { at: 'confirm'; method: Method; account?: AccountCandidate }
-  | { at: 'working'; method: Extract<Method, { kind: 'wallet' }>; account: AccountCandidate; stage: 'adding' | 'reading'; added?: RegisteredWallet }
-  | { at: 'result'; method: Extract<Method, { kind: 'wallet' }>; account: AccountCandidate; added: RegisteredWallet; result: SyncResult | null; error: string | null }
+  | { at: 'working'; method: Extract<Method, { kind: 'wallet' }>; account: AccountCandidate; stage: 'adding' | 'reading'; added?: RegisteredWallet; portfolioId?: string }
+  | { at: 'result'; method: Extract<Method, { kind: 'wallet' }>; account: AccountCandidate; added: RegisteredWallet; portfolioId: string } & ReadOutcome
+
+/** What one read produced: the run's own answer, then the backend's authoritative account state and accounting. */
+export interface ReadOutcome { result: SyncResult | null; error: string | null; sync: AccountSync | null; evidence: AccountEvidence | null }
 
 const DEFAULT_NAME = 'My portfolio'
 const METHOD_TEXT: Record<WalletVenue, string> = {
@@ -68,8 +71,10 @@ export function AddAccount({ wallets, current, onClose, onManual }: {
   const [phase, setPhase] = useState<Phase>({ at: 'platform' })
   const [dest, setDest] = useState<Destination>(() => current && current.mode === 'actual' && !current.archivedAt ? { kind: 'existing', id: current.id }
     : actual[0] ? { kind: 'existing', id: actual[0].id } : { kind: 'new', name: DEFAULT_NAME })
-  // The portfolio created by this dialog, kept so a retry never creates a second one.
+  // The portfolio created by this dialog, kept so a retry never creates a second one. Its id is chosen up front and
+  // sent with the request, so a retry after a lost response returns the same portfolio rather than a new one.
   const created = useRef<WorkspaceSummary | null>(null)
+  const newId = useRef<string>(crypto.randomUUID())
   const added = useRef<string[]>([])
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
@@ -79,7 +84,7 @@ export function AddAccount({ wallets, current, onClose, onManual }: {
     if (dest.kind === 'existing') return actual.find((x) => x.id === dest.id) ?? { id: dest.id, name: 'Portfolio', mode: 'actual', blurb: '', accountCount: null }
     if (created.current) return created.current
     if (!create) throw new BackendError('read_only', 'read_only_demo')
-    created.current = await create(dest.name.trim() || DEFAULT_NAME, { open: false })
+    created.current = await create(dest.name.trim() || DEFAULT_NAME, { open: false, id: newId.current })
     return created.current
   }
   const close = () => {
@@ -91,9 +96,9 @@ export function AddAccount({ wallets, current, onClose, onManual }: {
     onClose()
   }
 
-  const read = async (p: Extract<Phase, { at: 'working' }>, account: RegisteredWallet) => {
-    setPhase({ ...p, stage: 'reading', added: account })
-    let result: SyncResult | null = null, error: string | null = null
+  const read = async (p: Extract<Phase, { at: 'working' }>, account: RegisteredWallet, portfolioId: string) => {
+    setPhase({ ...p, stage: 'reading', added: account, portfolioId })
+    let result: SyncResult | null = null, error: string | null = null, sync: AccountSync | null = null, evidence: AccountEvidence | null = null
     try {
       // A bounded read resumes from its checkpoint; a first read that ran out of time before storing anything is
       // continued automatically (twice at most) rather than asking for repeated clicks.
@@ -103,9 +108,16 @@ export function AddAccount({ wallets, current, onClose, onManual }: {
       }
       if (result?.status === 'failed') error = 'The venue didn’t return this account’s records.'
     } catch (e) { error = FAILURE_TEXT[failureKind(e)] }
+    // What is usable is decided by the backend: the account's stream checkpoints and its reconstructed holdings, never
+    // by how many rows the run stored.
+    try {
+      const [syncs, valuation] = await Promise.all([accountSync(portfolioId), readPortfolioValuation(portfolioId).catch(() => null)])
+      sync = syncs.get(account.id) ?? null
+      evidence = accountEvidence(valuation, account.id)
+    } catch { /* the outcome falls back to the run's own answer */ }
     window.dispatchEvent(new Event(RECORDS_CHANGED))
     if (dest.kind === 'existing' && dest.id === current?.id) void refresh()
-    if (alive.current) setPhase({ at: 'result', method: p.method, account: p.account, added: account, result, error })
+    if (alive.current) setPhase({ at: 'result', method: p.method, account: p.account, added: account, portfolioId, result, error, sync, evidence })
   }
   const add = async (method: Extract<Method, { kind: 'wallet' }>, account: AccountCandidate) => {
     if (working) return
@@ -117,10 +129,11 @@ export function AddAccount({ wallets, current, onClose, onManual }: {
       const registered = await registerWallet(portfolio.id, method.venue, account.address, label)
       if (!added.current.includes(registered.label)) added.current.push(registered.label)
       window.dispatchEvent(new Event(RECORDS_CHANGED))
-      await read(p, registered)
+      await read(p, registered, portfolio.id)
     } catch (e) {
       if (alive.current) setPhase({ at: 'confirm', method, account })
-      setFailure(FAILURE_TEXT[failureKind(e)])
+      setFailure(identityRefusal(e, method.venue) ?? (e instanceof BackendError && e.code === 'identity_verification_unavailable'
+        ? `${WALLET_NAME[method.venue]} couldn’t confirm this account just now. Try again.` : FAILURE_TEXT[failureKind(e)]))
     }
   }
   const [failure, setFailure] = useState<string | null>(null)
@@ -149,7 +162,7 @@ export function AddAccount({ wallets, current, onClose, onManual }: {
             <Button variant="primary" onClick={() => phase.method.kind === 'wallet' ? void add(phase.method, phase.account!) : void records(phase.method)}>
               {phase.method.kind === 'wallet' ? 'Add account' : phase.method.kind === 'csv' ? 'Continue to import' : 'Continue'}</Button></>
             : phase.at === 'working' ? <Button variant="ghost" disabled>Close</Button>
-              : <ResultActions phase={phase} retry={() => void read({ at: 'working', method: phase.method, account: phase.account, stage: 'reading' }, phase.added)}
+              : <ResultActions phase={phase} retry={() => void read({ at: 'working', method: phase.method, account: phase.account, stage: 'reading' }, phase.added, phase.portfolioId)}
                 again={() => { setFailure(null); setPhase({ at: 'platform' }) }} view={() => { close(); nav('/overview') }} close={close} />}>
       {phase.at === 'platform' && <PlatformStep wallets={wallets} pick={(m) => setPhase(m.kind === 'wallet' ? { at: 'identify', method: m } : { at: 'confirm', method: m })} />}
       {phase.at === 'identify' && <IdentifyStep venue={phase.method.venue} confirm={(account) => setPhase({ at: 'confirm', method: phase.method, account })} />}
@@ -187,33 +200,42 @@ function PlatformStep({ wallets, pick }: { wallets: WalletVenue[]; pick: (m: Met
   )
 }
 
+/** What the backend refused, in words, or null when the lookup only failed to answer (see backend `providers/identity.ts`). */
+export function identityRefusal(e: unknown, venue: WalletVenue): string | null {
+  const code = e instanceof BackendError ? e.code : ''
+  switch (code) {
+    case 'vault_not_supported': return 'This is a Hyperliquid vault, not a personal trading account. Vaults can’t be tracked.'
+    case 'agent_wallet_not_trading_account': return 'This is an API (agent) wallet, which holds nothing itself. Enter the account it trades for.'
+    case 'polymarket_login_wallet': return 'This is a login wallet. Enter the address shown on your Polymarket profile (its trading account).'
+    case 'hyperliquid_account_missing': return 'Hyperliquid has no account at this address. Check it, or enter the main account’s address.'
+    case 'invalid_profile_url': return 'That link isn’t a Polymarket profile. Copy it from your profile page, or enter the address.'
+    case 'invalid_account_input': case 'invalid_wallet_address': return venue === 'polymarket' ? 'Enter a username, a polymarket.com profile link, or a 0x address.' : `Enter a ${venue === 'jupiter' ? 'Solana' : '0x'} public address.`
+    default: return null
+  }
+}
+
 /** Resolves the entered value to the trading account. Jupiter has no public directory: its address is checked locally. */
 function IdentifyStep({ venue, confirm }: { venue: WalletVenue; confirm: (a: AccountCandidate) => void }) {
   const [text, setText] = useState('')
-  const [state, setState] = useState<{ at: 'idle' } | { at: 'looking' } | { at: 'found'; items: AccountCandidate[]; chosen: string | null } | { at: 'error'; text: string; fallback: boolean }>({ at: 'idle' })
+  const [state, setState] = useState<{ at: 'idle' } | { at: 'looking' } | { at: 'found'; items: AccountCandidate[]; chosen: string | null } | { at: 'error'; text: string; retry: boolean }>({ at: 'idle' })
   const lookup = LOOKUP[venue]
   const value = text.trim()
   const address = validAddress(venue, value)
   const keyLike = /^(0x)?[0-9a-fA-F]{64}$/.test(value) || value.split(/\s+/).length >= 12
-  const asEntered = (): AccountCandidate => ({ address: venue === 'jupiter' ? value : value.toLowerCase(), displayName: null, entered: 'unknown', enteredAddress: null, profile: 'none' })
   const submit = async () => {
     if (state.at === 'looking' || !value || keyLike) return
     if (state.at === 'found' && state.chosen) { confirm(state.items.find((c) => c.address === state.chosen)!); return }
-    if (!lookup) { if (address) confirm({ ...asEntered(), entered: 'trading_account' }); return }
+    if (!lookup) { if (address) confirm({ address: value, displayName: null, entered: 'trading_account', enteredAddress: null, profile: 'none' }); return }
     if (venue === 'hyperliquid' && !address) return
     setState({ at: 'looking' })
     try {
       const items = await lookupAccount(lookup, value)
-      const blocked = venue === 'hyperliquid' && items[0]?.entered === 'unknown'
-      if (blocked) { setState({ at: 'error', text: 'Hyperliquid has no account at this address. Check it, or enter the main account’s address.', fallback: false }); return }
       setState({ at: 'found', items, chosen: items.length === 1 && items[0].exact !== false ? items[0].address : null })
     } catch (e) {
-      const code = e instanceof BackendError ? e.code : ''
-      setState({ at: 'error', fallback: address,
-        text: code === 'vault_not_supported' ? 'This is a Hyperliquid vault, not a personal account.'
-          : code === 'invalid_profile_url' ? 'That link isn’t a Polymarket profile. Copy it from your profile page, or enter the address.'
-            : code === 'invalid_account_input' ? 'Enter a username, a polymarket.com profile link, or a 0x address.'
-              : `${WALLET_NAME[venue]}’s public directory didn’t answer.${address ? ' You can add the address as entered.' : ' Try again, or enter the address from your profile.'}` })
+      // A refused input or account is final: it is never added as entered. Only a directory that didn't answer can
+      // be retried; the address isn't registered unchecked, since it could be a login, agent or vault address.
+      const refusal = identityRefusal(e, venue)
+      setState({ at: 'error', text: refusal ?? `${WALLET_NAME[venue]}’s public directory didn’t answer, so the account couldn’t be confirmed. Nothing was added.`, retry: !refusal })
     }
   }
   const found = state.at === 'found' ? state : null
@@ -239,7 +261,7 @@ function IdentifyStep({ venue, confirm }: { venue: WalletVenue; confirm: (a: Acc
           </label>)}
         </fieldset>)}
       {state.at === 'error' && <Callout tone="warn" icon="alert">{state.text}
-        {state.fallback && <> <button type="button" className="link" onClick={() => confirm(asEntered())}>Use the address as entered</button></>}</Callout>}
+        {state.retry && <> <button type="button" className="link" onClick={() => void submit()}>Try again</button></>}</Callout>}
       <button id="aa-identify-submit" type="submit" hidden disabled={state.at === 'looking' || !value || keyLike || (found !== null && found.items.length > 0 && !found.chosen)} />
     </form>
   )
@@ -271,27 +293,45 @@ function DestinationField({ actual, dest, setDest, locked }: { actual: Workspace
   </div>
 }
 
-type Outcome = { tone: 'ok' | 'info' | 'warn'; title: string; text: string; retry: boolean; ready: boolean; /** The whole history has been read. */ complete: boolean }
-export function syncOutcome(venue: WalletVenue, r: SyncResult | null, error: string | null): Outcome {
-  if (error || !r) return { tone: 'warn', title: 'Synchronization interrupted', text: `${error ?? ''} The account is added and keeps its place in Portfolio › Accounts; nothing is lost by trying again.`.trim(), retry: true, ready: false, complete: false }
-  const n = r.persisted + r.known
-  const counted = `${n} record${n === 1 ? '' : 's'} read${r.unresolved ? `, ${r.unresolved} to review in Imports & reconciliation` : ''}.`
-  if (n > 0 && r.status === 'complete') return { tone: 'ok', title: 'Account synchronized', text: counted, retry: false, ready: true, complete: true }
-  if (n > 0) return { tone: 'info', title: 'Initial portfolio available', text: `${counted} Older history is still being read in the background; figures update as it arrives.`, retry: !r.continues, ready: true, complete: false }
-  if (r.continues) return { tone: 'info', title: 'Reading investment history', text: 'This account has a long history. Scevia keeps reading it in the background; you can close this and check Portfolio › Accounts.', retry: false, ready: false, complete: false }
-  if (r.status === 'complete') return { tone: 'info', title: 'No investment activity found', text: venue === 'hyperliquid'
+type Outcome = { tone: 'ok' | 'info' | 'warn'; title: string; text: string; retry: boolean
+  /** Useful analysis exists: reconstructed holdings or known cash. */ ready: boolean
+  /** The venue's available history has been read. */ complete: boolean }
+const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`
+/** The result of adding an account, from authoritative evidence: the backend's stream checkpoints say how far reading
+ *  got and whether background tracking continues it; its accounting says what is usable. A stored record count is
+ *  never readiness, a partial read is never a complete history, and "continuing" is said only when it is true. */
+export function syncOutcome(venue: WalletVenue, o: ReadOutcome): Outcome {
+  const { sync, evidence: e } = o
+  const state = sync?.state ?? (!o.error && o.result?.status === 'complete' ? 'complete' : 'interrupted')
+  const usable = !!e && (e.open > 0 || e.closed > 0 || e.cash === 'known')
+  const reading = state === 'running' || state === 'continuing'
+  if (usable) {
+    const held = [e.open ? `${plural(e.open, 'open position')}${e.priced < e.open ? ` (${e.priced} with a current price; the rest are shown without a value)` : ''}` : null,
+      e.closed ? plural(e.closed, 'closed position') : null, e.cash === 'known' ? 'its cash balance' : null].filter(Boolean).join(', ')
+    if (state === 'complete') return { tone: 'ok', title: 'Portfolio ready', text: `Read ${held}.${sync?.historyCoverage === 'bounded'
+      ? ` ${WALLET_NAME[venue]} provides ${venue === 'hyperliquid' ? 'recent fills only' : 'a limited history'}, so performance covers that period.` : ''}`, retry: false, ready: true, complete: true }
+    if (reading) return { tone: 'info', title: 'Current portfolio available', text: `Read ${held}. Older history is still being read in the background, so totals and performance cover what has been read so far.`, retry: false, ready: true, complete: false }
+    return { tone: 'warn', title: 'Current portfolio available, history incomplete', text: `Read ${held}. Part of the history couldn’t be read, so totals and performance cover what has been read so far. Try again to continue; nothing is added twice.`, retry: true, ready: true, complete: false }
+  }
+  if (reading) return { tone: 'info', title: 'Reading investment history', text: state === 'running'
+    ? 'Scevia is reading this account now. You can close this; Portfolio › Accounts shows its progress.'
+    : 'This account has a long history. Scevia keeps reading it in the background; you can close this and check Portfolio › Accounts.', retry: false, ready: false, complete: false }
+  if (state === 'complete' && sync && sync.recordsStored > 0) return { tone: 'warn', title: 'Records read, nothing to value yet',
+    text: `${plural(sync.recordsStored, 'record')} were read, but none matched a supported market and outcome, so there are no positions to show. They’re kept for review in Portfolio › Imports.`, retry: false, ready: false, complete: true }
+  if (state === 'complete') return { tone: 'info', title: 'No investment activity found', text: venue === 'hyperliquid'
     ? 'No outcome-market positions or recent fills on this account. Scevia keeps tracking it for new activity.'
     : 'This account has no positions or trades yet. Scevia keeps tracking it for new activity.', retry: false, ready: false, complete: true }
-  return { tone: 'warn', title: 'Synchronization interrupted', text: 'Some of this account’s records couldn’t be read. The account is added; try again, or check Portfolio › Accounts later.', retry: true, ready: false, complete: false }
+  return { tone: 'warn', title: 'Synchronization interrupted', text: `${o.error ?? (state === 'needs_attention' ? 'The venue refused part of this account’s records.' : 'Reading this account’s records didn’t finish.')} The account is added and keeps its place in Portfolio › Accounts; try again, nothing is added twice.`, retry: true, ready: false, complete: false }
 }
 
 function Progress({ phase }: { phase: Extract<Phase, { at: 'working' | 'result' }> }) {
   const venue = phase.method.venue
-  const outcome = phase.at === 'result' ? syncOutcome(venue, phase.result, phase.error) : null
+  const outcome = phase.at === 'result' ? syncOutcome(venue, phase) : null
   const stages: [string, 'done' | 'now' | 'todo' | 'warn'][] = [
     ['Account added', phase.at === 'working' && phase.stage === 'adding' ? 'now' : 'done'],
     ['Reading investment history', phase.at === 'working' ? (phase.stage === 'reading' ? 'now' : 'todo') : outcome!.retry ? 'warn' : outcome!.complete ? 'done' : 'now'],
-    ['Portfolio ready', outcome?.ready ? 'done' : 'todo'],
+    // "Portfolio ready" only once the available history is read; before that, only the current portfolio is.
+    [outcome?.ready && !outcome.complete ? 'Current portfolio available' : 'Portfolio ready', outcome?.ready ? 'done' : 'todo'],
   ]
   return <div className="aa-step">
     <AccountSummary venue={venue} account={phase.account} existing={phase.at === 'result' && phase.added.alreadyRegistered} />
@@ -305,7 +345,7 @@ function Progress({ phase }: { phase: Extract<Phase, { at: 'working' | 'result' 
 }
 
 function ResultActions({ phase, retry, again, view, close }: { phase: Extract<Phase, { at: 'result' }>; retry: () => void; again: () => void; view: () => void; close: () => void }) {
-  const o = syncOutcome(phase.method.venue, phase.result, phase.error)
+  const o = syncOutcome(phase.method.venue, phase)
   return <>
     <Button variant="ghost" onClick={again}>Add another account</Button>
     {o.retry && <Button icon="reset" onClick={retry}>Try again</Button>}

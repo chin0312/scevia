@@ -27,6 +27,15 @@ The authorization-gated catalog endpoints are `GET /v1/market-catalog/kalshi` an
 
 For active supported USD $1 binary contracts, a positive-size uncrossed two-sided book can supply a midpoint. The mark uses Scevia retrieval time with source quote fields preserved. NO uses the binary complement. This indicative mark is neither an executable quote nor a last-trade timestamp. It is available to ledger and scenario valuation when the rest of the relevant financial evidence is eligible. The provider-observed view can still value supported observed rows independently. A balance snapshot does not establish opening cash or historical completeness. [Market quote fields](https://docs.kalshi.com/api-reference/market/get-market) · [Position cost fields](https://docs.kalshi.com/api-reference/portfolio/get-positions)
 
+### Native export auto-detection
+
+Kalshi exports are imported through explicit column mapping (`kalshiMapping`) or the Scevia template with `canonical_instrument_id`. Scevia doesn't auto-detect a native Kalshi export, because no verified export sample exists. Adding detection needs a real export from an authorized account: the exact header row, and one row each of a trade, a fee, a settlement and a deposit. Without it, a guessed format could map money columns wrongly.
+
+A CSV row can name a catalog instrument by UUID in both `instrument` and `canonical_instrument_id`. Real-backend acceptance (PR #24) used this for a production Kalshi market:
+- Preview reconstructed the events with 0 discrepancies.
+- Re-importing the identical file returned the already confirmed batch.
+- The holding enrolled an automatic watch, and book midpoints valued it.
+
 ## Authorized local setup and verification
 
 Obtain written approval for the intended environment, account, public catalog, and retention. Use a disposable local database, a dedicated read-only key issued for the approved account and the local principal owning the intended portfolio. Use separate keys and databases for demo and production. Keep the PEM outside the repository. A new key ID requires restarting the server after verifying that it belongs to the same approved account.

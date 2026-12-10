@@ -13,6 +13,11 @@ import type { IngestionService } from '../ingestion/sync.js'
 import type { KalshiMarketDataService } from '../providers/kalshi/market-data.js'
 import type { PolymarketMarketDataService } from '../providers/polymarket/market-data.js'
 
+import { CONTINUABLE_ERRORS } from '../ingestion/status.js'
+
+/** How soon a budget-cut run that made progress continues (the account loop itself runs every few seconds). */
+export const CONTINUATION_DELAY_MS = 5_000
+
 export type OutcomeTrackingProvider = 'hyperliquid' | 'manifold' | 'kalshi' | 'polymarket' | 'jupiter'
 type OutcomeRefreshResult = { status: string; marketId?: string; metadata?: unknown; quoteAvailability?: string; quoteRetrievedThrough?: Date | undefined }
 const outcomeTrackingMetadata = z.object({
@@ -253,14 +258,22 @@ export class TrackingWorker {
     })
     if (!job) return false
     let success = false
+    let progressed = false
     if (job.scope === 'current' || job.scope === 'history') {
-      try { success = (await this.input.ingestion.syncProviderAccount(job.accountId, job.scope)).status === 'complete' }
-      catch { /* Existing sync runs and checkpoints retain provider details. */ }
+      try {
+        const result = await this.input.ingestion.syncProviderAccount(job.accountId, job.scope)
+        success = result.status === 'complete'
+        // Stopped at its own budget after storing pages, with every unfinished stream resumable: a long history that
+        // is moving forward. It continues shortly from its checkpoint instead of backing off like a failure.
+        progressed = !success && result.streams.some((stream) => stream.pagesRead > 0)
+          && result.streams.every((stream) => stream.status === 'complete' || (stream.errorCode !== null && CONTINUABLE_ERRORS.has(stream.errorCode)))
+      } catch { /* Existing sync runs and checkpoints retain provider details. */ }
     }
-    const failures = success ? 0 : job.failures + 1
+    const failures = success || progressed ? 0 : job.failures + 1
     const interval = this.input.accountIntervalMs * (job.scope === 'history' ? 4 : 1)
     await this.db.update(accountTracking).set({ failures, leaseToken: null, leaseUntil: null,
-      ...(success ? { lastSuccessAt: new Date() } : {}), nextAttemptAt: nextTime(new Date(), interval, failures) })
+      ...(success ? { lastSuccessAt: new Date() } : {}),
+      nextAttemptAt: progressed ? new Date(Date.now() + CONTINUATION_DELAY_MS) : nextTime(new Date(), interval, failures) })
       .where(and(eq(accountTracking.accountId, job.accountId), eq(accountTracking.scope, job.scope), eq(accountTracking.leaseToken, token)))
     return true
   }

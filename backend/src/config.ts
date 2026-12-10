@@ -68,6 +68,9 @@ export interface ServerConfig extends DatabaseConfig {
   manifoldEvaluationAuthorized?: boolean
   hyperliquidEvaluationAuthorized?: boolean
   hyperliquidAccountEvaluationAuthorized?: boolean
+  /** Local development only: public-wallet venues offered for acquisition evaluation before their acceptance has
+   *  passed (`ACCOUNT_ACQUISITION_EVALUATION=polymarket,hyperliquid`). Never offered to ordinary users. */
+  accountAcquisitionEvaluation?: ('polymarket' | 'hyperliquid' | 'jupiter')[]
   marketAcquisition?: Partial<Record<MarketSource, { key: string; venues: AggregatedVenue[]; walletAuthorized: boolean }>>
   coingeckoForecastKey?: string
   coingeckoHyperliquidKey?: string
@@ -203,6 +206,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     ...database,
     marketAcquisition,
     hyperliquidAccountEvaluationAuthorized: localDevelopment && hyperliquid && env.HYPERLIQUID_ACCOUNT_EVALUATION_AUTHORIZED === 'YES',
+    accountAcquisitionEvaluation: localDevelopment ? (env.ACCOUNT_ACQUISITION_EVALUATION ?? '').split(',').map((v) => v.trim())
+      .filter((v): v is 'polymarket' | 'hyperliquid' | 'jupiter' => ['polymarket', 'hyperliquid', 'jupiter'].includes(v)) : [],
     ...(polymarketPolygonRpc ? { polymarketPolygonRpc,
       polymarketResolutionRpcAuthorized: allows('POLYMARKET_CTF_RESOLUTION_AUTHORIZED', 'HOSTED_POLYMARKET_CTF_RESOLUTION_AUTHORIZED') } : {}),
     kalshi,

@@ -51,7 +51,7 @@ interface Ctx {
   /** Result of the last refresh in this tab, for "Checked · no new data". */
   lastRefresh: { at: string; changed: boolean; failed?: boolean } | null
   /** Create an actual portfolio and open it (or, with `open: false`, only list it); absent when the service can't. */
-  create?: (name: string, opts?: { open?: boolean }) => Promise<WorkspaceSummary>
+  create?: (name: string, opts?: { open?: boolean; id?: string }) => Promise<WorkspaceSummary>
   /** Rename an actual portfolio; absent when the service can't. */
   rename?: (id: string, name: string) => Promise<void>
   /** Create a Paper portfolio and open it. */
@@ -192,8 +192,8 @@ export function WorkspaceProvider({ children, service: given, autoRefreshMin = 0
 
   // Public visitors evaluate only: nothing that would be refused is offered.
   const writable = access === 'owner' || access === 'fixture'
-  const create = useMemo(() => (service.create && writable ? async (name: string, opts?: { open?: boolean }) => {
-    const made = await service.create!(name)
+  const create = useMemo(() => (service.create && writable ? async (name: string, opts?: { open?: boolean; id?: string }) => {
+    const made = await service.create!(name, opts?.id)
     setList((l) => [...l.filter((x) => x.id !== made.id), made])
     if (opts?.open === false) return made
     writeStored(WORKSPACE_KEY, made.id)

@@ -315,7 +315,10 @@ export default function LiveOverview() {
             <div className="card-b alloc">
               {alloc.loading ? <div className="skeleton" style={{ gridColumn: '1 / -1', height: 'var(--space-12)' }} aria-busy="true" aria-label="Loading allocation" />
                 : alloc.error ? <p className="unavailable" style={{ gridColumn: '1 / -1' }} role="status">Couldn’t load allocation. {alloc.error} <button type="button" className="link" onClick={alloc.retry}>Try again</button></p>
-                : !slices.length ? <div className="empty" style={{ gridColumn: '1 / -1' }}><p>{held.length ? 'No open position has a current mark.' : 'No open positions.'}</p></div> : <>
+                : !slices.length ? <div className="empty" style={{ gridColumn: '1 / -1' }}><p>{!held.length ? 'No open positions.'
+                  // Marked positions whose markets carry no category are a category gap, not a missing mark.
+                  : allocBy === 'Category' && (point?.unmappedPositions ?? 0) > 0 ? <>None of these markets has a category yet. <button type="button" className="link" onClick={() => setAllocBy('Platform')}>Group by platform</button></>
+                  : 'No open position has a current mark.'}</p></div> : <>
                 <Donut size={208} thickness={20} parts={slices.map((x) => ({ key: x.key, value: x.value, color: x.color }))} active={hot ?? selSlice?.key ?? null} onHover={setHot} onSelect={select}
                   center={(() => { const c = slices.find((x) => x.key === (hot ?? selSlice?.key)); return <div><b>{c ? money(c.raw) : allocShares ? money(point?.denominator) : count(held.length, 'position')}</b><span className="t3" style={{ fontSize: 'var(--font-size-xs)' }}>{c ? (c.weight == null ? c.label : `${c.label}, ${fmtRatio({ unit: 'ratio', value: c.weight }, 0)}`) : allocShares ? count(held.length, 'position') : 'open'}</span></div> })()} />
                 <div role="group" aria-label={`Allocation by ${allocBy.toLowerCase()}. Choose a segment to filter holdings.`}>

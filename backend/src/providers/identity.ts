@@ -29,7 +29,13 @@ export interface LookupResult {
   candidates: AccountCandidate[]
 }
 
+/** The input or the account itself is refused: malformed input (`invalid_account_input`, `invalid_profile_url`), a
+ *  confirmed unsupported account (`vault_not_supported`, `agent_wallet_not_trading_account`,
+ *  `polymarket_login_wallet`) or a confirmed missing one (`hyperliquid_account_missing`). Never retried, and never
+ *  bypassed by adding the address as entered. */
 export class IdentityInputError extends Error {}
+/** The directory didn't answer (`identity_lookup_unavailable`, `identity_lookup_rate_limited`,
+ *  `identity_lookup_invalid_response`): nothing is known about the account. */
 export class IdentityUpstreamError extends Error {}
 
 const EVM = /^0x[0-9a-fA-F]{40}$/
@@ -48,7 +54,8 @@ export function parsePolymarketInput(raw: string): { kind: 'address' | 'username
     let url: URL
     try { url = new URL(/^https?:\/\//i.test(text) ? text : 'https://' + text) } catch { throw new IdentityInputError('invalid_profile_url') }
     if (!['polymarket.com', 'www.polymarket.com'].includes(url.hostname.toLowerCase())) throw new IdentityInputError('invalid_profile_url')
-    const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent)
+    let parts: string[]
+    try { parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent) } catch { throw new IdentityInputError('invalid_profile_url') }
     // polymarket.com/@name, polymarket.com/profile/0x…, polymarket.com/profile/@name
     const segment = parts[0]?.startsWith('@') ? parts[0] : parts[0] === 'profile' ? parts[1] : undefined
     if (!segment) throw new IdentityInputError('invalid_profile_url')
@@ -159,10 +166,24 @@ export class AccountIdentityResolver {
       case 'vault': throw new IdentityInputError('vault_not_supported')
       case 'agent': return { venue: 'hyperliquid', input: 'address', candidates: [{ ...base, address: role.data.data.user.toLowerCase(), entered: 'agent_wallet', enteredAddress: user }] }
       case 'subAccount': return { venue: 'hyperliquid', input: 'address', candidates: [{ ...base, address: user, entered: 'subaccount', enteredAddress: null, masterAddress: role.data.data.master.toLowerCase() }] }
-      case 'missing': return { venue: 'hyperliquid', input: 'address', candidates: [{ ...base, address: user, entered: 'unknown', enteredAddress: null }] }
+      // `missing`: Hyperliquid has never seen this address. `user` doesn't prove activity; tracking says whether it has any.
+      case 'missing': throw new IdentityInputError('hyperliquid_account_missing')
       default: return { venue: 'hyperliquid', input: 'address', candidates: [{ ...base, address: user, entered: 'trading_account', enteredAddress: null }] }
     }
   }
+}
+
+/** The registration boundary: the address about to be tracked must be the account that holds the positions, not a
+ *  login wallet, an API (agent) wallet or a vault. Fails closed: when the directory can't answer, nothing is
+ *  registered, because tracking the wrong address would silently change which account the portfolio reports. */
+export async function verifyTrackedAccount(resolver: Pick<AccountIdentityResolver, 'polymarketLookup' | 'hyperliquidLookup'>,
+  venue: 'polymarket' | 'hyperliquid', address: string, signal?: AbortSignal): Promise<void> {
+  const value = address.toLowerCase()
+  const result = venue === 'polymarket' ? await resolver.polymarketLookup(value, signal) : await resolver.hyperliquidLookup(value, signal)
+  const [candidate] = result.candidates
+  if (!candidate) throw new IdentityUpstreamError('identity_lookup_invalid_response')
+  if (candidate.entered === 'agent_wallet') throw new IdentityInputError('agent_wallet_not_trading_account')
+  if (candidate.entered === 'login_wallet' || candidate.address !== value) throw new IdentityInputError('polymarket_login_wallet')
 }
 
 function upstream(error: unknown) {

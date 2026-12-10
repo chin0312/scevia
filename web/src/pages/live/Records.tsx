@@ -12,7 +12,8 @@ import { NavLink, useLocation, useNavigate, useParams, useSearchParams } from 'r
 import { Icon } from '../../components/Icon'
 import { useConnectableWallets } from '../../components/PortfolioStart'
 import { AddAccount } from '../../components/AddAccount'
-import { latestSyncs, syncAccount, type AccountSync } from '../../data/live/sources'
+import { accountSync, syncAccount, type AccountSync } from '../../data/live/sources'
+import { syncLine } from '../../components/PortfolioStart'
 import { AddTransaction, RECORDS_CHANGED, useHoldingEntry, useTransactionEntry, type TxPreset } from '../../components/AddTransaction'
 import { BackendRecordDetail } from '../../components/PortfolioSidebar'
 import { day, num } from '../../lib/format'
@@ -219,7 +220,7 @@ function Accounts({ portfolioId, editable, live }: { portfolioId: string; editab
   // Each tracked account's latest synchronization (one read). Its failure only hides the status line.
   const [syncs, setSyncs] = useState<Map<string, AccountSync> | null>(null)
   const [syncTick, setSyncTick] = useState(0)
-  useEffect(() => { let on = true; latestSyncs(portfolioId).then((m) => on && setSyncs(m), () => on && setSyncs(null)); return () => { on = false } }, [portfolioId, syncTick])
+  useEffect(() => { let on = true; accountSync(portfolioId).then((m) => on && setSyncs(m), () => on && setSyncs(null)); return () => { on = false } }, [portfolioId, syncTick])
   const [renaming, setRenaming] = useState<FinancialAccount | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [failed, setFailed] = useState<{ id: string; text: string } | null>(null)
@@ -272,7 +273,7 @@ function Accounts({ portfolioId, editable, live }: { portfolioId: string; editab
                 <dt>Venue</dt><dd>{venueName(venueOf(a.venue))}</dd>
                 <dt>Sources</dt><dd>{ACCOUNT_KIND[a.kind] ?? a.kind}</dd>
                 <dt>Tracking</dt><dd>{!pausable(a) ? 'Not tracked' : a.disconnectedAt ? `Disconnected ${day(a.disconnectedAt)}` : a.pausedAt ? `Paused ${day(a.pausedAt)}` : 'Tracking'}</dd>
-                {pausable(a) && syncs && <><dt>Records</dt><dd className={cx(sync?.state === 'failed' && 'warn-fg')}>{syncText(sync)}</dd></>}
+                {pausable(a) && syncs && <><dt>Records</dt><dd className={cx(syncLine(sync).retry === 'retry' && 'warn-fg')}>{syncLine(sync).text}</dd></>}
                 {cash.some((c) => c.balance != null) && <><dt>Cash</dt><dd>{cash.flatMap((c) => (c.balance == null ? [] : [native(c.balance, c.asset)])).join(', ')}</dd></>}
                 <dt>Opening state</dt><dd className={cx(!opening && 'warn-fg')}>{opening ? `Declared ${day(opening)}` : 'Unknown before first record'}</dd>
                 <dt>In figures</dt><dd>{inFigures ? 'Portfolio figures' : 'Records only'}</dd>
@@ -280,7 +281,7 @@ function Accounts({ portfolioId, editable, live }: { portfolioId: string; editab
               {failed?.id === a.id && <small className="t3 warn-t" role="status">Not changed. {failed.text}</small>}
               <div className="row acct-actions">
                 <Button size="sm" onClick={() => nav(`/portfolio/transactions?account=${encodeURIComponent(a.id)}`)}>Transactions</Button>
-                {editable && pausable(a) && !a.disconnectedAt && !a.pausedAt && syncs && (!sync || sync.state === 'failed' || (sync.state === 'partial' && !sync.continues)) && <Button size="sm" icon="reset" disabled={busy !== null} onClick={() => void readNow(a)}>{busy === a.id ? 'Reading…' : sync ? 'Try again' : 'Read records'}</Button>}
+                {editable && pausable(a) && !a.disconnectedAt && !a.pausedAt && syncs && syncLine(sync).retry && <Button size="sm" icon="reset" disabled={busy !== null} onClick={() => void readNow(a)}>{busy === a.id ? 'Reading…' : syncLine(sync).retry === 'read' ? 'Read records' : 'Try again'}</Button>}
                 {editable && pausable(a) && !a.disconnectedAt && <Button size="sm" variant="ghost" disabled={busy === a.id} onClick={() => void pause(a)}>{busy === a.id ? 'Saving…' : a.pausedAt ? 'Resume' : 'Pause'}</Button>}
                 {editable && pausable(a) && <Button size="sm" variant="ghost" disabled={busy === a.id} onClick={() => setConnecting({ a, action: a.disconnectedAt ? 'reconnect' : 'disconnect' })}>{a.disconnectedAt ? 'Reconnect…' : 'Disconnect…'}</Button>}
                 {editable && <Button size="sm" variant="ghost" icon="edit" aria-label={`Rename ${a.label}`} onClick={() => setRenaming(a)} />}
@@ -302,14 +303,6 @@ function Accounts({ portfolioId, editable, live }: { portfolioId: string; editab
 }
 
 /** The latest synchronization of a tracked account, in words. */
-function syncText(sync: AccountSync | undefined) {
-  if (!sync) return 'Not read yet'
-  if (sync.state === 'running') return 'Reading now…'
-  if (sync.continues) return `Reading history · ${sync.records} so far`
-  if (sync.state === 'complete') return `Synchronized ${day(sync.at)}`
-  if (sync.state === 'partial') return `Partly read ${day(sync.at)}`
-  return `Interrupted ${day(sync.at)}`
-}
 
 /** A name edit saved by the backend. The dialog stays open with the reason when the save fails. */
 function RenameDialog({ title, label, value, max, save, onClose }: { title: string; label: string; value: string; max: number; save: (v: string) => Promise<void>; onClose: () => void }) {

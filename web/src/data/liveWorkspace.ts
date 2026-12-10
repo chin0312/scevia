@@ -471,8 +471,8 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
   return {
     list: summaries, load: (id, publish) => load(id, false, publish),
     async access() { return (await isReadOnlyDemo()) ? 'public' : 'owner' },
-    async create(name) {
-      const r = await request('portfolios', { name }) as { id?: unknown; name?: unknown }
+    async create(name, id) {
+      const r = await request('portfolios', { name, ...(id ? { id } : {}) }) as { id?: unknown; name?: unknown }
       if (typeof r?.id !== 'string' || typeof r.name !== 'string') throw new BackendError('invalid_response', 'invalid_portfolio')
       return { id: r.id, name: r.name, mode: 'actual', blurb: 'No accounts yet', accountCount: 0 }
     },

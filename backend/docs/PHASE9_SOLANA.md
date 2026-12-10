@@ -184,6 +184,22 @@ instruction. It is a test fixture.
 
 The wallet address is kept only in local configuration. Repository fixtures from that wallet are pseudonymized.
 
+### Onboarding acceptance (PR #24, local only)
+
+- Registration accepts only an on-curve ed25519 public key (`providers/solana/public-key.ts`). Program-derived and malformed addresses are refused with 422.
+- The history pass that reaches its 20,000-row bound is recorded `partial` (`jupiter_history_row_limit`), never complete.
+- Through *Add account*, a fresh owner reached *Current portfolio available* in 8 s. Background continuation completed the history (510 stored records). A repeat read stored 0 new and 0 duplicates.
+- Reconciliation at the common valuation cutoff:
+  - 277 fills, all distinct and `final`, 2026-08-19 → 2026-12-06;
+  - 71 settlements;
+  - 0 replay discrepancies;
+  - basis and realized P&L known for 163 of 163 positions.
+- Coverage:
+  - fills and settlements are complete;
+  - positions are partial (`registered_forecast_mints_only`);
+  - cash is unavailable (unsupported by the provider), so the balance is unknown.
+- One quantity residual: a reconstructed open position on a Jupiter-intermediated Polymarket market has no mark. The market's lifecycle is resolved but there's no resolution or payout record, so the position stays open and unvalued. It isn't closed or paid out by assumption.
+
 ## Upgrade compatibility (v3 checkpoints, migration 0029)
 
 - **Checkpoints:** wallet history checkpoints are written as `v3:<id>`. A stored `v2:<id>` or bare id is legacy, and the next history sync re-verifies the whole history once before writing a v3 checkpoint.
