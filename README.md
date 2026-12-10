@@ -6,150 +6,153 @@
 </p>
 
 <h3 align="center">Prediction Market Portfolio Intelligence</h3>
-<p align="center">Track your positions. Understand your performance. Explore what-if scenarios.</p>
+<p align="center">Track across markets. Understand your returns. Explore what-if scenarios.</p>
 
 ---
 
-## Why Scevia
+## Live Demo
 
-Active prediction-market traders often hold positions across several markets, such as Polymarket and Kalshi. Platform dashboards show balances and open contracts, but they leave the questions that matter most for the next decision hard to answer:
+[Open Scevia](https://scevia-production.up.railway.app/)
 
-- What did I actually make after fees?
-- Where do my results come from?
-- Which single event could hurt me most?
-- What would change if I resized a position?
+Explore the labelled **Sample portfolio** and independent research workflows without connecting an account. The public demo is read-only and uses genuine captured market evidence with hypothetical Sample transactions. It does not custody funds or execute trades. Personal portfolios, connections and persistent workspaces require an authorized environment; public self-service account onboarding is not available in the demo.
 
-Scevia brings those answers into one workspace built around the sources you choose. It is **read-only** and privacy-first: it never places trades, holds funds, or asks for keys that can trade.
+## About Scevia
 
-## Modules
+Scevia is a cross-platform portfolio intelligence and research workspace for prediction markets. It brings portfolio tracking, performance analysis, cross-market exposure and hypothetical research together while keeping source evidence, currency, freshness and calculation limits visible.
 
-**Overview — what you own and what changed.**
-Portfolio value against net deposits, realized and unrealized P&L, holdings with drill-down to individual fills, allocation that filters holdings by category or platform, upcoming resolutions, and data freshness.
+Provider connections are read-only. In authorized workspaces, users can also maintain manual, imported and Paper records. Scevia does not place orders, custody assets, forecast outcomes or recommend trades. In live mode, the backend calculates financial results from recorded transactions, market references and FX evidence; unavailable information remains qualified rather than filled with an assumed value.
 
-**Analytics — where your results come from.**
-Net P&L by period and platform, reconciled into realized results, changes in open positions, and fees. Attribution by category or platform, entry price vs. outcome, and descriptive patterns that are shown only when there are enough trades to describe.
+## Core Features
 
-**Risk — what you're exposed to.**
-Exposure grouped by the event that decides the payoff, so the same outcome held on two platforms counts once. It also covers concentration against your own guardrail, a downside ladder, settlement payoffs, and best and worst cases over outcome combinations that can actually happen.
+### Overview
 
-**Scenario Lab — what happens if you change something.**
-Build hypothetical portfolios from your current holdings or from scratch: resize what you hold, add markets you don't hold yet, set added capital and assumptions, and use the prices you assume you could trade at. See the effect on portfolio value, allocation and settlement range, explore two events' joint outcomes, and compare scenarios, each measured from its own starting point. Funding gaps are flagged, and no orders are ever placed.
+See supported portfolio value, holdings, accounts, cash, transactions, realized and unrealized P&L, allocation and upcoming resolutions. Market-reference freshness and incomplete coverage are shown with the figures.
 
-Every figure explains how it is calculated. Positions, events and the trades behind a figure open in a side panel on the page you're on; moving to another module or into a scenario is always an explicit step. Scevia shows payoffs if an event resolves one way or the other. It never presents a probability as its own forecast.
+### Analytics
 
-> Scevia currently runs on a bundled **sample portfolio**, labelled as such throughout the app.
+Review flow-adjusted performance, returns, drawdowns, period comparisons, composition, historical allocation, attribution and trading research, including cohorts, trade distributions and calibration where evidence permits. Where enabled, compare portfolio time-weighted returns with up to four external asset price series. Research results depend on eligible records and sample size.
 
-## New since 1 Dec 2026: portfolio benchmarks with CoinGecko
+### Risk
 
-> Built for the Long Tail hackathon (Trading & Financial Markets track) as a new, clearly separate feature of an
-> existing project, developed on 10–11 Dec 2026 in [PR #25](https://github.com/chin0312/scevia/pull/25). Everything else in this README predates it. Technical detail: [`backend/docs/BENCHMARKS.md`](backend/docs/BENCHMARKS.md).
+Inspect concentration and exposure by event, category, platform, account and other supported dimensions; review overlap, qualified event relationships, observed liquidity, aligned historical correlation and conditional settlement outcomes. In portfolio Risk, only reviewed settlement evidence constrains feasible outcomes; hypothetical constraints apply only inside their scenario. These calculations describe exposures and assumptions; they are not probability forecasts.
 
-**What it does.** In Analytics → Performance → Return, *Compare with an asset* searches CoinGecko and compares the
-portfolio's time-weighted return with the price return of up to four assets — Bitcoin, Solana, or tokenized stocks
-such as SP500 xStock — on the same dates, in the same currency. The table shows each return, the portfolio's excess
-return in percentage points, maximum drawdown and (over 30+ full days) annualized volatility. Nothing is selected by
-default, and nothing is requested until you choose an asset.
+### Scenario Lab
 
-**Why CoinGecko is essential.** It is the only data source for the comparison: `/search` finds assets (the CoinGecko id
-is the identity, so assets sharing a ticker stay distinct), `/coins/{id}` identifies tokenized assets by their
-"Tokenized …" categories, and `/coins/{id}/market_chart/range` supplies hourly prices in USD, EUR or GBP.
+Build portfolio-based or independent hypothetical portfolios, then Build, Analyze and Compare them with explicit funding, price and fee assumptions. Supported environments can save scenarios and convert eligible scenarios to Paper portfolios. Historical Replay is available when the required market history exists. Scenario results are hypothetical and never place orders.
 
-### How CoinGecko API is used
+### Product screenshots
 
-- The key stays on the server (`x-cg-pro-api-key` header to fixed paths); the browser only talks to Scevia.
-- History is read in epoch-aligned 90-day windows (always hourly), cached and coalesced; finished windows are immutable.
-- For each report date (period opening, each UTC day end, the cutoff) the price is the latest hourly observation at or
-  before it, at most two hours old. No later price, interpolation or zero-filling is ever used; a missing price is a gap.
-- An asset without a price at the start or end is not compared, and Scevia offers a common interval only when one
-  genuinely resolves it. A portfolio complete loss shows −100%, distinct from "no price"; a zero provider price is treated as no price.
-- 429s honour `Retry-After`; 4xx rejections aren't retried; one asset's failure never discards the others.
-- Calls are bounded (an in-process limit everywhere, plus a separate durable budget outside the public demo), and every view shows
-  "Data provided by [CoinGecko](https://www.coingecko.com/en/api)". No raw price data is exported.
+The existing captures below show the labelled Sample portfolio. Their values are sample data and are not the current hosted market references.
 
-### How Solana is used
+<p align="center">
+  <img src="docs/review/scenario-workspace/after-overview-1440.jpg" alt="Overview for a labelled Sample portfolio; sample values, not current live prices" width="49%" />
+  <img src="docs/review/intelligence/analytics-returns-1440.jpg" alt="Analytics returns view for a labelled Sample portfolio; sample values" width="49%" />
+</p>
 
-Scevia's Solana support predates this feature: it reads **Jupiter prediction-market** positions from Solana
-(`backend/src/providers/solana`, `backend/src/providers/jupiter`), values JUPUSD collateral from CoinGecko's exact
-Solana token reference, and consolidates them with the other venues. Benchmarks can then put those positions next to
-SOL or tokenized stocks such as xStocks.
+## Market Data and Integrations
 
-### How the comparison works
+Scevia supports market-data workflows for **Polymarket**, **Kalshi**, **Jupiter Prediction** and **Hyperliquid outcome markets**. Coverage varies by provider, market family and evidence source; current references, history, liquidity and account tracking are not available for every market or venue.
 
-The portfolio's cumulative return index is rebased to the comparison start (`index(t)/index(start) − 1`); the benchmark
-is `price(t)/price(start) − 1`. Both use one interval and schedule, so the chart, hover readout and table agree. Excess
-return is a difference in percentage points, not alpha. See [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md#benchmark-comparison).
+Market venues and data-acquisition providers are distinct. Scevia uses native venue interfaces and configured acquisition providers such as Predexon and Prediction.com where their specific capabilities are enabled. Helius supplies Solana account and transaction evidence; it is not a prediction-market price source. CoinGecko supplies external asset references and benchmarks, not prediction-contract prices or settlement outcomes. The backend preserves source, venue, native identity, denomination and observation time so these data roles are not conflated.
 
-### Running it
+Account tracking is provider-specific. Some workflows use public wallet records, supported account APIs, imports or manual records; Scevia does not claim universal automatic account reconciliation. Provider capabilities and configuration determine which operations are available.
 
-1. `cp backend/.env.example backend/.env` and set your CoinGecko key and `COINGECKO_BENCHMARK_AUTHORIZED=YES`
-   (`.env.example` holds no real keys). Never commit `.env`.
-2. Start the backend (see [`backend/README.md`](backend/README.md)) and the web app (`cd web && npm run dev`).
-3. Open Analytics. Without the flag, the capability is off and no benchmark control appears.
+## How Solana Is Used
 
-Hosted activation is separate (`HOSTED_COINGECKO_BENCHMARK_AUTHORIZED=YES`) and is a maintainer decision.
+Scevia includes Jupiter prediction-market discovery and account-data workflows, with Solana identity and transaction evidence for supported instruments. Eligible position and transaction acquisition depends on the account type, exact market mapping and configured source capabilities; no signing key or trade permission is requested.
 
-### 3-minute demo
+JUPUSD balances remain in their native denomination; consolidated reporting converts them only when an eligible FX reference is available. Solana-derived positions and history can participate in the same portfolio accounting, analytics and research as supported markets on other venues. The Jupiter and Solana adapters are in [`backend/src/providers/jupiter`](backend/src/providers/jupiter) and [`backend/src/providers/solana`](backend/src/providers/solana).
 
-1. *(0:00)* Overview of the Sample portfolio: positions across Polymarket, Kalshi and Jupiter on Solana.
-2. *(0:30)* Analytics → Performance: time-weighted return, drawdown.
-3. *(0:50)* *Compare with an asset*: search "btc" — several assets share BTC; pick Bitcoin by its CoinGecko id. Add Solana and SP500 xStock (tokenized stock label).
-4. *(1:30)* Hover the chart: portfolio and benchmarks on the same dates; the table's return, excess (pp) and drawdown.
-5. *(2:00)* Add SpaceX xStock over a long period: it has no opening price; *Try Jun 13 – …* suggests a period, which Scevia checks again for every asset.
-6. *(2:30)* Attribution, read-only design, and how gaps and provider limits are handled.
+This is prediction-market portfolio analysis, not perpetual-futures trading or an execution interface. Solana market observations, collateral FX and verified on-chain evidence remain separate kinds of evidence.
 
-Screenshots: add 2–4 captures of steps 3–5 under `docs/` before submitting.
+## How CoinGecko API Is Used
 
-## Tech stack
+CoinGecko supports several parts of Scevia: searchable external portfolio benchmarks, historical asset-price context, eligible stablecoin and collateral FX references, and underlying-asset context where supported. Benchmarking is one optional capability within Analytics → Performance, not the purpose of the whole product.
 
-- **App:** React 19, TypeScript, Vite, React Router. Charts are hand-built SVG.
-- **Calculations:** a single pure TypeScript module over a typed portfolio model.
-- **Design system:** W3C DTCG design tokens compiled to CSS custom properties, enforced by a design lint and a WCAG contrast check.
-- **Quality:** Vitest unit tests, Playwright end-to-end tests, and GitHub Actions CI.
+In the Performance report, users can select up to four assets by CoinGecko ID, so shared tickers remain distinct. Scevia compares the portfolio's backend-calculated time-weighted return with each asset's price return over aligned dates and reporting currency. It reports excess return, drawdown and volatility only when the observations and duration support those calculations. These are price returns, not total returns; tokenized securities remain distinct from their underlying assets. Missing observations are gaps, not interpolated prices.
 
-## Repository
+The API key stays server-side. Search and history acquisition are bounded and cached, and the product displays required attribution. CoinGecko spot prices do not substitute for prediction-market contract prices or settlement evidence. **Data provided by [CoinGecko](https://www.coingecko.com/en/api).** See [`backend/docs/BENCHMARKS.md`](backend/docs/BENCHMARKS.md) for endpoint usage, methodology, provider budgets, authorization gates and reconciliation.
+
+The searchable benchmark comparison was added as a distinct feature on 10–11 December 2026 in [PR #25](https://github.com/chin0312/scevia/pull/25); the rest of Scevia's portfolio and research workspace predates that feature. See [`docs/HACKATHONS.md`](docs/HACKATHONS.md) for the dated development and competition record.
+
+The production capability endpoint reported CoinGecko benchmarks enabled for up to four assets when checked on 11 December 2026. Hosted availability remains controlled by the server-side authorization setting and may change independently of this README.
+
+## Architecture and Tech Stack
+
+- **Web:** React 19, TypeScript, Vite and React Router, with the shared Scevia design system.
+- **API and calculations:** Fastify on Node.js 24. The backend is authoritative for accounting, market-reference normalization, FX consolidation, analytics, risk, scenarios and historical replay.
+- **Persistence:** PostgreSQL 17 with Drizzle ORM and versioned SQL migrations.
+- **Data acquisition:** provider adapters normalize venue identities and source observations; bounded synchronization and evidence history feed the same financial engine.
+- **Operations:** one Railway application serves the compiled web app and API; PostgreSQL is a separate persistent service. Deployment and authorization requirements are documented in the backend runbook.
+- **Quality:** Vitest, Playwright, design-system checks and GitHub Actions.
 
 ```text
-web/                 the Scevia web app
-  src/data/          portfolio model (types.ts), data entry point, bundled sample
-  src/lib/           calculations (finance.ts), scenario state, formatting
-  src/pages/         Overview, Analytics, Risk, Scenario Lab
-  src/components/    app shell, overlays, charts, shared UI
-  e2e/               end-to-end journeys
-design-system/       tokens, component inventory, design lint, brand assets
-docs/                development notes and calculation methodology
-PRODUCT.md · DESIGN.md · AGENTS.md
+Browser ── React/Vite ── same-origin API ── Fastify ── PostgreSQL
+                                      ├── provider adapters and evidence store
+                                      └── accounting, analytics, risk and research
 ```
 
-## Getting started
+## Getting Started
 
-Requires Node 20 or newer.
+Local development uses **Node.js 24** and **PostgreSQL 17**. Provider credentials are not required for the seeded development workspace; live acquisition is separately gated and disabled by default.
+
+1. Copy the backend environment template and set a local PostgreSQL URL and a random development bearer of at least 32 characters. Keep `.env` private.
+
+   ```bash
+   cp backend/.env.example backend/.env
+   ```
+
+2. Start PostgreSQL, apply migrations and run the backend. These commands use the repository's PostgreSQL Docker Compose service and listen on port 3001.
+
+   ```bash
+   cd backend
+   npm ci
+   docker compose up -d postgres
+   npm run db:migrate
+   npm run db:seed
+   npm run dev
+   ```
+
+   The seed creates an illustrative development Sample; it does not acquire live provider data.
+
+3. For the native backend integration, create the ignored `web/.env.local` with `VITE_SCEVIA_NATIVE=1`, `SCEVIA_LOCAL_BACKEND_TOKEN` set to the same local bearer, and `SCEVIA_LOCAL_BACKEND_PORT=3001`. In a second terminal:
+
+   ```bash
+   npm ci --prefix web
+   npm run dev --prefix web
+   ```
+
+   Open [http://localhost:5173](http://localhost:5173). The Vite development proxy accepts only the loopback app and routes the scoped `/scevia-local/v1` API through the backend; it does not expose the bearer in the browser bundle. Without the native integration flag, the web app uses its clearly labelled development fixture.
+
+For the authorized captured Sample and its PostgreSQL evidence, follow [`docs/DEMO_RUNBOOK.md`](docs/DEMO_RUNBOOK.md); the private capture and database export are not committed. See [`backend/README.md`](backend/README.md) for backend setup and API details, and [`backend/docs/DEPLOYMENT_READINESS.md`](backend/docs/DEPLOYMENT_READINESS.md) for hosted deployment and security configuration.
+
+## Documentation
+
+- [Product principles and terminology](PRODUCT.md)
+- [Design principles](DESIGN.md) and [component inventory](design-system/components.md)
+- [Calculation methodology](docs/METHODOLOGY.md)
+- [Current development status and limitations](docs/DEVELOPMENT.md)
+- [CoinGecko benchmark integration](backend/docs/BENCHMARKS.md)
+- [Local Sample runbook](docs/DEMO_RUNBOOK.md)
+- [Backend API and development setup](backend/README.md)
+- [Deployment readiness](backend/docs/DEPLOYMENT_READINESS.md)
+- [Hackathon development context and submission requirements](docs/HACKATHONS.md)
+- [Agent and contributor instructions](AGENTS.md)
+
+## Testing and Contributing
+
+From the repository root:
 
 ```bash
-cd web
-npm install
-npm run dev        # http://localhost:5173
+npm run check --prefix backend
+npm run check --prefix web
+npm run test:e2e --prefix web
 ```
 
-## Testing
+The web check runs lint, design checks, unit tests and the production build. Backend tests use an isolated PostgreSQL-compatible test database when `TEST_DATABASE_URL` is not set. End-to-end tests use Playwright and a local browser. GitHub Actions runs the repository checks in CI.
 
-From `web/`:
-
-```bash
-npm run check      # lint, design-system checks, unit tests, typecheck + build
-npm run test:e2e   # end-to-end journeys (Playwright; uses a local Chrome)
-```
-
-CI runs both on every pull request.
-
-## Contributing
-
-Read [`AGENTS.md`](AGENTS.md) before changing the UI. It is short and lists the hard rules: semantic tokens only, reuse listed components, and keep every number coming from the calculation layer.
-
-- Product principles and terminology: [`PRODUCT.md`](PRODUCT.md)
-- Visual intent: [`DESIGN.md`](DESIGN.md)
-- How figures are calculated: [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md)
-- Current state, limitations and integration plan: [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)
+Before contributing, read [`AGENTS.md`](AGENTS.md), [`PRODUCT.md`](PRODUCT.md) and [`DESIGN.md`](DESIGN.md). Do not commit `.env` files, credentials, private Sample captures or database exports.
 
 ---
 
-Polymarket and Kalshi names and logos are trademarks of their respective owners. They are used only to identify the platforms; Scevia is not affiliated with either.
+Polymarket, Kalshi, Jupiter, Hyperliquid and CoinGecko names and marks belong to their respective owners. Scevia is not affiliated with these providers.
