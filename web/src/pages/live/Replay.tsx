@@ -14,6 +14,7 @@
    result; this card only builds the configuration and shows the backend's result. Fees are unknown unless chosen,
    never assumed zero; a missing reference leaves the operation unconstructed, never guessed. Amounts stay decimal
    strings. A replay is hypothetical: it never changes this portfolio, its analytics or its risk. */
+import { readOnlyDemo, useReadOnlyDemo } from '../../lib/readOnlyDemo'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Callout, Card, CardHeader, Chip, Seg, Tile } from '../../components/ui'
 import { Modal, useToast } from '../../components/overlays'
@@ -24,7 +25,7 @@ import { count } from '../../lib/text'
 import { BackendError, FAILURE_TEXT, failureKind } from '../../data/liveWorkspace'
 import { providerCode } from '../../data/live/marketCatalog'
 import {
-  compareReplays, deleteReplay, duplicateReplay, ensureCollection, evaluateReplay, listReplays, readReplay, renameReplay, saveReplay,
+  compareReplays, deleteReplay, duplicateReplay, ensureCollection, findCollection, evaluateReplay, listReplays, readReplay, renameReplay, saveReplay,
   type ReplayComparison, type ReplayDetail, type ReplayListItem, type ReplayPreview, type ReplaySummary, type SavedReplay,
 } from '../../data/live/simulations'
 import type { ValuedHolding } from '../../data/live/contracts'
@@ -70,6 +71,7 @@ interface Pos {
 }
 
 export function ReplayCard({ holdings, asset, asOf, names, markets }: { holdings: ValuedHolding[]; asset: string; asOf: string; names: (id: string) => string; markets?: Map<string, string> }) {
+  const readOnly = useReadOnlyDemo()
   const [tab, setTab] = useState<'Build' | 'Result' | 'Saved'>('Build')
   // The replay window ends at the cutoff the card opened with, so a background refresh never changes a preview's identity.
   const [cutoff] = useState(asOf)
@@ -133,7 +135,7 @@ export function ReplayCard({ holdings, asset, asOf, names, markets }: { holdings
   const run = async () => {
     if (!config) return
     setState({ busy: true, config: key })
-    try { const c = await ensureCollection(); setState({ preview: await evaluateReplay(c, config), config: key }); setTab('Result') }
+    try { const c = await (await readOnlyDemo() ? findCollection() : ensureCollection()); if (!c) throw new Error('Historical Replay needs a provisioned demo workspace.'); setState({ preview: await evaluateReplay(c, config), config: key }); setTab('Result') }
     catch (e) { setState({ error: errText(e), config: key }) }
   }
   const [tick, setTick] = useState(0)
@@ -143,7 +145,7 @@ export function ReplayCard({ holdings, asset, asOf, names, markets }: { holdings
     <Card id="replay">
       <CardHeader title="Historical replay" sub="What if you had held these positions over a past period. Hypothetical: it never changes this portfolio."
         info="Build it from any catalog market with virtual funding. The backend prices each operation from its own reference history and freezes the result. Fees stay unknown unless you set them, and a missing price leaves that operation out, never guessed."
-        right={<Seg label="Replay view" options={['Build', 'Result', 'Saved'] as const} value={tab} onChange={setTab} disabled={(o) => (o === 'Result' && !last ? 'Replay first' : null)} />} />
+        right={<Seg label="Replay view" options={readOnly ? ['Build', 'Result'] as const : ['Build', 'Result', 'Saved'] as const} value={tab} onChange={setTab} disabled={(o) => (o === 'Result' && !last ? 'Replay first' : null)} />} />
       {tab === 'Build' && <div className="card-b">
         <div className="comp-bar" style={{ flexWrap: 'wrap' }}>
           <span className="tool">Mode<Seg label="Replay mode" options={['Research', 'Knowledge at the time'] as const} value={mode} onChange={setMode} /></span>
@@ -202,9 +204,9 @@ export function ReplayCard({ holdings, asset, asOf, names, markets }: { holdings
       {tab === 'Result' && last?.preview && <div className="card-b">
         {last.config !== key && <Callout icon="info">The setup changed since this result. Replay again to update it.</Callout>}
         <ReplayResult s={last.preview.summary} d={last.preview.detail} title={titleOf} />
-        <SaveReplay preview={last.preview} onSaved={() => { setTick((t) => t + 1); toast('Replay saved') }} />
+        {!readOnly && <SaveReplay preview={last.preview} onSaved={() => { setTick((t) => t + 1); toast('Replay saved') }} />}
       </div>}
-      {tab === 'Saved' && <div className="card-b"><SavedReplays tick={tick} onChanged={() => setTick((t) => t + 1)} /></div>}
+      {!readOnly && tab === 'Saved' && <div className="card-b"><SavedReplays tick={tick} onChanged={() => setTick((t) => t + 1)} /></div>}
       {search && <Modal title="Add a market to the replay" sub="Any catalog market, open or closed. Choose one outcome." width={720} onClose={() => setSearch(false)} footer={<Button variant="ghost" onClick={() => setSearch(false)}>Done</Button>}>
         <MarketSearch allowClosed isPicked={(p) => !!p.i.canonicalOutcomeId && positions.some((x) => x.instrumentId === p.i.canonicalOutcomeId)}
           blocked={(p) => (p.i.canonicalOutcomeId && positions.some((x) => x.instrumentId === p.i.canonicalOutcomeId) ? 'In this replay' : null)}

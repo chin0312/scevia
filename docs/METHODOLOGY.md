@@ -446,3 +446,7 @@ Scenario Lab freezes one baseline per native asset and evaluates them together. 
 Compare uses frozen evaluation values and saved reporting conversions. Change from start subtracts each scenario’s own starting value, and % of own start divides that change by positive starting value. Both can reflect funding changes. Investment gain is shown separately using the backend result. Open-position allocation groups saved marked values by settlement asset. A shared monetary settlement axis requires a common reporting currency.
 
 See the [product roadmap](PRODUCT_ROADMAP.md) for delivery priorities and [Issue #2](https://github.com/chin0312/scevia/issues/2) for release acceptance.
+
+### Current platform value and reporting P&L
+
+Overview uses the tracking valuation's account totals at its stated cutoff for current platform value. It sums only complete account totals of the displayed native denomination. Historical performance can use carried reference prices under its own methodology, so the last chart point can differ from that current value. A converted tracked P&L subtotal excludes positions with missing conversion evidence and carries that missing coverage. Overview reports a whole-scope P&L only when every contributing amount is covered. A genuine complete zero remains zero.

@@ -114,3 +114,12 @@ describe('comparison funding and evidence', () => {
     expect(onBasis(147, M, '% of own start')).toBeNull()
   })
 })
+
+it('withholds totals and concentration when inventory quantity is missing', () => {
+  const base = evaluation()
+  const partial = evaluation({ positions: [{ ...base.positions[0]!, quantity: null }, base.positions[1]!] })
+  const result = metrics(partial, (id) => id)
+  expect(result.A).toMatchObject({ total: null, positionsValue: null, events: null, committed: null, worst: null, best: null })
+  expect(compareGap(result)).toBe('unvalued')
+  expect(metrics(evaluation({ positions: [{ ...base.positions[0]!, quantity: '0' }] }), (id) => id).A.events).toBe(0)
+})

@@ -15,7 +15,7 @@ export interface Side {
   /** Value at reference marks: cash plus positions. */
   total: number | null; cash: number | null; positionsValue: number | null; committed: number | null
   /** Distinct events with open positions (instruments without a known event count on their own). */
-  events: number
+  events: number | null
   worst: number | null; best: number | null
   /** The worst single-event settlement P&L (a signed amount), or unavailable. */
   largestEventLoss: number | null
@@ -45,21 +45,23 @@ export function largestEventLoss(p: Payoffs | null): number | null {
 export function metrics(r: Evaluation, eventOf: (instrument: string) => string): Metrics {
   const b = r.bridge
   const aPos = r.positions.filter((p) => open(p.quantity)), bPos = r.positions.filter((p) => open(p.initialQuantity))
+  const knownA = r.positions.every((p) => n(p.quantity) != null), knownB = r.positions.every((p) => n(p.initialQuantity) != null)
   const aPV = n(sumDec(aPos.map((p) => p.value))), bPV = n(sumDec(bPos.map((p) => p.initialValue)))
   const aCash = n(sumDec(r.funding.map((f) => f.endingCash))), bCash = n(sumDec(r.funding.map((f) => f.startingCash)))
   const start = n(b.startingValue), added = n(b.addedCapital), withdrawn = n(b.withdrawnCapital ?? '0')
-  const side = (pos: typeof aPos, pv: number | null, cash: number | null, total: number | null, range: Range, basis: (p: (typeof aPos)[number]) => string | null | undefined, offset = 0 as number | null): Side => ({
+  const side = (known: boolean, pos: typeof aPos, pv: number | null, cash: number | null, total: number | null, range: Range, basis: (p: (typeof aPos)[number]) => string | null | undefined, offset = 0 as number | null): Side => known ? ({
     total, cash, positionsValue: pv, committed: n(sumDec(pos.map(basis))),
     events: new Set(pos.map((p) => eventOf(p.instrument))).size,
     worst: offset == null || n(range.worst) == null ? null : n(range.worst)! + offset, best: offset == null || n(range.best) == null ? null : n(range.best)! + offset, largestEventLoss: largestEventLoss(range.payoffs),
-  })
+  }) : { ...missingInventory, cash }
+  const missingInventory: Side = { total: null, cash: null, positionsValue: null, committed: null, events: null, worst: null, best: null, largestEventLoss: null }
   // The start includes added capital (the Fixture's "own starting point"), so added capital is never a gain. Added
   // capital is cash, so it moves the start's settlement range by exactly that amount.
   const budget = start == null || added == null || withdrawn == null ? null : start + added - withdrawn
   const extra = added == null || withdrawn == null ? null : added - withdrawn
   return {
-    B: side(bPos, bPV, bCash == null || extra == null ? null : bCash + extra, budget, r.settlement.before, (p) => p.initialBasis, extra),
-    A: side(aPos, aPV, aCash, n(b.endingValue), r.settlement.verified, (p) => p.basis),
+    B: side(knownB, bPos, bPV, bCash == null || extra == null ? null : bCash + extra, budget, r.settlement.before, (p) => p.initialBasis, extra),
+    A: side(knownA, aPos, aPV, aCash, n(b.endingValue), r.settlement.verified, (p) => p.basis),
     budget, added,
     // The bridge carries fees as a signed effect on value (≤ 0); the metric is the cost (≥ 0).
     fees: n(b.fees) == null ? null : Math.abs(n(b.fees)!), realized: n(sumDec(r.operations.map((o) => o.realized))),
@@ -94,7 +96,8 @@ export interface AnalyzeCaps {
 }
 export function analyzeCaps(r: Evaluation, M: Metrics, look: { category: (instrument: string) => string | null | undefined; resolvesAt: (instrument: string) => string | null | undefined }): AnalyzeCaps {
   const openA = r.positions.filter((p) => open(p.quantity)), openB = r.positions.filter((p) => open(p.initialQuantity))
-  const valued = openA.every((p) => n(p.value) != null) && openB.every((p) => n(p.initialValue) != null)
+  const inventory = r.positions.every((p) => n(p.quantity) != null && n(p.initialQuantity) != null)
+  const valued = inventory && openA.every((p) => n(p.value) != null) && openB.every((p) => n(p.initialValue) != null)
   const b = r.bridge
   const value = M.A.total != null && M.B.total != null
   const cats = categoriesOf([...new Set([...openA, ...openB].map((p) => p.instrument))], look.category)
@@ -109,10 +112,10 @@ export function analyzeCaps(r: Evaluation, M: Metrics, look: { category: (instru
     bridge: value && [b.startingValue, b.addedCapital, b.executionEffect, b.fees, b.endingValue].every((x) => n(x) != null),
     allocation: valued ? [...(cats ? ['Category' as const] : []), 'Venue' as const, 'Event' as const] : [],
     allocationWithCash: valued && M.A.cash != null && M.B.cash != null && M.A.cash >= 0 && M.B.cash >= 0,
-    committed, worst: complete(after) && (complete(before) || openB.length === 0),
+    committed, worst: inventory && complete(after) && (complete(before) || openB.length === 0),
     timeline: committed && [...openA, ...openB].every((p) => !!(look.resolvesAt(p.instrument) ?? p.resolvesAt)),
-    matrixMarkets: complete(after) ? reviewed.filter((m) => heldIds.has(m.yes) || heldIds.has(m.no)).map((m) => m.id) : [],
-    payoffMarkets: complete(after) ? reviewed.filter((m) => touched.has(m.yes) || touched.has(m.no)).map((m) => m.id) : [],
+    matrixMarkets: inventory && complete(after) ? reviewed.filter((m) => heldIds.has(m.yes) || heldIds.has(m.no)).map((m) => m.id) : [],
+    payoffMarkets: inventory && complete(after) ? reviewed.filter((m) => touched.has(m.yes) || touched.has(m.no)).map((m) => m.id) : [],
     unpriced: new Set([...openA.filter((p) => n(p.value) == null), ...openB.filter((p) => n(p.initialValue) == null)].map((p) => p.instrument)).size,
     unknownFees: r.operations.filter((o) => o.feeStatus === 'unavailable').length,
   }

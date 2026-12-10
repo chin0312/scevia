@@ -302,7 +302,7 @@ export default function LiveScenarioLab() {
   const busy = editing && !!baseline && !problems.length && !result
   const start0 = startRes && startRes.token === baseline?.token ? startRes.v : null
   // The research example's other variants, evaluated by the backend on this draft's frozen baseline for Compare.
-  const [variantRes, setVariantRes] = useState<{ key: string; list: { key: string; name: string; ev: Evaluation }[] } | null>(null)
+  const [variantRes, setVariantRes] = useState<{ key: string; list: { key: string; name: string; ev: Evaluation }[] | null } | null>(null)
   const variantKey = research && baseline ? JSON.stringify([baseline.token, research.variant, fee]) : ''
   useEffect(() => {
     if (stage !== 'Compare' || !research || !baseline || !root || variantRes?.key === variantKey) return
@@ -316,9 +316,9 @@ export default function LiveScenarioLab() {
       })
       const { v: ev } = await evaluateAll({ ...emptyInput(), operations })
       return { key: `variant:${v.id}`, name: v.name, ev }
-    })).then((list) => on && setVariantRes({ key: variantKey, list }), () => on && setVariantRes({ key: variantKey, list: [] }))
+    })).then((list) => on && setVariantRes({ key: variantKey, list }), () => on && setVariantRes({ key: variantKey, list: null }))
     return () => { on = false }
-  }, [stage, variantKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [stage, variantKey, variantRes?.key]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const [savedTick, setSavedTick] = useState(0)
   const [title, setTitle] = useState('Untitled scenario')
@@ -568,7 +568,7 @@ export default function LiveScenarioLab() {
         {stage === 'Compare' && <>
           <CompareView onSections={setCompareSections} key={`${root?.kind}:${root?.id}:${savedTick}`} root={root} actual={scratch ? null : start0} info={info} onOpen={(sv, at) => void openSaved(sv, at)}
             others={scratch ? (live ? [{ root: { kind: 'portfolio', id: live.portfolioId }, label: `from ${ws.summary.name}` }] : []) : ownCollection ? [{ root: { kind: 'collection', id: ownCollection }, label: 'independent' }] : []} onEditDraft={() => setStage('Build')}
-            variants={research && variantRes?.key === variantKey ? variantRes.list : research ? null : []} onOpenVariant={(key) => openVariant(key.replace(/^variant:/, ''))}
+            variants={research && variantRes?.key === variantKey ? variantRes.list : research ? null : []} variantFailed={!!research && variantRes?.key === variantKey && variantRes.list === null} onRetryVariants={() => setVariantRes(null)} onOpenVariant={(key) => openVariant(key.replace(/^variant:/, ''))}
             draft={{ name: title, ev: blocked ? null : result?.v ?? null, savedId: savedRef?.id ?? null, changes: input.operations.length, scratch }} />
         </>}
       </main>

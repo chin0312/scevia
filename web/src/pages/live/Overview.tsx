@@ -12,7 +12,7 @@ import { LiveHoldingActions } from '../../components/HoldingActions'
 import { listAccounts } from '../../data/live/records'
 import { describeInstruments, type InstrumentInfo } from '../../data/live/instruments'
 import { readAllocation } from '../../data/live/allocationHistory'
-import { readAssetPerformance, readReportingPerformance, readResolved, type ReportingPoint } from '../../data/live/research'
+import { readAssetPerformance, readReportingPerformance, readResolved, type ReportingPoint, type TrackedTotal } from '../../data/live/research'
 import type { InstrumentRow, ValuedHolding } from '../../data/live/contracts'
 import type { LiveScope } from '../../data/liveWorkspace'
 import { Donut, LineChart } from '../../components/charts'
@@ -21,6 +21,7 @@ import { SectionRail, scrollToSection, useHashScroll, type RailSection } from '.
 import { Card, CardHeader, Chip, Delta, HeroFigure, Legend, PageHead, Pills, PlatformBadge, Seg, SideChip, Tabs, Tile, cx } from '../../components/ui'
 import { PERIODS, type Period } from '../../lib/finance'
 import { periodCovered, periodStart } from './Consolidated'
+import { add } from '../../lib/decimal'
 import { fmtRatio } from '../../lib/format'
 import { count, joinList } from '../../lib/text'
 import { useSettings } from '../../lib/settings'
@@ -42,9 +43,10 @@ interface Held { h: ValuedHolding; d: InstrumentRow | null; scope: LiveScope }
 const isSide = (o: string | null | undefined): o is 'YES' | 'NO' => o === 'YES' || o === 'NO'
 /** Tracked net P&L of a point (realized + unrealized, both the backend's reporting-currency subtotals); a point with
  *  positions left out is unavailable. */
+const completePnl = (metric: TrackedTotal | null) => metric?.unavailablePositions === 0 ? metric.knownSubtotal : null
 const pnlOf = (p: ReportingPoint) => {
-  const r = num(p.realized.knownSubtotal), u = num(p.unrealized.knownSubtotal)
-  return r == null || u == null || (p.realized.unavailablePositions ?? 0) > 0 || (p.unrealized.unavailablePositions ?? 0) > 0 ? null : r + u
+  const r = num(completePnl(p.realized)), u = num(completePnl(p.unrealized))
+  return p.completeValue == null || r == null || u == null ? null : r + u
 }
 /** Round axis ticks for a value range (about five). */
 function ticks(lo: number, hi: number) {
@@ -153,10 +155,13 @@ export default function LiveOverview() {
   const known = rep.valuation?.reporting.knownSubtotal ?? null
   const group = asset && live.denominations.ok ? live.denominations.value.groups.find((g) => g.asset === asset) ?? null : null
   const cashRows = v.cash.filter((c) => (all || !asset || c.asset === asset) && (!venue || c.venue === venue))
-  // A platform that shares its asset with another platform is valued over its own accounts (the backend's performance
-  // ending value); otherwise the asset's own native group.
+  // Current venue valuation sums the tracking endpoint's complete account values
+  // within a single denomination. Historical chart marks follow their own policy.
   const sharedAsset = !!venue && !!scope && live.scopes.find((x) => x.asset === scope.asset)?.accounts.join(',') !== scope.accounts.join(',')
-  const nativeTotal = sharedAsset ? perf?.ending.value ?? null : group ? (group.complete ? group.value : null) : asset && cashRows.length === 1 ? cashRows[0].portfolioValue : null
+  const nativeTotal = venue
+    ? cashRows.length && cashRows.every((row) => row.portfolioValue != null)
+      ? cashRows.reduce((total, row) => add(total, row.portfolioValue!), '0') : null
+    : group?.complete ? group.value : null
   const heroValue = whole ? (total ?? known) : nativeTotal
   const marked = rpAll?.tracked?.markedValue
   const cashValue = whole ? (rpAll?.endingValue != null && marked?.knownSubtotal != null && !marked.unavailablePositions ? num(rpAll.endingValue)! - num(marked.knownSubtotal)! : null)
@@ -300,9 +305,9 @@ export default function LiveOverview() {
         </div>
 
         <div className="tiles">
-          <Tile label="Realized P&L" info="Closed and resolved positions, after fees, from the backend’s accounting." value={lifetime.loading ? '…' : smoney(realized?.knownSubtotal)} tone={tone(realized?.knownSubtotal)}
+          <Tile label="Realized P&L" info="Closed and resolved positions, after fees, from the backend’s accounting." value={lifetime.loading ? '…' : smoney(whole && total == null ? null : completePnl(realized))} tone={tone(whole && total == null ? null : completePnl(realized))}
             foot={realized?.unavailablePositions ? `${count(realized.unavailablePositions, 'position')} not included` : closed.length ? `${count(closed.length, 'closed position')}, after fees` : 'No closed positions yet'} />
-          <Tile label="Unrealized P&L" info="Open positions at mark price minus cost basis. Cost basis includes fees paid on those purchases, so unrealized P&L is after acquisition fees." value={lifetime.loading ? '…' : smoney(unrealized?.knownSubtotal)} tone={tone(unrealized?.knownSubtotal)}
+          <Tile label="Unrealized P&L" info="Open positions at mark price minus cost basis. Cost basis includes fees paid on those purchases, so unrealized P&L is after acquisition fees." value={lifetime.loading ? '…' : smoney(whole && total == null ? null : completePnl(unrealized))} tone={tone(whole && total == null ? null : completePnl(unrealized))}
             foot={unrealized?.unavailablePositions ? `${count(unrealized.unavailablePositions, 'position')} without a mark` : `${count(held.length, 'open position')}, after purchase fees`} />
           <Tile label="Capital committed" info="Cost basis of open positions, including purchase fees: what you’d lose if every open contract resolved against you." value={committedTotal != null ? money(committedTotal) : committed.loading ? '…' : 'Unavailable'}
             foot={committedShare != null ? `${fmtRatio({ unit: 'ratio', value: committedShare }, 0)} of portfolio value` : committed.error ?? undefined} />

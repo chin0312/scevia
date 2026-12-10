@@ -44,8 +44,10 @@ const ROWS: { key: string; label: string; tone: 'up' | 'down' | 'neutral'; info:
   { key: 'largestEventLoss', label: 'Worst single-event outcome', tone: 'up', info: 'The worst settlement P&L of any single event, as a signed outcome (−5,000 → −3,000 is an improvement). Positions on opposite outcomes of an event offset.', get: (M, s) => M[s].largestEventLoss },
 ]
 
-export function CompareView({ root, others = [], draft, actual, info, onOpen, onEditDraft, variants = [], onOpenVariant, onSections }: {
+export function CompareView({ root, others = [], draft, actual, info, onOpen, onEditDraft, variants = [], onOpenVariant, onSections, variantFailed, onRetryVariants }: {
   variants?: { key: string; name: string; ev: Evaluation }[] | null
+  variantFailed?: boolean
+  onRetryVariants?: () => void
   onSections?: (sections: number) => void
   onOpenVariant?: (key: string) => void
   root: ScenarioRoot | null
@@ -149,7 +151,7 @@ export function CompareView({ root, others = [], draft, actual, info, onOpen, on
   ]
   const loadingPicked = pickedKeys.filter((k) => k !== DRAFT && loads[k] && !loads[k].v && !loads[k].error)
   const failed = pickedKeys.filter((k) => k !== DRAFT && loads[k]?.error)
-  const visibleRows = ROWS.filter((r) => cols.some((c) => r.get(c.M, 'A') != null))
+  const visibleRows = ROWS.filter((r) => cols.every((c) => r.get(c.M, 'A') != null && (c.actual || r.get(c.M, 'B') != null)))
   const currencies = [...new Set(cols.map((x) => x.ev.asset))]
   const mixed = currencies.length > 1
   const showRange = cols.length > 0 && (!mixed || basis === '% of own start')
@@ -189,7 +191,7 @@ export function CompareView({ root, others = [], draft, actual, info, onOpen, on
       {failed.length > 0 && <Callout tone="warn" icon="alert">{count(failed.length, 'saved scenario')} couldn’t be evaluated and {failed.length === 1 ? 'is' : 'are'} left out. {loads[failed[0]].error}</Callout>}
       {!draft?.ev && draft && pickedKeys.includes(DRAFT) && <Callout icon="info">The scenario you’re editing is still calculating or has incomplete positions, so it isn’t shown yet. <button type="button" className="link" onClick={onEditDraft}>Back to Build</button></Callout>}
       {saved.length === 0 && list?.v && !draft && <div className="empty"><p>No scenarios yet. Build one to compare it with your current portfolio.</p></div>}
-      {variants === null && <p role="status">Calculating research variants…</p>}
+      {variantFailed ? <Callout tone="warn">The research variants couldn’t be calculated. <button type="button" className="link" onClick={onRetryVariants}>Try again</button></Callout> : variants === null && <p role="status">Calculating research variants…</p>}
       {excluded.length > 0 && <Callout icon="info">{excluded.map((x) => x.name).join(', ')} need funding or valuation inputs before comparison. <button type="button" className="link" onClick={onEditDraft}>Back to Build</button></Callout>}
       {eligible.length > 1 && bases.length === 0 && <p>Choose scenarios with a shared reporting currency or a calculated change percentage.</p>}
       {cols.length > 0 && bases.length > 0 && <><p className="caps cmp-keys-h">{basis === 'Absolute' ? 'Value at reference marks' : basis === 'Change from start' ? 'Value change from own start' : 'Value change, % of own start'}</p>

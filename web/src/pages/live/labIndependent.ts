@@ -52,13 +52,9 @@ async function freeze(root: ScenarioRoot, ex: ResearchExample, asOf: string): Pr
   return priced ? baselines : null
 }
 
-/** The example and the reference date it can be frozen at completely: its archived reference date first, then
- *  current references. Throws when neither is complete, so a partial example is never opened. */
-export async function prepareResearchExample(root: ScenarioRoot): Promise<{ example: ResearchExample; asOf: string; archived: boolean }> {
+export async function prepareResearchExample(root: ScenarioRoot): Promise<{ example: ResearchExample; asOf: string; archived: true }> {
   const example = readResearchExample(await backendRequest('scenario-examples/research'))
   if (!example) throw new Error('The research example’s markets aren’t available in this workspace.')
   if (await freeze(root, example, example.referenceDate)) return { example, asOf: example.referenceDate, archived: true }
-  const now = new Date().toISOString()
-  if (await freeze(root, example, now)) return { example, asOf: now, archived: false }
-  throw new Error('Some of the example’s markets have no recent reference price right now. Try again later.')
+  throw new Error('The example’s archived references could not be loaded. Try again later.')
 }
