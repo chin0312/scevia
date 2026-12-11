@@ -1,0 +1,175 @@
+{
+  "version": 1,
+  "associations": [
+    {
+      "venue": "polymarket",
+      "nativeEvent": "polymarket:event:id:121564",
+      "nativeMarket": "0x74223f22b1c97212e21f0cbe8fa71ce2b8ad4a69f51de22242240390f5b04ca7",
+      "status": "reviewed",
+      "reviewedAt": "2026-12-11T07:51:00Z",
+      "contract": {
+        "url": "https://polymarket.com/event/bitcoin-above-on-december-31/bitcoin-above-82k-on-december-31",
+        "conditions": "The Binance BTC/USDT one-minute candle at noon New York time on 31 December 2025 must close strictly above 82,000 USDT.",
+        "threshold": 82000,
+        "unit": "USDT",
+        "reference": "Binance BTC/USDT one-minute close",
+        "observationFrom": "2025-12-31T17:00:00Z",
+        "observationThrough": "2025-12-31T17:01:00Z"
+      },
+      "context": {
+        "category": "crypto",
+        "asset": "bitcoin",
+        "name": "Bitcoin"
+      }
+    },
+    {
+      "venue": "polymarket",
+      "nativeEvent": "polymarket:event:id:121564",
+      "nativeMarket": "0x91feac9cd913cb17947f14436025cad325d513db70781dd1ccec43fa363abf51",
+      "status": "reviewed",
+      "reviewedAt": "2026-12-11T07:51:00Z",
+      "contract": {
+        "url": "https://polymarket.com/event/bitcoin-above-on-december-31/bitcoin-above-84k-on-december-31",
+        "conditions": "The Binance BTC/USDT one-minute candle at noon New York time on 31 December 2025 must close strictly above 84,000 USDT.",
+        "threshold": 84000,
+        "unit": "USDT",
+        "reference": "Binance BTC/USDT one-minute close",
+        "observationFrom": "2025-12-31T17:00:00Z",
+        "observationThrough": "2025-12-31T17:01:00Z"
+      },
+      "context": {
+        "category": "crypto",
+        "asset": "bitcoin",
+        "name": "Bitcoin"
+      }
+    },
+    {
+      "venue": "kalshi",
+      "nativeEvent": "KXETH-26DEC1103",
+      "nativeMarket": "KXETH-26DEC1103-T2194.99",
+      "status": "reviewed",
+      "reviewedAt": "2026-12-11T07:51:00Z",
+      "contract": {
+        "url": "https://api.elections.kalshi.com/trade-api/v2/markets/KXETH-26DEC1103-T2194.99",
+        "conditions": "Yes requires a sixty-second simple average above 2194.99 USD at 3 a.m. EST on December 11, 2026.",
+        "threshold": 2194.99,
+        "unit": "USD",
+        "reference": "CF Benchmarks Ethereum Real-Time Index",
+        "observationFrom": "2026-12-11T07:59:00Z",
+        "observationThrough": "2026-12-11T08:00:00Z"
+      },
+      "context": {
+        "category": "crypto",
+        "asset": "ethereum",
+        "name": "Ethereum"
+      }
+    },
+    {
+      "venue": "polymarket",
+      "nativeEvent": "polymarket:event:id:15665",
+      "nativeMarket": "0xef5604329fee713a68f4faa9d3014614c7486525864a11f2ebb054179a0c362e",
+      "status": "reviewed",
+      "reviewedAt": "2026-12-11T07:51:00Z",
+      "contract": {
+        "url": "https://polymarket.com/event/fed-decision-in-march/no-change-in-fed-interest-rates-after-march-2025-meeting",
+        "conditions": "The March FOMC decision must leave the upper bound unchanged. The contract also has a no-statement fallback.",
+        "threshold": 0,
+        "unit": "bps",
+        "reference": "FOMC target range upper bound change"
+      },
+      "context": {
+        "category": "economics",
+        "series": "fomc_target_range",
+        "releaseDates": [
+          "2025-01-29",
+          "2025-03-19"
+        ]
+      }
+    },
+    {
+      "venue": "polymarket",
+      "nativeEvent": "polymarket:event:id:14220",
+      "nativeMarket": "0x4e0f29885709d63bfcff29e80f4a8df1da9e97906ba9e21577b46a70858d8e06",
+      "status": "reviewed",
+      "reviewedAt": "2026-12-11T07:51:00Z",
+      "contract": {
+        "url": "https://polymarket.com/event/fed-interest-rates-january-2025/no-change-in-fed-interest-rates-after-january-2025-meeting",
+        "conditions": "The contract refers to the change in the upper bound following the January meeting. The Fed calendar lists January 28\u201329. See the venue rules for its originally stated dates and fallback.",
+        "threshold": 0,
+        "unit": "bps",
+        "reference": "FOMC target range upper bound change"
+      },
+      "context": {
+        "category": "economics",
+        "series": "fomc_target_range",
+        "releaseDates": [
+          "2024-12-18",
+          "2025-01-29"
+        ]
+      }
+    },
+    {
+      "venue": "polymarket",
+      "nativeEvent": "polymarket:event:id:17330",
+      "nativeMarket": "0x0d2b2dbef0efeeb942f4de41dabe268552a07426b8fc19a8b85d602f6af5653d",
+      "status": "reviewed",
+      "reviewedAt": "2026-12-11T07:51:00Z",
+      "contract": {
+        "url": "https://polymarket.com/event/nfl-kc-phi-2025-02-09",
+        "conditions": "The contract follows the winner of this game. The venue rules specify how postponement, cancellation and other exceptional outcomes are handled."
+      },
+      "context": {
+        "category": "sports",
+        "competition": "NFL",
+        "game": "chiefs-at-eagles-2024-post-4",
+        "season": 2024,
+        "home": "PHI",
+        "away": "KC",
+        "kickoff": "2025-02-09T23:30:00Z",
+        "gamebookId": "882c1e9c-dc59-11ef-8d24-59614ea9df0f"
+      }
+    },
+    {
+      "venue": "polymarket",
+      "nativeEvent": "polymarket:event:id:42417",
+      "nativeMarket": "0xbaeed5f2c31695be7bfbed65abe9b1e1abd30090b0837fc4dc1f238c41c99c23",
+      "status": "reviewed",
+      "reviewedAt": "2026-12-11T07:51:00Z",
+      "contract": {
+        "url": "https://polymarket.com/event/nfl-phi-kc-2025-09-14",
+        "conditions": "The contract follows the winner of this game. The venue rules specify how postponement, cancellation and other exceptional outcomes are handled."
+      },
+      "context": {
+        "category": "sports",
+        "competition": "NFL",
+        "game": "eagles-at-chiefs-2025-reg-2",
+        "season": 2025,
+        "home": "KC",
+        "away": "PHI",
+        "kickoff": "2025-09-14T20:25:00Z",
+        "gamebookId": "f64377a1-311e-11f0-b670-ae1250fadad1"
+      }
+    },
+    {
+      "venue": "polymarket",
+      "nativeEvent": "polymarket:event:id:1477104",
+      "nativeMarket": "0x63a6fca034ab41b293b0c8cf559e77d3d99ec1a0a31e654a0d4d29f650c607d2",
+      "status": "reviewed",
+      "reviewedAt": "2026-12-11T07:51:00Z",
+      "contract": {
+        "url": "https://polymarket.com/event/nfl-ind-phi-2026-12-13",
+        "conditions": "The contract follows the winner of this game. The venue rules specify how postponement, cancellation and other exceptional outcomes are handled."
+      },
+      "context": {
+        "category": "sports",
+        "competition": "NFL",
+        "game": "colts-at-eagles-2026-reg-14",
+        "season": 2026,
+        "home": "PHI",
+        "away": "IND",
+        "kickoff": "2026-12-13T18:00:00Z",
+        "gamebookId": "ac411814-4feb-11f1-abca-2c54536568a9"
+      }
+    }
+  ]
+}

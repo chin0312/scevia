@@ -34,6 +34,7 @@ import { HeliusMintVerifier, solanaAddress } from '../providers/jupiter/solana.j
 import { JupiterForecastService } from '../providers/jupiter/market-data.js'
 import { JupiterPredictionService } from '../providers/jupiter/prediction.js'
 import { ProviderBudget, defaultProviderLimits } from '../providers/budget.js'
+import { registerContextRoutes } from '../research/routes.js'
 import { BENCHMARK_LIMIT, BenchmarkData, BenchmarkUpstreamError, benchmarkQuery } from '../benchmarks/coingecko.js'
 import { registerMarketReferences } from '../tracking/market-references.js'
 import { refreshPusd, refreshStablecoin } from '../fx/coingecko.js'
@@ -1072,6 +1073,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     })
     registerTrackingRoutes(privateApi, options.database, (portfolioId) => reconcileTracking(portfolioId), () => trackingRuntime)
     const sampleCategory = approvedSampleCategories(options.config.demoDataset)
+    if (localMarketRuntime) registerContextRoutes(privateApi, options.database,
+      benchmarks ?? new BenchmarkData(null, { limits: { minute: 6, day: 60 } }))
     registerMarketDetail(privateApi, options.database, sampleCategory)
     registerResearchExample(privateApi, options.database, sampleCategory)
     registerEventRelationships(privateApi, options.database, options.config.nodeEnv !== 'production'

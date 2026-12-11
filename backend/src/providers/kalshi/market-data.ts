@@ -208,11 +208,17 @@ export class KalshiMarketDataService {
       }
     }
     if (response.ticker !== marketTicker) throw new ProviderAdapterError('kalshi_market_identity_mismatch', false)
-    const items = response.candlesticks.filter((row) => row.end_period_ts >= from && row.end_period_ts <= through).map((row) => {
+    const closes = new Map<number, string | null>()
+    for (const row of response.candlesticks) {
+      if (row.end_period_ts < from || row.end_period_ts > through) continue
       const price = row.price.close == null ? null : new Decimal(row.price.close)
-      return { timestamp: new Date(row.end_period_ts * 1000).toISOString(),
-        price: !price || price.isNegative() || price.gt(1) ? null : (side === 'yes' ? price : new Decimal(1).minus(price)).toFixed() }
-    })
+      const close = !price || price.isNegative() || price.gt(1) ? null
+        : (side === 'yes' ? price : new Decimal(1).minus(price)).toFixed()
+      closes.set(row.end_period_ts, closes.has(row.end_period_ts) && closes.get(row.end_period_ts) !== close ? null : close)
+    }
+    const items = [...closes.entries()].sort(([a], [b]) => a - b).map(([seconds, price]) => ({
+      timestamp: new Date(seconds * 1000).toISOString(), price,
+    }))
     return { provider: 'kalshi', marketTicker: this.identityPrefix + marketTicker, outcome: side, asset: 'USD',
       evidence: (archive ? 'archived' : 'recent') + (side === 'yes' ? '_yes_close' : '_yes_close_complement'),
       continuousCoverage: 'unverified', items }

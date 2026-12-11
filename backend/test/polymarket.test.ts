@@ -432,7 +432,7 @@ describe('Polymarket public market data', () => {
     const service = new PolymarketMarketDataService(new PolymarketHttpClient(async (input) => {
       const url = new URL(String(input))
       urls.push(url)
-      return textResponse('{"data":[{"timestamp":1795564800,"price":0.123456789012345678,"resolution_seconds":3600},{"timestamp":1795564801,"price":2,"resolution_seconds":3600}],"pagination":{"next_cursor":"next"}}')
+      return textResponse('{"data":[{"timestamp":1795564800,"price":0.123456789012345678,"resolution_seconds":3600},{"timestamp":1795564801,"price":2,"resolution_seconds":3600},{"timestamp":1795564800,"price":0.123456789012345678,"resolution_seconds":3600},{"timestamp":1795564802,"price":0.3,"resolution_seconds":3600},{"timestamp":1795564802,"price":0.4,"resolution_seconds":3600}],"pagination":{"next_cursor":"next"}}')
     }))
     const result = await service.priceHistory({ tokenId: '123', interval: '1w', bucketSeconds: 3600 })
     const items = result.items as Array<Record<string, unknown>>
@@ -440,7 +440,8 @@ describe('Polymarket public market data', () => {
     expect(urls[0]?.searchParams.get('bucket_seconds')).toBe('3600')
     expect(items[0]).toMatchObject({ price: '0.123456789012345678', timestampBasis: 'provider_observation', resolutionSeconds: 3600 })
     expect(result.nextCursor).toBe('next')
-    expect(result).toMatchObject({ invalidPointCount: 1, complete: false })
+    expect(items).toHaveLength(1)
+    expect(result).toMatchObject({ invalidPointCount: 2, complete: false })
 
     const redirectingClient = new PolymarketHttpClient(async (_input, init) => {
       expect(init?.redirect).toBe('error')

@@ -91,11 +91,12 @@ export class BenchmarkData {
   private readonly assets: Lru<BenchmarkAsset | null>
   /** Hourly windows as interleaved [time, price, …] Float64Arrays (16 bytes a point). */
   private readonly windows: Lru<Float64Array>
+  private readonly retrievedAt = new WeakMap<Float64Array, string>()
   private readonly inFlight = new Map<string, Promise<unknown>>()
   private running = 0
   private readonly queue: Array<() => void> = []
   private readonly spent = { minute: { start: 0, used: 0 }, day: { start: 0, used: 0 } }
-  constructor(private readonly access: CoinGeckoAccess, private readonly options: {
+  constructor(private readonly access: CoinGeckoAccess | null, private readonly options: {
     transport?: typeof fetch; now?: () => number; budget?: { reserve(provider: string, units?: number): Promise<void> }
     sleep?: (ms: number) => Promise<void>; timeoutMs?: number
     /** In-process call limits, applied in every mode (a read-only deployment can't record the durable budget). */
@@ -142,9 +143,9 @@ export class BenchmarkData {
 
   /** One upstream GET on a fixed path, retried only for transient failures. */
   private async get(path: string, limit: number): Promise<unknown> {
-    const pro = typeof this.access !== 'string'
+    const pro = this.access !== null && typeof this.access !== 'string'
     const origin = pro ? 'https://pro-api.coingecko.com/api/v3' : 'https://api.coingecko.com/api/v3'
-    const headers = pro ? { 'x-cg-pro-api-key': (this.access as { proKey: string }).proKey } : { 'x-cg-demo-api-key': this.access as string }
+    const headers = this.access === null ? undefined : pro ? { 'x-cg-pro-api-key': (this.access as { proKey: string }).proKey } : { 'x-cg-demo-api-key': this.access as string }
     const sleep = this.options.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)))
     let wait = 0
     let last: BenchmarkUpstreamError = new BenchmarkUpstreamError('benchmark_upstream_unavailable')
@@ -158,7 +159,7 @@ export class BenchmarkData {
       const outcome = await this.slot(async (): Promise<{ data: unknown } | { retry: number; error: BenchmarkUpstreamError }> => {
         let response: Response
         try {
-          response = await (this.options.transport ?? fetch)(origin + path, { headers, redirect: 'error', signal: AbortSignal.timeout(this.options.timeoutMs ?? 8000) })
+          response = await (this.options.transport ?? fetch)(origin + path, { ...(headers ? { headers } : {}), redirect: 'error', signal: AbortSignal.timeout(this.options.timeoutMs ?? 8000) })
         } catch { return { retry: 500 * 3 ** attempt, error: new BenchmarkUpstreamError('benchmark_upstream_unavailable') } }
         if (response.status === 404) { void response.body?.cancel(); throw new BenchmarkUpstreamError('benchmark_asset_not_found') }
         if ([400, 401, 403, 422].includes(response.status)) {
@@ -247,23 +248,29 @@ export class BenchmarkData {
 
   /** Hourly prices in `currency` covering [from, to], assembled from cached epoch-aligned 90-day windows. */
   async history(id: string, currency: z.infer<typeof benchmarkCurrency>, from: number, to: number): Promise<Array<[number, number]>> {
+    return (await this.historyArchive(id, currency, from, to)).points
+  }
+
+  async historyArchive(id: string, currency: z.infer<typeof benchmarkCurrency>, from: number, to: number) {
     benchmarkId.parse(id); benchmarkCurrency.parse(currency)
     if (!(from < to) || to - from > 367 * 86_400_000) throw new Error('benchmark_range')
     const first = Math.floor((from - OBSERVATION_TOLERANCE_MS) / WINDOW_MS), last = Math.floor(to / WINDOW_MS)
     const windows = await Promise.all(Array.from({ length: last - first + 1 }, (_, i) => this.window(id, currency, first + i)))
     const out: Array<[number, number]> = []
     for (const w of windows) for (let i = 0; i < w.length; i += 2) if (w[i]! <= to) out.push([w[i]!, w[i + 1]!])
-    return out
+    return { points: out, retrievedAt: [...new Set(windows.flatMap((window) => this.retrievedAt.get(window) ?? []))].sort() }
   }
 
   private window(id: string, currency: string, index: number): Promise<Float64Array> {
-    const key = [id, currency, index].join(':')
+    const publicHistoryFloor = this.access === null ? Math.floor(this.now() / 86_400_000) * 86_400_000 - 364 * 86_400_000 : 0
+    const start = Math.max(index * WINDOW_MS, publicHistoryFloor)
+    const key = [id, currency, index, start].join(':')
     const cached = this.windows.get(key)
     if (cached) { this.stats.cacheHits++; return Promise.resolve(cached) }
     return this.coalesce('window:' + key, async () => {
       const now = this.now()
-      const start = index * WINDOW_MS, end = Math.min((index + 1) * WINDOW_MS - 1, now)
-      if (start > now) return new Float64Array(0)
+      const end = Math.min((index + 1) * WINDOW_MS - 1, now)
+      if (start >= end) return new Float64Array(0)
       const data = parse(chartResponse, await this.get('/coins/' + id + '/market_chart/range?vs_currency=' + currency.toLowerCase()
         + '&from=' + Math.floor(start / 1000) + '&to=' + Math.floor(end / 1000), 1_000_000))
       const prices = data.prices.filter((p): p is [number, number] => p[1] !== null && Number.isFinite(p[0]) && Number.isFinite(p[1])
@@ -271,6 +278,7 @@ export class BenchmarkData {
       const packed = new Float64Array(prices.length * 2)
       prices.forEach(([t, p], i) => { packed[2 * i] = t; packed[2 * i + 1] = p })
       const complete = (index + 1) * WINDOW_MS + OBSERVATION_TOLERANCE_MS <= now
+      this.retrievedAt.set(packed, new Date(this.now()).toISOString())
       this.windows.set(key, packed, complete ? 24 * 3_600_000 : 10 * 60_000, packed.byteLength + 128)
       return packed
     })

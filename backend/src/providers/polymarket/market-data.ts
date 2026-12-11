@@ -293,13 +293,13 @@ export class PolymarketMarketDataService {
       const response = recordSchema.parse(await this.client.getData('prices-history', query, signal))
       const points = Array.isArray(response.data) ? response.data : []
       let invalidPointCount = 0
-      const items = points.flatMap((point) => {
+      const qualified = points.flatMap((point) => {
         const parsed = recordSchema.safeParse(point)
         if (!parsed.success) { invalidPointCount += 1; return [] }
         const timestamp = epochSecondsToIso(parsed.data.timestamp)
         const price = decimalString(parsed.data.price)
         const resolutionSeconds = safeInteger(parsed.data.resolution_seconds)
-        if (!timestamp || price === null || resolutionSeconds === null
+        if (!timestamp || price === null || resolutionSeconds === null || resolutionSeconds <= 0
           || new Decimal(price).lessThan(0) || new Decimal(price).greaterThan(1)) {
           invalidPointCount += 1
           return []
@@ -313,6 +313,16 @@ export class PolymarketMarketDataService {
           resolutionSeconds,
         }]
       })
+      const byTime = new Map<string, (typeof qualified)[number] | null>()
+      for (const point of qualified) {
+        const existing = byTime.get(point.observedAt)
+        if (existing === undefined) byTime.set(point.observedAt, point)
+        else if (existing && (existing.resolutionSeconds !== point.resolutionSeconds || !new Decimal(existing.price).eq(point.price))) {
+          byTime.set(point.observedAt, null)
+          invalidPointCount += 1
+        }
+      }
+      const items = [...byTime.values()].filter((point) => point !== null).sort((a, b) => a.observedAt.localeCompare(b.observedAt))
       const pagination = recordSchema.safeParse(response.pagination)
       return {
         providerCode: 'polymarket',
