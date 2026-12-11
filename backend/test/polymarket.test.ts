@@ -133,6 +133,8 @@ describe('Polymarket provider adapter', () => {
     const openPage = await adapter.fetchPage(request('positions'))
     expect(openPage.nextCursor).toBeNull()
     const closedPage = await adapter.fetchPage(request('closed_positions'))
+    // The live v2 API rejects include_archived for CLOSED (400), so it's sent for OPEN only.
+    expect(calls.find((url) => url.searchParams.get('status') === 'CLOSED')?.searchParams.has('include_archived')).toBe(false)
     const history = adapter.normalizePage(closedPage, 'closed_positions')
     expect(calls.map((url) => url.searchParams.get('status'))).toEqual(['OPEN', 'CLOSED'])
     expect(history).toMatchObject([{ kind: 'activity_fact', activityType: 'POSITION_CLOSURE' }])
@@ -263,6 +265,120 @@ describe('Polymarket provider adapter', () => {
     expect(facts[0]?.kind === 'activity_fact' && facts[1]?.kind === 'activity_fact'
       ? facts[0].externalId === facts[1].externalId
       : false).toBe(true)
+  })
+
+  it('identifies v2 fills by transaction, sums one transaction’s rows exactly, and reads boundary transactions whole', async () => {
+    const tx = (n: number) => '0x' + String(n).padStart(64, '0')
+    const fill = (hash: string, size: string, price = '0.25', timestamp = 1795564800) => ({ proxy_wallet: WALLET, transaction_hash: hash,
+      condition_id: 'condition-a', token_id: '101', side: 'BUY', size, price, timestamp })
+    const tokens = [{ token_id: '101', opposite_token_id: '102', condition_id: 'condition-a', outcome: 'Yes', title: 'Will it happen?' },
+      { token_id: '102', opposite_token_id: '101', condition_id: 'condition-a', outcome: 'No', title: 'Will it happen?' }]
+    const calls: URL[] = []
+    // Page 1 ends inside transaction 2, whose third row is on page 2; the exact-timestamp read returns all three.
+    const client = new PolymarketHttpClient(async (input) => {
+      const url = new URL(String(input))
+      calls.push(url)
+      if (url.pathname.endsWith('/v2/tokens')) return jsonResponse({ data: tokens })
+      if (url.searchParams.get('condition')) return jsonResponse({ data: [fill(tx(2), '1.5', '0.25', 1795564900), fill(tx(2), '1.5', '0.25', 1795564900), fill(tx(2), '0.000000000000000001', '0.25', 1795564900)], pagination: { next_cursor: null } })
+      return url.searchParams.get('cursor')
+        ? jsonResponse({ data: [fill(tx(2), '0.000000000000000001', '0.25', 1795564900), fill(tx(3), '4', '0.3')], pagination: { next_cursor: null } })
+        : jsonResponse({ data: [fill(tx(1), '2'), fill(tx(1), '2'), fill(tx(1), '1', '0.26'), fill(tx(2), '1.5', '0.25', 1795564900), fill(tx(2), '1.5', '0.25', 1795564900)], pagination: { next_cursor: 'next' } })
+    })
+    const adapter = new PolymarketAdapter(client)
+    const first = adapter.fetchPage(request('trades'))
+    const page1 = await first
+    const fills1 = adapter.normalizePage(page1, 'trades').filter((record) => record.kind === 'fill')
+    const page2 = await adapter.fetchPage({ ...request('trades'), cursor: page1.nextCursor, checkpoint: page1.checkpoint })
+    const fills2 = adapter.normalizePage(page2, 'trades').filter((record) => record.kind === 'fill')
+    const view = (fills: typeof fills1) => fills.map((record) => record.kind === 'fill' ? [record.externalId.split(':')[2] + ':' + record.price, record.quantity] : null)
+    // Identical rows in one transaction are summed, never collapsed; a different price is its own fill.
+    expect(view(fills1)).toEqual([['0x' + '0'.repeat(63) + '1:0.25', '4'], ['0x' + '0'.repeat(63) + '1:0.26', '1'], ['0x' + '0'.repeat(63) + '2:0.25', '3.000000000000000001']])
+    // The transaction split across the boundary has the same identity and the same complete quantity on both pages.
+    expect(view(fills2)).toContainEqual(['0x' + '0'.repeat(63) + '2:0.25', '3.000000000000000001'])
+    expect(fills2).toHaveLength(2)
+    expect(fills2.map((record) => record.externalId)).toContain(fills1[2]!.externalId)
+    expect(calls.filter((url) => url.searchParams.get('condition') === 'condition-a').every((url) => url.searchParams.get('taker_only') === 'false')).toBe(true)
+  })
+
+  it('promotes a fill to final only when the wallet’s own fills in a finalized receipt account for it exactly', async () => {
+    const tx = (n: number) => '0x' + String(n).padStart(64, '0')
+    const word = (value: bigint | number) => BigInt(value).toString(16).padStart(64, '0')
+    const pad = (address: string) => '0x' + word(BigInt(address))
+    const v2 = (maker: string, side: 0 | 1, token: number, makerAmount: number, takerAmount: number, fee: number, logIndex: number) => ({
+      address: '0xe2222d279d744050d28e00520010520000310f59', logIndex: '0x' + logIndex.toString(16), removed: false,
+      topics: ['0xd543adfd945773f1a62f74f0ee55a5e3b9b1a28262980ba90b1a89f2ea84d8ee', '0x' + word(logIndex), pad(maker), pad('0x' + '9'.repeat(40))],
+      data: '0x' + [side, token, makerAmount, takerAmount, fee, 0, 0].map(word).join('') })
+    const v1 = (maker: string, makerAsset: number, takerAsset: number, makerAmount: number, takerAmount: number, fee: number, logIndex: number) => ({
+      address: '0xc5d563a36ae78145c45a50134d48a1215220f80a', logIndex: '0x' + logIndex.toString(16), removed: false,
+      topics: ['0xd0a08e8c493f9c94f29311604c9de1b4e8c8d4c06bd0c789af57f2d65bfec0f6', '0x' + word(logIndex), pad(maker), pad('0x' + '9'.repeat(40))],
+      data: '0x' + [makerAsset, takerAsset, makerAmount, takerAmount, fee].map(word).join('') })
+    const other = '0x' + '7'.repeat(40)
+    const receipts: Record<string, { block: number; logs: unknown[] }> = {
+      // Two maker fills of the wallet's order (4 shares for 1.00 plus a 0.02 fee), and a counterparty's log.
+      [tx(1)]: { block: 90, logs: [v2(WALLET, 0, 101, 600000, 2400000, 12000, 1), v2(WALLET, 0, 101, 400000, 1600000, 8000, 2), v2(other, 1, 101, 1600000, 400000, 0, 3)] },
+      // A V1 buy charged a fee in the received shares: the event doesn't settle it.
+      [tx(2)]: { block: 91, logs: [v1(WALLET, 0, 101, 300000, 1000000, 1503, 1)] },
+      // The chain shows less than the venue reports.
+      [tx(3)]: { block: 92, logs: [v1(WALLET, 0, 101, 300000, 900000, 0, 1)] },
+      // Not finalized yet.
+      [tx(4)]: { block: 101, logs: [v2(WALLET, 0, 101, 300000, 1000000, 0, 1)] },
+      // A fee-free V1 fill verifies.
+      [tx(5)]: { block: 93, logs: [v1(WALLET, 102, 0, 2000000, 1400000, 0, 4)] },
+    }
+    let batches = 0
+    const answer = (body: { id: number; method: string; params: unknown[] }) => {
+      const result = body.method === 'eth_chainId' ? '0x89'
+        : body.method === 'eth_getBlockByNumber' ? body.params[0] === 'finalized' ? { hash: '0x' + 'f'.repeat(64), number: '0x64', timestamp: '0x1' }
+          : { hash: '0x' + word(Number(body.params[0])), number: body.params[0], timestamp: '0x1' }
+        : body.method === 'eth_getTransactionReceipt' ? (() => {
+          const hash = String(body.params[0]); const receipt = receipts[hash]!
+          return { transactionHash: hash, blockNumber: '0x' + receipt.block.toString(16), blockHash: '0x' + word(receipt.block), status: '0x1', logs: receipt.logs }
+        })() : null
+      return { jsonrpc: '2.0', id: body.id, result }
+    }
+    // Endpoints that answer JSON-RPC batches get two requests per page; others are read one transaction at a time.
+    const reader = (batching: boolean) => new PolymarketCollateralReader(new URL('https://polygon.invalid'), async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as Parameters<typeof answer>[0] | Parameters<typeof answer>[0][]
+      if (!Array.isArray(body)) return jsonResponse(answer(body))
+      if (!batching) return new Response('batch unsupported', { status: 400 })
+      batches += 1
+      return jsonResponse(body.map(answer))
+    })
+    const fill = (hash: string, size: string, price: string, timestamp: number, side = 'BUY', token = '101') => ({ proxy_wallet: WALLET, transaction_hash: hash,
+      condition_id: 'condition-a', token_id: token, side, size, price, timestamp })
+    const tokens = [{ token_id: '101', opposite_token_id: '102', condition_id: 'condition-a', outcome: 'Yes', title: 'Will it happen?' },
+      { token_id: '102', opposite_token_id: '101', condition_id: 'condition-a', outcome: 'No', title: 'Will it happen?' }]
+    const calls: URL[] = []
+    const client = new PolymarketHttpClient(async (input) => {
+      const url = new URL(String(input))
+      calls.push(url)
+      if (url.pathname.endsWith('/v2/tokens')) return jsonResponse({ data: tokens })
+      return jsonResponse({ data: [fill(tx(1), '2', '0.25', 1795564800), fill(tx(1), '2', '0.25', 1795564800), fill(tx(2), '1', '0.3', 1795564810),
+        fill(tx(3), '1', '0.3', 1795564820), fill(tx(4), '1', '0.3', 1795564830), fill(tx(5), '2', '0.7', 1795564840, 'SELL', '102')], pagination: { next_cursor: null } })
+    })
+    for (const batching of [true, false]) {
+    calls.length = 0
+    batches = 0
+    const adapter = new PolymarketAdapter(client, reader(batching))
+    // A window saved before verification existed is read again from the start.
+    const page = await adapter.fetchPage(request('trades', { checkpoint: JSON.stringify({ start: 1, end: 1795564000 }) }))
+    expect(batches).toBe(batching ? 2 : 0)
+    expect(calls.find((url) => url.pathname.endsWith('/v2/trades'))!.searchParams.get('start')).toBe('1')
+    const fills = adapter.normalizePage(page, 'trades').flatMap((record) => record.kind === 'fill' ? [record] : [])
+    const byTx = (n: number) => fills.find((record) => record.externalId.includes(tx(n)))!
+    expect(byTx(1)).toMatchObject({ quantity: '4', finality: 'final', verifiedNotional: '1', feeAmount: '0.02', feeStatus: 'reported' })
+    expect(byTx(5)).toMatchObject({ quantity: '2', direction: 'sell', finality: 'final', verifiedNotional: '1.4', feeAmount: '0', feeStatus: 'reported' })
+    for (const [n, reason] of [[2, 'polygon_v1_fee_settlement_unverified'], [3, 'polygon_fill_quantity_mismatch'], [4, 'polygon_block_not_finalized']] as const) {
+      expect(byTx(n)).toMatchObject({ finality: 'unknown', feeStatus: 'unavailable' })
+      expect((byTx(n).rawPayload as { chain_verification: { reason: string } }).chain_verification.reason).toBe(reason)
+    }
+    // The unfinalized fill holds the next pass's start at or before it.
+    const saved = JSON.parse(page.checkpoint!) as { verified: boolean; hold: number; end: number }
+    expect(saved).toMatchObject({ verified: true, hold: 1795564830 })
+    calls.length = 0
+    await adapter.fetchPage(request('trades', { checkpoint: page.checkpoint }))
+    expect(Number(calls.find((url) => url.pathname.endsWith('/v2/trades'))!.searchParams.get('start'))).toBe(1795564830 - 7 * 24 * 60 * 60)
+    }
   })
 
   it('maps deposits and withdrawals as signed cash flows while keeping other account events unreconciled', async () => {

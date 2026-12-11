@@ -415,7 +415,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     ? new HyperliquidAccountAdapter(options.database, hyperliquid) : undefined
   const jupiterWalletEnabled = !hosted && Boolean(helius || jupiterMarkets)
   const registry = options.registry ?? createProviderRegistry(kalshiLive?.adapter,
-    polygonRpc && !hosted ? new PolymarketAdapter(undefined, new PolymarketCollateralReader(polygonRpc)) : undefined,
+    // The public-wallet adapter reads Polymarket's Data API; a Polygon RPC only adds the wallet's pUSD balance stream.
+    localMarketRuntime && options.config.polymarketLiveEnabled ? new PolymarketAdapter(undefined, polygonRpc ? new PolymarketCollateralReader(polygonRpc) : undefined) : undefined,
     jupiterWalletEnabled ? new JupiterAccountAdapter(options.database, helius ? new JupiterInventoryAdapter(options.database, helius) : undefined,
       jupiterMarkets, solanaTransactions) : undefined,
     options.config.dflowMetadata?.storage && options.config.dflowMetadata.walletInventory && dflowHelius

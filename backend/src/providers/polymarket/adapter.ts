@@ -1,4 +1,4 @@
-import type { PolymarketCollateralReader } from './collateral.js'
+import type { OrderFillEvidence, PolymarketCollateralReader } from './collateral.js'
 import { createHash } from 'node:crypto'
 import { Decimal } from 'decimal.js'
 import { z } from 'zod'
@@ -9,6 +9,9 @@ import { decimalString, PolymarketHttpClient, PolymarketRequestError } from './h
 const ADDRESS_PATTERN = /^0x[0-9a-fA-F]{40}$/
 const TOKEN_ID_PATTERN = /^\d{1,100}$/
 const PAGE_SIZE = 100
+/** Trades per page when each transaction's receipt is verified: the receipt reads must fit one page's time budget. */
+const VERIFIED_TRADES_PAGE_SIZE = 25
+const RECEIPT_CONCURRENCY = 8
 const HISTORY_OVERLAP_SECONDS = 7 * 24 * 60 * 60
 
 const envelopeSchema = z.object({
@@ -23,7 +26,19 @@ const tokenEnvelopeSchema = z.object({
 interface TimeWindow {
   start: number
   end: number
+  /** Trades: the window was read with on-chain fill verification. */
+  verified?: true
+  /** Trades: the earliest fill time whose verification a later pass must retry (not yet finalized, chain unreadable). */
+  hold?: number
 }
+
+const chainEvidenceSchema: z.ZodType<OrderFillEvidence> = z.union([
+  z.object({ status: z.literal('verified'), blockNumber: z.string().regex(/^\d{1,20}$/), blockHash: z.string().regex(/^0x[0-9a-f]{64}$/),
+    fills: z.array(z.object({ generation: z.enum(['v1', 'v2']), exchange: z.string().regex(/^0x[0-9a-f]{40}$/), logIndex: z.string().regex(/^\d{1,10}$/),
+      instrument: z.string().regex(TOKEN_ID_PATTERN), side: z.enum(['BUY', 'SELL']), quantity: z.string().regex(/^\d{1,40}\.\d{6}$/),
+      grossCollateral: z.string().regex(/^\d{1,40}\.\d{6}$/), fee: z.string().regex(/^\d{1,40}\.\d{6}$/) }).strict()).max(500) }).strict(),
+  z.object({ status: z.enum(['not_finalized', 'failed']), reason: z.string().regex(/^[a-z0-9_]{1,64}$/) }).strict(),
+])
 
 interface PagePayload {
   stream: 'positions' | 'closed_positions' | 'trades' | 'activity'
@@ -31,6 +46,8 @@ interface PagePayload {
   rows: Record<string, unknown>[]
   tokenRows: Record<string, unknown>[]
   retrievedAt: string
+  /** Trades: finalized-receipt evidence of the wallet's order fills, by transaction hash. */
+  chain?: Record<string, OrderFillEvidence>
 }
 
 export class PolymarketAdapter implements ProviderAdapter {
@@ -123,6 +140,7 @@ export class PolymarketAdapter implements ProviderAdapter {
       rows: z.array(z.record(z.string(), z.unknown())).max(PAGE_SIZE),
       tokenRows: z.array(z.record(z.string(), z.unknown())).max(PAGE_SIZE * 4),
       retrievedAt: z.string().datetime({ offset: true }),
+      chain: z.record(z.string().regex(/^0x[0-9a-f]{64}$/), chainEvidenceSchema).optional(),
     }).strict().safeParse(page.payload)
     if (!parsedPayload.success || parsedPayload.data.stream !== streamName) {
       throw new ProviderAdapterError('invalid_provider_payload', false)
@@ -165,7 +183,9 @@ export class PolymarketAdapter implements ProviderAdapter {
         return tokenId ? [[tokenId, token] as const] : []
       }))
       const emittedMarkets = new Set<string>()
-      for (const row of rows) {
+      const aggregated = aggregateTransactionFills(rows)
+      const verification = parsedPayload.data.chain ? verifyTransactionFills(aggregated, parsedPayload.data.chain) : new Map()
+      for (const row of aggregated) {
         const tokenId = nonEmptyString(row.token_id)
         const token = tokenId ? tokensById.get(tokenId) : undefined
         const oppositeId = token ? nonEmptyString(token.opposite_token_id) : null
@@ -191,7 +211,7 @@ export class PolymarketAdapter implements ProviderAdapter {
           emittedMarkets.add(externalMarketId)
           records.push(market)
         }
-        const fill = fillFromProviderRow(row, token)
+        const fill = fillFromProviderRow(row, token, verification.get(row))
         if (fill) { records.push(fill); sourceRowsRetained += 1 }
         else {
           const unresolved = unresolvedTradeFact(row, nativeTradeId(row) ? 'trade_fields_invalid' : 'trade_identity_ambiguous')
@@ -264,8 +284,9 @@ export class PolymarketAdapter implements ProviderAdapter {
       sort_direction: 'DESC',
       filter_type: 'TOKENS',
       filter_amount: '0',
-      include_archived: 'true',
     })
+    // v2 accepts `include_archived` only for open-lifecycle statuses (OPEN, REDEEMABLE, …); it rejects it for CLOSED.
+    if (positionPage.status === 'OPEN') query.set('include_archived', 'true')
     if (positionPage.cursor) query.set('cursor', positionPage.cursor)
     const envelope = envelopeSchema.parse(await this.client.getData('positions', query, request.signal))
     const returnedRows = envelope.data ?? []
@@ -288,10 +309,10 @@ export class PolymarketAdapter implements ProviderAdapter {
   }
 
   private async fetchTrades(request: FetchPageRequest): Promise<ProviderPage> {
-    const window = windowForRequest(request, new Date())
+    const window = windowForRequest(request, new Date(), !!this.collateral)
     const query = new URLSearchParams({
       user: request.externalAccountId.toLowerCase(),
-      limit: String(PAGE_SIZE),
+      limit: String(this.collateral ? VERIFIED_TRADES_PAGE_SIZE : PAGE_SIZE),
       taker_only: 'false',
       start: String(window.start),
       end: String(window.end),
@@ -299,7 +320,11 @@ export class PolymarketAdapter implements ProviderAdapter {
     if (request.cursor) query.set('cursor', request.cursor)
     const envelope = envelopeSchema.parse(await this.client.getData('trades', query, request.signal))
     const returnedRows = envelope.data ?? []
-    const { rows, excludedRecords } = validateAccountRows(returnedRows, request.externalAccountId)
+    const validated = validateAccountRows(returnedRows, request.externalAccountId)
+    const { excludedRecords } = validated
+    // v2 trades carry no trade id: a fill is identified by its transaction, token, side and price. One transaction can
+    // hold several rows, and a page boundary can split them, so the transactions at each boundary are read whole.
+    const rows = await this.completeBoundaryTransactions(validated.rows, request, request.cursor !== null, envelope.pagination?.next_cursor != null)
     const firstIds = uniqueTokenIds(rows.map((row) => row.token_id))
     const firstTokenRows = await this.fetchTokenRows(firstIds, request.signal)
     const oppositeIds = uniqueTokenIds(firstTokenRows.map((row) => row.opposite_token_id))
@@ -308,12 +333,21 @@ export class PolymarketAdapter implements ProviderAdapter {
     const secondTokenRows = missingOppositeIds.length > 0
       ? await this.fetchTokenRows(missingOppositeIds, request.signal)
       : []
+    const chain = this.collateral ? await this.transactionEvidence(rows, request) : undefined
+    // A fill whose transaction can't be verified yet holds the next pass's start at or before it, so it is read again.
+    const retry = chain ? rows.flatMap((row) => {
+      const hash = nonEmptyString(row.transaction_hash)?.toLowerCase()
+      const time = Number(row.timestamp)
+      return hash && Number.isSafeInteger(time) && (!chain[hash] || chain[hash]!.status === 'not_finalized') ? [time] : []
+    }) : []
+    const hold = retry.length ? Math.min(window.hold ?? Number.MAX_SAFE_INTEGER, ...retry) : window.hold
     return {
       payload: {
         stream: 'trades', rows, tokenRows: [...firstTokenRows, ...secondTokenRows], retrievedAt: new Date().toISOString(),
+        ...(chain ? { chain } : {}),
       } satisfies PagePayload,
       nextCursor: envelope.pagination?.next_cursor ?? null,
-      checkpoint: JSON.stringify(window),
+      checkpoint: JSON.stringify({ ...window, ...(hold !== undefined ? { hold } : {}) }),
       diagnostics: { upstreamRowsReceived: returnedRows.length, excludedRecords },
       coverage: {
         fills: partialCoverage(excludedRecords > 0 ? 'account_identity_mismatch' : 'provider_trade_id_not_exposed'),
@@ -322,8 +356,65 @@ export class PolymarketAdapter implements ProviderAdapter {
     }
   }
 
+  /** Finalized-receipt evidence for each transaction on the page, read a few at a time. A transaction whose read
+   *  fails is left out (its fills stay unverified and are retried on the next pass). */
+  private async transactionEvidence(rows: Record<string, unknown>[], request: FetchPageRequest) {
+    const evidence: Record<string, OrderFillEvidence> = {}
+    const hashes = [...new Set(rows.flatMap((row) => {
+      const hash = nonEmptyString(row.transaction_hash)?.toLowerCase()
+      return hash && /^0x[0-9a-f]{64}$/.test(hash) && !nativeTradeId(row) ? [hash] : []
+    }))]
+    if (!hashes.length) return evidence
+    let finalized: { number: bigint }
+    try { finalized = await this.collateral!.finalizedBlock(request.signal) } catch { return evidence }
+    let pending = hashes
+    try {
+      for (const [hash, item] of await this.collateral!.orderFillEvidenceBatch(request.externalAccountId, hashes, finalized, request.signal)) evidence[hash] = item
+      // A load-balanced endpoint can answer a batch from a node without an older receipt: those are read again alone.
+      pending = hashes.filter((hash) => evidence[hash]?.status === 'not_finalized' && evidence[hash].reason === 'polygon_receipt_not_found')
+    } catch { /* the endpoint doesn't batch: one transaction at a time */ }
+    for (let index = 0; index < pending.length; index += RECEIPT_CONCURRENCY) {
+      await Promise.all(pending.slice(index, index + RECEIPT_CONCURRENCY).map(async (hash) => {
+        // Load-balanced public endpoints answer some reads from a node that can't serve them; a few attempts settle most.
+        for (let attempt = 0; attempt < 3 && !request.signal.aborted; attempt += 1) {
+          try {
+            const item = await this.collateral!.orderFillEvidence(request.externalAccountId, hash, finalized, request.signal)
+            evidence[hash] = item
+            if (item.status !== 'not_finalized' || item.reason !== 'polygon_receipt_not_found') break
+          } catch { /* unreadable now: retried, then on the next pass */ }
+        }
+      }))
+    }
+    return evidence
+  }
+
+  private async completeBoundaryTransactions(rows: Record<string, unknown>[], request: FetchPageRequest, continued: boolean, continues: boolean) {
+    const boundary = [continued ? rows[0] : undefined, continues ? rows.at(-1) : undefined].filter((row): row is Record<string, unknown> => !!row)
+    let complete = rows
+    for (const row of boundary) {
+      const hash = nonEmptyString(row.transaction_hash)?.toLowerCase()
+      const condition = nonEmptyString(row.condition_id)
+      const timestamp = Number(row.timestamp)
+      if (!hash || !condition || !Number.isSafeInteger(timestamp)) continue
+      const whole: Record<string, unknown>[] = []
+      let cursor: string | null = null
+      do {
+        const query = new URLSearchParams({ user: request.externalAccountId.toLowerCase(), limit: String(PAGE_SIZE), taker_only: 'false',
+          condition, start: String(timestamp), end: String(timestamp) })
+        if (cursor) query.set('cursor', cursor)
+        const page = envelopeSchema.parse(await this.client.getData('trades', query, request.signal))
+        whole.push(...validateAccountRows(page.data ?? [], request.externalAccountId).rows)
+        cursor = page.pagination?.next_cursor ?? null
+      } while (cursor)
+      const same = (candidate: Record<string, unknown>) => nonEmptyString(candidate.transaction_hash)?.toLowerCase() === hash
+      if (!whole.some(same)) continue
+      complete = [...complete.filter((candidate) => !same(candidate)), ...whole.filter(same)]
+    }
+    return complete
+  }
+
   private async fetchActivity(request: FetchPageRequest): Promise<ProviderPage> {
-    const window = windowForRequest(request, new Date())
+    const window = windowForRequest(request, new Date(), false)
     const query = new URLSearchParams({
       user: request.externalAccountId.toLowerCase(),
       limit: String(PAGE_SIZE),
@@ -360,23 +451,26 @@ export class PolymarketAdapter implements ProviderAdapter {
   }
 }
 
-function windowForRequest(request: FetchPageRequest, now: Date): TimeWindow {
+/** The pass's time window. With on-chain verification, a window saved without it is read again from the start once,
+ *  which verifies fills stored before (same external ids, updated in place). */
+function windowForRequest(request: FetchPageRequest, now: Date, verifying: boolean): TimeWindow {
   const saved = request.checkpoint === null ? null : parseWindow(request.checkpoint)
   if (request.cursor !== null) {
     if (!saved) throw new ProviderAdapterError('polymarket_sync_window_missing', false)
     return saved
   }
   const end = Math.floor(now.getTime() / 1_000)
-  return saved
-    ? { start: Math.max(1, saved.end - HISTORY_OVERLAP_SECONDS), end }
-    : { start: 1, end }
+  const resume = saved && (!verifying || saved.verified) ? Math.min(saved.end, saved.hold ?? saved.end) : null
+  return { start: resume === null ? 1 : Math.max(1, resume - HISTORY_OVERLAP_SECONDS), end, ...(verifying ? { verified: true as const } : {}) }
 }
 
 function parseWindow(value: string): TimeWindow | null {
   try {
     const parsed = JSON.parse(value) as Record<string, unknown>
     if (typeof parsed.start !== 'number' || typeof parsed.end !== 'number' || parsed.start < 1 || parsed.end < parsed.start) return null
-    return { start: parsed.start, end: parsed.end }
+    if (parsed.hold !== undefined && (typeof parsed.hold !== 'number' || !Number.isSafeInteger(parsed.hold) || parsed.hold < 1)) return null
+    return { start: parsed.start, end: parsed.end, ...(parsed.verified === true ? { verified: true as const } : {}),
+      ...(typeof parsed.hold === 'number' ? { hold: parsed.hold } : {}) }
   } catch {
     return null
   }
@@ -541,6 +635,72 @@ function probabilityPrice(value: unknown): string | null {
   return decimal.greaterThanOrEqualTo(0) && decimal.lessThanOrEqualTo(1) ? price : null
 }
 
+/** Rows of one transaction for the same token, side and price are one economic fill: their sizes are summed exactly.
+ *  Rows with a provider trade id, or without a transaction hash, pass through unchanged. */
+export function aggregateTransactionFills(rows: Record<string, unknown>[]): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = []
+  const groups = new Map<string, Record<string, unknown>>()
+  for (const row of rows) {
+    const hash = nonEmptyString(row.transaction_hash)?.toLowerCase()
+    const size = decimalString(row.size)
+    const price = decimalString(row.price)
+    if (nativeTradeId(row) || !hash || !/^0x[0-9a-f]{64}$/.test(hash) || size === null || price === null) { out.push(row); continue }
+    const key = [hash, nonEmptyString(row.token_id), nonEmptyString(row.side)?.toUpperCase(), new Decimal(price).toFixed()].join('|')
+    const prior = groups.get(key)
+    if (!prior) { const first = { ...row, size, transaction_rows: 1 }; groups.set(key, first); out.push(first); continue }
+    prior.size = new Decimal(prior.size as string).plus(size).toFixed()
+    prior.transaction_rows = (prior.transaction_rows as number) + 1
+  }
+  return out
+}
+
+export type FillVerification =
+  | { status: 'verified'; blockNumber: string; blockHash: string; generation: 'v1' | 'v2'; logIndexes: string[]; grossCollateral: string; fee: string }
+  | { status: 'not_finalized' | 'failed'; reason: string }
+
+/**
+ * Matches each aggregated fill (one transaction, token, side and price) to the wallet's `OrderFilled` logs in the
+ * finalized receipt. A fill is verified only when the logs for its transaction, token and side account for exactly its
+ * quantity, at its price, and the fee's asset is known: V2 charges collateral; a V1 fee is taken from the proceeds in a
+ * way the event doesn't settle, so only fee-free V1 fills verify. Several prices for one token and side in a
+ * transaction can't be told apart on chain, so those fills stay unverified.
+ */
+export function verifyTransactionFills(rows: Record<string, unknown>[], chain: Record<string, OrderFillEvidence>) {
+  const result = new Map<Record<string, unknown>, FillVerification>()
+  const groups = new Map<string, Record<string, unknown>[]>()
+  for (const row of rows) {
+    const hash = nonEmptyString(row.transaction_hash)?.toLowerCase()
+    if (!hash || nativeTradeId(row) || !chain[hash]) continue
+    const key = [hash, nonEmptyString(row.token_id), nonEmptyString(row.side)?.toUpperCase()].join('|')
+    groups.set(key, [...groups.get(key) ?? [], row])
+  }
+  for (const [key, members] of groups) {
+    const [hash, token, side] = key.split('|') as [string, string, string]
+    const evidence = chain[hash]!
+    const fail = (reason: string) => { for (const row of members) result.set(row, { status: 'failed', reason }) }
+    if (evidence.status !== 'verified') { for (const row of members) result.set(row, evidence); continue }
+    const logs = evidence.fills.filter((fill) => fill.instrument === token && fill.side === side)
+    if (!logs.length) { fail('polygon_wallet_fill_not_found'); continue }
+    if (members.length !== 1) { fail('polygon_fill_price_split_unverified'); continue }
+    const row = members[0]!
+    const quantity = decimalString(row.size)
+    const price = decimalString(row.price)
+    const onChain = logs.reduce((sum, fill) => sum.plus(fill.quantity), new Decimal(0))
+    const gross = logs.reduce((sum, fill) => sum.plus(fill.grossCollateral), new Decimal(0))
+    const fee = logs.reduce((sum, fill) => sum.plus(fill.fee), new Decimal(0))
+    if (quantity === null || price === null || !onChain.eq(quantity)) { fail('polygon_fill_quantity_mismatch'); continue }
+    // The venue's price is rounded; the collateral that changed hands must still agree with it to a hundredth of a cent per share.
+    if (gross.minus(onChain.mul(price)).abs().gt(onChain.mul('0.0001'))) { fail('polygon_fill_price_mismatch'); continue }
+    const generations = new Set(logs.map((fill) => fill.generation))
+    if (generations.size !== 1) { fail('polygon_fill_generation_mixed'); continue }
+    const generation = logs[0]!.generation
+    if (generation === 'v1' && !fee.isZero()) { fail('polygon_v1_fee_settlement_unverified'); continue }
+    result.set(row, { status: 'verified', blockNumber: evidence.blockNumber, blockHash: evidence.blockHash, generation,
+      logIndexes: logs.map((fill) => fill.logIndex), grossCollateral: gross.toFixed(), fee: fee.toFixed() })
+  }
+  return result
+}
+
 function nativeTradeId(row: Record<string, unknown>): string | null {
   return nonEmptyString(row.id) ?? nonEmptyString(row.trade_id) ?? nonEmptyString(row.tradeId)
 }
@@ -548,6 +708,7 @@ function nativeTradeId(row: Record<string, unknown>): string | null {
 function fillFromProviderRow(
   row: Record<string, unknown>,
   token: Record<string, unknown>,
+  chain?: FillVerification,
 ): Record<string, unknown> | null {
   const externalMarketId = nonEmptyString(row.condition_id)
   const externalInstrumentId = nonEmptyString(row.token_id)
@@ -559,10 +720,14 @@ function fillFromProviderRow(
   if (!externalMarketId || !externalInstrumentId || (side !== 'BUY' && side !== 'SELL') || !occurredAt || quantity === null
     || new Decimal(quantity).lessThanOrEqualTo(0) || price === null || new Decimal(price).lessThan(0) || new Decimal(price).greaterThan(1)) return null
   const nativeId = nativeTradeId(row)
-  if (!nativeId) return null
+  // Without a provider trade id, the on-chain transaction identifies the fill (rows already aggregated per token, side
+  // and price within it).
+  const derivedId = !nativeId && transactionHash && /^0x[0-9a-f]{64}$/.test(transactionHash)
+    ? `tx:${transactionHash}:${externalInstrumentId}:${side}:${new Decimal(price).toFixed()}` : null
+  if (!nativeId && !derivedId) return null
   return {
     kind: 'fill',
-    externalId: `polymarket-v2:provider:${nativeId}`,
+    externalId: nativeId ? `polymarket-v2:provider:${nativeId}` : `polymarket-v2:${derivedId}`,
     identityKind: 'provider_native',
     externalMarketId,
     externalInstrumentId,
@@ -570,10 +735,12 @@ function fillFromProviderRow(
     occurredAt,
     quantity,
     price,
-    feeAmount: null,
-    feeStatus: 'unavailable',
+    feeAmount: chain?.status === 'verified' ? chain.fee : null,
+    feeStatus: chain?.status === 'verified' ? 'reported' : 'unavailable',
     settlementAssetCode: 'USDC',
-    finality: 'unknown',
+    // Final only when the wallet's own fills in a finalized Polygon block account for exactly this quantity.
+    finality: chain?.status === 'verified' ? 'final' : 'unknown',
+    ...(chain?.status === 'verified' ? { verifiedNotional: chain.grossCollateral } : {}),
     rawPayload: {
       transaction_hash: transactionHash,
       proxy_wallet: nonEmptyString(row.proxy_wallet)?.toLowerCase() ?? null,
@@ -583,6 +750,8 @@ function fillFromProviderRow(
       timestamp: Number.isFinite(Number(row.timestamp)) ? Number(row.timestamp) : null,
       size: quantity,
       price,
+      transaction_rows: typeof row.transaction_rows === 'number' ? row.transaction_rows : 1,
+      ...(chain ? { chain_verification: chain } : {}),
       token_outcome: nonEmptyString(token.outcome),
     },
   }
