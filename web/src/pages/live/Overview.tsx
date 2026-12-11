@@ -6,11 +6,11 @@
    positions); rows stay in their own settlement asset and are never summed here. */
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { LivePositionDetail, PositionLedger } from './PositionDetail'
+import { LivePositionDetail } from './PositionDetail'
+import { ClosedPositions } from './Episodes'
 import { BackendRecordDetail, DataSourcesCard, TransactionHistory, useBackendRecords } from '../../components/PortfolioSidebar'
 import { LiveHoldingActions } from '../../components/HoldingActions'
 import { listAccounts } from '../../data/live/records'
-import { readHeldInstrumentIdentities } from '../../data/live/instruments'
 import { readAllocation } from '../../data/live/allocationHistory'
 import { readAssetPerformance, readReportingPerformance, readResolved } from '../../data/live/research'
 import { scopeCash, committedShare as shareOf, completeAllocation, currentPnl, lifetimePnl, pnlOf, portfolioValue, venueValue } from './overviewFigures'
@@ -215,11 +215,6 @@ export default function LiveOverview() {
   const records = useBackendRecords(holdTab === 'Activity' ? live.portfolioId : null, 30, scopes)
   const [record, setRecord] = useState<string | null>(null)
   const [balances, setBalances] = useState(false)
-  const closedTitles = useClosedTitles(live.portfolioId, closed, v.asOf, holdTab === 'Resolved')
-  const [closedKey, setClosedKey] = useState<string | null>(null)
-  const closedIdentity = (h: ValuedHolding) => JSON.stringify([live.portfolioId, v.asOf, h.account, h.instrument])
-  const selectedClosed = closed.find((h) => closedKey === closedIdentity(h))
-  const closedTitle = (h: ValuedHolding) => marketTitle(closedTitles.get(h.instrument)?.title) ?? 'Position history'
   const select = (key: string) => setSel((c) => (c?.by === allocBy && c.key === key ? null : { by: allocBy, key }))
   const showInHoldings = () => { setHoldTab('Open positions'); scrollToSection('holdings') }
   const selSlice = sel && sel.by === allocBy ? slices.find((x) => x.key === sel.key) ?? null : null
@@ -302,7 +297,7 @@ export default function LiveOverview() {
 
         <div className="tiles">
           <Tile label="Realized P&L" info="Closed and resolved positions, after fees, from the backend’s accounting." value={lifetime.loading ? '…' : smoney(currentPnl(whole, total, realized))} tone={tone(currentPnl(whole, total, realized))}
-            foot={realized?.unavailablePositions ? `${count(realized.unavailablePositions, 'position')} not included` : closed.length ? `${count(closed.length, 'closed position')}, after fees` : 'No closed positions yet'} />
+            foot={realized?.unavailablePositions ? `${count(realized.unavailablePositions, 'position')} not included` : closed.length ? 'After fees' : 'No closed positions yet'} />
           <Tile label="Unrealized P&L" info="Open positions at mark price minus cost basis. Cost basis includes fees paid on those purchases, so unrealized P&L is after acquisition fees." value={lifetime.loading ? '…' : smoney(currentPnl(whole, total, unrealized))} tone={tone(currentPnl(whole, total, unrealized))}
             foot={unrealized?.unavailablePositions ? `${count(unrealized.unavailablePositions, 'position')} without a mark` : `${count(held.length, 'open position')}, after purchase fees`} />
           <Tile label="Capital committed" info="Cost basis of open positions, including purchase fees: what you’d lose if every open contract resolved against you." value={committedTotal != null ? money(committedTotal) : committed.loading ? '…' : '—'}
@@ -400,22 +395,8 @@ export default function LiveOverview() {
             </table></div>
             <div className="foot"><span>{all && scopes.length > 1 ? 'Amounts in each position’s settlement asset.' : ''}</span><span>Sorted by {sort.key === 'upl' ? 'unrealized' : sort.key === 'days' ? 'resolution' : sort.key} {sort.dir === 1 ? '↑' : '↓'}</span></div>
           </>}
-          {holdTab === 'Resolved' && (closed.length === 0 ? <div className="card-b"><div className="empty"><p>No closed positions yet.</p></div></div> : (
-            <div className="dt-wrap"><table className="dt">
-              <thead><tr><th scope="col">Market</th><th scope="col">Side</th><th scope="col" className="r">Gross realized</th><th scope="col" className="r">Net realized</th></tr></thead>
-              <tbody>{closed.map((h) => {
-                const info = closedTitles.get(h.instrument), r = num(h.tracked?.netRealized)
-                return (
-                  <tr key={h.account + h.instrument}>
-                    <td className="mkt"><div className="mk"><PlatformBadge p={h.venue} /><div><button type="button" className="link" onClick={() => setClosedKey(closedIdentity(h))}>{closedTitle(h)}</button><small style={{ display: 'block' }}>{venueName(h.venue)}</small></div></div></td>
-                    <td>{isSide(info?.outcome) ? <SideChip side={info.outcome} /> : <span className="t3">—</span>}</td>
-                    <td className="r">{h.tracked?.grossRealized == null ? '—' : native(h.tracked.grossRealized, h.asset)}</td>
-                    <td className={cx('r', (r ?? 0) < 0 ? 'loss' : (r ?? 0) > 0 ? 'gain' : undefined)}>{r == null ? '—' : `${sgn(r)} ${h.asset}`}</td>
-                  </tr>
-                )
-              })}</tbody>
-            </table></div>
-          ))}
+          {holdTab === 'Resolved' && <ClosedPositions title={false} sc={{ portfolioId: live.portfolioId, asOf: v.asOf, asset: all ? null : asset, currency: cur, venue,
+            from: new Date((start ? Date.parse(start) : Date.parse(v.asOf) - 366 * DAY) - 1).toISOString() }} />}
           {holdTab === 'Activity' && (
             <div className="card-b" style={{ paddingTop: 0 }}>
               {records.state === 'ready' ? (records.items.length === 0 ? <div className="empty"><p>No transactions yet.</p></div> : records.items.slice(0, 8).map((r) => (
@@ -426,11 +407,6 @@ export default function LiveOverview() {
                 : <div aria-busy="true" aria-label="Loading activity">{[0, 1, 2].map((i) => <div key={i} className="skeleton tx-skel" />)}</div>}
               {record && records.state === 'ready' && (() => { const r = records.items.find((x) => x.key === record); return r ? <BackendRecordDetail r={r} title={records.titles.get(r.values.instrument ?? '')?.title ?? null} onClose={() => setRecord(null)} /> : null })()}
             </div>
-          )}
-          {selectedClosed && holdTab === 'Resolved' && (
-            <Drawer title={closedTitle(selectedClosed)} sub={venueName(selectedClosed.venue) + ' · Closed inventory'} onClose={() => setClosedKey(null)} size="research">
-              <PositionLedger portfolioId={live.portfolioId} instrument={selectedClosed.instrument} account={selectedClosed.account} asset={selectedClosed.asset} asOf={v.asOf} />
-            </Drawer>
           )}
           {deep && deep.scope.exposure.ok && <LivePositionDetail id={deep.id} exp={deep.scope.exposure.value} asset={deep.scope.asset} onClose={() => setDeep(null)} />}
         </Card>
@@ -461,22 +437,6 @@ export default function LiveOverview() {
 }
 
 const tone = (d: string | null | undefined) => { const n = num(d); return n == null ? undefined : n < 0 ? 'loss' as const : 'gain' as const }
-
-/** Catalog titles of closed holdings outside the open-position exposure response. */
-function useClosedTitles(portfolioId: string, closed: ValuedHolding[], asOf: string, visible: boolean) {
-  const ids = closed.map((h) => h.instrument)
-  const key = JSON.stringify([portfolioId, asOf, ids])
-  const [st, setSt] = useState<{ key: string; v: Awaited<ReturnType<typeof readHeldInstrumentIdentities>> } | null>(null)
-  useEffect(() => {
-    if (!visible || !ids.length) return
-    let on = true
-    readHeldInstrumentIdentities(portfolioId, ids, asOf)
-      .then((v) => on && setSt({ key, v }), () => undefined)
-    return () => { on = false }
-  }, [key, visible]) // eslint-disable-line react-hooks/exhaustive-deps
-  return st?.key === key ? st.v : EMPTY_TITLES
-}
-const EMPTY_TITLES = new Map<string, { title: string | null; outcome: string | null }>()
 
 /** The portfolio's imported/manual account ids (manual records are allowed there; connected ones are reviewed). */
 function useManualAccounts(portfolioId: string): Set<string> {

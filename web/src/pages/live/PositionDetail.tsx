@@ -5,7 +5,9 @@
    `LiveDetail` is the drawer stack: a group (several positions) lists its positions and each opens with a Back link. */
 import { useEffect, useState } from 'react'
 import { Drawer } from '../../components/overlays'
-import { Chip, PlatformBadge } from '../../components/ui'
+import { Button, Chip, PlatformBadge } from '../../components/ui'
+import { EpisodeDrawer } from './Episodes'
+import type { Episode } from '../../data/live/episodes'
 import { Icon } from '../../components/Icon'
 import { LineChart } from '../../components/charts'
 import { OfficialLinkAction } from '../../components/OfficialLink'
@@ -94,29 +96,59 @@ function useClassification(portfolioId: string, i: InstrumentRow | undefined, as
   }, [portfolioId, i?.instrument, i?.account, asOf])
   return c
 }
-/** The position's own ledger transactions from the backend's canonical position detail (account + instrument). */
-export function PositionLedger({ portfolioId, instrument, account, asset, asOf }: { portfolioId: string; instrument: string; account: string; asset: string; asOf: string }) {
-  const [st, setSt] = useState<PositionTransactions | 'error' | null>(null)
+/** The position's own ledger transactions from the backend's canonical position detail (account + instrument),
+ *  paginated on the backend. With `episode`, only that entry-to-exit cycle's transactions. With `lifecycle`, the
+ *  position's episodes (earlier closed cycles and the open one) are listed above. Results are keyed by every scope
+ *  input, so a previous position's rows never show while the next one loads. */
+const LEDGER_PAGE = 25
+export function PositionLedger({ portfolioId, instrument, account, asset, asOf, episode, lifecycle }: { portfolioId: string; instrument: string; account: string; asset: string; asOf: string; episode?: string
+  /** The position's market identity, given to its cycles (the ledger read carries none). */
+  lifecycle?: Pick<Episode, 'title' | 'outcome' | 'market' | 'category'> }) {
+  const [page, setPage] = useState(0)
+  const scope = JSON.stringify([portfolioId, instrument, account, asOf, episode ?? null])
+  useEffect(() => setPage(0), [scope])
+  const key = scope + '#' + page
+  const [st, setSt] = useState<{ key: string; v: PositionTransactions | 'error' } | null>(null)
+  const [tick, setTick] = useState(0)
   useEffect(() => {
     let live = true
-    setSt(null)
-    readLivePositionTransactions(portfolioId, instrument, account, fetch, asOf).then((r) => live && setSt(r), () => live && setSt('error'))
+    readLivePositionTransactions(portfolioId, instrument, account, fetch, asOf, { offset: page * LEDGER_PAGE, limit: LEDGER_PAGE, episode: episode ?? null })
+      .then((r) => live && setSt({ key, v: r }), () => live && setSt({ key, v: 'error' }))
     return () => { live = false }
-  }, [portfolioId, instrument, account, asOf])
-  if (st === null) return <div className="skeleton" style={{ height: 96 }} aria-busy="true" />
-  if (st === 'error') return <p className="unavailable">This position’s transactions couldn’t be read from the backend.</p>
-  if (!st.items.length) return <p className="t3 dd-note">No recorded transactions for this position.</p>
+  }, [key, tick]) // eslint-disable-line react-hooks/exhaustive-deps
+  const cur = st && st.key === key ? st.v : null
+  if (cur === null) return <div className="skeleton" style={{ height: 96 }} aria-busy="true" aria-label="Loading transactions" />
+  if (cur === 'error') return <p className="unavailable">This position’s transactions couldn’t be read. <button type="button" className="link" onClick={() => setTick((t) => t + 1)}>Try again</button></p>
+  const pages = Math.max(1, Math.ceil(cur.total / LEDGER_PAGE))
   return <>
-    <div className="dt-wrap"><table className="dt compact" aria-label="Position transactions">
-      <thead><tr><th scope="col">Date</th><th scope="col">Type</th><th scope="col" className="r">Quantity</th><th scope="col" className="r">Price</th><th scope="col" className="r">Amount</th><th scope="col" className="r">Fee</th></tr></thead>
-      <tbody>{st.items.map((x) => <tr key={x.key} className={x.inclusion !== 'included' ? 't3' : undefined}>
-        <td>{x.timestamp ? instant(x.timestamp) : 'Unavailable'}</td>
-        <td>{x.type ? x.type.replaceAll('_', ' ') : 'Unknown'}{x.hypothetical ? <small className="t3"> hypothetical</small> : null}{x.inclusion !== 'included' ? <small className="t3"> {x.inclusion.replaceAll('_', ' ')}</small> : null}</td>
-        <td className="r num">{x.quantity ?? '—'}</td><td className="r num">{x.price ?? '—'}</td>
-        <td className="r num">{x.amount == null ? '—' : native(x.amount, x.asset ?? asset)}</td>
-        <td className="r num">{x.fee == null ? <span aria-label="Fee not recorded">—</span> : native(x.fee, x.asset ?? asset)}</td></tr>)}</tbody>
-    </table></div>
-    <p className="t3 dd-note">{count(st.total, 'transaction')} in the ledger{st.total > st.items.length ? `, the latest ${st.items.length} shown` : ''}, reconstructed {instant(st.asOf)}.{st.mode === 'sample' ? ' Sample executions are hypothetical, at recorded reference prices.' : ''}</p>
+    {lifecycle && cur.episodes.length > 0 && <PositionCycles episodes={cur.episodes.map((e) => ({ ...e, ...lifecycle }))} asset={asset} asOf={asOf} />}
+    {!cur.items.length ? <p className="t3 dd-note">No recorded transactions for this position.</p> : <>
+      <div className="dt-wrap"><table className="dt compact" aria-label="Position transactions">
+        <thead><tr><th scope="col">Date</th><th scope="col">Type</th><th scope="col" className="r">Quantity</th><th scope="col" className="r">Price</th><th scope="col" className="r">Amount</th><th scope="col" className="r">Fee</th></tr></thead>
+        <tbody>{cur.items.map((x) => <tr key={x.key} className={x.inclusion !== 'included' ? 't3' : undefined}>
+          <td>{x.timestamp ? instant(x.timestamp) : 'Unavailable'}</td>
+          <td>{x.type ? x.type.replaceAll('_', ' ') : 'Unknown'}{x.hypothetical ? <small className="t3"> hypothetical</small> : null}{x.inclusion !== 'included' ? <small className="t3"> {x.inclusion.replaceAll('_', ' ')}, not in results</small> : null}</td>
+          <td className="r num">{x.quantity ?? '—'}</td><td className="r num">{x.price ?? '—'}</td>
+          <td className="r num">{x.amount == null ? '—' : native(x.amount, x.asset ?? asset)}</td>
+          <td className="r num">{x.fee == null ? <span aria-label="Fee not recorded">—</span> : native(x.fee, x.asset ?? asset)}</td></tr>)}</tbody>
+      </table></div>
+      <div className="foot"><span className="t3">{count(cur.total, 'transaction')}{episode ? ' in this position cycle' : ''}, reconstructed {instant(cur.asOf)}.{cur.mode === 'sample' ? ' Sample executions are hypothetical, at recorded reference prices.' : ''}</span>
+        {pages > 1 && <span className="row"><Button size="sm" variant="ghost" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>Previous</Button><span className="t3 tnum">{page + 1} / {pages}</span><Button size="sm" variant="ghost" disabled={page >= pages - 1} onClick={() => setPage((p) => p + 1)}>Next</Button></span>}</div>
+    </>}
+  </>
+}
+
+/** Earlier and current entry-to-exit cycles of one account + instrument; each opens its own detail. */
+function PositionCycles({ episodes, asset, asOf }: { episodes: Episode[]; asset: string; asOf: string }) {
+  const { portfolioId } = useLive()
+  const [open, setOpen] = useState<Episode | null>(null)
+  return <>
+    <h5 className="caps">Position cycles</h5>
+    <ul className="plain-list">{[...episodes].reverse().map((e) => <li key={e.id}><button type="button" className="list-row list-btn" onClick={() => setOpen(e)}>
+      <span>{e.status === 'open' ? `Open since ${day(e.openedAt)}` : `${day(e.openedAt, { month: 'short', day: 'numeric' })} – ${day(e.closedAt)}`}<small className="t3" style={{ display: 'block' }}>{e.entries} entries, {e.exits} exits{e.status === 'open' ? `, ${e.quantity} contracts` : ''}</small></span>
+      <span className={`r tnum ${(num(e.netRealized) ?? 0) > 0 ? 'gain' : (num(e.netRealized) ?? 0) < 0 ? 'loss' : ''}`}>{e.netRealized == null ? 'Result unavailable' : `${(num(e.netRealized) ?? 0) > 0 ? '+' : ''}${native(e.netRealized, asset)}`}<small className="t3" style={{ display: 'block' }}>{e.status === 'open' ? 'realized so far' : 'net realized'}</small></span>
+    </button></li>)}</ul>
+    {open && <EpisodeDrawer portfolioId={portfolioId} episode={open} asOf={asOf} onClose={() => setOpen(null)} />}
   </>
 }
 
@@ -186,7 +218,7 @@ export function LivePositionDetail({ id, exp, asset, onClose, onBack }: { id: st
       { label: 'Average execution price', value: t.averageExecutionPrice ?? 'Unavailable' },
       { label: 'Acquisition fees', value: native(t.acquisitionFees, asset) },
     ], body: <p className="t3 dd-note">Tracked results of the selected inventory on this account and instrument. Unknown fees leave the after-fee figures unavailable.</p> },
-    transactions: { body: <PositionLedger portfolioId={portfolioId} instrument={i.instrument} account={i.account} asset={asset} asOf={exp.asOf} /> },
+    transactions: { body: <PositionLedger portfolioId={portfolioId} instrument={i.instrument} account={i.account} asset={asset} asOf={exp.asOf} lifecycle={{ title: i.title, outcome: i.outcome, market: i.market, category: i.category }} /> },
     market: { facts: [
       { label: 'Mark', value: i.mark ?? 'Unavailable', foot: i.markStatus === 'stale' ? 'stale reference' : undefined },
       { label: 'Marked at', value: i.markAt ? instant(i.markAt) : 'Unavailable' },

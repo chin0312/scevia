@@ -14,6 +14,7 @@ import { count } from '../../lib/text'
 import { useActiveWorkspace } from '../../lib/workspaceContext'
 import { readReportingPerformance, readResolved, readTradeResearch } from '../../data/live/research'
 import { TradeResearchCard } from './TradeResearch'
+import { RealizedCalendarCard, TradingStatisticsCard } from './Episodes'
 import { AllAssetsComposition } from './Composition'
 import { periodCovered, periodStart } from './Consolidated'
 import { LiveAttribution } from './Attribution'
@@ -25,7 +26,7 @@ const RAIL: RailSection[] = [
   { id: 'performance', label: 'Performance', icon: 'trend', children: [{ id: 'highlights', label: 'Summary' }, { id: 'returns', label: 'P&L, value and return' }, { id: 'drawdowns', label: 'Monthly and drawdowns' }, { id: 'metrics', label: 'Statistics' }] },
   { id: 'composition', label: 'Portfolio composition', icon: 'grid' },
   { id: 'attribution', label: 'Attribution', icon: 'bars' },
-  { id: 'patterns', label: 'Trading research', icon: 'spark' },
+  { id: 'patterns', label: 'Trading', icon: 'spark', children: [{ id: 'trading-stats', label: 'Statistics' }, { id: 'pnl-calendar', label: 'Daily realized P&L' }, { id: 'research', label: 'Research' }] },
 ]
 const iso = (d: string, end = false) => `${d}T${end ? '23:59:59.999' : '00:00:00.000'}Z`
 
@@ -144,6 +145,8 @@ export default function LiveAnalytics() {
 
         {range.from && <LiveAttribution portfolioId={live.portfolioId} pts={pts} asOf={range.to} from={range.from} currency={currency} asset={asset} venue={venue} smoney={smoney} initial={settings.defaultGrouping === 'platform' ? 'Platform' : 'Category'} />}
         <section className="anchor section-stack" id="patterns" aria-label="Trading research">
+          {(range.from ?? start) && <TradingStatisticsCard sc={{ portfolioId: live.portfolioId, from: range.from ?? start!, asOf: range.to, asset, currency, venue }} />}
+          <RealizedCalendarCard sc={{ portfolioId: live.portfolioId, from: range.from ?? start ?? asOf, asOf: range.to, asset, currency, venue }} first={start} />
           <TradeResearchCard portfolioId={live.portfolioId} asset={asset} venue={venue} currency={currency} asOf={range.to} from={range.from} />
         </section>
       </main>

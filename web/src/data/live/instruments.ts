@@ -110,22 +110,3 @@ export function marketsFromScopes(scopes: { exposure: { ok: boolean; value?: unk
 }
 /** For tests: forget cached descriptions. */
 export const clearInstrumentCache = () => { cache.clear(); heldCache.clear(); catalogCache.clear() }
-
-/** Identity only, from the owner's recorded instruments at the visible valuation cutoff. */
-export async function readHeldInstrumentIdentities(portfolioId: string, ids: string[], asOf: string) {
-  const instruments = [...new Set(ids.filter((id) => UUID.test(id)))]
-  const batches: Promise<unknown>[] = []
-  for (let i = 0; i < instruments.length; i += 50) {
-    const params = new URLSearchParams({ instruments: instruments.slice(i, i + 50).join(','), asOf, include: 'identity' })
-    batches.push(backendRequest(`portfolios/${encodeURIComponent(portfolioId)}/accounting/instrument-catalog?${params}`))
-  }
-  const responses = await Promise.allSettled(batches)
-  return new Map(responses.flatMap((response) => {
-    const raw = response.status === 'fulfilled' ? response.value : null
-    if (!isObj(raw) || !Array.isArray(raw.items)) return []
-    return raw.items.filter(isObj).flatMap((row) => {
-      const id = s(row.instrumentId)
-      return id ? [[id, { title: s(row.title), outcome: s(row.outcome)?.toUpperCase() ?? null }] as const] : []
-    })
-  }))
-}
