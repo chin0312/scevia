@@ -77,10 +77,14 @@ describe('restricted Kalshi contracts', () => {
       } })
       expect(url.pathname).toBe('/trade-api/v2/historical/markets/KX-V1/candlesticks')
       return Response.json({ ticker: 'KX-V1', candlesticks: [{ end_period_ts: 120, price: { close: '0.41' } },
-        { end_period_ts: 180, price: { close: null } }] })
+        { end_period_ts: 180, price: { close: null } },
+        { end_period_ts: 90, price: { close: '0.32' } },
+        { end_period_ts: 120, price: { close: '0.4100' } },
+        { end_period_ts: 90, price: { close: '0.33' } },
+        { end_period_ts: 240, price: { close: '0.91' } }] })
     }))
     const result = await service.historicalPrices({ marketTicker: 'KX-V1', side: 'no', from: 60, through: 180, minutes: 1 }, signal)
-    expect(result).toMatchObject({ evidence: 'archived_yes_close_complement', items: [{ price: '0.59' }, { price: null }] })
+    expect(result).toMatchObject({ evidence: 'archived_yes_close_complement', items: [{ price: null }, { price: '0.59' }, { price: null }] })
   })
   it('loads recent candles through the verified event and series association', async () => {
     const service = new KalshiMarketDataService(new KalshiClient(async (url) => {
