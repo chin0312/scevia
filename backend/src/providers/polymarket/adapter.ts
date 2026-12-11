@@ -395,7 +395,8 @@ export class PolymarketAdapter implements ProviderAdapter {
       const hash = nonEmptyString(row.transaction_hash)?.toLowerCase()
       const condition = nonEmptyString(row.condition_id)
       const timestamp = Number(row.timestamp)
-      if (!hash || !condition || !Number.isSafeInteger(timestamp)) continue
+      // Only rows identified by their transaction are summed across rows; others keep their own identity.
+      if (!hash || !/^0x[0-9a-f]{64}$/.test(hash) || nativeTradeId(row) || !condition || !Number.isSafeInteger(timestamp)) continue
       const whole: Record<string, unknown>[] = []
       let cursor: string | null = null
       do {

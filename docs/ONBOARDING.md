@@ -128,12 +128,37 @@ Automatic venues are offered only when all of these hold:
 | Venue | Acquisition | Identification | Acquired | Status |
 |---|---|---|---|---|
 | Jupiter | Automatic (Solana wallet) | On-curve public key | Prediction-market positions, fills, payouts and lost positions (Jupiter Prediction and Helius history) | **Accepted** (real-backend reconciliation below) |
-| Polymarket | Automatic (public wallet), gated | Username, profile link or address → canonical trading (proxy) account, via Gamma `public-search` / `public-profile` | Open and closed positions, trades, activity (including redemptions), optional pUSD balance | **Not offered.** Populated-account acceptance waits for the data-use and terms review (`backend/docs/POLYMARKET.md`). |
-| Hyperliquid | Automatic (public account), gated | Address → `userRole` (agent → its account; subaccount; vault and `missing` refused) | Outcome-market positions, recent fills (bounded) | **Not offered.** No approved populated account; also needs `HYPERLIQUID_ACCOUNT_EVALUATION_AUTHORIZED`. |
+| Polymarket | Automatic (public wallet), local evaluation only | Username, profile link or address → canonical trading (proxy) account, via Gamma `public-search` / `public-profile` | Open and closed positions; every trade, identified by transaction, token, side and price and verified against the finalized Polygon receipt when a Polygon RPC is configured; activity; pUSD balance | **Not offered.** Populated wallets reconcile exactly, but settlement, marks and presentation aren't verified (see the capability matrix). |
+| Hyperliquid | Automatic (public account), local evaluation only | Address → `userRole` (agent → its account; subaccount; vault and `missing` refused) | Outcome positions and the whole retained fill history (`userFillsByTime`, paged); held and traded markets of supported families are registered from the catalog | **Not offered.** Provider-reported inventory doesn't reach Overview or Risk yet (see the capability matrix). |
 | Kalshi | CSV (activity export mapped in Imports) | The account named in the file | What the export contains | Explicit column mapping. Auto-detection needs a verified native export sample. |
 | Other venues | CSV (Scevia template) or manual | — | What was declared | — |
 
 Authenticated (credential) access and hosted account tracking aren't enabled by this change.
+
+## Four-platform capability matrix (PR #24, 2026-12-12)
+
+Development first (see `AGENTS.md`): every path below was built and checked with accessible public APIs and existing credentials. A venue is offered only when its row is verified end to end on a populated account.
+
+| Capability | Polymarket | Kalshi | Jupiter | Hyperliquid |
+|---|---|---|---|---|
+| Identification | Verified (username, profile, address → proxy wallet) | The account named in the file | Verified (on-curve key) | Verified (`userRole`) |
+| Positions | Acquired; 9/9 open quantities equal the provider's at the valuation cutoff | From the CSV | Accepted | Acquired; held outcomes of supported families mapped (the rest reported partial) |
+| Trades / fills | Acquired and verified: 135 of 137 fills final on Polygon (2 stay unverified with reasons) | From the CSV (explicit mapping) | Accepted (chain verified) | Whole retained history paged (100/100 on a small account; a 10,000-fill window reported as bounded) |
+| Enters the ledger | Yes (final fills, on-chain notional and fee) | Yes | Yes | No: fills are provider reported, inventory is provider reported |
+| Settlement and redemption | **Missing:** REDEEM, SPLIT and MERGE activity aren't mapped, and unredeemed losing tokens stay held, so resolved markets show as open | From the CSV | Accepted, except an unclaimed payout (below) | **Missing** |
+| Marks | **Missing** for wallet markets: no collateral generation on the market, NegRisk markets unsupported by the catalog | Kalshi book | Jupiter book | Outcome book, but inventory isn't presented |
+| Presented on Overview and Risk | **No** (resolved positions listed as open; Risk names an unnamed event) | Yes | Yes | **No** (0 positions) |
+| Offered (`acquisition.ts`) | No | CSV yes; key connection no | Yes | No |
+
+**Polymarket evidence (third-party public wallet, local evaluation, identifiers not recorded).** 137 provider trade rows = 137 transaction fills = 137 stored, 29,828.6925 shares on both sides. The Data API v2 has no trade id: a fill is the sum of its transaction's rows for one token, side and price. Polygon verification reads receipts in JSON-RPC batches (one request per page) with a per-transaction fallback. A fill becomes `final` only when the wallet's own `OrderFilled` logs (CTF Exchange V1 or V2) in a finalized, canonical block account for exactly its quantity at its price. The two exceptions are a V1 buy whose fee was taken in shares (the event doesn't settle it) and a transaction without a wallet-maker log. The trades checkpoint holds before any fill still awaiting finality. Interactive synchronization completes within its budget; the public endpoint (no key) is a local evaluation choice, not a hosted dependency.
+
+**Hyperliquid evidence (third-party public accounts).** A small account: 100 of 100 outcome fills and every held outcome, coverage complete. A high-volume account: the venue retains only the latest 10,000 fills (reported `hyperliquid_fill_history_window`), and 14 of 46 held outcomes belong to sports-contest families the catalog doesn't support (reported `hyperliquid_outcome_market_unsupported`). Incremental passes read about a day of fills.
+
+**Jupiter.** The unvalued 10.26-share holding is YES on *Down* in an upstream market that resolved *Down* on 2026-09-05. Jupiter reports no current position, no payout claim and no lost-position event, so Scevia holds it without a value and leaves cash unknown. It settles when Jupiter reports the claim (or the claim transaction verifies). No payout is inferred.
+
+**Kalshi.** Kalshi publishes no column schema for either export (*Documents* yearly ZIP, *Your activity* CSV). Import stays an explicit mapping, and auto-detection needs a real export sample. API keys have scopes since 2025-12-18, and `KalshiClient.verifyReadOnly` refuses any key beyond `read` and `read::portfolio_balance`. A hosted per-user connection additionally needs managed key encryption; no credential upload is offered.
+
+**Cross-platform portfolio (one portfolio).** Polymarket, Jupiter and two Hyperliquid accounts were registered and synchronized, and a Kalshi CSV was imported (an identical reimport returned the same batch). The known subtotal and Kalshi cash reconcile. Polymarket and Hyperliquid rows remain incomplete as listed above.
 
 ## Workspace and access states
 
@@ -223,17 +248,17 @@ Archived portfolios never open by themselves. The Sample is never initialized be
 
 **Not established:**
 
-- Polymarket and Hyperliquid acquisition of a populated account (blocked as stated in the matrix).
+- Polymarket and Hyperliquid presentation on a populated account (acquisition reconciles; settlement, marks and presentation are missing, see the capability matrix).
 - Kalshi native export auto-detection (needs a verified export sample from a real account: the exact header row and one row each of a trade, a fee, a settlement and a deposit).
 
 Screenshots in `docs/onboarding/` (desktop 1440 px and mobile 375 px): `add-platform`, `add-confirm` and `add-result` (real backend; the wallet is replaced by *Your Solana wallet*), and the start, public, Lab and empty-portfolio views. Screens with the developer's positions or third parties' public profiles aren't committed.
 
 ## Follow-ups (tracked in #17)
 
-- **Polymarket:** account-data permission review, then populated-account acceptance.
-- **Hyperliquid:** authorization, then populated-account acceptance.
-- **Kalshi:** native export mapping once a verified sample exists.
-- **Jupiter data quality:** the outstanding settlement evidence for the retained, unvalued position, and current-inventory coverage beyond registered forecast mints.
+- **Polymarket:** verify redemptions, splits and merges on chain and map them to settlement; settle unredeemed losing tokens from a verified resolution; give wallet markets their collateral generation and support NegRisk markets for marks; then populated-account presentation and promotion. The account-data permission review remains a separate, commercial question.
+- **Hyperliquid:** bring provider-reported outcome inventory into Overview and Risk (or verify fills for the ledger), settlement, and support for the sports-contest families; then promotion.
+- **Kalshi:** native export detection once a verified sample exists; a hosted read-only key connection once managed key encryption is approved.
+- **Jupiter data quality:** the unclaimed payout above, and current-inventory coverage beyond registered forecast mints.
 - **Hosted release:** authentication, worker capacity, provider permissions, privacy, retention and credential lifecycle.
 - **Risk event identity** (Competitive Feature Parity and Portfolio Quality workstream):
   - count distinct canonical events, not markets;
@@ -244,7 +269,7 @@ Screenshots in `docs/onboarding/` (desktop 1440 px and mobile 375 px): `add-plat
 
 - **Authentication.** Owner journeys need development auth on loopback, or `AUTH_MODE=external` for a private alpha. No public signup was added.
 - **Hosted continuous account tracking** is off by design (`continuousAccountTrackingConfigured: false`). Enabling it is a maintainer decision about worker capacity, provider terms and data retention. Until then, hosted owners get CSV and manual entry only.
-- **Provider acceptance.** Polymarket waits for the data-use review; Hyperliquid for an approved populated account. Kalshi credential connections aren't offered.
-- **Hyperliquid history** is bounded to recent fills.
+- **Provider acceptance.** Polymarket and Hyperliquid wait for the verification listed in the capability matrix (Polymarket's data-use review is a separate commercial decision). Kalshi credential connections aren't offered.
+- **Hyperliquid history** reaches the venue's retained 10,000 fills per account.
 - **Selection storage** is per tab (`sessionStorage`).
 - **Category allocation** needs market categories. Markets without one are counted, and the card offers the Platform grouping instead of claiming the positions have no mark.

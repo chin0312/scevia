@@ -46,6 +46,7 @@
 Users choose how they provide data. No source is required, and each one can be added or removed independently.
 
 - **Acquisition priority:** automatic tracking of a public account where it's authorized, then CSV import, then manual entry. *Add account* is the one entry point (see `docs/ONBOARDING.md`).
+- **Development first, released on verification:** integrations are built and checked against accessible public data and existing credentials, without bypassing access controls or restrictions. A venue is offered to users only after its populated-account path is verified end to end; technical access is never presented as licensing approval (see `AGENTS.md`).
 - **Account synchronization is not market tracking.**
   - Only a connected account discovers its own later activity.
   - CSV and manual records are what the owner declared, and Scevia never invents activity after them.

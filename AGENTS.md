@@ -44,6 +44,13 @@ App: `web/` (Vite + React + TS). Run `npm run dev` in `web/`. Current state, lim
 ## Product quality gate (Fix it or remove it)
 Never show placeholder states (Unavailable, Unclassified, Unverified, Unknown, Unsupported, N/A, Not implemented, or synonyms) as a product result. Fix incomplete capabilities at the source, narrow them to a trustworthy scope, or remove the UI and corresponding controls and section links. Preserve provenance, evidence limits and actionable recovery. Never fill absent financial values with zero or present incomplete totals as complete. Use Fixture for design and the backend for live calculations. See [the product roadmap](docs/PRODUCT_ROADMAP.md).
 
+## Data acquisition (development first)
+- Build and verify integrations with accessible public APIs and existing credentials. Commercial licensing doesn't block technical development, and technical access isn't evidence of licensing approval.
+- Never bypass access controls, geographic restrictions, authentication requirements or restrictions on the intended use.
+- A venue becomes user-facing only through the acquisition policy (`backend/src/providers/acquisition.ts`), after populated-account verification end to end (acquisition, ledger, valuation, settlement, presentation). Local evaluation flags never stand in for provider permission or hosted approval.
+- Never request seed phrases, private keys, or trading- or withdrawal-enabled credentials. Store no unencrypted credential material.
+- Paid providers, subscriptions and infrastructure need maintainer approval.
+
 ## Git and release workflow
 
 Fetch and verify current main and review active PRs before changing shared files. Use a separate branch and PR for each independent implementation. Continue the existing PR for revisions to its scope. Coordinate overlapping edits with their owners. Never push feature work straight to main or force-push a shared branch without explicit approval. Merge and deploy only with explicit maintainer authorization. Integrate current main, rerun the required checks and reconcile the PR, roadmap and issue status before requesting review. Record remaining limitations. Mocked tests and screenshots alone do not establish end-to-end financial or release acceptance.

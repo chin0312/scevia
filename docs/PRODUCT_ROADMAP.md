@@ -10,6 +10,7 @@
 - [x] Ship hosted performance in PR #15 and record rollout in PR #22.
 - [x] Complete integrated financial and hosted acceptance, including Issues #18, #19 and #21. Issue #20 remains open for the shared proxy rate limit and continued production observation.
 - [ ] Start onboarding in a separate PR (unblocked by the Scenario Lab release; can run in parallel with benchmarking). Review PR #14 for reusable work. Let users research examples or start from scratch before connecting a portfolio. Make Sample optional. Give Overview, Analytics and Risk actionable empty states. Keep Sample records separate from personal portfolios.
+- [ ] Four-platform account acquisition in PR #24 (development-first; see `docs/ONBOARDING.md`, Four-platform capability matrix). Jupiter automatic tracking is accepted. Kalshi uses verified CSV import with explicit mapping; native export detection waits for a verified export sample, and a hosted read-only key connection waits for managed key encryption. Polymarket fills are acquired and verified on chain, and Hyperliquid history is paginated, but neither venue is offered until settlement, marks and presentation are verified on populated accounts.
 - [ ] Complete authorized read-only personal portfolio connections and reconciliation. Support connected, manual, imported and Paper portfolios. Treat CSV and manual records as first-class sources. Preserve provider permissions, owner isolation and the data lifecycle.
 
 ## P1 · Improve the existing analysis
