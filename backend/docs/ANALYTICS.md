@@ -131,5 +131,11 @@ Live check (6 December): mapping POLY-1339768 as "BTC touches 40,000 or below", 
   Filters: `status`, `settlement`, `result`, `search`, `instrument`, `account`. Sort: `closedAt`, `openedAt`, `netRealized`, `returnOnCost` or `duration`. `limit` ≤ 100. Returns 422 for `from` > `asOf` or a truncated replay.
 - `GET /v1/portfolios/:id/analytics/realized-calendar?month=YYYY-MM` returns realized postings per UTC day and asset, with a status of complete, incomplete or executions without realization. It also returns totals per asset, the reporting total (null unless every value is known and translated), the known subtotal, and history coverage. Returns 422 for a month after `asOf`.
 - `GET /v1/portfolios/:id/accounting/position-detail?episode=<32 hex>` returns the episode's lifecycle events, and that episode's records with stable pagination. Returns 404 for an unknown episode.
-- Both analytics routes are owner-verified and use the always-on read cache.
+- `view=summary` returns the figures without a list (adds `activity.activeTradingDays`, `days.byAsset[]` / `days.reporting` day statistics and `statistics[].aligned`); `view=items` returns only the paged list.
+- `GET …/analytics/position-episodes/export` returns the whole filtered population as CSV inside JSON (`{ filename, rows, hypothetical, csv }`), at most 5,000 rows (422 `episode_export_limit`), 6 per minute.
+- `GET …/analytics/realized-day?day=YYYY-MM-DD` returns one UTC day's summary and its postings (realized legs and executions), paged (`limit` ≤ 100).
+- `realized-calendar` accepts `from` to bound the calendar to the Analytics period (422 when the month ends at or before it) and returns `period`, per-asset `knownSubtotal` and `incompleteDays`.
+- `GET …/analytics/episode-reference-history?episode=<id>` (or `instrument` + `account`) reads stored reference observations for the episode's window or a held position's 30 days. It never acquires and never writes, so the public read-only demo serves it; `POST /market-references/history` stays refused there. A Sample alias instrument reads its own capture's catalog instrument.
+- `position-detail?episode=` scopes records by ledger event identity (`membership`, per-item `association` and `episodes`, `unassociated`).
+- All routes are owner-verified and read-only. The episode analysis is memoized per evidence snapshot and scope.
 - Definitions: [docs/PORTFOLIO_INTELLIGENCE.md](../../docs/PORTFOLIO_INTELLIGENCE.md). Tests: `test/episodes.test.ts` and the route test in `test/backend.test.ts`.

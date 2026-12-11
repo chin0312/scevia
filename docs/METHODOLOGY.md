@@ -493,16 +493,18 @@ These definitions are in [PORTFOLIO_INTELLIGENCE.md](PORTFOLIO_INTELLIGENCE.md).
   - settlements and redemptions;
   - unposted and duplicate records.
 
-  Volume is a known subtotal when an amount or reporting reference is missing.
-- **Closed positions.** A closed position is an episode: inventory goes from zero to positive and back to zero, per venue + account + settlement asset + instrument. Partial exits stay in one episode, and a reopen starts a new one. A pending payout is kept separate from a paid settlement. An episode without a trustworthy net result is excluded with its reason and never counted as zero.
+  Quantity × price is used only for a catalog-verified binary instrument (one contract pays one unit). Volume is a known subtotal when an amount or reporting reference is missing, and null (never 0) when no execution has a measured amount. Active trading days across assets are a union of UTC dates.
+- **Closed positions.** A closed position is an episode: inventory goes from zero to positive and back to zero, per venue + account + settlement asset + instrument. Partial exits stay in one episode, and a reopen starts a new one. Records belong to an episode only through the ledger events they were posted as, never by time. A pending payout is kept separate from a paid settlement. An episode without a trustworthy net result is excluded with its reason and never counted as zero.
 - **Statistics.** Statistics cover eligible closed episodes only.
   - Win rate = profitable ÷ eligible. Break-even episodes count in the denominator.
   - Profit factor = Σ gains ÷ Σ |losses|. It is omitted when there are no losses.
   - Expectancy = Σ net ÷ eligible.
   - Return on cost = Σ net ÷ Σ fee-inclusive cost.
   - Holding period is measured from actual timestamps.
+  - Gross, fees and net are shown over one aligned population (episodes with a known gross result and known fees).
+  - Day statistics use complete realized UTC days only: profitable, losing and break-even days; day win rate (break-even in the denominator); average and best/worst day; active trading days ÷ calendar days as frequency.
 
-  Settlement outcomes are a separate population.
-- **Daily realized P&L.** Days are UTC days. The calendar shows realized results only, never total P&L. A redemption adds no result, so a settlement is counted once. Each day is one of four states: complete, incomplete (no figure shown), executions without realization, or no activity.
+  Settlement outcomes are a separate population. Whole-portfolio figures translate each native result at its own time (episode close or posting); this is not an FX-inclusive return. Turnover and slippage aren't computed: there is no time-aligned denominator or intended price.
+- **Daily realized P&L.** Days are UTC days. The calendar shows realized results only, never total P&L. A redemption adds no result, so a settlement is counted once. Each day is one of four states: complete, incomplete (no figure shown), executions without realization, or no activity. The calendar is bounded by the Analytics period. A day's drill-down lists its actual postings, which add up to the day's result.
 
 Trade Results still groups posted exit fills. These are a third population and are never mixed with episodes.
