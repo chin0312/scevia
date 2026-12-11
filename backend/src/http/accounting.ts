@@ -21,6 +21,7 @@ import { nativeToSimulation, simulationNatives } from '../analytics/simulation-i
 import { Decimal } from 'decimal.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { and, count, desc, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
+import { lastTradeMethodology } from '../tracking/last-trade.js'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { Database } from '../db/client.js'
@@ -43,7 +44,7 @@ import { reviewedEventsByMarket } from '../tracking/reviewed-classification.js'
 import { keyOf, markReusable, SingleFlight, snapshotClock } from './read-cache.js'
 import { BENCHMARK_LIMIT, BenchmarkUpstreamError, OBSERVATION_TOLERANCE_MS, benchmarkCurrency, benchmarkId, type BenchmarkData } from '../benchmarks/coingecko.js'
 import { compareBenchmarks } from '../benchmarks/compare.js'
-import { dailyRealized, episodeStatistics, executionActivity, positionEpisodes, type Episode, type Translate } from '../analytics/episodes.js'
+import { dailyRealized, episodeMembership, episodeStatistics, executionActivity, executionDates, positionEpisodes, realizedDayStatistics, realizedPostings, type Episode, type Translate, type UnitVerified } from '../analytics/episodes.js'
 
 const prepareHistoricalProjection = profiled('projection_prepare', prepareHistoricalProjectionRaw)
 const consolidatePerformance = profiled('fx_consolidate', consolidatePerformanceRaw)
@@ -633,14 +634,27 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const state = replayAccounting(input.evidence, asOf)
       const holdings = state.holdings.filter((row) => row.instrument === instrumentId && (!account || row.account === account))
       // The position's lifecycle: every episode of this instrument in the selected account(s), from the same ledger.
-      const episodes = positionEpisodes(state, input.evidence).filter((row) => row.instrument === instrumentId && (!account || row.account === account))
+      const unitKeys = canonicalInstrumentKeys(input.evidence, asOf)
+      const episodes = positionEpisodes(state, input.evidence, (row) => !!row.instrument && unitKeys.has(instrumentKey(row, row.instrument)))
+        .filter((row) => row.instrument === instrumentId && (!account || row.account === account))
       const selectedEpisode = episodeId ? episodes.find((row) => row.id === episodeId) : undefined
       if (episodeId && !selectedEpisode) return reply.code(404).send(missing)
-      const records = input.records.filter(({ adjusted }) => adjusted.instrument === instrumentId && adjusted.timestamp <= asOf
-        && adjusted.type !== 'mark' && (!account || adjusted.account === account)
-        && (!selectedEpisode || (adjusted.account === selectedEpisode.account && adjusted.asset === selectedEpisode.asset
-          && adjusted.timestamp >= selectedEpisode.openedAt && adjusted.timestamp <= selectedEpisode.lastActivityAt)))
+      // Membership comes from the ledger's economic events and their source records, never from a time range: a
+      // reopening at the same time, or a redemption after the next episode began, stays with its own episode.
+      const membership = episodeMembership(state, episodes)
+      const associate = (row: { key: string; inclusion: string; adjusted: { venue: string; account: string; id: string | null }; original: { id: string | null } }) => {
+        const direct = membership.byRecord.get(row.key)
+        if (direct) return { episodes: direct, association: 'posted_event' as const }
+        const ids = [row.adjusted.id, row.original.id].filter((id): id is string => !!id)
+        const related = [...new Set(ids.flatMap((id) => membership.byEvent.get(JSON.stringify([row.adjusted.venue, row.adjusted.account, id])) ?? []))]
+        return related.length ? { episodes: related, association: 'same_event_not_in_results' as const } : { episodes: [] as string[], association: 'no_posted_event' as const }
+      }
+      const positionRecords = input.records.filter(({ adjusted }) => adjusted.instrument === instrumentId && adjusted.timestamp <= asOf
+        && adjusted.type !== 'mark' && (!account || adjusted.account === account))
+        .map((row) => ({ ...row, link: associate(row) }))
+      const records = positionRecords.filter((row) => !selectedEpisode || row.link.episodes.includes(selectedEpisode.id))
         .sort((left, right) => right.adjusted.timestamp.localeCompare(left.adjusted.timestamp) || left.key.localeCompare(right.key))
+      const unassociated = positionRecords.filter((row) => row.link.association === 'no_posted_event')
       if (!holdings.length && !records.length && !episodes.length) return reply.code(404).send(missing)
       const keys = canonicalInstrumentKeys(input.evidence, asOf)
       const verified = [...holdings, ...records.map((row) => row.adjusted)]
@@ -674,9 +688,13 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         mode: input.paper ? 'paper' : input.demoCapture ? 'sample' : 'actual',
         holdings, episodes,
         episode: selectedEpisode?.id ?? null,
-        transactions: { total: records.length, limit, offset, items: records.slice(offset, offset + limit).map((row) => ({
-          key: row.key, inclusion: row.inclusion, observation: row.adjusted,
-        })) } }
+        transactions: { total: records.length, limit, offset,
+          membership: selectedEpisode ? 'ledger_event_sources' : 'position',
+          // Position records that belong to no posted event (excluded, duplicate, unresolved or conflicting evidence).
+          unassociated: { total: unassociated.length, inclusion: [...new Set(unassociated.map((row) => row.inclusion))].sort() },
+          items: records.slice(offset, offset + limit).map((row) => ({
+            key: row.key, inclusion: row.inclusion, observation: row.adjusted, episodes: row.link.episodes, association: row.link.association,
+          })) } }
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
   })
 
@@ -1314,143 +1332,359 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     return { keys, byId: new Map(rows.map((row) => [row.id, row])) }
   }
 
+  /** One replay and episode analysis per shared evidence snapshot and scope: paging, sorting, searching, the calendar
+   *  and day drill-down reuse it instead of replaying the ledger again. Keyed on the shared evidence object, so it is
+   *  dropped as soon as the evidence changes. */
+  const episodeAnalyses = new WeakMap<object, Map<string, Promise<EpisodeAnalysis>>>()
+  type EpisodeAnalysis = Awaited<ReturnType<typeof analyzeEpisodes>>
+  async function analyzeEpisodes(tx: AccountingRead, input: Awaited<ReturnType<typeof loadEvidence>>, accounts: NonNullable<ReturnType<typeof selectAccounts>>,
+    asOf: string, asset: string | undefined, venue: string | undefined) {
+    const selected = analyticalContext(input, accounts, asOf, asset ?? '', venue)
+    const state = replayAccounting(selected.evidence, asOf)
+    const keys = canonicalInstrumentKeys(selected.evidence, asOf)
+    const unit: UnitVerified = (row) => !!row.instrument && keys.has(instrumentKey(row, row.instrument))
+    const episodes = positionEpisodes(state, selected.evidence, unit).filter((row) => !asset || row.asset === asset)
+    const identity = await instrumentIdentity(tx, selected.evidence, asOf, [...new Set(state.events.flatMap((row) => row.instrument ? [row.instrument] : []))])
+    const describe = (row: { venue: string; account: string; instrument: string | null }) =>
+      row.instrument && identity.keys.has(instrumentKey(row, row.instrument)) ? identity.byId.get(row.instrument) ?? null : null
+    return { selected, state, unit, episodes, identity, describe, membership: episodeMembership(state, episodes) }
+  }
+  async function episodeScope(tx: AccountingRead, portfolioId: string, asOf: string, query: { accounts?: string | undefined; venue?: string | undefined; asset?: string | undefined }) {
+    const input = await loadEvidence(portfolioId, asOf, undefined, tx, undefined, query.accounts?.split(','))
+    const accounts = selectAccounts(input, query.accounts, query.venue)
+    if (!accounts) return { error: 'invalid_analytics_scope' as const }
+    if (input.truncated || input.tracking.truncated) return { error: 'analytics_replay_limit' as const }
+    const scopeKey = keyOf([asOf, accounts, query.venue ?? null, query.asset ?? null])
+    const byScope = episodeAnalyses.get(input) ?? new Map<string, Promise<EpisodeAnalysis>>()
+    episodeAnalyses.set(input, byScope)
+    let analysis = byScope.get(scopeKey)
+    if (!analysis) {
+      analysis = analyzeEpisodes(tx, input, accounts, asOf, query.asset, query.venue)
+      analysis.catch(() => byScope.delete(scopeKey))
+      if (byScope.size > 32) byScope.delete(byScope.keys().next().value!)
+      byScope.set(scopeKey, analysis)
+    }
+    return { analysis: await analysis }
+  }
+
   const episodeSort = z.enum(['closedAt', 'openedAt', 'netRealized', 'returnOnCost', 'duration'])
+  const episodeQuery = analyticsQuery.extend({ asset: analyticsQuery.shape.asset.optional(), currency: reportingCurrency.optional(), from: z.iso.datetime({ offset: true }),
+    status: z.enum(['closed', 'open', 'all']).default('closed'), settlement: z.enum(['exit', 'settlement', 'pending_payout']).optional(),
+    result: z.enum(['profitable', 'losing', 'breakeven', 'excluded']).optional(),
+    search: z.string().trim().min(1).max(120).optional(), instrument: z.uuid().optional(), account: z.string().min(1).max(160).optional(),
+    sort: episodeSort.default('closedAt'), direction: z.enum(['asc', 'desc']).default('desc'),
+    view: z.enum(['all', 'summary', 'items']).default('all'),
+    offset: z.coerce.number().int().min(0).max(10000).default(0), limit: z.coerce.number().int().min(1).max(100).default(25) }).strict()
+  type EpisodeQuery = z.infer<typeof episodeQuery>
+
+  /** The filtered, sorted episode population of one request. Monetary sorts compare exact decimals in one
+   *  denomination: the selected settlement asset, or the reporting currency at each close for the whole portfolio. A
+   *  value that can't be stated in that denomination sorts last. */
+  function episodeList(analysis: EpisodeAnalysis, query: EpisodeQuery, from: string, asOf: string, translate: Translate | undefined) {
+    const closed = analysis.episodes.filter((row) => row.status === 'closed' && row.closedAt! > from && row.closedAt! <= asOf)
+    const open = analysis.episodes.filter((row) => row.status === 'open')
+    const result = (row: Episode) => row.netRealized === null ? 'excluded' : new AnalyticalDecimal(row.netRealized).gt(0) ? 'profitable' : new AnalyticalDecimal(row.netRealized).lt(0) ? 'losing' : 'breakeven'
+    const needle = query.search?.toLowerCase()
+    const population = (query.status === 'closed' ? closed : query.status === 'open' ? open : [...closed, ...open]).filter((row) =>
+      (!query.instrument || row.instrument === query.instrument) && (!query.account || row.account === query.account)
+      && (!query.settlement || (query.settlement === 'pending_payout' ? row.settlement.status === 'pending_payout' : row.closing === query.settlement))
+      && (!query.result || (row.status === 'closed' && result(row) === query.result))
+      && (!needle || (analysis.describe(row)?.title ?? '').toLowerCase().includes(needle)))
+    const whole = !query.asset
+    const money = (row: Episode, value: string | null) => value === null ? null : whole ? (translate && row.closedAt ? translate(row.asset, row.closedAt, value) : null) : value
+    const key = (row: Episode): string | null => query.sort === 'closedAt' ? (row.closedAt ? String(Date.parse(row.closedAt)) : null) : query.sort === 'openedAt' ? String(Date.parse(row.openedAt))
+      : query.sort === 'netRealized' ? money(row, row.netRealized) : query.sort === 'returnOnCost' ? row.returnOnCost : row.durationMs
+    const sign = query.direction === 'asc' ? 1 : -1
+    const keyed = population.map((row) => ({ row, key: key(row) }))
+    keyed.sort((left, right) => {
+      if (left.key === null || right.key === null) return left.key === right.key ? left.row.id.localeCompare(right.row.id) : left.key === null ? 1 : -1
+      return new AnalyticalDecimal(left.key).cmp(right.key) * sign || left.row.id.localeCompare(right.row.id)
+    })
+    return { closed, open, sorted: keyed.map((entry) => entry.row), monetarySort: query.sort === 'netRealized' ? (whole ? (translate ? 'reporting_currency_at_close' : 'unavailable_without_one_denomination') : 'settlement_asset') : null }
+  }
+
   app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/position-episodes', {
     schema: { ...auth, tags: ['analytics'], summary: 'Read execution activity, position episodes and closed-episode statistics', params: portfolioParams },
-    config: { rateLimit: { max: 12, timeWindow: '1 minute', hook: 'preHandler' } },
+    config: { rateLimit: { max: 30, timeWindow: '1 minute', hook: 'preHandler' } },
   }, async (request, reply) => {
     const { portfolioId } = request.params
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
-    const parsed = analyticsQuery.extend({ asset: analyticsQuery.shape.asset.optional(), currency: reportingCurrency.optional(), from: z.iso.datetime({ offset: true }),
-      status: z.enum(['closed', 'open', 'all']).default('closed'), settlement: z.enum(['exit', 'settlement', 'pending_payout']).optional(),
-      result: z.enum(['profitable', 'losing', 'breakeven', 'excluded']).optional(),
-      search: z.string().trim().min(1).max(120).optional(), instrument: z.uuid().optional(), account: z.string().min(1).max(160).optional(),
-      sort: episodeSort.default('closedAt'), direction: z.enum(['asc', 'desc']).default('desc'),
-      offset: z.coerce.number().int().min(0).max(10000).default(0), limit: z.coerce.number().int().min(1).max(100).default(25) }).strict().safeParse(request.query)
+    const parsed = episodeQuery.safeParse(request.query)
     if (!parsed.success || Date.parse(parsed.data.from) >= Date.parse(parsed.data.asOf) || Date.parse(parsed.data.asOf) > Date.now()) {
       return reply.code(422).send({ error: { code: 'invalid_episode_scope' } })
     }
     const query = parsed.data
     const from = new Date(query.from).toISOString(), asOf = new Date(query.asOf).toISOString()
     return database.transaction(async (tx) => {
-      const input = await loadEvidence(portfolioId, asOf, undefined, tx, undefined, query.accounts?.split(','))
-      const accounts = selectAccounts(input, query.accounts, query.venue)
-      if (!accounts) return reply.code(422).send({ error: { code: 'invalid_analytics_scope' } })
-      if (input.truncated || input.tracking.truncated) return reply.code(422).send({ error: { code: 'analytics_replay_limit' } })
-      const selected = analyticalContext(input, accounts, asOf, query.asset ?? '', query.venue)
-      const state = replayAccounting(selected.evidence, asOf)
-      const episodes = positionEpisodes(state, selected.evidence).filter((row) => !query.asset || row.asset === query.asset)
-      const inPeriod = (row: Episode) => row.status === 'closed' && row.closedAt! > from && row.closedAt! <= asOf
-      const closed = episodes.filter(inPeriod)
-      const open = episodes.filter((row) => row.status === 'open')
-      const fills = state.events.filter((row) => (row.type === 'buy' || row.type === 'sell') && row.timestamp > from && row.timestamp <= asOf)
+      const scoped = await episodeScope(tx, portfolioId, asOf, query)
+      if ('error' in scoped) return reply.code(422).send({ error: { code: scoped.error } })
+      const { analysis } = scoped
+      const { state, describe } = analysis
+      const fills = state.events.filter((row) => (row.type === 'buy' || row.type === 'sell') && row.timestamp > from && row.timestamp <= asOf && (!query.asset || row.asset === query.asset))
+      const closedAll = analysis.episodes.filter((row) => row.status === 'closed' && row.closedAt! > from && row.closedAt! <= asOf)
+      const window = state.events.filter((row) => row.timestamp > from && row.timestamp <= asOf)
       const translate = await translator(tx, request.principalId!, query.currency, from, asOf,
-        [...closed.map((row) => row.asset), ...fills.map((row) => row.asset)], [...closed.map((row) => row.closedAt!), ...fills.map((row) => row.timestamp)])
-      const activity = executionActivity(state, selected.evidence, { from, asOf, asset: query.asset, translate })
-      const identity = await instrumentIdentity(tx, selected.evidence, asOf, [...episodes.map((row) => row.instrument), ...activity.flatMap((row) => row.instruments)])
-      const describe = (row: { venue: string; account: string; asset: string; instrument: string }) =>
-        identity.keys.has(instrumentKey(row, row.instrument)) ? identity.byId.get(row.instrument) ?? null : null
-      const statistics = [...new Set(closed.map((row) => row.asset))].sort().map((asset) => ({ asset, ...episodeStatistics(closed.filter((row) => row.asset === asset)
-        .map((episode) => ({ episode, net: episode.netRealized, gross: episode.grossRealized, cost: episode.feeInclusiveAcquisitionCost, fees: episode.fees }))) }))
-      // One reporting-currency population only when every eligible result in every asset translates at its close.
-      const converted = translate ? closed.map((episode) => {
-        const at = episode.closedAt!
-        return { episode, net: translate(episode.asset, at, episode.netRealized), gross: translate(episode.asset, at, episode.grossRealized),
-          cost: translate(episode.asset, at, episode.feeInclusiveAcquisitionCost), fees: translate(episode.asset, at, episode.fees), missing: episode.netRealized !== null && translate(episode.asset, at, episode.netRealized) === null }
-      }) : null
-      const missingReference = converted?.filter((row) => row.missing).length ?? 0
-      // A result without a reference at its close is excluded (and counted), so the population is a known subtotal.
-      const reporting = converted ? { currency: query.currency!, methodology: 'close_timestamp_translation_of_native_episode_results',
-        missingReference, completeness: missingReference ? 'known_subtotal' : 'complete',
-        statistics: episodeStatistics(converted.map((row) => row.missing ? { ...row, net: null, episode: { ...row.episode, eligibility: 'reporting_reference_missing' as const } } : row)) } : null
-      const markets = new Set<string>(), events = new Set<string>()
-      for (const id of activity.flatMap((row) => row.instruments)) {
-        const row = identity.byId.get(id)
-        if (row) { markets.add(row.market); events.add(row.event) }
-      }
-      const result = (row: Episode) => row.netRealized === null ? 'excluded' : Number(row.netRealized) > 0 ? 'profitable' : Number(row.netRealized) < 0 ? 'losing' : 'breakeven'
-      const needle = query.search?.toLowerCase()
-      const population = (query.status === 'closed' ? closed : query.status === 'open' ? open : [...closed, ...open]).filter((row) =>
-        (!query.instrument || row.instrument === query.instrument) && (!query.account || row.account === query.account)
-        && (!query.settlement || (query.settlement === 'pending_payout' ? row.settlement.status === 'pending_payout' : row.closing === query.settlement))
-        && (!query.result || (row.status === 'closed' && result(row) === query.result))
-        && (!needle || (describe(row)?.title ?? '').toLowerCase().includes(needle)))
-      const key = (row: Episode): number | null => query.sort === 'closedAt' ? (row.closedAt ? Date.parse(row.closedAt) : null) : query.sort === 'openedAt' ? Date.parse(row.openedAt)
-        : query.sort === 'netRealized' ? (row.netRealized === null ? null : Number(row.netRealized)) : query.sort === 'returnOnCost' ? (row.returnOnCost === null ? null : Number(row.returnOnCost))
-          : row.durationMs === null ? null : Number(row.durationMs)
-      const sign = query.direction === 'asc' ? 1 : -1
-      // Unavailable values sort last in either direction; ties keep a stable identity order.
-      const sorted = [...population].sort((left, right) => {
-        const a = key(left), b = key(right)
-        if (a === null || b === null) return a === b ? left.id.localeCompare(right.id) : a === null ? 1 : -1
-        return (a - b) * sign || left.id.localeCompare(right.id)
-      })
-      return { context: selected.context, from, asOf, asset: query.asset ?? null, reportingCurrency: query.currency ?? null,
-        definitions: { episode: 'zero_to_positive_inventory_until_zero_per_venue_account_settlement_asset_instrument', period: 'episodes_closed_after_from_through_as_of',
-          result: 'net_realized_after_fees', winRate: 'profitable_over_eligible_including_breakeven', profitFactor: 'sum_of_gains_over_absolute_sum_of_losses',
-          expectancy: 'net_result_per_eligible_episode', duration: 'recorded_opening_to_closing' },
-        activity: { executions: activity, distinctMarkets: markets.size, distinctEvents: events.size },
-        statistics, reporting,
-        openEpisodes: open.length,
-        historyCoverage: { declaredComplete: closed.filter((row) => row.history === 'declared_complete').length, notDeclared: closed.filter((row) => row.history === 'not_declared').length },
-        pagination: { total: sorted.length, offset: query.offset, limit: query.limit },
-        items: sorted.slice(query.offset, query.offset + query.limit).map(({ events: legs, ...row }) => {
+        [...closedAll.map((row) => row.asset), ...window.map((row) => row.asset)], [...closedAll.map((row) => row.closedAt!), ...window.map((row) => row.timestamp)])
+      const list = episodeList(analysis, query, from, asOf, translate)
+      const base = { context: analysis.selected.context, from, asOf, asset: query.asset ?? null, reportingCurrency: query.currency ?? null }
+      const items = query.view === 'summary' ? null : {
+        sort: { key: query.sort, direction: query.direction, monetary: list.monetarySort },
+        pagination: { total: list.sorted.length, offset: query.offset, limit: query.limit },
+        items: list.sorted.slice(query.offset, query.offset + query.limit).map(({ events: legs, ...row }) => {
           const known = describe(row)
           return { ...row, eventCount: legs.length, market: known?.market ?? null, event: known?.event ?? null, title: known?.title ?? null,
             outcome: known?.outcome ?? null, category: known?.category ?? null,
-            reporting: translate && row.status === 'closed' ? { netRealized: translate(row.asset, row.closedAt!, row.netRealized) } : null }
+            reporting: translate && row.status === 'closed' ? { netRealized: translate(row.asset, row.closedAt!, row.netRealized), methodology: 'native_result_translated_at_close' } : null }
         }) }
+      if (query.view === 'items') return { ...base, ...items }
+      const { closed, open } = list
+      const activity = executionActivity(state, analysis.selected.evidence, { from, asOf, asset: query.asset, translate, unit: analysis.unit })
+      const dates = executionDates(state, { from, asOf, asset: query.asset })
+      const statistics = [...new Set(closed.map((row) => row.asset))].sort().map((asset) => ({ asset, ...episodeStatistics(closed.filter((row) => row.asset === asset)
+        .map((episode) => ({ episode, net: episode.netRealized, gross: episode.grossRealized, cost: episode.feeInclusiveAcquisitionCost, fees: episode.fees }))) }))
+      const converted = translate ? closed.map((episode) => {
+        const at = episode.closedAt!
+        const net = translate(episode.asset, at, episode.netRealized)
+        return { episode, net, gross: translate(episode.asset, at, episode.grossRealized),
+          cost: translate(episode.asset, at, episode.feeInclusiveAcquisitionCost), fees: translate(episode.asset, at, episode.fees), missing: episode.netRealized !== null && net === null }
+      }) : null
+      const missingReference = converted?.filter((row) => row.missing).length ?? 0
+      const reporting = converted ? { currency: query.currency!,
+        // Native episode results stated in the reporting currency at the close: not a reporting-currency return including FX moves.
+        methodology: 'native_episode_results_translated_at_close', missingReference, completeness: missingReference ? 'known_subtotal' : 'complete',
+        statistics: episodeStatistics(converted.map((row) => row.missing ? { ...row, net: null, episode: { ...row.episode, eligibility: 'reporting_reference_missing' as const } } : row)) } : null
+      // Day statistics over the same period and scope, from complete realized days.
+      const days = dailyRealized(state, { from: new Date(Date.parse(from) + 1).toISOString(), through: asOf, asset: query.asset, translate })
+      type DayRow = { day: string; value: string | null; state: 'complete' | 'incomplete' | 'executions_without_realization' }
+      const dayRows = (pick: (entry: typeof days[number]['assets'][number]) => string | null, assets?: string) => days.flatMap((row): DayRow[] => {
+        const entries = row.assets.filter((entry) => !assets || entry.asset === assets)
+        if (!entries.length) return []
+        if (entries.every((entry) => entry.status === 'executions_without_realization')) return [{ day: row.day, value: null, state: 'executions_without_realization' as const }]
+        const realized = entries.filter((entry) => entry.status !== 'executions_without_realization')
+        const values = realized.map(pick)
+        return [{ day: row.day, value: realized.some((entry) => entry.status === 'incomplete') || values.some((value) => value === null) ? null : values.reduce((total, value) => total.plus(value!), new AnalyticalDecimal(0)).toFixed(),
+          state: realized.some((entry) => entry.status === 'incomplete') ? 'incomplete' as const : 'complete' as const }]
+      })
+      const dayStatistics = {
+        byAsset: [...new Set(days.flatMap((row) => row.assets.map((entry) => entry.asset)))].sort().map((asset) => ({ asset,
+          ...realizedDayStatistics(dayRows((entry) => entry.netRealized, asset), executionDates(state, { from, asOf, asset }), from, asOf) })),
+        reporting: translate ? { currency: query.currency!, methodology: 'postings_translated_at_their_own_time', ...realizedDayStatistics(dayRows((entry) => entry.reporting?.netRealized ?? null), dates, from, asOf) } : null,
+      }
+      const markets = new Set<string>(), events = new Set<string>()
+      for (const row of fills) {
+        const known = describe(row)
+        if (known) { markets.add(known.market); events.add(known.event) }
+      }
+      return { ...base,
+        definitions: { episode: 'zero_to_positive_inventory_until_zero_per_venue_account_settlement_asset_instrument', period: 'episodes_closed_after_from_through_as_of',
+          result: 'net_realized_after_fees', winRate: 'profitable_over_eligible_including_breakeven', profitFactor: 'sum_of_gains_over_absolute_sum_of_losses',
+          expectancy: 'net_result_per_eligible_episode', duration: 'recorded_opening_to_closing', dayWinRate: 'profitable_over_complete_realized_days_including_breakeven',
+          activeTradingDays: 'distinct_utc_dates_with_a_posted_buy_or_sell_across_settlement_assets' },
+        activity: { executions: activity, activeTradingDays: dates.length, distinctMarkets: markets.size, distinctEvents: events.size },
+        statistics, reporting, days: dayStatistics,
+        openEpisodes: open.length,
+        historyCoverage: { declaredComplete: closed.filter((row) => row.history === 'declared_complete').length, notDeclared: closed.filter((row) => row.history === 'not_declared').length },
+        ...(items ?? { pagination: null, items: [] }) }
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
   })
 
-  app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/realized-calendar', {
-    schema: { ...auth, tags: ['analytics'], summary: 'Read daily realized results for one UTC month', params: portfolioParams },
-    config: { rateLimit: { max: 12, timeWindow: '1 minute', hook: 'preHandler' } },
+  /** The whole filtered episode population as CSV (bounded), in the request's scope and filters. */
+  app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/position-episodes/export', {
+    schema: { ...auth, tags: ['analytics'], summary: 'Export the filtered position episodes as CSV', params: portfolioParams },
+    config: { rateLimit: { max: 6, timeWindow: '1 minute', hook: 'preHandler' } },
   }, async (request, reply) => {
     const { portfolioId } = request.params
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
-    const parsed = analyticsQuery.extend({ asset: analyticsQuery.shape.asset.optional(), currency: reportingCurrency.optional(),
-      month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/) }).strict().safeParse(request.query)
+    const parsed = episodeQuery.omit({ offset: true, limit: true, view: true }).safeParse(request.query)
+    if (!parsed.success || Date.parse(parsed.data.from) >= Date.parse(parsed.data.asOf) || Date.parse(parsed.data.asOf) > Date.now()) {
+      return reply.code(422).send({ error: { code: 'invalid_episode_scope' } })
+    }
+    const query = { ...parsed.data, offset: 0, limit: 100, view: 'items' as const }
+    const from = new Date(query.from).toISOString(), asOf = new Date(query.asOf).toISOString()
+    return database.transaction(async (tx) => {
+      const scoped = await episodeScope(tx, portfolioId, asOf, query)
+      if ('error' in scoped) return reply.code(422).send({ error: { code: scoped.error } })
+      const { analysis } = scoped
+      const closedAll = analysis.episodes.filter((row) => row.status === 'closed' && row.closedAt! > from && row.closedAt! <= asOf)
+      const translate = await translator(tx, request.principalId!, query.currency, from, asOf, closedAll.map((row) => row.asset), closedAll.map((row) => row.closedAt!))
+      const { sorted } = episodeList(analysis, query, from, asOf, translate)
+      if (sorted.length > 5000) return reply.code(422).send({ error: { code: 'episode_export_limit', limit: 5000, total: sorted.length } })
+      const cell = (value: unknown) => { const text = value === null || value === undefined ? '' : String(value); return /[",\n\r]/.test(text) || /^[=+\-@]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text }
+      const columns = ['episode_id', 'platform', 'account', 'market', 'outcome', 'event_id', 'market_id', 'instrument_id', 'settlement_asset', 'status', 'opening', 'opened_at', 'closed_at', 'closing',
+        'acquired_quantity', 'released_quantity', 'acquisition_cost_before_fees', 'acquisition_fees', 'acquisition_cost_with_fees', 'exit_fees', 'exit_proceeds',
+        'gross_realized', 'net_realized', 'return_on_cost', 'holding_period_hours', 'settlement_status', 'payout_due', 'payout_paid', 'eligibility', 'history_coverage', 'amount_evidence',
+        ...(translate ? [`net_realized_${query.currency}_at_close`] : [])]
+      const rows = sorted.map((row) => {
+        const known = analysis.describe(row)
+        return [row.id, row.venue, row.account, known?.title ?? '', known?.outcome ?? '', known?.event ?? '', known?.market ?? '', row.instrument, row.asset, row.status, row.opening, row.openedAt, row.closedAt,
+          row.closing, row.acquiredQuantity, row.releasedQuantity, row.grossAcquisitionCost, row.acquisitionFees, row.feeInclusiveAcquisitionCost, row.exitFees, row.exitProceeds,
+          row.grossRealized, row.netRealized, row.returnOnCost, row.durationMs === null ? null : new AnalyticalDecimal(row.durationMs).div(3_600_000).toDecimalPlaces(2).toFixed(),
+          row.settlement.status, row.settlement.entitled, row.settlement.paid, row.eligibility, row.history, row.amountEvidence.join(' '),
+          ...(translate ? [row.closedAt ? translate(row.asset, row.closedAt, row.netRealized) : null] : [])].map(cell).join(',')
+      })
+      const sample = input_mode(analysis) === 'sample'
+      return { filename: `scevia-closed-positions-${new Date(Date.parse(from) + 1).toISOString().slice(0, 10)}-to-${asOf.slice(0, 10)}.csv`, rows: sorted.length, hypothetical: sorted.some((row) => row.amountEvidence.includes('hypothetical')),
+        csv: [...(sample ? ['# Sample portfolio: hypothetical executions at recorded reference prices'] : []), columns.join(','), ...rows].join('\n') + '\n' }
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+  })
+  const input_mode = (analysis: EpisodeAnalysis) => analysis.episodes.some((row) => row.amountEvidence.includes('hypothetical')) ? 'sample' : 'actual'
+
+  const calendarQuery = analyticsQuery.extend({ asset: analyticsQuery.shape.asset.optional(), currency: reportingCurrency.optional(),
+    from: z.iso.datetime({ offset: true }).optional() })
+  app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/realized-calendar', {
+    schema: { ...auth, tags: ['analytics'], summary: 'Read daily realized results for one UTC month within the analysis period', params: portfolioParams },
+    config: { rateLimit: { max: 30, timeWindow: '1 minute', hook: 'preHandler' } },
+  }, async (request, reply) => {
+    const { portfolioId } = request.params
+    if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
+    const parsed = calendarQuery.extend({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/) }).strict().safeParse(request.query)
     if (!parsed.success || Date.parse(parsed.data.asOf) > Date.now()) return reply.code(422).send({ error: { code: 'invalid_calendar_scope' } })
     const query = parsed.data
     const asOf = new Date(query.asOf).toISOString()
+    const periodFrom = query.from ? new Date(query.from).toISOString() : null
     const [year, month] = query.month.split('-').map(Number) as [number, number]
-    const start = new Date(Date.UTC(year, month - 1, 1)).toISOString()
+    const monthStart = new Date(Date.UTC(year, month - 1, 1)).toISOString()
     const end = new Date(Date.UTC(year, month, 1) - 1).toISOString()
-    if (start > asOf) return reply.code(422).send({ error: { code: 'invalid_calendar_scope' } })
+    // The analysis period bounds the calendar: (from, asOf], on UTC days.
+    const start = periodFrom && periodFrom >= monthStart ? new Date(Date.parse(periodFrom) + 1).toISOString() : monthStart
+    if (monthStart > asOf || (periodFrom && end <= periodFrom)) return reply.code(422).send({ error: { code: 'invalid_calendar_scope' } })
     const through = end < asOf ? end : asOf
     return database.transaction(async (tx) => {
-      const input = await loadEvidence(portfolioId, asOf, undefined, tx, undefined, query.accounts?.split(','))
-      const accounts = selectAccounts(input, query.accounts, query.venue)
-      if (!accounts) return reply.code(422).send({ error: { code: 'invalid_analytics_scope' } })
-      if (input.truncated || input.tracking.truncated) return reply.code(422).send({ error: { code: 'analytics_replay_limit' } })
-      const selected = analyticalContext(input, accounts, asOf, query.asset ?? '', query.venue)
-      const state = replayAccounting(selected.evidence, asOf)
+      const scoped = await episodeScope(tx, portfolioId, asOf, query)
+      if ('error' in scoped) return reply.code(422).send({ error: { code: scoped.error } })
+      const { state, selected } = scoped.analysis
       const window = state.events.filter((row) => row.timestamp >= start && row.timestamp <= through)
       const translate = await translator(tx, request.principalId!, query.currency, start, through, window.map((row) => row.asset), window.map((row) => row.timestamp))
       const days = dailyRealized(state, { from: start, through, asset: query.asset, translate })
       const assets = [...new Set(days.flatMap((row) => row.assets.map((entry) => entry.asset)))].sort()
       const totals = assets.map((asset) => {
         const rows = days.flatMap((row) => row.assets.filter((entry) => entry.asset === asset))
-        const known = rows.filter((entry) => entry.netRealized !== null)
-        return { asset, netRealized: known.length ? known.reduce((total, entry) => total.plus(entry.netRealized!), new AnalyticalDecimal(0)).toFixed() : null,
-          completeness: rows.some((entry) => entry.unknownPostings) ? 'known_subtotal' : 'complete',
-          realizedDays: known.length, unknownPostings: rows.reduce((total, entry) => total + entry.unknownPostings, 0) }
+        const realized = rows.filter((entry) => entry.status !== 'executions_without_realization')
+        const incomplete = realized.filter((entry) => entry.status === 'incomplete').length
+        const knownSubtotal = realized.reduce((total, entry) => total.plus(entry.knownSubtotal ?? 0), new AnalyticalDecimal(0)).toFixed()
+        return { asset, netRealized: realized.length && !incomplete ? knownSubtotal : null, knownSubtotal: realized.length ? knownSubtotal : null,
+          completeness: incomplete ? 'known_subtotal' : 'complete', realizedDays: realized.length - incomplete, incompleteDays: incomplete,
+          unknownPostings: rows.reduce((total, entry) => total + entry.unknownPostings, 0) }
       })
-      const reportingRows = translate ? days.flatMap((row) => row.assets) : []
-      const missing = reportingRows.filter((entry) => entry.reporting && entry.reporting.netRealized === null).length
+      const realizedRows = translate ? days.flatMap((row) => row.assets).filter((entry) => entry.status !== 'executions_without_realization') : []
+      const missing = realizedRows.filter((entry) => !entry.reporting || entry.reporting.netRealized === null).length
       const coverage = state.cash.filter((row) => !query.asset || row.asset === query.asset)
-      return { context: selected.context, month: query.month, from: start, through, timezone: 'UTC', asset: query.asset ?? null,
+      return { context: selected.context, month: query.month, from: start, through, period: { from: periodFrom, asOf }, timezone: 'UTC', asset: query.asset ?? null,
         measure: 'daily_net_realized_after_fees', recognition: 'settlement_recognized_when_entitlement_posts_redemption_adds_nothing',
         days, totals,
-        reporting: translate ? { currency: query.currency!, methodology: 'posting_timestamp_translation', missingReference: missing,
+        reporting: translate ? { currency: query.currency!, methodology: 'postings_translated_at_their_own_time', missingReference: missing,
           netRealized: missing || totals.some((row) => row.completeness !== 'complete') ? null
-            : reportingRows.reduce((total, entry) => total.plus(entry.reporting?.netRealized ?? 0), new AnalyticalDecimal(0)).toFixed(),
-          knownSubtotal: reportingRows.reduce((total, entry) => total.plus(entry.reporting?.netRealized ?? 0), new AnalyticalDecimal(0)).toFixed() } : null,
+            : realizedRows.reduce((total, entry) => total.plus(entry.reporting?.netRealized ?? 0), new AnalyticalDecimal(0)).toFixed(),
+          knownSubtotal: realizedRows.reduce((total, entry) => total.plus(entry.reporting?.netRealized ?? 0), new AnalyticalDecimal(0)).toFixed() } : null,
         historyCoverage: { declaredComplete: coverage.filter((row) => row.historyCoverage === 'user_declared_complete' || row.historyCoverage === 'simulated_ledger_complete').length,
           total: coverage.length },
         firstActivityAt: state.events.find((row) => row.type === 'buy' || row.type === 'sell' || row.type === 'opening_position')?.timestamp ?? null,
       }
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+  })
+
+  /** The postings that make up one UTC day's realized result, paged, with their episode. */
+  app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/realized-day', {
+    schema: { ...auth, tags: ['analytics'], summary: 'Read the realized postings and executions of one UTC day', params: portfolioParams },
+    config: { rateLimit: { max: 30, timeWindow: '1 minute', hook: 'preHandler' } },
+  }, async (request, reply) => {
+    const { portfolioId } = request.params
+    if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
+    const parsed = calendarQuery.extend({ day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), offset: z.coerce.number().int().min(0).max(10000).default(0),
+      limit: z.coerce.number().int().min(1).max(100).default(25) }).strict().safeParse(request.query)
+    if (!parsed.success || Date.parse(parsed.data.asOf) > Date.now() || Number.isNaN(Date.parse(parsed.data.day + 'T00:00:00Z'))) return reply.code(422).send({ error: { code: 'invalid_calendar_scope' } })
+    const query = parsed.data
+    const asOf = new Date(query.asOf).toISOString()
+    const dayStart = query.day + 'T00:00:00.000Z', dayEnd = query.day + 'T23:59:59.999Z'
+    const periodFrom = query.from ? new Date(query.from).toISOString() : null
+    const start = periodFrom && periodFrom >= dayStart ? new Date(Date.parse(periodFrom) + 1).toISOString() : dayStart
+    const through = dayEnd < asOf ? dayEnd : asOf
+    if (start > through) return reply.code(422).send({ error: { code: 'invalid_calendar_scope' } })
+    return database.transaction(async (tx) => {
+      const scoped = await episodeScope(tx, portfolioId, asOf, query)
+      if ('error' in scoped) return reply.code(422).send({ error: { code: scoped.error } })
+      const { state, describe, membership, selected } = scoped.analysis
+      const postings = realizedPostings(state, { from: start, through, asset: query.asset })
+      const translate = await translator(tx, request.principalId!, query.currency, start, through, postings.map((row) => row.leg.asset), postings.map((row) => row.event.timestamp))
+      const summary = dailyRealized(state, { from: start, through, asset: query.asset, translate })[0] ?? { day: query.day, assets: [] }
+      return { context: selected.context, day: query.day, from: start, through, timezone: 'UTC', asset: query.asset ?? null, summary,
+        pagination: { total: postings.length, offset: query.offset, limit: query.limit },
+        items: postings.slice(query.offset, query.offset + query.limit).map((row) => {
+          const known = describe({ venue: row.event.venue, account: row.event.account, instrument: row.leg.instrument ?? row.event.instrument })
+          const realized = row.kind === 'execution' ? null : row.realized
+          return { eventId: row.leg.eventId, kind: row.kind, type: row.event.type, at: row.event.timestamp, venue: row.event.venue, account: row.event.account, asset: row.leg.asset,
+            instrument: row.leg.instrument ?? row.event.instrument, quantityDelta: row.leg.quantityDelta, price: row.event.type === 'buy' || row.event.type === 'sell' || row.event.type === 'settlement' ? row.event.price : null,
+            fee: row.event.fee, feeAsset: row.event.feeAsset, realized, resultKnown: row.kind === 'execution' ? null : row.known,
+            reporting: translate && realized !== null ? { realized: translate(row.leg.asset, row.event.timestamp, realized) } : null,
+            episodes: membership.byEvent.get(row.leg.eventId) ?? [], market: known?.market ?? null, title: known?.title ?? null, outcome: known?.outcome ?? null }
+        }) }
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+  })
+
+  /** Stored reference history of one episode's catalog instrument, read-only: no provider acquisition and no writes
+   *  (safe for the public read-only demo). The window is the episode's own (a day either side, never after the cutoff),
+   *  pages are bounded, and an instrument without a verified catalog identity returns no observations. */
+  app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/episode-reference-history', {
+    schema: { ...auth, tags: ['analytics'], summary: 'Read the stored reference history of one position episode (read-only)', params: portfolioParams },
+    config: { rateLimit: { max: 60, timeWindow: '1 minute', hook: 'preHandler' } },
+  }, async (request, reply) => {
+    const { portfolioId } = request.params
+    if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
+    const parsed = z.object({ episode: z.string().regex(/^[0-9a-f]{32}$/).optional(), instrument: z.string().min(1).max(200).optional(), account: z.string().min(1).max(160).optional(),
+      asOf: z.iso.datetime({ offset: true }), accounts: z.string().max(4000).optional(),
+      venue: z.string().max(40).optional(), cursor: z.string().max(600).optional() }).strict().safeParse(request.query)
+    // One episode, or one held position (account + instrument) over the 30 days before the cutoff.
+    if (!parsed.success || Date.parse(parsed.data.asOf) > Date.now() || !parsed.data.episode === !(parsed.data.instrument && parsed.data.account)
+      || (parsed.data.instrument === undefined) !== (parsed.data.account === undefined)) return reply.code(422).send({ error: { code: 'invalid_reference_history_scope' } })
+    const asOf = new Date(parsed.data.asOf).toISOString()
+    const cursorShape = z.object({ effectiveAt: z.iso.datetime(), retrievedAt: z.iso.datetime(), revision: z.string().min(1).max(256) }).strict()
+    let cursor: z.infer<typeof cursorShape> | null = null
+    if (parsed.data.cursor) {
+      try { cursor = cursorShape.parse(JSON.parse(Buffer.from(parsed.data.cursor, 'base64url').toString('utf8'))) } catch { return reply.code(422).send({ error: { code: 'invalid_reference_history_cursor' } }) }
+    }
+    return database.transaction(async (tx) => {
+      const scoped = await episodeScope(tx, portfolioId, asOf, parsed.data)
+      if ('error' in scoped) return reply.code(422).send({ error: { code: scoped.error } })
+      const episode = parsed.data.episode ? scoped.analysis.episodes.find((row) => row.id === parsed.data.episode)
+        : scoped.analysis.episodes.filter((row) => row.instrument === parsed.data.instrument && row.account === parsed.data.account).sort((a, b) => b.openedAt.localeCompare(a.openedAt))[0]
+      if (!episode) return reply.code(404).send({ error: { code: parsed.data.episode ? 'episode_not_found' : 'position_not_found' } })
+      const from = parsed.data.episode ? new Date(Date.parse(episode.openedAt) - 86_400_000).toISOString() : new Date(Date.parse(asOf) - 30 * 86_400_000).toISOString()
+      const through = parsed.data.episode ? new Date(Math.min(Date.parse(asOf), Date.parse(episode.lastActivityAt) + 86_400_000)).toISOString() : asOf
+      // A canonical ledger instrument is the catalog instrument itself. A Sample capture's alias instrument
+      // (`simulation:<revision>:<native id>`, from this portfolio's own capture revision) reads its catalog instrument's
+      // history: same provider, native market and outcome, same settlement asset. Anything else has no verified identity.
+      const resolved = scoped.analysis.unit(episode) && z.uuid().safeParse(episode.instrument).success ? await (async () => {
+        const [leg] = await tx.select({ leg: instruments, market: markets }).from(instruments).innerJoin(markets, eq(markets.id, instruments.marketId))
+          .where(eq(instruments.id, episode.instrument)).limit(1)
+        if (!leg || leg.leg.settlementAssetCode !== episode.asset) return null
+        if (!leg.market.externalId.startsWith('simulation:')) return { id: leg.leg.id, identity: 'catalog_verified' as const }
+        const alias = /^simulation:([a-f0-9]{64}):(.+)$/.exec(leg.market.externalId)
+        const [owner] = await tx.select({ demo: portfolios.demo }).from(portfolios).where(eq(portfolios.id, portfolioId)).limit(1)
+        const capture = owner?.demo as { catalogRevision?: string; revision?: string } | null | undefined
+        const revision = capture?.catalogRevision ?? capture?.revision
+        const prefix = alias ? 'simulation:' + alias[1] + ':' : null
+        if (!alias || !prefix || alias[1] !== revision || !leg.leg.externalId.startsWith(prefix)) return null
+        const [canonical] = await tx.select({ id: instruments.id }).from(instruments).innerJoin(markets, eq(markets.id, instruments.marketId))
+          .where(and(eq(markets.providerCode, leg.market.providerCode), eq(markets.externalId, alias[2]!), eq(instruments.externalId, leg.leg.externalId.slice(prefix.length)),
+            eq(instruments.settlementAssetCode, episode.asset), sql`${instruments.outcomeType} is not distinct from ${leg.leg.outcomeType}`)).limit(2)
+        return canonical ? { id: canonical.id, identity: 'sample_capture_catalog' as const } : null
+      })() : null
+      const instrumentId = resolved?.id ?? null
+      const base = { context: scoped.analysis.selected.context, episode: parsed.data.episode ? episode.id : null, instrumentId, asset: episode.asset, window: { from, through },
+        acquisition: 'none_stored_observations_only' as const }
+      if (!resolved) return { ...base, identity: 'unverified' as const, observations: [], nextCursor: null, truncated: false }
+      const q = sharedMarketObservations
+      const historical = and(eq(q.instrumentId, resolved.id), eq(q.asset, episode.asset), or(
+        inArray(q.method, ['historical_close', 'historical_sample']),
+        and(eq(q.method, lastTradeMethodology.method), inArray(q.source, [...lastTradeMethodology.sources]))))
+      const rows = await tx.select({ effectiveAt: q.effectiveAt, observedAt: q.observedAt, retrievedAt: q.retrievedAt, price: q.price, method: q.method, source: q.source, revision: q.revision })
+        .from(q).where(and(historical, sql`${q.effectiveAt} >= ${from}::timestamptz`, lte(q.effectiveAt, new Date(through)),
+          cursor ? sql`(${q.effectiveAt}, ${q.retrievedAt}, ${q.revision}) > (${cursor.effectiveAt}::timestamptz, ${cursor.retrievedAt}::timestamptz, ${cursor.revision})` : undefined))
+        .orderBy(q.effectiveAt, q.retrievedAt, q.revision).limit(501)
+      const page = rows.slice(0, 500), last = page.at(-1)
+      const nextCursor = rows.length > 500 && last ? Buffer.from(JSON.stringify({ effectiveAt: last.effectiveAt.toISOString(), retrievedAt: last.retrievedAt.toISOString(), revision: last.revision })).toString('base64url') : null
+      return { ...base, identity: resolved.identity, nextCursor, truncated: nextCursor !== null,
+        observations: page.map((row) => ({ effectiveAt: row.effectiveAt.toISOString(), observedAt: row.observedAt?.toISOString() ?? null, price: row.price, method: row.method, source: row.source })) }
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
   })
 

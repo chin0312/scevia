@@ -19,7 +19,7 @@ import { KalshiMarketDataService } from '../src/providers/kalshi/market-data.js'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { snapshotClock } from '../src/http/read-cache.js'
 import { harness as readCacheHarness, json } from './read-cache-harness.js'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, count, eq, sql } from 'drizzle-orm'
 import { Pool } from 'pg'
 import { createDatabase, type Database } from '../src/db/client.js'
 import { runMigrations } from '../src/db/migrate.js'
@@ -4697,8 +4697,56 @@ it('tracks catalog-backed manual records and derives exact posted exit-fill rese
   const detail = await read('/accounting/position-detail', { instrumentId: instrument!.id, account: accountId, asOf: '2026-11-25T06:00:00Z', episode: episodeId })
   expect(detail.statusCode, detail.body).toBe(200)
   expect(detail.json()).toMatchObject({ episode: episodeId, episodes: [{ id: episodeId, events: [{ type: 'opening_position', price: null }, { type: 'sell', price: '0.71', evidence: 'user_declared' }] }],
-    transactions: { total: 2 } })
+    transactions: { total: 2, membership: 'ledger_event_sources', unassociated: { total: 0 },
+      items: [{ association: 'posted_event', episodes: [episodeId] }, { association: 'posted_event', episodes: [episodeId] }] } })
   expect((await read('/accounting/position-detail', { instrumentId: instrument!.id, account: accountId, episode: 'f'.repeat(32) })).statusCode).toBe(404)
+
+  // Summary and list views of the same analysis; day-level statistics; active days as a union of dates.
+  const summary = (await read('/analytics/position-episodes', { ...scope, currency: 'EUR', view: 'summary' })).json()
+  expect(summary).toMatchObject({ activity: { activeTradingDays: 1 }, items: [], pagination: null,
+    days: { byAsset: [{ asset: 'USD', realizedDays: 1, profitableDays: 1, dayWinRate: '1', bestDay: { day: '2026-11-25', value: '0.005325' } }],
+      reporting: { currency: 'EUR', realizedDays: 1, bestDay: { value: '0.00426' } } },
+    statistics: [{ aligned: { episodes: 0 } }] })
+  expect((await read('/analytics/position-episodes', { ...scope, view: 'items' })).json()).not.toHaveProperty('statistics')
+  // The calendar respects the analysis period, and the day drill-down lists the postings that make up the day.
+  expect((await read('/analytics/realized-calendar', { accounts: accountId, asOf: '2026-11-25T06:00:00Z', month: '2026-11', from: '2026-11-25T03:00:00Z' })).json())
+    .toMatchObject({ days: [], period: { from: '2026-11-25T03:00:00.000Z' } })
+  expect((await read('/analytics/realized-calendar', { accounts: accountId, asOf: '2026-11-25T06:00:00Z', month: '2026-10', from: '2026-11-01T00:00:00Z' })).statusCode).toBe(422)
+  const day = await read('/analytics/realized-day', { accounts: accountId, asOf: '2026-11-25T06:00:00Z', day: '2026-11-25', currency: 'EUR' })
+  expect(day.statusCode, day.body).toBe(200)
+  expect(day.json()).toMatchObject({ timezone: 'UTC', pagination: { total: 1 }, summary: { assets: [{ netRealized: '0.005325' }] },
+    items: [{ kind: 'trading', type: 'sell', realized: '0.005325', price: '0.71', episodes: [episodeId], title: 'Catalog fixture', reporting: { realized: '0.00426' } }] })
+  // The export carries the whole filtered population in the request's scope.
+  const exported = await read('/analytics/position-episodes/export', { ...scope, currency: 'EUR' })
+  expect(exported.statusCode, exported.body).toBe(200)
+  const lines = exported.json().csv.trim().split('\n')
+  expect(exported.json()).toMatchObject({ rows: 1, hypothetical: false })
+  expect(lines[0]).toContain('episode_id,platform,account,market,outcome')
+  expect(lines[1]).toContain(episodeId)
+  expect(lines[1]).toContain('Catalog fixture')
+  expect(lines[0]).toContain('net_realized_EUR_at_close')
+  expect((await read('/analytics/position-episodes/export', { ...scope, search: 'nothing like this' })).json()).toMatchObject({ rows: 0 })
+
+  // Stored reference history of the episode: read-only (no acquisition, no writes), the episode's own window, cut off at asOf.
+  const { sharedMarketObservations: observations, marketHistoryWindows } = await import('../src/db/schema.js')
+  const quote = (at: string, price: string, method: string) => ({ instrumentId: instrument!.id, asset: 'USD', price, observedAt: new Date(at), effectiveAt: new Date(at),
+    retrievedAt: new Date('2026-11-25T05:00:00Z'), method, source: 'history_fixture', revision: 'history-fixture-' + at + method })
+  await database.insert(observations).values([quote('2026-11-25T01:00:00Z', '0.68', 'historical_sample'), quote('2026-11-25T02:30:00Z', '0.7', 'historical_close'),
+    quote('2026-11-25T02:45:00Z', '0.99', 'poll'), quote('2026-11-25T09:00:00Z', '0.75', 'historical_sample')])
+  const counts = async () => [(await database.select({ n: count() }).from(observations))[0].n, (await database.select({ n: count() }).from(marketHistoryWindows))[0].n]
+  const before = await counts()
+  const stored = await read('/analytics/episode-reference-history', { accounts: accountId, asOf: '2026-11-25T06:00:00Z', episode: episodeId })
+  expect(stored.statusCode, stored.body).toBe(200)
+  expect(stored.json()).toMatchObject({ identity: 'catalog_verified', instrumentId: instrument!.id, acquisition: 'none_stored_observations_only', nextCursor: null,
+    window: { from: '2026-11-24T02:00:00.000Z', through: '2026-11-25T06:00:00.000Z' } })
+  expect(stored.json().observations.map((row: { price: string }) => Number(row.price))).toEqual([0.68, 0.7])
+  expect(await counts()).toEqual(before)
+  expect((await read('/analytics/episode-reference-history', { accounts: accountId, asOf: '2026-11-25T06:00:00Z', episode: 'f'.repeat(32) })).statusCode).toBe(404)
+  expect((await read('/analytics/episode-reference-history', { accounts: accountId, asOf: '2026-11-25T06:00:00Z', episode: episodeId, cursor: 'not-a-cursor' })).statusCode).toBe(422)
+  const position = (await read('/analytics/episode-reference-history', { accounts: accountId, asOf: '2026-11-25T06:00:00Z', instrument: instrument!.id, account: accountId })).json()
+  expect(position).toMatchObject({ episode: null, identity: 'catalog_verified', window: { from: '2026-10-26T06:00:00.000Z', through: '2026-11-25T06:00:00.000Z' } })
+  expect(position.observations).toHaveLength(2)
+  expect((await read('/analytics/episode-reference-history', { asOf: '2026-11-25T06:00:00Z', instrument: instrument!.id })).statusCode).toBe(422)
 })
 
 it('resumes a paginated Solana backfill inside the same finalized slot after restart and failure', async () => {
@@ -5448,11 +5496,16 @@ it('serves an unauthenticated public demo read-only: reads and stateless computa
   expect(listed.statusCode, listed.body).toBe(200)
   for (const [method, url, body] of [['POST', '/v1/portfolios', { name: 'Visitor' }], ['PUT', '/v1/preferences/reporting', { currency: 'EUR' }],
     ['POST', `/v1/portfolios/${PORTFOLIO_ID}/scenarios`, {}], ['POST', '/v1/demo/refresh', {}], ['POST', '/v1/demo', {}], ['POST', '/v1/sample', {}],
-    ['POST', '/v1/simulations', {}], ['POST', `/v1/simulations/${PORTFOLIO_ID}/replays`, {}], ['POST', '/v1/notifications/read-all', {}]] as const) {
+    ['POST', '/v1/simulations', {}], ['POST', `/v1/simulations/${PORTFOLIO_ID}/replays`, {}], ['POST', '/v1/notifications/read-all', {}],
+    // Reference-history acquisition persists observations on a cache miss, so it stays behind the read-only gate.
+    ['POST', '/v1/market-references/history', { instrumentId: crypto.randomUUID(), from: '2026-11-01T00:00:00Z', through: '2026-11-02T00:00:00Z' }]] as const) {
     const refused = await app.inject({ method, url, payload: body })
     expect(refused.statusCode, url).toBe(403)
     expect(refused.json().error.code).toBe('read_only_demo')
   }
+  // The stored, read-only episode reference history is a GET: it reaches its own validation (no acquisition, no writes).
+  const storedHistory = await app.inject({ url: `/v1/portfolios/${PORTFOLIO_ID}/analytics/episode-reference-history?episode=${'f'.repeat(32)}&asOf=2026-11-25T06:00:00Z` })
+  expect(storedHistory.statusCode, storedHistory.body).not.toBe(403)
   // A stateless computation reaches its own validation instead of the read-only gate.
   const preview = await app.inject({ method: 'POST', url: `/v1/portfolios/${PORTFOLIO_ID}/scenarios/baseline`, payload: {} })
   const replay = await app.inject({ method: 'POST', url: `/v1/simulations/${PORTFOLIO_ID}/replays/evaluate`, payload: {} })
