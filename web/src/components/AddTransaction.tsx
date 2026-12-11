@@ -74,7 +74,7 @@ const localInput = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 6
 const ZONE = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone } catch { return 'local time' } })()
 
 type Account = { id: string; venue: string; label: string; manual: boolean }
-type Reviewed = { portfolioId: string | null; account: { id: string } | { create: { venue: string; label: string } }; instrumentId: string | null; event: ManualEvent; digest: string; summary: string }
+type Reviewed = { portfolioId: string | null; account: { id: string } | { create: { venue: string; label: string } }; instrumentId: string | null; event: ManualEvent; digest: string; summary: string; startsEmpty: boolean }
 
 export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxPreset; onClose: () => void; onSaved?: (label: string) => void }) {
   const { snapshot, refresh } = useActiveWorkspace()
@@ -90,6 +90,9 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
   const holdingOk = useHoldingEntry().ok
   const [intent, setIntent] = useState<Intent>(preset.intent === 'holding' && holdingOk ? 'holding' : 'transaction')
   const [type, setType] = useState<TxType>(preset.type ?? 'buy')
+  // A deposit into a new manual account can declare the account's opening state: zero cash and no positions before it.
+  // Without that declaration the backend can't know the balance (it stays unavailable, never zero).
+  const [startsEmpty, setStartsEmpty] = useState(false)
   const holding = intent === 'holding'
   const trade = holding || type === 'buy' || type === 'sell'
   const [pick, setPick] = useState<InstrumentRef | null>(preset.instrument ?? null)
@@ -213,9 +216,10 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
         : { type: type as 'deposit' | 'withdrawal' | 'fee', timestamp: at, asset: asset!, amount: pa.ok ? pa.text : undefined }
     const account = choice.kind === 'account' ? { id: choice.a.id } : { create: { venue: accountVenue, label } }
     const instrumentId = trade ? pick?.canonicalOutcomeId ?? null : null
-    const digest = JSON.stringify([bound.portfolioId, account, instrumentId, event])
+    const declared = startsEmpty && type === 'deposit' && !holding && 'create' in account && !!bound.portfolioId
+    const digest = JSON.stringify([bound.portfolioId, account, instrumentId, event, declared])
     const summary = holding ? `Holding ${pq.ok ? pq.text : ''} ${pick?.outcome ?? ''} in ${pick?.marketTitle ?? ''}` : trade ? `${LABEL[type]} ${pq.ok ? pq.text : ''} ${pick?.outcome ?? ''} in ${pick?.marketTitle ?? ''}` : `${LABEL[type]} ${pa.ok ? pa.text : ''} ${asset ? assetLabel(asset) : ''}`
-    return { portfolioId: bound.portfolioId, account, instrumentId, event, digest, summary }
+    return { portfolioId: bound.portfolioId, account, instrumentId, event, digest, summary, startsEmpty: declared }
   }
   const future = !!at && at > new Date(now).toISOString()
   const review = () => { setNow(Date.now()); const r = toReview(); if (r) { setReviewed(r); setSaving('idle'); setStep('review'); runPreview(r) } }
@@ -262,7 +266,7 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
       stage = 'record'
       const clientId = o.ids.get(r.digest) ?? operationId()
       o.ids.set(r.digest, clientId)
-      const body = { accountId, clientId, ...(r.instrumentId ? { instrumentId: r.instrumentId } : {}), event: r.event }
+      const body = { accountId, clientId, ...(r.instrumentId ? { instrumentId: r.instrumentId } : {}), ...(r.startsEmpty ? { startsEmpty: true } : {}), event: r.event }
       // An existing account confirms the exact preview it was shown; a new account has no preview to bind to.
       if ('id' in r.account) {
         if (!preview0) { o.inFlight = false; setSaving('idle'); return }
@@ -367,6 +371,9 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
             </select></label>
           {choice.kind === 'new' && <label className="add-field"><span className="l">New account name</span><input className="text-input" value={newLabel} placeholder={label} maxLength={60} onChange={(e) => setNewLabel(e.target.value)} aria-label="New account name" /></label>}
         </div>
+        {!holding && type === 'deposit' && choice.kind === 'new' && !!bound.portfolioId && <label className="check tx-opening">
+          <input type="checkbox" checked={startsEmpty} onChange={(e) => setStartsEmpty(e.target.checked)} />
+          <span>This is the account’s first deposit: it had no cash and no positions before it.<small className="t3">Lets Scevia know the cash balance. Leave unticked if the account held anything earlier; its balance then stays unknown until the opening is recorded.</small></span></label>}
         {connectedOnVenue.length > 0 && <small className="t3 note">Connected accounts ({connectedOnVenue.map((a) => a.label).join(', ')}) get their records from the venue; correct them through review in Transactions.</small>}
         {bound.portfolioId && remote && 'error' in remote && <Callout tone="warn" icon="alert">Accounts couldn’t be loaded. {remote.error} <button type="button" className="link" onClick={() => { setRemote(null); setReload((x) => x + 1) }}>Try again</button></Callout>}
         <small className="t3">Times are in your time zone ({ZONE}).</small>
@@ -382,6 +389,7 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
           {!holding && trade && <><dt>{type === 'sell' ? 'Received' : 'Paid'}</dt><dd className="tnum">{reviewed.event.declaredNotional ? `${reviewed.event.declaredNotional} ${unit} (declared amount)` : `${reviewed.event.price} ${unit} per contract`}</dd></>}
           {!holding && trade && <><dt>Fee</dt><dd>{reviewed.event.fee == null ? 'Unknown (not 0)' : `${reviewed.event.fee} ${assetLabel(reviewed.event.feeAsset ?? asset ?? '')}`}</dd></>}
           {!trade && <><dt>Amount</dt><dd className="tnum">{reviewed.event.amount} {unit}</dd></>}
+          {reviewed.startsEmpty && <><dt>Opening state</dt><dd>No cash or positions before this deposit</dd></>}
           <dt>{holding ? 'Held as of' : 'Time'}</dt><dd>{new Date(reviewed.event.timestamp).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })} <small className="t3">({reviewed.event.timestamp.slice(0, 16).replace('T', ' ')} UTC)</small></dd>
           {preview?.cost && !holding && <><dt>{type === 'sell' ? 'Proceeds before fees' : 'Cost before fees'}</dt><dd className="tnum">{preview.cost} {unit}</dd></>}
           {preview?.marked && <><dt>At the current reference</dt><dd className="tnum">{preview.marked} {unit} <small className="t3">({ref} per contract; the market’s price, not a forecast)</small></dd></>}

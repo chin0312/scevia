@@ -54,17 +54,22 @@ export class IngestionService {
     private readonly registry: ProviderRegistry,
   ) {}
 
-  async syncProviderAccount(account: string | { id: string }, scope: 'all' | 'current' | 'history' = 'all'): Promise<SyncResult> {
+  /** `budgetMs` bounds an interactive run below the default duration: it stops at its checkpoints as `partial`
+   *  (`sync_deadline_exceeded`), and the next run, or the background tracker, resumes from them. */
+  async syncProviderAccount(account: string | { id: string }, scope: 'all' | 'current' | 'history' = 'all', options: { budgetMs?: number } = {}): Promise<SyncResult> {
     const accountId = typeof account === 'string' ? account : account.id
     const storedAccount = await this.loadSyncAccount(accountId)
     const adapter = this.registry.get(storedAccount.providerCode)
     this.validateStreams(adapter)
-    const streams = adapter.capabilities.streams.filter((stream) => scope === 'all'
-      || (scope === 'current') === (stream.snapshotSemantics.positions !== undefined || stream.snapshotSemantics.cash_balances !== undefined))
+    const current = (stream: ProviderSyncStream) => stream.snapshotSemantics.positions !== undefined || stream.snapshotSemantics.cash_balances !== undefined
+    const selected = adapter.capabilities.streams.filter((stream) => scope === 'all' || (scope === 'current') === current(stream))
+    // An interactive (budgeted) run reads current positions and cash first, so a long history can't keep them from a
+    // first portfolio; history continues from its checkpoint in later runs. The adapter's order is kept otherwise.
+    const streams = options.budgetMs === undefined ? selected : [...selected.filter(current), ...selected.filter((stream) => !current(stream))]
     if (streams.length === 0) throw new IngestionError('sync_scope_unavailable')
     const startedAt = new Date().toISOString()
-    const deadline = Date.now() + MAX_SYNC_DURATION_MS
-    const streamBudgetMs = Math.max(1, Math.floor(MAX_SYNC_DURATION_MS / streams.length))
+    const duration = Math.min(MAX_SYNC_DURATION_MS, options.budgetMs ?? MAX_SYNC_DURATION_MS)
+    const deadline = Date.now() + duration
 
     const accountCheckpointId = await this.getOrCreateCheckpoint(accountId, ACCOUNT_LOCK_NAME)
     const leaseToken = randomUUID()
@@ -73,14 +78,17 @@ export class IngestionService {
     const results: StreamSyncResult[] = []
     try {
       await this.database.transaction((tx) => initializeCoverage(tx, accountId, adapter.capabilities, new Date()))
-      for (const stream of streams) {
+      for (const [index, stream] of streams.entries()) {
+        // A rolling fair share: each stream gets an equal part of the time still left, so a stream that finishes early
+        // leaves its time to the ones after it instead of every stream being capped at duration / n.
+        const share = Math.max(1, Math.floor((deadline - Date.now()) / (streams.length - index)))
         results.push(await this.syncStream({
           account: storedAccount,
           adapter,
           stream,
           accountCheckpointId,
           leaseToken,
-          deadline: Math.min(deadline, Date.now() + streamBudgetMs),
+          deadline: Math.min(deadline, Date.now() + share),
         }))
       }
     } finally {
@@ -410,7 +418,9 @@ export class IngestionService {
       let timeout: ReturnType<typeof setTimeout> | undefined
       try {
         const timeoutPromise = new Promise<never>((_, reject) => {
-          timeout = setTimeout(() => reject(new ProviderAdapterError('provider_page_timeout', true)), timeoutMs)
+          // Cut by the run's own budget rather than the provider's page time: the run continues later.
+          timeout = setTimeout(() => reject(timeoutMs < PAGE_TIMEOUT_MS ? new IngestionError('sync_deadline_exceeded')
+            : new ProviderAdapterError('provider_page_timeout', true)), timeoutMs)
         })
         const response = await Promise.race([
           input.adapter.fetchPage({
@@ -425,6 +435,7 @@ export class IngestionService {
         ])
         return validateProviderPage(response, input.stream)
       } catch (error) {
+        if (timeoutMs < PAGE_TIMEOUT_MS && Date.now() >= input.deadline) throw new IngestionError('sync_deadline_exceeded')
         const retryable = error instanceof ProviderAdapterError
           ? error.retryable
           : error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
@@ -528,8 +539,10 @@ export class IngestionService {
     const rank = { complete: 0, partial: 1, unavailable: 2, unknown: 3 } as const
     for (const [entity, next] of Object.entries(pageCoverage) as Array<[CoverageEntity, EntityCoverageReport]>) {
       const prior = target[entity]
-      if (!prior) {
-        target[entity] = next
+      // An earlier page's "pass still in progress" only describes the pages before it: a later page of the same run
+      // says where the pass ended (complete, or partial for its own reason).
+      if (!prior || (prior.status === 'partial' && prior.reasonCode?.endsWith('_in_progress'))) {
+        target[entity] = prior ? { ...next, coverageStart: next.coverageStart ?? prior.coverageStart ?? null } : next
         continue
       }
       const status = rank[prior.status] >= rank[next.status] ? prior.status : next.status

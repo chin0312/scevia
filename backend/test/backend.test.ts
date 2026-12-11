@@ -5,7 +5,7 @@ import { refreshUsdc } from '../src/fx/kraken.js'
 import { loadFx, selectRate, storeReferences } from '../src/fx/reference.js'
 import { refreshEcb } from '../src/fx/ecb.js'
 import { sharedTrackingEvidence } from '../src/tracking/evidence.js'
-import { nextTime, TrackingWorker } from '../src/tracking/worker.js'
+import { CONTINUATION_DELAY_MS, nextTime, TrackingWorker } from '../src/tracking/worker.js'
 import { initializeTrackedAccounts } from '../src/tracking/routes.js'
 import { kalshiMarketChoice } from '../src/providers/kalshi/market-data.js'
 import { kalshiCredentialSourceId } from '../src/providers/kalshi/live.js'
@@ -139,6 +139,202 @@ afterAll(async () => {
 })
 
 describe('migrations and canonical persistence', () => {
+  it('lets a first-time owner without a portfolio create their independent simulation collection, owner-scoped', async () => {
+    const fresh = crypto.randomUUID()
+    const first = await buildApp({ database, config: { ...testConfig(), devPrincipalId: fresh } })
+    openApps.push(first)
+    const headers = { authorization: `Bearer ${TOKEN}` }
+    expect((await first.inject({ url: '/v1/portfolios', headers })).json().items).toEqual([])
+    expect((await first.inject({ url: '/v1/simulations', headers })).json()).toEqual({ collection: null })
+    const created = await first.inject({ method: 'POST', url: '/v1/simulations', headers })
+    expect(created.statusCode, created.body).toBe(200)
+    const id = created.json().collection.id
+    expect((await first.inject({ method: 'POST', url: '/v1/simulations', headers })).json()).toEqual({ collection: { id } })
+    // The collection is not a portfolio: the owner still has none, and nothing else was created for them.
+    expect((await first.inject({ url: '/v1/portfolios', headers })).json().items).toEqual([])
+    const other = await buildApp({ database, config: { ...testConfig(), devPrincipalId: OTHER_OWNER_ID } })
+    openApps.push(other)
+    expect((await other.inject({ url: '/v1/simulations', headers })).json().collection?.id).not.toBe(id)
+    expect((await other.inject({ method: 'POST', url: `/v1/simulations/${id}/replays/evaluate`, headers, payload: {} })).statusCode).toBe(404)
+  })
+
+  it('identifies a public trading account for the owner only where the venue is authorized, registering nothing', async () => {
+    const headers = { authorization: `Bearer ${TOKEN}` }
+    const lookup = { venue: 'polymarket', query: '@someone' }
+    const disabled = await createTestApp()
+    const refused = await disabled.inject({ method: 'POST', url: '/v1/account-lookup', headers, payload: lookup })
+    expect(refused.statusCode).toBe(422)
+    expect(refused.json().error.code).toBe('account_lookup_unavailable')
+    const { AccountIdentityResolver } = await import('../src/providers/identity.js')
+    const { PolymarketHttpClient } = await import('../src/providers/polymarket/http.js')
+    const proxy = '0x' + '12'.repeat(20)
+    const client = new PolymarketHttpClient((async () => new Response(JSON.stringify({ profiles: [{ proxyWallet: proxy, name: 'someone', displayUsernamePublic: true }] }),
+      { status: 200, headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch)
+    const app = await buildApp({ database, config: { ...testConfig(), polymarketLiveEnabled: true }, identity: new AccountIdentityResolver(client) })
+    openApps.push(app)
+    const before = await database.select().from(providerAccounts)
+    const found = await app.inject({ method: 'POST', url: '/v1/account-lookup', headers, payload: lookup })
+    expect(found.statusCode, found.body).toBe(200)
+    expect(found.json().candidates).toEqual([expect.objectContaining({ address: proxy, displayName: 'someone', entered: 'trading_account' })])
+    expect(await database.select().from(providerAccounts)).toHaveLength(before.length)
+    expect((await app.inject({ method: 'POST', url: '/v1/account-lookup', headers, payload: { venue: 'polymarket', query: 'a'.repeat(64) } })).statusCode).toBe(422)
+    expect((await app.inject({ method: 'POST', url: '/v1/account-lookup', headers, payload: { venue: 'hyperliquid', query: proxy } })).json().error.code).toBe('account_lookup_unavailable')
+    expect((await app.inject({ method: 'POST', url: '/v1/account-lookup', payload: lookup })).statusCode).toBe(401)
+  })
+
+  it('refuses vaults, agent wallets and missing accounts at registration, and registers nothing when the directory is down', async () => {
+    const fresh = crypto.randomUUID()
+    const headers = { authorization: `Bearer ${TOKEN}` }
+    const { AccountIdentityResolver } = await import('../src/providers/identity.js')
+    let role: unknown = { role: 'vault' }
+    let status = 200
+    const resolver = new AccountIdentityResolver(undefined, (async () => new Response(JSON.stringify(role), { status })) as unknown as typeof fetch)
+    const app = await buildApp({ database, identity: resolver,
+      config: { ...testConfig(), devPrincipalId: fresh, hyperliquidEvaluationAuthorized: true, hyperliquidAccountEvaluationAuthorized: true } })
+    openApps.push(app)
+    const portfolio = (await app.inject({ method: 'POST', url: '/v1/portfolios', headers, payload: { name: 'Registration' } })).json().id
+    const register = (walletAddress: string) => app.inject({ method: 'POST', url: `/v1/portfolios/${portfolio}/sources/hyperliquid`, headers, payload: { walletAddress } })
+    const address = '0x' + '5a'.repeat(20)
+    for (const [answer, code] of [[{ role: 'vault' }, 'vault_not_supported'], [{ role: 'agent', data: { user: '0x' + '6b'.repeat(20) } }, 'agent_wallet_not_trading_account'],
+      [{ role: 'missing' }, 'hyperliquid_account_missing']] as const) {
+      role = answer
+      const refused = await register(address)
+      expect(refused.statusCode, refused.body).toBe(422)
+      expect(refused.json().error.code).toBe(code)
+    }
+    role = {}; status = 503
+    const down = await register(address)
+    expect(down.statusCode).toBe(503)
+    expect(down.json().error.code).toBe('identity_verification_unavailable')
+    expect(await database.select().from(providerAccounts).where(and(eq(providerAccounts.portfolioId, portfolio), eq(providerAccounts.providerCode, 'hyperliquid')))).toHaveLength(0)
+    role = { role: 'user' }; status = 200
+    const added = await register(address)
+    expect(added.statusCode, added.body).toBe(201)
+    // A Solana token account (off the ed25519 curve) is never registered as a wallet.
+    const offCurve = await app.inject({ method: 'POST', url: `/v1/portfolios/${portfolio}/sources/jupiter`, headers, payload: { walletAddress: '8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR' } })
+    expect(offCurve.statusCode).toBe(422)
+  })
+
+  it('enforces account-acquisition acceptance at every backend boundary, whatever the client offers', async () => {
+    const owner = crypto.randomUUID()
+    const headers = { authorization: `Bearer ${TOKEN}` }
+    const { AccountIdentityResolver } = await import('../src/providers/identity.js')
+    const { JupiterPredictionService } = await import('../src/providers/jupiter/prediction.js')
+    const resolver = new AccountIdentityResolver(undefined, (async () => new Response('{"role":"user"}')) as unknown as typeof fetch)
+    // Every provider is configured; only the acquisition policy differs between these two servers.
+    const providers = { polymarketLiveEnabled: true, hyperliquidEvaluationAuthorized: true, hyperliquidAccountEvaluationAuthorized: true }
+    const jupiterMarkets = new JupiterPredictionService('fixture', (async () => new Response('{}', { status: 503 })) as unknown as typeof fetch, undefined, 0)
+    const evaluating = await buildApp({ database, identity: resolver, jupiterMarkets, config: { ...testConfig(), ...providers, devPrincipalId: owner } })
+    const ordinary = await buildApp({ database, identity: resolver, jupiterMarkets,
+      config: { ...testConfig(), ...providers, devPrincipalId: owner, accountAcquisitionEvaluation: [] } })
+    openApps.push(evaluating, ordinary)
+    const portfolio = (await ordinary.inject({ method: 'POST', url: '/v1/portfolios', headers, payload: { name: 'Acquisition' } })).json().id
+    const hyperliquidWallet = '0x' + '8d'.repeat(20)
+    // Explicit local evaluation reaches Hyperliquid; the account and what it stored belong to its owner.
+    const evaluated = await evaluating.inject({ method: 'POST', url: `/v1/portfolios/${portfolio}/sources/hyperliquid`, headers, payload: { walletAddress: hyperliquidWallet } })
+    expect(evaluated.statusCode, evaluated.body).toBe(201)
+    const capabilities = async (app: typeof ordinary) => (await app.inject({ url: '/v1/product-capabilities', headers })).json().runtime.accountAcquisition
+    expect(await capabilities(evaluating)).toEqual({ accepted: ['jupiter'], evaluation: ['polymarket', 'hyperliquid'] })
+    expect(await capabilities(ordinary)).toEqual({ accepted: ['jupiter'], evaluation: [] })
+
+    // Ordinary users: direct requests can't look up, register or read unaccepted venues.
+    for (const venue of ['polymarket', 'hyperliquid'] as const) {
+      const lookup = await ordinary.inject({ method: 'POST', url: '/v1/account-lookup', headers, payload: { venue, query: '0x' + '9e'.repeat(20) } })
+      expect(lookup.statusCode, venue).toBe(422)
+      expect(lookup.json().error.code).toBe('account_lookup_unavailable')
+      const register = await ordinary.inject({ method: 'POST', url: `/v1/portfolios/${portfolio}/sources/${venue}`, headers, payload: { walletAddress: '0x' + '9e'.repeat(20) } })
+      expect(register.statusCode, venue).toBe(403)
+      expect(register.json().error.code).toBe('account_acquisition_not_accepted')
+    }
+    const sync = await ordinary.inject({ method: 'POST', url: `/v1/provider-accounts/${evaluated.json().id}/sync`, headers, payload: {} })
+    expect(sync.statusCode).toBe(403)
+    expect(sync.json().error.code).toBe('account_acquisition_not_accepted')
+    // Gating new and ongoing acquisition removes nothing: the owner still reads the account and its status.
+    expect((await ordinary.inject({ url: `/v1/portfolios/${portfolio}/sources`, headers })).json().items
+      .map((row: { id: string }) => row.id)).toContain(evaluated.json().id)
+    const status = await ordinary.inject({ url: `/v1/portfolios/${portfolio}/account-sync`, headers })
+    expect(status.statusCode).toBe(200)
+    expect(await database.select().from(providerAccounts).where(eq(providerAccounts.id, evaluated.json().id))).toHaveLength(1)
+    // Another owner reads nothing of it.
+    const stranger = await buildApp({ database, config: { ...testConfig(), devPrincipalId: crypto.randomUUID(), accountAcquisitionEvaluation: [] } })
+    openApps.push(stranger)
+    expect((await stranger.inject({ url: `/v1/portfolios/${portfolio}/sources`, headers })).statusCode).toBe(404)
+    expect((await stranger.inject({ method: 'POST', url: `/v1/provider-accounts/${evaluated.json().id}/sync`, headers, payload: {} })).statusCode).toBe(404)
+
+    // Accepted Jupiter acquisition is permitted where Jupiter is configured.
+    const jupiter = await ordinary.inject({ method: 'POST', url: `/v1/portfolios/${portfolio}/sources/jupiter`, headers, payload: { walletAddress: '4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi' } })
+    expect(jupiter.statusCode, jupiter.body).toBe(201)
+
+    // Evaluation never applies to a hosted environment or the public demo, and isn't read outside local development.
+    const { acquisitionPolicy } = await import('../src/providers/acquisition.js')
+    expect(acquisitionPolicy({ hosted: true, publicDemo: false, evaluation: ['polymarket', 'hyperliquid'] }).allows('polymarket')).toBe(false)
+    expect(acquisitionPolicy({ hosted: true, publicDemo: false, evaluation: ['hyperliquid'] }).allows('jupiter')).toBe(true)
+    expect(acquisitionPolicy({ hosted: false, publicDemo: true, evaluation: ['polymarket'] }).allows('jupiter')).toBe(false)
+    expect(acquisitionPolicy({ hosted: false, publicDemo: false, evaluation: ['polymarket'] }).allows('polymarket')).toBe(true)
+    const env = { DATABASE_URL: 'postgresql://localhost/scevia_test', DEV_AUTH_TOKEN: TOKEN, DEV_PRINCIPAL_ID: OWNER_ID, ACCOUNT_ACQUISITION_EVALUATION: 'polymarket,hyperliquid' }
+    expect(loadConfig({ ...env, NODE_ENV: 'development', HOST: '127.0.0.1' }).accountAcquisitionEvaluation).toEqual(['polymarket', 'hyperliquid'])
+    expect(loadConfig({ ...env, NODE_ENV: 'test', HOST: '127.0.0.1' }).accountAcquisitionEvaluation).toEqual([])
+  })
+
+  it('creates a first portfolio and registers its account exactly once when responses are lost and the request repeats', async () => {
+    const owner = crypto.randomUUID()
+    const app = await buildApp({ database, config: { ...testConfig(), devPrincipalId: owner, hyperliquidEvaluationAuthorized: true, hyperliquidAccountEvaluationAuthorized: true },
+      identity: new (await import('../src/providers/identity.js')).AccountIdentityResolver(undefined, (async () => new Response('{"role":"user"}')) as unknown as typeof fetch) })
+    openApps.push(app)
+    const headers = { authorization: `Bearer ${TOKEN}` }
+    const id = crypto.randomUUID()
+    const first = await app.inject({ method: 'POST', url: '/v1/portfolios', headers, payload: { name: 'My portfolio', id } })
+    expect(first.statusCode).toBe(201)
+    // The client never saw that response and repeats the same confirmed operation.
+    const again = await app.inject({ method: 'POST', url: '/v1/portfolios', headers, payload: { name: 'My portfolio', id } })
+    expect(again.statusCode).toBe(200)
+    expect(again.json()).toMatchObject({ id, alreadyCreated: true })
+    expect(await database.select().from(portfolios).where(eq(portfolios.ownerId, owner))).toHaveLength(1)
+    const wallet = '0x' + '7c'.repeat(20)
+    const register = () => app.inject({ method: 'POST', url: `/v1/portfolios/${id}/sources/hyperliquid`, headers, payload: { walletAddress: wallet } })
+    expect((await register()).statusCode).toBe(201)
+    expect((await register()).json()).toMatchObject({ alreadyRegistered: true })
+    expect(await database.select().from(providerAccounts).where(and(eq(providerAccounts.portfolioId, id), eq(providerAccounts.providerCode, 'hyperliquid')))).toHaveLength(1)
+    // Another owner can't claim or read that id.
+    const other = await buildApp({ database, config: { ...testConfig(), devPrincipalId: crypto.randomUUID() } })
+    openApps.push(other)
+    const claimed = await other.inject({ method: 'POST', url: '/v1/portfolios', headers, payload: { name: 'Mine', id } })
+    expect(claimed.statusCode).toBe(409)
+    expect(claimed.json().error.code).toBe('portfolio_id_conflict')
+  })
+
+  it('records a first deposit with an explicit zero opening state atomically and idempotently', async () => {
+    const fresh = crypto.randomUUID()
+    const app = await buildApp({ database, config: { ...testConfig(), devPrincipalId: fresh } })
+    openApps.push(app)
+    const headers = { authorization: `Bearer ${TOKEN}` }
+    const post = (url: string, payload: object) => app.inject({ method: 'POST', url, headers, payload })
+    const portfolio = (await post('/v1/portfolios', { name: 'First deposit' })).json().id
+    const root = '/v1/portfolios/' + portfolio
+    const account = (await post(root + '/accounting/accounts', { venue: 'kalshi', label: 'Manual' })).json().id
+    const deposit = { accountId: account, clientId: crypto.randomUUID(), startsEmpty: true,
+      event: { type: 'deposit', timestamp: '2026-11-01T12:00:00Z', asset: 'USD', amount: '250' } }
+    // Only a deposit can carry the declaration.
+    expect((await post(root + '/accounting/manual-records', { ...deposit, event: { ...deposit.event, type: 'reward' } })).statusCode).toBe(422)
+    const preview = await post(root + '/accounting/manual-records/preview', deposit)
+    expect(preview.statusCode, preview.body).toBe(200)
+    expect(preview.json().after.cash).toContainEqual(expect.objectContaining({ account, balance: '250' }))
+    const added = await post(root + '/accounting/manual-records', deposit)
+    expect(added.statusCode, added.body).toBe(200)
+    expect((await post(root + '/accounting/manual-records', deposit)).json()).toEqual(added.json()) // a retry adds nothing
+    const state = (await app.inject({ url: root + '/accounting?asOf=2026-11-02T00:00:00Z', headers })).json()
+    expect(state.cash).toContainEqual(expect.objectContaining({ account, balance: '250', opening: '0', openingState: 'declared_opening_inventory' }))
+    // Without the declaration a deposit leaves the opening, and so the balance, unknown.
+    const other = (await post(root + '/accounting/accounts', { venue: 'kalshi', label: 'Undeclared' })).json().id
+    expect((await post(root + '/accounting/manual-records', { ...deposit, accountId: other, clientId: crypto.randomUUID(), startsEmpty: undefined })).statusCode).toBe(200)
+    const undeclared = (await app.inject({ url: root + '/accounting?asOf=2026-11-02T00:00:00Z', headers })).json()
+    expect(undeclared.cash).toContainEqual(expect.objectContaining({ account: other, balance: null }))
+    // An account that already has records can't be declared empty afterwards.
+    const late = await post(root + '/accounting/manual-records', { ...deposit, accountId: other, clientId: crypto.randomUUID() })
+    expect(late.statusCode).toBe(409)
+    expect(late.json().error.code).toBe('account_already_has_records')
+  })
+
   it('evaluates, freezes and compares an independently funded historical replay using the canonical ledger', async () => {
     const app = await createTestApp()
     const another = await buildApp({ database, config: { ...testConfig(), devPrincipalId: OTHER_OWNER_ID } })
@@ -742,6 +938,39 @@ describe('migrations and canonical persistence', () => {
     await database.update(providerAccounts).set({ disabledAt: new Date() }).where(eq(providerAccounts.id, first!.id))
     await database.update(accountTracking).set({ nextAttemptAt: new Date(0) })
     expect(await worker.account(signal)).toBe(false)
+  })
+
+  it('continues a budget-cut history that made progress within seconds, and backs off only when a run makes none', async () => {
+    const [account] = await database.insert(providerAccounts).values({ portfolioId: PORTFOLIO_ID, providerCode: 'polymarket', kind: 'public_wallet',
+      label: 'Long history', externalAccountId: 'wallet-long-' + crypto.randomUUID() }).returning()
+    await initializeTrackedAccounts(database, OWNER_ID, [account!.id], true)
+    const stream = (status: 'complete' | 'partial' | 'failed', pagesRead: number, errorCode: string | null) => ({ streamName: 'history', status, pagesRead,
+      recordsSeen: 0, rowsReceived: 0, sourceRowsRetained: 0, invalidRecords: 0, recordsPersisted: 0, exactDuplicates: 0, unresolvedRecords: 0,
+      overlapCandidates: 0, excludedRecords: 0, errorCode, runId: crypto.randomUUID() })
+    let next = stream('partial', 12, 'sync_deadline_exceeded')
+    const syncProviderAccount = vi.fn(async () => ({ status: next.status, providerAccountId: account!.id, streams: [next],
+      startedAt: new Date().toISOString(), finishedAt: new Date().toISOString() }))
+    const worker = new TrackingWorker(database, { accountIds: [account!.id], marketIntervalMs: 300_000, accountIntervalMs: 300_000, ingestion: { syncProviderAccount } })
+    const signal = new AbortController().signal
+    const job = () => database.select().from(accountTracking).where(and(eq(accountTracking.accountId, account!.id), eq(accountTracking.scope, 'history')))
+    const runHistory = async () => {
+      await database.update(accountTracking).set({ nextAttemptAt: new Date(Date.now() + 86_400_000) }).where(eq(accountTracking.accountId, account!.id))
+      await database.update(accountTracking).set({ nextAttemptAt: new Date(0) }).where(and(eq(accountTracking.accountId, account!.id), eq(accountTracking.scope, 'history')))
+      expect(await worker.account(signal)).toBe(true)
+      return (await job())[0]!
+    }
+    const progressing = await runHistory()
+    expect(progressing.failures).toBe(0)
+    expect(progressing.nextAttemptAt.getTime() - Date.now()).toBeLessThanOrEqual(CONTINUATION_DELAY_MS)
+    // No page stored before the budget ran out: no progress, so it backs off like a failure.
+    next = stream('failed', 0, 'sync_deadline_exceeded')
+    const stuck = await runHistory()
+    expect(stuck.failures).toBe(1)
+    expect(stuck.nextAttemptAt.getTime() - Date.now()).toBeGreaterThan(60_000)
+    // A permanent error never counts as progress.
+    next = stream('partial', 3, 'account_identity_mismatch')
+    expect((await runHistory()).failures).toBe(2)
+    await database.delete(providerAccounts).where(eq(providerAccounts.id, account!.id))
   })
 
   it('settles an owned captured demo from shared verified lifecycle evidence', async () => {
@@ -2074,6 +2303,51 @@ describe('migrations and canonical persistence', () => {
     expect(stats().stored).toBe(stored)
   })
 
+  it('leaves a valuation line for every financial state except a portfolio with no records (the empty-portfolio rule)', async () => {
+    const app = await buildApp({ database, config: { ...testConfig(), devPrincipalId: crypto.randomUUID() } })
+    openApps.push(app)
+    const headers = { authorization: `Bearer ${TOKEN}` }
+    const post = (url: string, payload: object) => app.inject({ method: 'POST', url, headers, payload })
+    const header = 'venue,account,id,timestamp,sequence,type,instrument,asset,quantity,price,amount,fee,fee_asset'
+    const setup = async (name: string, rows: string[]) => {
+      const portfolio = (await post('/v1/portfolios', { name })).json().id as string
+      const root = '/v1/portfolios/' + portfolio
+      if (rows.length) {
+        const account = (await post(root + '/accounting/accounts', { venue: 'fixture-multisided', label: name })).json().id
+        const preview = await post(root + '/imports/preview', { csv: [header, ...rows].join('\n'), providerAccountId: account })
+        expect(preview.statusCode, preview.body).toBe(200)
+        expect((await post(root + '/imports/' + preview.json().batchId + '/confirm?reviewRevision=' + preview.json().reviewRevision, {})).statusCode).toBe(200)
+      }
+      return { portfolio, valuation: async () => (await app.inject({ url: root + '/tracking/valuation', headers })).json() as { holdings: { quantity: string }[]; cash: { balance: string | null }[] } }
+    }
+    const opening = ['fixture-multisided,local,cash,2026-11-25T00:00:00Z,,opening_cash,,USD,,,0,,', 'fixture-multisided,local,inventory,2026-11-25T00:00:00Z,,opening_inventory,,USD,,,,,']
+    const lines = (v: { holdings: unknown[]; cash: unknown[] }) => v.holdings.length + v.cash.length
+    // A portfolio with no records, and one whose only account is registered but never synchronized: nothing to value.
+    const empty = await setup('Empty', [])
+    expect(lines(await empty.valuation())).toBe(0)
+    await database.insert(providerAccounts).values({ portfolioId: empty.portfolio, providerCode: 'polymarket', externalAccountId: '0x' + '3d'.repeat(20), label: 'Unread', kind: 'public_wallet' })
+    expect(lines(await empty.valuation())).toBe(0)
+    // Stored provider observations that never resolved to an instrument create no investment record either; the
+    // account's `recordsStored` (account-sync) is what tells this state apart from an account with no activity.
+    const [unread] = await database.select({ id: providerAccounts.id }).from(providerAccounts).where(eq(providerAccounts.portfolioId, empty.portfolio))
+    await database.insert(sourceRecords).values({ providerAccountId: unread!.id, recordType: 'activity', externalRecordId: 'unresolved-1', payload: {},
+      payloadSha256: 'f'.repeat(64), normalizationVersion: 'test', retrievedAt: new Date() })
+    expect(lines(await empty.valuation())).toBe(0)
+    // A declared zero balance is a known zero, not an empty portfolio.
+    const zero = await setup('Zero cash', opening)
+    expect((await zero.valuation()).cash).toEqual([expect.objectContaining({ balance: '0' })])
+    // Fully closed investments keep their closed holding line; funds fully withdrawn keep a zero cash line.
+    const closed = await setup('Closed', [...opening, 'fixture-multisided,local,funding,2026-11-25T01:00:00Z,,deposit,,USD,,,100,,',
+      'fixture-multisided,local,buy,2026-11-25T02:00:00Z,,buy,yes,USD,100,0.4,,0,', 'fixture-multisided,local,sell,2026-11-25T03:00:00Z,,sell,yes,USD,100,0.5,,0,',
+      'fixture-multisided,local,out,2026-11-25T04:00:00Z,,withdrawal,,USD,,,110,,'])
+    const closedValuation = await closed.valuation()
+    expect(closedValuation.holdings).toEqual([expect.objectContaining({ quantity: '0' })])
+    expect(closedValuation.cash).toEqual([expect.objectContaining({ balance: '0' })])
+    // Partial history (no declared opening): the cash line is there with an unknown balance, never zero.
+    const partial = await setup('Partial', ['fixture-multisided,local,funding,2026-11-25T01:00:00Z,,deposit,,USD,,,100,,'])
+    expect((await partial.valuation()).cash).toEqual([expect.objectContaining({ balance: null })])
+  })
+
   it('persists portfolio decisions, freezes filtered selections, and restores the reference valuation', async () => {
     const app = await createTestApp()
     const headers = { authorization: `Bearer ${TOKEN}` }
@@ -2724,6 +2998,100 @@ describe('migrations and canonical persistence', () => {
     expect(coverage?.coverageStart?.toISOString()).toBe('2026-11-24T00:00:00.000Z')
     expect(coverage?.lastAttemptStatus).toBe('complete')
     expect(coverage?.lastSuccessfulSyncAt).not.toBeNull()
+  })
+
+  it('bounds an interactive run by its budget: partial at its checkpoint, resumed by the next run', async () => {
+    const accountId = '00000000-0000-4000-8000-000000000301'
+    const cursors: (string | null)[] = []
+    const adapter = emptyFixtureAdapter('fixture-budget', async (cursor) => {
+      cursors.push(cursor)
+      if (cursor === null) return { ...emptyPage(), nextCursor: 'page-2' }
+      if (cursors.filter((c) => c === 'page-2').length === 1) await new Promise((resolve) => setTimeout(resolve, 400)) // slow page: the budget ends first
+      return emptyPage()
+    })
+    await addProviderAccount('fixture-budget', 'budget-account', accountId)
+    const service = new IngestionService(database, new ProviderRegistry([adapter]))
+    const first = await service.syncProviderAccount(accountId, 'all', { budgetMs: 150 })
+    expect(first.status).toBe('partial')
+    expect(first.streams[0]?.errorCode).toBe('sync_deadline_exceeded')
+    const second = await service.syncProviderAccount(accountId)
+    expect(second.status).toBe('complete')
+    expect(cursors).toEqual([null, 'page-2', 'page-2']) // resumed from the committed cursor, not from the start
+  })
+
+  it('reads current positions and cash first in an interactive run, and keeps advancing a long history without starving it', async () => {
+    const accountId = '00000000-0000-4000-8000-000000000301'
+    const history: (string | null)[] = []
+    let failCash = false
+    const adapter = streamsFixtureAdapter('fixture-streams', async (stream, cursor) => {
+      if (stream === 'history') {
+        history.push(cursor)
+        await new Promise((resolve) => setTimeout(resolve, 60))
+        const n = cursor === null ? 0 : Number(cursor.slice(2))
+        return { ...emptyPage(), nextCursor: n >= 39 ? null : 'h-' + (n + 1) }
+      }
+      if (stream === 'cash' && failCash) throw new ProviderAdapterError('provider_unavailable', false)
+      return emptyPage()
+    })
+    await addProviderAccount('fixture-streams', 'streams-account', accountId)
+    const service = new IngestionService(database, new ProviderRegistry([adapter]))
+    const first = await service.syncProviderAccount(accountId, 'all', { budgetMs: 1200 })
+    // The adapter lists history first; the interactive run still reads positions and cash before it.
+    expect(first.streams.map((x) => [x.streamName, x.status])).toEqual([['positions', 'complete'], ['cash', 'complete'], ['history', 'partial']])
+    // The time positions and cash didn't use rolls over to history (more than a third of the budget).
+    expect(first.streams[2]!.pagesRead).toBeGreaterThanOrEqual(8)
+    expect(first.streams[2]!.errorCode).toBe('sync_deadline_exceeded')
+    // Repeated interactive runs keep moving the history cursor forward; none restarts from the beginning.
+    const reached = [history.length]
+    for (let i = 0; i < 2; i += 1) { await service.syncProviderAccount(accountId, 'all', { budgetMs: 600 }); reached.push(history.length) }
+    expect(reached[1]!).toBeGreaterThan(reached[0]!)
+    expect(reached[2]!).toBeGreaterThan(reached[1]!)
+    expect(history.filter((cursor) => cursor === null)).toHaveLength(1)
+    const rest = await service.syncProviderAccount(accountId)
+    expect(rest.status).toBe('complete')
+    // A later permanent failure of one stream is that stream's latest state; the others keep theirs.
+    failCash = true
+    const failed = await service.syncProviderAccount(accountId, 'current')
+    expect(failed.streams.find((x) => x.streamName === 'cash')?.status).toBe('failed')
+  })
+
+  it('records a multi-page pass as complete when its last page completes it, not as the first page’s "in progress"', async () => {
+    const accountId = crypto.randomUUID()
+    const inProgress = { status: 'partial' as const, coverageStart: null, coverageEnd: '2026-11-24T00:00:00Z', sourceAsOf: '2026-11-24T00:00:00Z', reasonCode: 'fixture_pass_in_progress' }
+    const adapter = streamsFixtureAdapter('fixture-pass', async (stream, cursor) => stream !== 'history' ? emptyPage()
+      : cursor === null ? { ...emptyPage(), nextCursor: 'p2', coverage: Object.fromEntries(ALL_ENTITIES.map((entity) => [entity, inProgress])) } : emptyPage())
+    await database.insert(providerAccounts).values({ id: accountId, portfolioId: PORTFOLIO_ID, providerCode: 'fixture-pass', externalAccountId: 'pass-' + accountId, label: 'Pass', kind: 'fixture' })
+    expect((await new IngestionService(database, new ProviderRegistry([adapter])).syncProviderAccount(accountId)).status).toBe('complete')
+    const [fillsCoverage] = await database.select({ status: dataCoverage.status, reasonCode: dataCoverage.reasonCode }).from(dataCoverage)
+      .where(and(eq(dataCoverage.providerAccountId, accountId), eq(dataCoverage.entityType, 'fills')))
+    expect(fillsCoverage).toEqual({ status: 'complete', reasonCode: null })
+  })
+
+  it('reports each account’s synchronization from its stream checkpoints: a recovery after a failure is complete', async () => {
+    const accountId = crypto.randomUUID()
+    let fail = true
+    const adapter = streamsFixtureAdapter('fixture-status', async () => {
+      if (fail) throw new ProviderAdapterError('provider_page_timeout', true)
+      return emptyPage()
+    })
+    await database.insert(providerAccounts).values({ id: accountId, portfolioId: PORTFOLIO_ID, providerCode: 'fixture-status',
+      externalAccountId: 'status-' + accountId, label: 'Status', kind: 'public_wallet' })
+    const registry = new ProviderRegistry([adapter])
+    const app = await buildApp({ config: testConfig(), database, registry })
+    openApps.push(app)
+    const read = async () => (await app.inject({ url: `/v1/portfolios/${PORTFOLIO_ID}/account-sync`, headers: { authorization: `Bearer ${TOKEN}` } }))
+      .json().items.find((x: { accountId: string }) => x.accountId === accountId)
+    expect(await read()).toMatchObject({ state: 'never', recordsStored: 0, continuation: { active: false } })
+    const service = new IngestionService(database, registry)
+    await service.syncProviderAccount(accountId)
+    // Not enrolled in background tracking here, so a failed account waits for a retry rather than "continuing".
+    expect(await read()).toMatchObject({ state: 'interrupted', currentComplete: false })
+    fail = false
+    await service.syncProviderAccount(accountId)
+    const recovered = await read()
+    expect(recovered).toMatchObject({ state: 'complete', currentComplete: true, historyComplete: true })
+    expect(recovered.streams.map((x: { kind: string }) => x.kind).sort()).toEqual(['current', 'current', 'history'])
+    expect((await app.inject({ url: `/v1/portfolios/${crypto.randomUUID()}/account-sync`, headers: { authorization: `Bearer ${TOKEN}` } })).statusCode).toBe(404)
   })
 
   it('keeps a committed pagination cursor and refuses a cursor cycle before committing the repeated page', async () => {
@@ -3790,6 +4158,9 @@ function testConfig(): ServerConfig {
     devAuthToken: TOKEN,
     devPrincipalId: OWNER_ID,
     corsOrigins: ['http://localhost:5173'],
+    // The adapter suites exercise Polymarket and Hyperliquid accounts as local evaluation; the acquisition-policy
+    // tests turn this off to show ordinary users can't acquire them.
+    accountAcquisitionEvaluation: ['polymarket', 'hyperliquid'],
   }
 }
 
@@ -3821,6 +4192,30 @@ function emptyFixtureAdapter(
   return {
     capabilities,
     async fetchPage({ cursor }) { return fetchPage(cursor) },
+    normalizePage() { return [] },
+  }
+}
+
+/** Three streams in the adapter's order: a long history first, then current positions and cash. */
+function streamsFixtureAdapter(providerCode: string, fetchPage: (stream: string, cursor: string | null) => Promise<ProviderPage>): ProviderAdapter {
+  const history = ALL_ENTITIES.filter((entity) => entity !== 'positions' && entity !== 'cash_balances')
+  const entities: Record<string, CoverageEntity[]> = { history, positions: ['positions'], cash: ['cash_balances'] }
+  return {
+    capabilities: {
+      providerCode, displayName: `Test ${providerCode}`, adapterKind: 'fixture', accountKinds: ['fixture'],
+      operations: Object.fromEntries(ALL_ENTITIES.map((entity) => [entity, 'supported'])) as Record<CoverageEntity, 'supported'>,
+      streams: [
+        { name: 'history', entities: history, strategy: 'provider_checkpoint', snapshotSemantics: {} },
+        { name: 'positions', entities: ['positions'], strategy: 'full_refresh', snapshotSemantics: { positions: 'incremental' } },
+        { name: 'cash', entities: ['cash_balances'], strategy: 'full_refresh', snapshotSemantics: { cash_balances: 'incremental' } },
+      ],
+      pagination: 'supported', incrementalSync: 'supported',
+    },
+    async fetchPage({ streamName, cursor }) {
+      // A stream reports coverage for its own entities only.
+      const page = await fetchPage(streamName, cursor)
+      return { ...page, coverage: Object.fromEntries(Object.entries(page.coverage).filter(([entity]) => entities[streamName]!.includes(entity as CoverageEntity))) }
+    },
     normalizePage() { return [] },
   }
 }
@@ -4113,24 +4508,38 @@ it('schedules shared Hyperliquid outcome refresh and ingests bounded registered 
   const trade = { coin: native, px: '0.74', sz: '7', side: 'B', tid: 11, hash: '0x' + '2'.repeat(64),
     time: clock.getTime(), fee: '0.01', feeToken: 'USDC' }
   const accountBalances = vi.fn(async () => held)
-  const accountFills = vi.fn(async () => [trade, { ...trade, coin: '@107', tid: 12 }])
-  const adapter = new HyperliquidAccountAdapter(database, { accountBalances, accountFills })
+  const accountFillsByTime = vi.fn(async (_address: string, _start: number) => [trade, { ...trade, coin: '@107', tid: 12 }])
+  // `+1231` is a held outcome of a supported market not registered yet: account acquisition registers it from the catalog.
+  const supportedOutcomes = vi.fn(async () => [{ id: '123', family: 'tournament_winner' as const, deadline: new Date(clock.getTime() + 86_400_000),
+    resolvesAt: new Date(clock.getTime() + 86_400_000), eventId: 'q9', eventName: '2027 Cup winner', title: 'Team A', rules: 'template:sportsTournamentWinner',
+    link: 'https://app.hyperliquid.xyz/outcome/a', eventLink: 'https://app.hyperliquid.xyz/outcome/a',
+    outcomes: [{ id: '#1230', side: 'yes' as const }, { id: '#1231', side: 'no' as const }] }])
+  const adapter = new HyperliquidAccountAdapter(database, { accountBalances, accountFillsByTime, supportedOutcomes })
   const ingestion = new IngestionService(database, new ProviderRegistry([adapter]))
   await ingestion.syncProviderAccount(account!.id, 'current')
   const currentPositions = () => database.select().from(positionSnapshots)
     .where(and(eq(positionSnapshots.providerAccountId, account!.id), eq(positionSnapshots.isCurrent, true)))
-  expect(await currentPositions()).toMatchObject([{ instrumentId, averageCostPrice: null, markPrice: null, origin: 'provider_reported' }])
-  expect(Number((await currentPositions())[0]?.quantity)).toBe(7)
+  const [registered] = await database.select({ id: instruments.id }).from(instruments).innerJoin(markets, eq(instruments.marketId, markets.id))
+    .where(and(eq(markets.providerCode, 'hyperliquid'), eq(markets.externalId, '123'), eq(instruments.externalId, '#1231'), eq(instruments.settlementAssetCode, 'USDC')))
+  expect(registered).toBeDefined()
+  const held7 = (await currentPositions()).find((row) => row.instrumentId === instrumentId)
+  expect(held7).toMatchObject({ averageCostPrice: null, markPrice: null, origin: 'provider_reported' })
+  expect(Number(held7?.quantity)).toBe(7)
+  expect(Number((await currentPositions()).find((row) => row.instrumentId === registered!.id)?.quantity)).toBe(25)
   await ingestion.syncProviderAccount(account!.id, 'history')
   await ingestion.syncProviderAccount(account!.id, 'history')
   const records = await database.select().from(fills).where(eq(fills.providerAccountId, account!.id))
   expect(records).toHaveLength(1)
   expect(records[0]).toMatchObject({ instrumentId, finality: 'provider_reported', feeStatus: 'reported' })
+  // The first pass reads the whole retained history from time 0; the next starts a day before the newest fill.
+  expect(accountFillsByTime.mock.calls.map((call) => call[1])).toEqual([0, clock.getTime() - 24 * 3_600_000])
+  const [coverage] = await database.select().from(dataCoverage).where(and(eq(dataCoverage.providerAccountId, account!.id), eq(dataCoverage.entityType, 'fills')))
+  expect(coverage).toMatchObject({ status: 'complete', reasonCode: null })
   expect(Number(records[0]!.feeAmount)).toBe(0.01)
   expect(await database.select().from(cashBalanceSnapshots).where(eq(cashBalanceSnapshots.providerAccountId, account!.id))).toHaveLength(0)
   accountBalances.mockResolvedValueOnce([])
   await ingestion.syncProviderAccount(account!.id, 'current')
-  expect(Number((await currentPositions())[0]?.quantity)).toBe(0)
+  expect((await currentPositions()).map((row) => Number(row.quantity))).toEqual([0, 0])
 })
 
 it('resolves the curated research example to canonical YES instruments and reports any gap instead of guessing', async () => {
@@ -5416,7 +5825,10 @@ it('serves an unauthenticated public demo read-only: reads and stateless computa
   expect(listed.statusCode, listed.body).toBe(200)
   for (const [method, url, body] of [['POST', '/v1/portfolios', { name: 'Visitor' }], ['PUT', '/v1/preferences/reporting', { currency: 'EUR' }],
     ['POST', `/v1/portfolios/${PORTFOLIO_ID}/scenarios`, {}], ['POST', '/v1/demo/refresh', {}], ['POST', '/v1/demo', {}], ['POST', '/v1/sample', {}],
-    ['POST', '/v1/simulations', {}], ['POST', `/v1/simulations/${PORTFOLIO_ID}/replays`, {}], ['POST', '/v1/notifications/read-all', {}]] as const) {
+    ['POST', '/v1/simulations', {}], ['POST', `/v1/simulations/${PORTFOLIO_ID}/replays`, {}], ['POST', '/v1/notifications/read-all', {}],
+    ['POST', '/v1/account-lookup', { venue: 'polymarket', query: 'someone' }],
+    ['POST', `/v1/portfolios/${PORTFOLIO_ID}/sources/jupiter`, { walletAddress: '4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi' }],
+    ['POST', `/v1/provider-accounts/${crypto.randomUUID()}/sync`, {}]] as const) {
     const refused = await app.inject({ method, url, payload: body })
     expect(refused.statusCode, url).toBe(403)
     expect(refused.json().error.code).toBe('read_only_demo')

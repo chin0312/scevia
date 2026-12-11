@@ -293,7 +293,12 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
   let sampleId: string | null = null
   let readOnlyDemo: Promise<boolean> | undefined
   const isReadOnlyDemo = () => readOnlyDemo ??= request('product-capabilities').then(
-    (value) => (value as { readOnlyDemo?: boolean } | null)?.readOnlyDemo === true,
+    (value) => {
+      // A malformed answer is an error, never "not read-only": it must not grant owner controls.
+      const flag = (value as { readOnlyDemo?: unknown } | null)?.readOnlyDemo
+      if (typeof flag !== 'boolean') throw new BackendError('invalid_response', 'invalid_product_capabilities')
+      return flag
+    },
     (error: unknown) => { readOnlyDemo = undefined; throw error },
   )
   const summaries = async (): Promise<WorkspaceSummary[]> => {
@@ -464,9 +469,10 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
     return { ...snapshot, live: { ...live, denominations, scopes } }
   }
   return {
-    list: () => summaries().catch(() => [DEMO_SUMMARY, ...(devRequested() ? [DEV_FIXTURE_SUMMARY] : [])]), load: (id, publish) => load(id, false, publish),
-    async create(name) {
-      const r = await request('portfolios', { name }) as { id?: unknown; name?: unknown }
+    list: summaries, load: (id, publish) => load(id, false, publish),
+    async access() { return (await isReadOnlyDemo()) ? 'public' : 'owner' },
+    async create(name, id) {
+      const r = await request('portfolios', { name, ...(id ? { id } : {}) }) as { id?: unknown; name?: unknown }
       if (typeof r?.id !== 'string' || typeof r.name !== 'string') throw new BackendError('invalid_response', 'invalid_portfolio')
       return { id: r.id, name: r.name, mode: 'actual', blurb: 'No accounts yet', accountCount: 0 }
     },

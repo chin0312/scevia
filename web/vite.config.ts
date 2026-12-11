@@ -16,12 +16,14 @@ const bundle = 'denomination-scenarios'
 const readRoutes = new RegExp(`^/(?:portfolios|sample|demo|providers|product-capabilities|notifications|simulations|scenario-examples/research|fx/reference|preferences/reporting|benchmarks/search`
   + `|simulations/${id}/replays|simulations/${id}/replays/${id}|markets/${id}|markets/details|market-events/${id}|market-events/details|market-events/names|market-references|market-catalog`
   + `|market-evidence/hyperliquid|${scenarioBase}|${scenarioBase}/${id}|${scenarioBase}/${bundle}|${scenarioBase}/${bundle}/${id}`
-  + `|portfolios/${id}/(?:tracking|tracking/valuation|sources|imports|accounting/records|accounting/position-detail|accounting/instrument-catalog|analytics/(?:exposure|performance|scope|denominations|trade-research|reporting-performance|benchmark-comparison|allocation-history|resolved-positions|settlement)|analytics/underlying-stress/${id}))$`)
+  + `|portfolios/${id}/(?:tracking|tracking/valuation|sources|account-sync|imports|accounting/records|accounting/position-detail|accounting/instrument-catalog|analytics/(?:exposure|performance|scope|denominations|trade-research|reporting-performance|benchmark-comparison|allocation-history|resolved-positions|settlement)|analytics/underlying-stress/${id}))$`)
 // Writes: Sample initialization and refresh, research reads posted as JSON (reference history, aligned history,
 // market calibration), market identification, and the owner's own declarations: creating an Actual or Paper
 // portfolio, archiving or restoring it, manual accounts and records, CSV imports, record adjustments, Paper
-// settlements, Scenario Lab and Replay drafts (scenario-only results that never change an actual ledger), and marking
-// one notification read. The owner-wide read-all, source connections and every other delete are not forwarded; the
+// settlements, Scenario Lab and Replay drafts (scenario-only results that never change an actual ledger), marking one
+// notification read, identifying a public account (lookup only) and registering a read-only public wallet (Polymarket,
+// Hyperliquid, Jupiter) with its bounded sync.
+// The owner-wide read-all, authenticated (credential) connections and every other delete are not forwarded; the
 // only deletes are the owner's own saved scenarios and replays, each revision-checked and confirmed in the UI.
 const writeRoutes = new RegExp(`^/(?:sample|demo|demo/refresh|simulations|notifications/${id}/read|market-evidence|market-catalog/resolve`
   + `|market-references/(?:history|aligned|calibration)|portfolios|portfolios/paper`
@@ -31,7 +33,8 @@ const writeRoutes = new RegExp(`^/(?:sample|demo|demo/refresh|simulations|notifi
   + `|${scenarioBase}/${bundle}|${scenarioBase}/${bundle}/compare|${scenarioBase}/${bundle}/${id}/(?:draft|duplicate|delete|instruments|rebase|paper/preview|paper/confirm)`
   + `|portfolios/${id}/analytics/underlying-stress`
   + `|portfolios/${id}/(?:archive|restore|accounting/(?:accounts|manual-records|manual-records/preview|manual-records/confirm|adjustments/preview|adjustments/confirm|paper-settlements)`
-  + `|imports/preview|imports/${id}/confirm|analytics/(?:overlap|conditional-settlement)))$`)
+  + `|imports/preview|imports/${id}/confirm|analytics/(?:overlap|conditional-settlement)|sources/(?:polymarket|hyperliquid|jupiter))`
+  + `|provider-accounts/${id}/sync|account-lookup)$`)
 // Updates: a portfolio's name, an account's label, a scenario or replay draft, and pausing, resuming, disconnecting or
 // reconnecting tracking of a connected account.
 // Deletes: a saved replay of the owner's simulation collection (DELETE with its revision), nothing else.

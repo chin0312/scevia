@@ -6,7 +6,7 @@ import { parseCatalogLink } from './market-link.js'
 import { acquireAggregatedMarket } from './aggregated-market.js'
 import type { MarketRouter } from '../providers/market-router.js'
 import { AcquisitionError } from '../providers/prediction/client.js'
-import { hyperliquidOutcomeId, OutcomeDefinitionConflict, OutcomeNotListed, type OutcomeBookEvidence, type HyperliquidOutcomes } from '../providers/hyperliquid/outcomes.js'
+import { hyperliquidMarketRecord, hyperliquidOutcomeId, OutcomeDefinitionConflict, OutcomeNotListed, type OutcomeBookEvidence, type HyperliquidOutcomes } from '../providers/hyperliquid/outcomes.js'
 import { manifoldMarketId, manifoldPrice, type ManifoldMarketData } from '../providers/manifold/market-data.js'
 import { underlyingSpotContext, forecastBtcContext } from '../providers/jupiter/underlying.js'
 import { solanaUsdcMint, type HeliusMintVerifier } from '../providers/jupiter/solana.js'
@@ -143,13 +143,7 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
         ...(row.underlying ? { threshold: row.threshold, underlying: row.underlying, rule: row.underlying + '-USDC perpetual mark touch for three seconds' } : {}) }
       nativeLinks = { market: row.link, event: row.eventLink }
       tradingClosesAt = row.deadline
-      market = normalizedRecordSchema.parse({ kind: 'market', externalEventId: row.eventId, externalMarketId: row.id,
-        eventName: row.eventName, marketTitle: row.title, marketLifecycle: lifecycle, eventLifecycle: 'unknown',
-        settlementAssetCode: 'USDC', rawPayload: {}, sourceUpdatedAt: row.retrievedAt.toISOString(),
-        eventSourceUpdatedAt: row.retrievedAt.toISOString(), eventResolvesAt: row.resolvesAt.toISOString(), eventDescription: null,
-        resolutionRules: row.rules, settlementRules: null,
-        outcomes: row.outcomes.map((leg) => ({ externalId: leg.id, name: leg.side.toUpperCase(), outcomeType: leg.side,
-          payoutAmount: null, settlementAssetCode: 'USDC' })) })
+      market = hyperliquidMarketRecord(row, lifecycle, row.retrievedAt)
       quotes = row.quotes
     } else if (input.provider === 'manifold' && manifold) {
       const row = await manifold.lookup(input.market, signal)

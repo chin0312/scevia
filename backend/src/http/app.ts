@@ -45,6 +45,12 @@ import { nextEcbRefresh, refreshEcb } from '../fx/ecb.js'
 import { startPolymarketStream } from '../tracking/polymarket-stream.js'
 import { setTimeout as delay } from 'node:timers/promises'
 import { initializeTrackedAccounts, registerTrackingRoutes } from '../tracking/routes.js'
+import { AccountIdentityResolver, IdentityInputError, verifyTrackedAccount } from '../providers/identity.js'
+import { isSolanaWallet } from '../providers/solana/public-key.js'
+import { acquisitionPolicy, governedVenue } from '../providers/acquisition.js'
+
+/** The interactive sync route's run budget, under the server's 10 s `connectionTimeout`. */
+const INTERACTIVE_SYNC_BUDGET_MS = 7_000
 import { TrackingWorker } from '../tracking/worker.js'
 import { registerDemoRoutes } from '../demo/workspace.js'
 import { PolymarketAdapter } from '../providers/polymarket/adapter.js'
@@ -52,12 +58,12 @@ import { PolymarketCollateralReader } from '../providers/polymarket/collateral.j
 import type { KalshiTransport } from '../providers/kalshi/client.js'
 import type { KalshiMarketDataService } from '../providers/kalshi/market-data.js'
 import { ScenarioError } from '../scenarios/engine.js'
-import Fastify, { type FastifyError, type FastifyInstance } from 'fastify'
+import Fastify, { type FastifyError, type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
 import cors from '@fastify/cors'
 import rateLimit from '@fastify/rate-limit'
 import swagger from '@fastify/swagger'
 import swaggerUi from '@fastify/swagger-ui'
-import { and, asc, desc, eq, gt, isNull, lt, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNull, lt, sql } from 'drizzle-orm'
 import { Decimal } from 'decimal.js'
 import type { ServerConfig } from '../config.js'
 import type { Database } from '../db/client.js'
@@ -79,12 +85,15 @@ import {
   settlements,
   sourceRecords,
   syncRuns,
+  syncCheckpoints,
+  accountTracking,
   users,
 } from '../db/schema.js'
 import { ProviderAdapterError } from '../providers/adapter.js'
 import { createKalshiLive } from '../providers/kalshi/live.js'
 import { ProviderRegistry, createProviderRegistry } from '../providers/registry.js'
 import { PolymarketMarketDataService, PublicMarketError } from '../providers/polymarket/market-data.js'
+import { accountSyncStatus } from '../ingestion/status.js'
 import { IngestionError, SyncAlreadyRunningError } from '../ingestion/errors.js'
 import { IngestionService } from '../ingestion/sync.js'
 import { matchesDevelopmentBearer } from './auth.js'
@@ -95,6 +104,7 @@ export interface AppOptions {
   database: Database
   registry?: ProviderRegistry
   marketData?: PolymarketMarketDataService
+  identity?: AccountIdentityResolver
   kalshiMarketData?: KalshiMarketDataService
   kalshiTransport?: KalshiTransport
   jupiterMarkets?: JupiterPredictionService
@@ -379,6 +389,8 @@ export const PUBLIC_DEMO_COMPUTATIONS = [
 export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const kalshiLive = createKalshiLive(options.config, options.database, options.kalshiTransport)
   const hosted = options.config.nodeEnv === 'production' && options.config.authMode !== 'development'
+  // Which venues' public accounts may be newly or continuously acquired here: the one policy every acquisition boundary uses.
+  const acquisition = acquisitionPolicy({ hosted, publicDemo: options.config.authMode === 'public_demo', evaluation: options.config.accountAcquisitionEvaluation })
   const localMarketRuntime = options.config.nodeEnv === 'development' && ['127.0.0.1', '::1'].includes(options.config.host)
   const polygonRpc = (hosted || localMarketRuntime) && options.config.polymarketLiveEnabled ? options.config.polymarketPolygonRpc : undefined
   const hyperliquid = options.config.hyperliquidEvaluationAuthorized ? new HyperliquidOutcomes() : undefined
@@ -403,7 +415,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     ? new HyperliquidAccountAdapter(options.database, hyperliquid) : undefined
   const jupiterWalletEnabled = !hosted && Boolean(helius || jupiterMarkets)
   const registry = options.registry ?? createProviderRegistry(kalshiLive?.adapter,
-    polygonRpc && !hosted ? new PolymarketAdapter(undefined, new PolymarketCollateralReader(polygonRpc)) : undefined,
+    // The public-wallet adapter reads Polymarket's Data API; a Polygon RPC only adds the wallet's pUSD balance stream.
+    localMarketRuntime && options.config.polymarketLiveEnabled ? new PolymarketAdapter(undefined, polygonRpc ? new PolymarketCollateralReader(polygonRpc) : undefined) : undefined,
     jupiterWalletEnabled ? new JupiterAccountAdapter(options.database, helius ? new JupiterInventoryAdapter(options.database, helius) : undefined,
       jupiterMarkets, solanaTransactions) : undefined,
     options.config.dflowMetadata?.storage && options.config.dflowMetadata.walletInventory && dflowHelius
@@ -536,6 +549,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     runtime: {
       continuousMarketTrackingConfigured: Boolean(options.config.tracking),
       continuousAccountTrackingConfigured: !hosted && Boolean(options.config.tracking),
+      // Public-wallet venues whose account acquisition passed populated acceptance with financial reconciliation
+      // (docs/ONBOARDING.md, provider matrix) and so may be offered to ordinary owners; `evaluation` only to a local
+      // operator who opted in. A venue in neither list is not offered for automatic connection.
+      accountAcquisition: { accepted: acquisition.accepted, evaluation: acquisition.evaluation },
       nativeMarketAcquisition: { polymarket: liveAllowed, kalshi: Boolean(kalshiLive),
         jupiter: Boolean(jupiterMarkets), hyperliquid: Boolean(hyperliquid), manifold: Boolean(manifold) },
       fxAcquisition: { ecb: Boolean(options.config.ecbReferenceAuthorized), krakenUsdc: Boolean(options.config.krakenFxAuthorized),
@@ -809,9 +826,12 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const tracking = options.config.tracking
   let solanaIngestion: SolanaWalletIngestion | undefined
   if (tracking && (hosted || options.config.nodeEnv === 'development' && ['127.0.0.1', '::1'].includes(options.config.host))) {
+    // Background enrollment follows the acquisition policy: an account of a venue that isn't accepted (or evaluated
+    // locally) keeps its stored records but isn't read again.
     const outcomeWallets = [...(hyperliquidAccounts ? ['hyperliquid'] as const : []), ...(helius || jupiterMarkets ? ['jupiter'] as const : [])]
+      .filter((venue) => acquisition.allows(venue))
     const refreshAccounts = () => hosted ? Promise.resolve([] as string[]) : initializeTrackedAccounts(options.database, options.config.devPrincipalId,
-      undefined, liveAllowed, kalshiLive?.accountId, outcomeWallets, Boolean(jupiterMarkets))
+      undefined, liveAllowed && acquisition.allows('polymarket'), kalshiLive?.accountId, outcomeWallets, Boolean(jupiterMarkets))
     const accountIds = await refreshAccounts()
     trackingRuntime.accountIds = accountIds
     solanaIngestion = solanaTransactions && jupiterMarkets ? new SolanaWalletIngestion(options.database, solanaTransactions, accountIds) : undefined
@@ -1174,21 +1194,27 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       return result ? reply.code(201).send(result) : reply.code(409).send({ error: { code: 'paper_creation_conflict' } })
     })
 
-    privateApi.post<{ Body: { name: string } }>('/portfolios', {
+    privateApi.post<{ Body: { name: string; id?: string } }>('/portfolios', {
       schema: {
         ...authSchema,
         tags: ['portfolios'],
         summary: 'Create a portfolio for the authenticated development principal',
         body: {
           type: 'object', additionalProperties: false, required: ['name'],
-          properties: { name: { type: 'string', minLength: 1, maxLength: 120 } },
+          // `id` (optional, client-generated) makes the request idempotent: repeating it returns the same portfolio.
+          properties: { name: { type: 'string', minLength: 1, maxLength: 120 }, id: uuidSchema },
         },
         response: {
           201: {
             type: 'object', required: ['id', 'name', 'createdAt'],
-            properties: { id: uuidSchema, name: { type: 'string' }, createdAt: { type: 'string', format: 'date-time' } },
+            properties: { id: uuidSchema, name: { type: 'string' }, createdAt: { type: 'string', format: 'date-time' }, alreadyCreated: { type: 'boolean' } },
+          },
+          200: {
+            type: 'object', required: ['id', 'name', 'createdAt'],
+            properties: { id: uuidSchema, name: { type: 'string' }, createdAt: { type: 'string', format: 'date-time' }, alreadyCreated: { type: 'boolean' } },
           },
           400: errorResponseSchema,
+          409: errorResponseSchema,
         },
       },
     }, async (request, reply) => {
@@ -1198,13 +1224,16 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         id: request.principalId!,
         authSubject: `development:${request.principalId!}`,
       }).onConflictDoNothing()
-      const [portfolio] = await options.database.insert(portfolios).values({ ownerId: request.principalId!, name }).returning({
-        id: portfolios.id,
-        name: portfolios.name,
-        createdAt: portfolios.createdAt,
-      })
-      if (!portfolio) throw new Error('portfolio_creation_failed')
-      return reply.code(201).send(portfolio)
+      const fields = { id: portfolios.id, name: portfolios.name, createdAt: portfolios.createdAt }
+      const requested = request.body.id?.toLowerCase()
+      const [portfolio] = await options.database.insert(portfolios).values({ ownerId: request.principalId!, name, ...(requested ? { id: requested } : {}) })
+        .onConflictDoNothing({ target: portfolios.id }).returning(fields)
+      if (portfolio) return reply.code(201).send({ ...portfolio, alreadyCreated: false })
+      // A repeated request (its response was lost): the same owner's portfolio, never another owner's id.
+      const [existing] = requested ? await options.database.select(fields).from(portfolios).where(and(eq(portfolios.id, requested),
+        eq(portfolios.ownerId, request.principalId!), eq(portfolios.simulationOnly, false), isNull(portfolios.demo), isNull(portfolios.paper))).limit(1) : []
+      if (!existing) return reply.code(409).send(errorBody(request.id, 'portfolio_id_conflict', 'Choose another portfolio id.'))
+      return reply.code(200).send({ ...existing, alreadyCreated: true })
     })
 
     privateApi.patch('/portfolios/:portfolioId/accounts/:accountId', async (request, reply) => {
@@ -1244,6 +1273,59 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           eq(portfolios.simulationOnly, false), isNull(portfolios.demo)))
         .returning({ id: portfolios.id, archivedAt: portfolios.archivedAt })
       return row ?? reply.code(404).send({ error: { code: 'not_found' } })
+    })
+
+    // Identifies the public trading account behind a username, profile link or address, for the owner to confirm
+    // before anything is registered. Owner-only (the public demo refuses every non-computation POST), and offered only
+    // for venues whose account tracking this environment authorizes.
+    const identity = options.identity ?? new AccountIdentityResolver()
+    // Registration re-checks the account against the venue's directory (see `verifyTrackedAccount`). Tests that don't
+    // exercise identity inject no resolver and skip the directory, which is never reached from a test.
+    const registrationIdentity = options.identity ?? (options.config.nodeEnv === 'test' ? null : identity)
+    const IDENTITY_TEXT: Record<string, string> = {
+      invalid_account_input: 'Enter a username, a profile link or a public address.',
+      invalid_profile_url: 'That link isn’t a profile on this venue.',
+      vault_not_supported: 'This is a vault, not a personal trading account.',
+      agent_wallet_not_trading_account: 'This is an API (agent) wallet. Add the account it trades for.',
+      polymarket_login_wallet: 'This is a login wallet. Add its trading account instead.',
+      hyperliquid_account_missing: 'Hyperliquid has no account at this address.',
+    }
+    /** Sends 422 for a refused account, 429/503 when the directory didn't answer, and returns true; false when the
+     *  account may be tracked. (A boolean, not the reply: a Fastify reply is thenable and would resolve to undefined.) */
+    const refuseRegistration = async (venue: 'polymarket' | 'hyperliquid', address: string, request: FastifyRequest, reply: FastifyReply): Promise<boolean> => {
+      if (!registrationIdentity) return false
+      try { await verifyTrackedAccount(registrationIdentity, venue, address); return false }
+      catch (error) {
+        if (error instanceof IdentityInputError) {
+          void reply.code(422).send(errorBody(request.id, error.message, IDENTITY_TEXT[error.message] ?? 'This account can’t be tracked.'))
+          return true
+        }
+        const code = error instanceof Error && error.message === 'identity_lookup_rate_limited' ? error.message : 'identity_verification_unavailable'
+        request.log.warn({ code, venue }, 'Account verification failed')
+        void reply.code(code === 'identity_lookup_rate_limited' ? 429 : 503).send(errorBody(request.id, code, 'The venue couldn’t confirm this account. Nothing was added; try again.'))
+        return true
+      }
+    }
+    /** Refuses acquiring a venue's public accounts where the acquisition policy doesn't allow it; returns true when refused. */
+    const refuseUnaccepted = (venue: string, request: FastifyRequest, reply: FastifyReply) => {
+      if (!governedVenue(venue) || acquisition.allows(venue)) return false
+      void reply.code(403).send(errorBody(request.id, 'account_acquisition_not_accepted', 'Reading this venue’s accounts isn’t available here.'))
+      return true
+    }
+    privateApi.post('/account-lookup', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (request, reply) => {
+      const body = z.object({ venue: z.enum(['polymarket', 'hyperliquid']), query: z.string().trim().min(1).max(300) }).strict().safeParse(request.body)
+      if (!body.success) return reply.code(422).send(errorBody(request.id, 'invalid_account_input', 'Enter a username, profile link or address.'))
+      if (options.config.authMode === 'public_demo' || !acquisition.allows(body.data.venue) || (body.data.venue === 'polymarket' ? !liveAllowed : !hyperliquidAccounts)) {
+        return reply.code(422).send(errorBody(request.id, 'account_lookup_unavailable', 'Account tracking for this venue isn’t available here.'))
+      }
+      try {
+        return body.data.venue === 'polymarket' ? await identity.polymarketLookup(body.data.query) : await identity.hyperliquidLookup(body.data.query)
+      } catch (error) {
+        if (error instanceof IdentityInputError) return reply.code(422).send(errorBody(request.id, error.message, IDENTITY_TEXT[error.message] ?? 'Check the username, profile link or address.'))
+        const code = error instanceof Error && /^identity_lookup_[a-z_]+$/.test(error.message) ? error.message : 'identity_lookup_unavailable'
+        request.log.warn({ code, kind: error instanceof Error ? error.name : 'unknown', cause: error instanceof Error && error.cause instanceof Error ? error.cause.message.slice(0, 80) : undefined }, 'Account lookup failed')
+        return reply.code(code === 'identity_lookup_rate_limited' ? 429 : 502).send(errorBody(request.id, code, 'The venue’s public directory didn’t answer. Try again, or enter the address.'))
+      }
     })
 
     privateApi.post<{ Params: PortfolioParams; Body: { walletAddress: string; label?: string } }>(
@@ -1286,6 +1368,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         if (portfolio.archivedAt) return reply.code(409).send(errorBody(request.id, 'portfolio_archived', 'Restore the portfolio before connecting a source.'))
         if (portfolio.isPaper) return reply.code(422).send(errorBody(request.id, 'paper_connection_forbidden', 'Paper portfolios use virtual funding accounts.'))
         if (portfolio.isDemo) return reply.code(422).send(errorBody(request.id, 'demo_connection_forbidden', 'Demo workspaces only use simulated accounts.'))
+        if (refuseUnaccepted('polymarket', request, reply)) return reply
         try {
           registry.get('polymarket')
         } catch (error) {
@@ -1298,6 +1381,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         if (/^0x0{40}$/.test(walletAddress)) {
           return reply.code(400).send(errorBody(request.id, 'invalid_wallet_address', 'Enter a Polymarket account wallet address.'))
         }
+        if (await refuseRegistration('polymarket', walletAddress, request, reply)) return reply
         const label = request.body.label?.trim() || `Polymarket ${walletAddress.slice(0, 6)}…${walletAddress.slice(-4)}`
         const [created] = await options.database.insert(providerAccounts).values({
           portfolioId: portfolio.id,
@@ -1339,7 +1423,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       const portfolio = await getOwnedPortfolio(options.database, params.data.portfolioId, request.principalId!)
       if (!portfolio) return reply.code(404).send(errorBody(request.id, 'not_found', 'The requested resource was not found.'))
       if (!hyperliquidAccounts || portfolio.archivedAt || portfolio.isDemo || portfolio.isPaper) return reply.code(422).send(errorBody(request.id, 'hyperliquid_wallet_tracking_unavailable', 'Hyperliquid requires an authorized actual workspace.'))
+      if (refuseUnaccepted('hyperliquid', request, reply)) return reply
       const { walletAddress, label } = body.data
+      if (await refuseRegistration('hyperliquid', walletAddress, request, reply)) return reply
       const fields = { id: providerAccounts.id, providerCode: providerAccounts.providerCode, label: providerAccounts.label, kind: providerAccounts.kind }
       const [created] = await options.database.insert(providerAccounts).values({ portfolioId: params.data.portfolioId, providerCode: 'hyperliquid',
         externalAccountId: walletAddress, label, kind: 'public_wallet' }).onConflictDoNothing().returning(fields)
@@ -1353,7 +1439,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       const params = z.object({ portfolioId: z.uuid() }).safeParse(request.params)
       const body = z.object({ walletAddress: solanaAddress, label: z.string().trim().min(1).max(100).default('Jupiter') })
         .strict().safeParse(request.body)
-      if (!params.success || !body.success || /^1+$/.test(body.data.walletAddress)) {
+      // A wallet is an on-curve public key; a token account or other program-derived address can't hold its positions.
+      if (!params.success || !body.success || /^1+$/.test(body.data.walletAddress) || !isSolanaWallet(body.data.walletAddress)) {
         return reply.code(422).send(errorBody(request.id, 'invalid_wallet_address', 'Enter a Solana wallet address.'))
       }
       const [portfolio] = await options.database.select({ id: portfolios.id, isDemo: portfolios.demo, isPaper: portfolios.paper, archivedAt: portfolios.archivedAt })
@@ -1363,6 +1450,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       if (!jupiterWalletEnabled || portfolio.archivedAt || portfolio.isDemo || portfolio.isPaper) {
         return reply.code(422).send(errorBody(request.id, 'jupiter_wallet_tracking_unavailable', 'Jupiter wallet tracking requires an authorized actual workspace.'))
       }
+      if (refuseUnaccepted('jupiter', request, reply)) return reply
       const { walletAddress, label } = body.data
       const fields = { id: providerAccounts.id, providerCode: providerAccounts.providerCode, label: providerAccounts.label, kind: providerAccounts.kind }
       const [created] = await options.database.insert(providerAccounts).values({
@@ -2030,6 +2118,51 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       return { items, pagination: pagination(limit, offset, items.length) }
     })
 
+    // Each account's synchronization state from its stream checkpoints (the authoritative latest outcome of every
+    // stream, with its resume point), the live account lease and the background tracker's enrollment. One request,
+    // bounded queries, no history scan.
+    privateApi.get<{ Params: PortfolioParams }>('/portfolios/:portfolioId/account-sync', async (request, reply) => {
+      const params = z.object({ portfolioId: z.uuid() }).safeParse(request.params)
+      if (!params.success) return reply.code(422).send(errorBody(request.id, 'invalid_portfolio_id', 'Invalid portfolio.'))
+      const portfolio = await getOwnedPortfolio(options.database, params.data.portfolioId, request.principalId!)
+      if (!portfolio) return reply.code(404).send(errorBody(request.id, 'not_found', 'The requested resource was not found.'))
+      const accounts = await options.database.select({ id: providerAccounts.id, providerCode: providerAccounts.providerCode, kind: providerAccounts.kind,
+        disabledAt: providerAccounts.disabledAt }).from(providerAccounts)
+        .where(and(eq(providerAccounts.portfolioId, portfolio.id), inArray(providerAccounts.kind, ['public_wallet', 'authenticated_account'])))
+        .orderBy(asc(providerAccounts.id)).limit(200)
+      const ids = accounts.map((a) => a.id)
+      const [checkpoints, tracked, stored, coverage] = ids.length ? await Promise.all([
+        options.database.select({ account: syncCheckpoints.providerAccountId, syncName: syncCheckpoints.syncName, status: syncCheckpoints.status,
+          cursor: syncCheckpoints.cursor, lastCompletedAt: syncCheckpoints.lastCompletedAt, lastErrorCode: syncCheckpoints.lastErrorCode,
+          leaseToken: syncCheckpoints.leaseToken, leaseExpiresAt: syncCheckpoints.leaseExpiresAt })
+          .from(syncCheckpoints).where(inArray(syncCheckpoints.providerAccountId, ids)).limit(4000),
+        options.database.select({ account: accountTracking.accountId, nextAttemptAt: accountTracking.nextAttemptAt, failures: accountTracking.failures })
+          .from(accountTracking).where(inArray(accountTracking.accountId, ids)),
+        options.database.select({ account: sourceRecords.providerAccountId, records: sql<number>`count(*)::int` })
+          .from(sourceRecords).where(inArray(sourceRecords.providerAccountId, ids)).groupBy(sourceRecords.providerAccountId),
+        options.database.select({ account: dataCoverage.providerAccountId, entity: dataCoverage.entityType, status: dataCoverage.status, reasonCode: dataCoverage.reasonCode })
+          .from(dataCoverage).where(and(inArray(dataCoverage.providerAccountId, ids), inArray(dataCoverage.entityType, ['fills', 'positions']))),
+      ]) : [[], [], [], []]
+      const now = new Date()
+      return { asOf: now.toISOString(), items: accounts.map((account) => {
+        let streams: { name: string; kind: 'current' | 'history' }[] | null = null
+        try {
+          streams = registry.get(account.providerCode).capabilities.streams.map((stream) => ({ name: stream.name,
+            kind: stream.snapshotSemantics.positions !== undefined || stream.snapshotSemantics.cash_balances !== undefined ? 'current' as const : 'history' as const }))
+        } catch { /* adapter not available here: report the stored checkpoints only */ }
+        const own = checkpoints.filter((row) => row.account === account.id)
+        const scopes = tracked.filter((row) => row.account === account.id)
+        const next = scopes.map((row) => row.nextAttemptAt).sort((a, b) => a.getTime() - b.getTime())[0] ?? null
+        return { accountId: account.id, providerCode: account.providerCode, paused: account.disabledAt !== null,
+          recordsStored: stored.find((row) => row.account === account.id)?.records ?? 0,
+          ...accountSyncStatus({ now, lock: own.find((row) => row.syncName === 'portfolio-history'), checkpoints: own, streams,
+            fills: coverage.find((row) => row.account === account.id && row.entity === 'fills'),
+            positions: coverage.find((row) => row.account === account.id && row.entity === 'positions'),
+            continuation: { enrolled: scopes.length > 0 && account.disabledAt === null, workerRunning: trackingRuntime.running && trackingRuntime.accountIds.includes(account.id),
+              nextAttemptAt: next, failures: Math.max(0, ...scopes.map((row) => row.failures)) } }) }
+      }) }
+    })
+
     privateApi.post<{ Params: AccountParams; Querystring: { scope?: 'all' | 'current' | 'history'; source?: 'native' | 'predexon' } }>('/provider-accounts/:accountId/sync', {
       config: { rateLimit: { max: 5, timeWindow: '1 minute' } },
       schema: {
@@ -2080,6 +2213,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     }, async (request, reply) => {
       const account = await getOwnedProviderAccount(options.database, request.params.accountId, request.principalId!)
       if (!account) return reply.code(404).send(errorBody(request.id, 'not_found', 'The requested resource was not found.'))
+      // Ongoing acquisition follows the same policy as new acquisition; stored records stay readable either way.
+      if (account.kind === 'public_wallet' && refuseUnaccepted(account.providerCode, request, reply)) return reply
       try {
         const viaPredexon = request.query.source === 'predexon'
         if (viaPredexon && (account.providerCode !== 'polymarket' || account.kind !== 'public_wallet' || !predexonIngestion
@@ -2089,7 +2224,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
             && !(options.registry && options.config.nodeEnv === 'test'))) {
           return reply.code(422).send(errorBody(request.id, 'provider_live_disabled', 'Live account synchronization is disabled.'))
         }
-        const result = await (viaPredexon ? predexonIngestion! : ingestion).syncProviderAccount(account.id, request.query.scope)
+        // An interactive read must answer before the server's 10 s connection timeout: it stops at its checkpoints
+        // and reports partial; the next run (or background tracking) continues from there.
+        const result = viaPredexon ? await predexonIngestion!.syncProviderAccount(account.id, request.query.scope)
+          : await ingestion.syncProviderAccount(account.id, request.query.scope, { budgetMs: INTERACTIVE_SYNC_BUDGET_MS })
         if (result.status === 'failed') {
           const errors = new Set(result.streams.map((stream) => stream.errorCode))
           const kalshiSetupError = account.providerCode === 'kalshi' && ['kalshi_read_scope_unverified', 'kalshi_account_scope_unverified',

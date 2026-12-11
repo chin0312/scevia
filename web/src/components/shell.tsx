@@ -26,7 +26,6 @@ import { Layer, Menu, ToastProvider } from './overlays'
 import { SettingsModal } from './Settings'
 import { DataStatus, PORTFOLIO_SECTIONS, PortfolioSelector, WorkspaceGate } from './Workspace'
 import { Callout, cx } from './ui'
-import { backendRequest } from '../data/liveWorkspace'
 import { phrase } from '../lib/text'
 import { useFinanceCtx } from '../lib/financeContext'
 
@@ -206,19 +205,15 @@ function ActiveFinance({ children }: { children: ReactNode }) {
 /** Pages remount when the workspace changes, so no filter, selection or open panel carries over between portfolios. */
 function WorkspaceOutlet() {
   const { snapshot } = useActiveWorkspace()
-  const [readOnly, setReadOnly] = useState(false)
-  useEffect(() => {
-    if (!import.meta.env.PROD) return
-    let active = true
-    void backendRequest('product-capabilities').then((result) => {
-      if (active && (result as { readOnlyDemo?: boolean } | null)?.readOnlyDemo) setReadOnly(true)
-    }, () => undefined)
-    return () => { active = false }
-  }, [])
-  return <>
-    {readOnly && <Callout>Read-only demo. You can analyze scenarios and replay historical data. Saving changes and creating portfolios are disabled.</Callout>}
-    <Outlet key={snapshot.summary.id} />
-  </>
+  return <Outlet key={snapshot.summary.id} />
+}
+
+/** The public read-only demo says so once, above every page (including the start state). */
+function ReadOnlyNotice() {
+  const { access, retryAccess } = useActiveWorkspace()
+  if (access === 'unverified') return <Callout tone="warn">Couldn’t confirm your access, so portfolios are read-only for now.{' '}
+    {retryAccess && <button type="button" className="link" onClick={retryAccess}>Try again</button>}</Callout>
+  return access === 'public' ? <Callout>Read-only demo. You can analyze scenarios and replay historical data. Saving changes and creating portfolios are disabled.</Callout> : null
 }
 
 export function AppLayout() {
@@ -237,6 +232,7 @@ export function AppLayout() {
       <SettingsProvider onOpen={setSettingsTab}>
         <WorkspaceFromSettings>
         <TopNav open={open} />
+        <ReadOnlyNotice />
         <WorkspaceGate><WorkspaceOutlet /></WorkspaceGate>
         {palette && <CommandPalette onClose={() => setPalette(false)} open={open} />}
         {help && <HelpCentre tab={help} onClose={() => setHelp(null)} />}

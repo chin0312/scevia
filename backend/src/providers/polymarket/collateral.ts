@@ -6,6 +6,11 @@ export const polygonPusd = '0xc011a7e12a19f7b1f670d46f03b03f3342e82dfb'
 // CTF Exchange V2 deployments documented by Polymarket. Other exchange generations use different events.
 export const polygonCtfV2 = new Set(['0xe111180000d2663c0091e4f400237545b87b996b', '0xe2222d279d744050d28e00520010520000310f59'])
 const orderFilled = '0xd543adfd945773f1a62f74f0ee55a5e3b9b1a28262980ba90b1a89f2ea84d8ee'
+// CTF Exchange V1 and NegRisk CTF Exchange V1 (USDC.e collateral), documented by Polymarket, and their
+// `OrderFilled(bytes32 indexed orderHash, address indexed maker, address indexed taker, uint256 makerAssetId,
+// uint256 takerAssetId, uint256 makerAmountFilled, uint256 takerAmountFilled, uint256 fee)` event.
+export const polygonCtfV1 = new Set(['0x4bfb41d5b3570defd03c39a9a4d8de6bd8b8982e', '0xc5d563a36ae78145c45a50134d48a1215220f80a'])
+const orderFilledV1 = '0xd0a08e8c493f9c94f29311604c9de1b4e8c8d4c06bd0c789af57f2d65bfec0f6'
 const indexedAddress = /^0x0{24}[0-9a-f]{40}$/i
 const word = z.string().regex(/^0x[0-9a-f]{64}$/i)
 const quantity = z.string().regex(/^0x[0-9a-f]{1,16}$/i)
@@ -14,7 +19,8 @@ const address = /^0x[0-9a-f]{40}$/i
 export class PolymarketCollateralReader {
   constructor(private readonly endpoint: URL, private readonly transport: typeof fetch = fetch) {}
 
-  private async read(method: 'eth_chainId' | 'eth_getBlockByNumber' | 'eth_getTransactionReceipt' | 'eth_call', params: unknown[], signal: AbortSignal) {
+  private async read(method: 'eth_chainId' | 'eth_getBlockByNumber' | 'eth_getTransactionReceipt' | 'eth_call', params: unknown[], signal: AbortSignal,
+    maxBytes = 64_000) {
     let response: Response
     try {
       response = await this.transport(this.endpoint, { method: 'POST', redirect: 'error',
@@ -35,7 +41,7 @@ export class PolymarketCollateralReader {
         const { done, value } = await reader.read()
         if (done) break
         size += value.byteLength
-        if (size > 64_000) throw new Error('response size')
+        if (size > maxBytes) throw new Error('response size')
         chunks.push(value)
       }
       return z.object({ jsonrpc: z.literal('2.0'), id: z.literal(1), result: z.unknown(), error: z.never().optional() })
@@ -107,6 +113,67 @@ export class PolymarketCollateralReader {
       transactionHash: receipt.transactionHash, blockHash: canonical.hash, blockNumber: canonical.number, observedAt, items, fills }
   }
 
+  /** The latest finalized Polygon block, after confirming the endpoint serves chain 137. */
+  async finalizedBlock(signal: AbortSignal) {
+    const chain = quantity.safeParse(await this.read('eth_chainId', [], signal))
+    if (!chain.success || BigInt(chain.data) !== 137n) throw new ProviderAdapterError('polymarket_polygon_chain_mismatch', false)
+    const block = z.object({ hash: word, number: quantity }).parse(await this.read('eth_getBlockByNumber', ['finalized', false], signal))
+    return { hash: block.hash.toLowerCase(), number: BigInt(block.number) }
+  }
+
+  /**
+   * The wallet's own order fills in one transaction, from its receipt in a finalized, canonical block: every
+   * `OrderFilled` log of a documented CTF exchange (V1 or V2) whose maker is the wallet. That is the wallet's side of
+   * each of its orders, whether it was the resting or the taking order. Amounts are in collateral and share base units
+   * (6 decimals). `not_finalized` means a later read can still verify it; `failed` means the transaction can't be.
+   */
+  async orderFillEvidence(wallet: string, transaction: string, finalized: { number: bigint }, signal: AbortSignal): Promise<OrderFillEvidence> {
+    checkScope(wallet, [transaction])
+    const receipt = decodeOrderFills(wallet, transaction, await this.read('eth_getTransactionReceipt', [transaction], signal, 2_000_000), finalized)
+    if (receipt.status !== 'pending_block') return receipt
+    const block = blockSchema.parse(await this.read('eth_getBlockByNumber', [receipt.blockNumber, false], signal))
+    return confirmBlock(receipt, block.hash)
+  }
+
+  /** `orderFillEvidence` for many transactions in two JSON-RPC batch requests (receipts, then their blocks). Throws
+   *  when the endpoint doesn't answer the batch in full, so the caller can read them one at a time instead. */
+  async orderFillEvidenceBatch(wallet: string, transactions: string[], finalized: { number: bigint }, signal: AbortSignal) {
+    checkScope(wallet, transactions)
+    const receipts = await this.readBatch(transactions.map((hash) => ['eth_getTransactionReceipt', [hash]] as const), signal)
+    const decoded = transactions.map((hash, index) => decodeOrderFills(wallet, hash, receipts[index], finalized))
+    const blocks = [...new Set(decoded.flatMap((item) => item.status === 'pending_block' ? [item.blockNumber] : []))]
+    const hashes = new Map((blocks.length ? await this.readBatch(blocks.map((number) => ['eth_getBlockByNumber', [number, false]] as const), signal) : [])
+      .map((raw, index) => [blocks[index]!, blockSchema.parse(raw).hash] as const))
+    return new Map(transactions.map((hash, index) => {
+      const item = decoded[index]!
+      return [hash, item.status === 'pending_block' ? confirmBlock(item, hashes.get(item.blockNumber)!) : item] as const
+    }))
+  }
+
+  private async readBatch(calls: readonly (readonly ['eth_getTransactionReceipt' | 'eth_getBlockByNumber', unknown[]])[], signal: AbortSignal) {
+    let response: Response
+    try {
+      response = await this.transport(this.endpoint, { method: 'POST', redirect: 'error',
+        signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]), headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(calls.map(([method, params], index) => ({ jsonrpc: '2.0', id: index + 1, method, params }))) })
+    } catch {
+      throw new ProviderAdapterError('polymarket_polygon_transport_failed', true)
+    }
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {})
+      throw new ProviderAdapterError('polymarket_polygon_batch_unavailable', true)
+    }
+    const text = await response.text()
+    if (text.length > 8_000_000) throw new ProviderAdapterError('polymarket_polygon_invalid_response', false)
+    const parsed = z.array(z.object({ jsonrpc: z.literal('2.0'), id: z.number().int(), result: z.unknown(), error: z.never().optional() }))
+      .safeParse((() => { try { return JSON.parse(text) } catch { return null } })())
+    const byId = new Map(parsed.success ? parsed.data.map((item) => [item.id, item.result] as const) : [])
+    if (!parsed.success || byId.size !== calls.length || calls.some((_, index) => !byId.has(index + 1))) {
+      throw new ProviderAdapterError('polymarket_polygon_batch_unavailable', true)
+    }
+    return calls.map((_, index) => byId.get(index + 1))
+  }
+
   async standardCtfResolution(condition: string, positions: readonly string[], signal: AbortSignal) {
     if (!word.safeParse(condition).success || positions.length !== 2 || new Set(positions).size !== 2
       || positions.some((token) => !/^\d{1,78}$/.test(token))) return null
@@ -153,6 +220,84 @@ export class PolymarketCollateralReader {
         blockNumber: block.number, wallet: wallet.toLowerCase(), units: units.toString(), finality: 'finalized' } })
   }
 }
+
+const blockSchema = z.object({ hash: word, number: quantity })
+
+function checkScope(wallet: string, transactions: string[]) {
+  if (!address.test(wallet) || transactions.some((hash) => !word.safeParse(hash).success)) {
+    throw new ProviderAdapterError('polymarket_polygon_invalid_evidence_scope', false)
+  }
+}
+
+type DecodedReceipt = OrderFillEvidence | { status: 'pending_block'; blockNumber: string; blockHash: string; fills: OrderFillEvidenceFill[] }
+
+/**
+ * The wallet's own order fills in one transaction's receipt: every `OrderFilled` log of a documented CTF exchange (V1
+ * or V2) whose maker is the wallet, which is the wallet's side of each of its orders, resting or taking. Amounts are
+ * share and collateral base units (6 decimals). A receipt in a finalized block still needs its block confirmed
+ * canonical (`pending_block`). `not_finalized` can verify later; `failed` can't.
+ */
+function decodeOrderFills(wallet: string, transaction: string, raw: unknown, finalized: { number: bigint }): DecodedReceipt {
+  if (raw === null || raw === undefined) return { status: 'not_finalized', reason: 'polygon_receipt_not_found' }
+  const receipt = z.object({ transactionHash: word, blockNumber: quantity, blockHash: word, status: quantity,
+    logs: z.array(z.object({ address: z.string(), topics: z.array(word).max(4), data: z.string(),
+      logIndex: quantity, removed: z.boolean().optional() })).max(5000),
+  }).safeParse(raw)
+  if (!receipt.success || receipt.data.transactionHash.toLowerCase() !== transaction.toLowerCase()) {
+    return { status: 'failed', reason: 'polygon_receipt_invalid' }
+  }
+  if (BigInt(receipt.data.status) !== 1n) return { status: 'failed', reason: 'polygon_transaction_reverted' }
+  if (BigInt(receipt.data.blockNumber) > finalized.number) return { status: 'not_finalized', reason: 'polygon_block_not_finalized' }
+  const maker = '0x' + '0'.repeat(24) + wallet.slice(2).toLowerCase()
+  const fills: OrderFillEvidenceFill[] = []
+  for (const log of receipt.data.logs) {
+    const exchange = log.address.toLowerCase()
+    if (log.removed || log.topics.length !== 4 || log.topics[2]!.toLowerCase() !== maker) continue
+    const v2 = polygonCtfV2.has(exchange) && log.topics[0]!.toLowerCase() === orderFilled
+    const v1 = polygonCtfV1.has(exchange) && log.topics[0]!.toLowerCase() === orderFilledV1
+    if (!v1 && !v2) continue
+    if (!(v2 ? /^0x[0-9a-f]{448}$/i : /^0x[0-9a-f]{320}$/i).test(log.data)) return { status: 'failed', reason: 'polygon_order_fill_log_invalid' }
+    const words = log.data.slice(2).match(/.{64}/g)!.map((value) => BigInt('0x' + value))
+    let buy: boolean, token: bigint, shares: bigint, collateral: bigint
+    const fee = words[4]!
+    if (v2) {
+      const [side, id, makerAmount, takerAmount] = words as [bigint, bigint, bigint, bigint]
+      if (side !== 0n && side !== 1n) return { status: 'failed', reason: 'polygon_order_fill_log_invalid' }
+      buy = side === 0n; token = id; shares = buy ? takerAmount : makerAmount; collateral = buy ? makerAmount : takerAmount
+    } else {
+      const [makerAsset, takerAsset, makerAmount, takerAmount] = words as [bigint, bigint, bigint, bigint]
+      // One side of a V1 order is always collateral (asset id 0).
+      if ((makerAsset === 0n) === (takerAsset === 0n)) return { status: 'failed', reason: 'polygon_order_fill_log_invalid' }
+      buy = makerAsset === 0n; token = buy ? takerAsset : makerAsset; shares = buy ? takerAmount : makerAmount; collateral = buy ? makerAmount : takerAmount
+    }
+    if (token === 0n || shares === 0n || collateral === 0n) return { status: 'failed', reason: 'polygon_order_fill_log_invalid' }
+    fills.push({ generation: v2 ? 'v2' : 'v1', exchange, logIndex: BigInt(log.logIndex).toString(), instrument: token.toString(),
+      side: buy ? 'BUY' : 'SELL', quantity: pusdAmount(shares), grossCollateral: pusdAmount(collateral), fee: pusdAmount(fee) })
+  }
+  return { status: 'pending_block', blockNumber: receipt.data.blockNumber, blockHash: receipt.data.blockHash.toLowerCase(), fills }
+}
+
+function confirmBlock(receipt: Extract<DecodedReceipt, { status: 'pending_block' }>, canonicalHash: string): OrderFillEvidence {
+  if (canonicalHash.toLowerCase() !== receipt.blockHash) return { status: 'failed', reason: 'polygon_block_not_canonical' }
+  return { status: 'verified', blockNumber: BigInt(receipt.blockNumber).toString(), blockHash: receipt.blockHash, fills: receipt.fills }
+}
+
+export interface OrderFillEvidenceFill {
+  generation: 'v1' | 'v2'
+  exchange: string
+  logIndex: string
+  instrument: string
+  side: 'BUY' | 'SELL'
+  /** Shares, 6 decimals. */
+  quantity: string
+  /** Collateral exchanged before the fee, 6 decimals. */
+  grossCollateral: string
+  /** The event's fee field, in base units of the exchange's fee asset, 6 decimals. */
+  fee: string
+}
+export type OrderFillEvidence =
+  | { status: 'verified'; blockNumber: string; blockHash: string; fills: OrderFillEvidenceFill[] }
+  | { status: 'not_finalized' | 'failed'; reason: string }
 
 function pusdAmount(units: bigint) {
   return (units / 1_000_000n).toString() + '.' + (units % 1_000_000n).toString().padStart(6, '0')

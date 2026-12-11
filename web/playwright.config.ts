@@ -13,10 +13,10 @@ export default defineConfig({
     trace: 'retain-on-failure',
   },
   projects: [
-    { name: 'app', testIgnore: /live\.spec\.ts/ },
+    { name: 'app', testIgnore: /(live|onboarding)\.spec\.ts/ },
     // Backend-connected pages against representative contract fixtures: the development connection is enabled (no
     // backend token, so the proxy never forwards) and every backend request is answered by route interception.
-    { name: 'live-contracts', testMatch: /live\.spec\.ts$/, use: { baseURL: 'http://localhost:4174' } },
+    { name: 'live-contracts', testMatch: /(live|onboarding)\.spec\.ts$/, use: { baseURL: 'http://localhost:4174' } },
   ],
   webServer: [{
     command: 'npx vite --port 4173 --strictPort',

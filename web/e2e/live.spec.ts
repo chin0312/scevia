@@ -16,6 +16,8 @@ async function backend(page: Page, override: Handler = () => undefined) {
     const reply = (body: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
     if (o) return reply(o.body, o.status)
     if (path === 'portfolios') return reply({ items: [] })
+    // An owner's development connection (access is fail-closed: without an answer, no owner controls).
+    if (path === 'product-capabilities') return reply({ readOnlyDemo: false })
     if (path === 'demo/refresh') { refreshed = true; return reply({ ...fx.demo, refresh: [{ status: 'observed' }, { status: 'observed' }] }) }
     // The authoritative Sample (GET /sample; /demo is its alias).
     if (path === 'sample' || path === 'demo') return reply(fx.demo)

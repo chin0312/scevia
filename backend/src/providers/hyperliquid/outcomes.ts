@@ -1,5 +1,6 @@
 import { Decimal } from 'decimal.js'
 import { z } from 'zod'
+import { normalizedRecordSchema } from '../../domain/model.js'
 
 export const hyperliquidAccountAddress = z.string().regex(/^0x[0-9a-f]{40}$/i).transform((value) => value.toLowerCase())
 export const hyperliquidOutcomeId = z.string().regex(/^[1-9][0-9]{0,8}$/)
@@ -127,6 +128,17 @@ export function hyperliquidCatalog(meta: { outcomes: unknown[]; questions?: unkn
   return supported
 }
 
+/** The canonical market record of a supported outcome, as discovery and account acquisition both register it. */
+export function hyperliquidMarketRecord(row: HyperliquidCatalogRow, lifecycle: 'open' | 'closed' | 'unknown', retrievedAt: Date) {
+  return normalizedRecordSchema.parse({ kind: 'market', externalEventId: row.eventId, externalMarketId: row.id,
+    eventName: row.eventName, marketTitle: row.title, marketLifecycle: lifecycle, eventLifecycle: 'unknown',
+    settlementAssetCode: 'USDC', rawPayload: {}, sourceUpdatedAt: retrievedAt.toISOString(),
+    eventSourceUpdatedAt: retrievedAt.toISOString(), eventResolvesAt: row.resolvesAt.toISOString(), eventDescription: null,
+    resolutionRules: row.rules, settlementRules: null,
+    outcomes: row.outcomes.map((leg) => ({ externalId: leg.id, name: leg.side.toUpperCase(), outcomeType: leg.side,
+      payoutAmount: null, settlementAssetCode: 'USDC' })) })
+}
+
 export class OutcomeNotListed extends Error {}
 export class OutcomeDefinitionConflict extends Error {}
 
@@ -188,6 +200,12 @@ export class HyperliquidOutcomes {
     return { rawCount, excludedByFamily, markets: supported.filter((row) => row.deadline.getTime() > Date.now()), supportedCount: supported.length }
   }
 
+  /** Every supported outcome Hyperliquid still lists, including those past their trading deadline. */
+  async supportedOutcomes(signal: AbortSignal) {
+    await this.coverage(signal)
+    return this.catalog!.rows.supported
+  }
+
   async discover(signal: AbortSignal) {
     return (await this.coverage(signal)).markets
   }
@@ -237,9 +255,12 @@ export class HyperliquidOutcomes {
     return z.object({ balances: z.array(z.unknown()).max(2000) }).parse(reply).balances
   }
 
-  async accountFills(address: string, signal: AbortSignal) {
+  /** The account's fills from `startTime` (ms, inclusive), oldest first, at most 2,000 per reply. The venue keeps only
+   *  the 10,000 most recent fills of an account. */
+  async accountFillsByTime(address: string, startTime: number, signal: AbortSignal) {
     const user = hyperliquidAccountAddress.parse(address)
-    const reply = await this.info({ type: 'userFills', user, aggregateByTime: false }, signal, 1_500_000)
+    if (!Number.isSafeInteger(startTime) || startTime < 0) throw new Error('hyperliquid_fill_window_invalid')
+    const reply = await this.info({ type: 'userFillsByTime', user, startTime, aggregateByTime: false }, signal, 1_500_000)
     return z.array(z.unknown()).max(2000).parse(reply)
   }
 
