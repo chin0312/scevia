@@ -112,3 +112,16 @@ Rollback: redeploy `c02acbd`. If the Sample or evidence import must be undone, r
 - **Rollback:** redeploy `c02acbd` (`railway redeploy --commit c02acbd…`) and unset the three added variables. The imported rows are additive and readable by the previous executable. Restoring the backup is a separate, approved operation on a new instance.
 
 Production acceptance passed at the public URL; see `PERFORMANCE.md`.
+
+### PR #25 production release record (2026-12-10 UTC): CoinGecko benchmarking
+
+- **Revision:** PR #25 squash-merged as `a98083b7a950f196428bb64f8c87a76035f6df33`, tree identical to the approved HEAD `a410fb6`. Required CI (`backend`, `check`) passed on both. Production previously ran `0dc72c2` (deployment `473314f8`). The service still has no deployment triggers; this release was deployed manually.
+- **Schema and data:** no migrations or dependency changes since `0dc72c2`. No database writes, no volume change, no Sample import or refresh. Rollback stays schema-compatible.
+- **Configuration (set with `--skip-deploys`, then one deploy):**
+  - added `COINGECKO_PRO_API_KEY` (server-side, piped from the local environment, never printed) and `HOSTED_COINGECKO_BENCHMARK_AUTHORIZED=YES`;
+  - unchanged: `hosted_demo`, `public_demo`, the public owner, database TLS, CORS, `REQUESTS_PER_MINUTE=600`, `PUBLIC_DEMO_CAPTURED_VALUATION`, `HOSTED_SAMPLE_DATA_AUTHORIZED`, `DEMO_DATASET_PATH`; no other CoinGecko gate was set, so FX, forecast, Hyperliquid and underlying context stay off.
+- **Authorization:** the key's `/key` plan is reported as "Other" with Analyst-level limits (500 per minute, 500,000 monthly credits). CoinGecko's pricing page lists Analyst under the commercial licence ("Data provided by CoinGecko" plus a hyperlink; no redistribution). The maintainer confirmed on 2026-12-10 that this key's plan permits hosted display. If it is the hackathon key, access ends 31 Dec 2026; set `HOSTED_COINGECKO_BENCHMARK_AUTHORIZED=NO` before then unless a paid plan replaces it.
+- **Deploy:** `railway redeploy --commit a98083b…` at 17:34:46 UTC; deployment `0e01d350` live at 17:36:49 UTC. A 2-second probe saw one `/readyz` 502 at 17:36:41 during the switchover (under 10 s, versus about one minute for PR #16).
+- **Rollback:** redeploy `0dc72c2` (`railway redeploy --commit 0dc72c233bbc9e7dee043e6672f4906634562916`) and remove the two variables. To disable benchmarks only, set `HOSTED_COINGECKO_BENCHMARK_AUTHORIZED=NO` and redeploy as-is: the capability turns off and the UI shows no control.
+
+Production acceptance: see `BENCHMARKS.md` (Production acceptance).
