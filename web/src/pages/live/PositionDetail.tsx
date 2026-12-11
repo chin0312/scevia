@@ -7,7 +7,7 @@ import { useEffect, useState } from 'react'
 import { Drawer } from '../../components/overlays'
 import { Button, Chip, PlatformBadge } from '../../components/ui'
 import { EpisodeDrawer } from './Episodes'
-import type { Episode } from '../../data/live/episodes'
+import { readStoredReferenceHistory, type Episode } from '../../data/live/episodes'
 import { Icon } from '../../components/Icon'
 import { LineChart } from '../../components/charts'
 import { OfficialLinkAction } from '../../components/OfficialLink'
@@ -127,12 +127,12 @@ export function PositionLedger({ portfolioId, instrument, account, asset, asOf, 
         <thead><tr><th scope="col">Date</th><th scope="col">Type</th><th scope="col" className="r">Quantity</th><th scope="col" className="r">Price</th><th scope="col" className="r">Amount</th><th scope="col" className="r">Fee</th></tr></thead>
         <tbody>{cur.items.map((x) => <tr key={x.key} className={x.inclusion !== 'included' ? 't3' : undefined}>
           <td>{x.timestamp ? instant(x.timestamp) : 'Unavailable'}</td>
-          <td>{x.type ? x.type.replaceAll('_', ' ') : 'Unknown'}{x.hypothetical ? <small className="t3"> hypothetical</small> : null}{x.inclusion !== 'included' ? <small className="t3"> {x.inclusion.replaceAll('_', ' ')}, not in results</small> : null}</td>
+          <td>{x.type ? x.type.replaceAll('_', ' ') : 'Unknown'}{x.hypothetical ? <small className="t3"> hypothetical</small> : null}{x.inclusion !== 'included' ? <small className="t3"> {x.inclusion.replaceAll('_', ' ')}, not in results{x.association === 'same_event_not_in_results' ? ' (same event as a posted record)' : ''}</small> : null}</td>
           <td className="r num">{x.quantity ?? '—'}</td><td className="r num">{x.price ?? '—'}</td>
           <td className="r num">{x.amount == null ? '—' : native(x.amount, x.asset ?? asset)}</td>
           <td className="r num">{x.fee == null ? <span aria-label="Fee not recorded">—</span> : native(x.fee, x.asset ?? asset)}</td></tr>)}</tbody>
       </table></div>
-      <div className="foot"><span className="t3">{count(cur.total, 'transaction')}{episode ? ' in this position cycle' : ''}, reconstructed {instant(cur.asOf)}.{cur.mode === 'sample' ? ' Sample executions are hypothetical, at recorded reference prices.' : ''}</span>
+      <div className="foot"><span className="t3">{count(cur.total, 'transaction')}{episode ? ' in this position cycle, by ledger event' : ''}, reconstructed {instant(cur.asOf)}.{episode && cur.unassociated?.total ? ` ${count(cur.unassociated.total, 'other record')} of this position ${cur.unassociated.total === 1 ? 'belongs' : 'belong'} to no posted event.` : ''}{cur.mode === 'sample' ? ' Sample executions are hypothetical, at recorded reference prices.' : ''}</span>
         {pages > 1 && <span className="row"><Button size="sm" variant="ghost" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>Previous</Button><span className="t3 tnum">{page + 1} / {pages}</span><Button size="sm" variant="ghost" disabled={page >= pages - 1} onClick={() => setPage((p) => p + 1)}>Next</Button></span>}</div>
     </>}
   </>
@@ -157,15 +157,22 @@ const linkState = (d: MarketDetail | EventDetail | 'error' | null, what: string)
 
 /** Recorded reference history for one instrument over the 30 days before the cutoff. Observations only: nothing is
  *  filled between them, and missing hourly closes are counted. */
-function MarketHistory({ instrument, asOf }: { instrument: string; asOf: string }) {
+function MarketHistory({ instrument, asOf, stored }: { instrument: string; asOf: string; stored?: { portfolioId: string; instrument: string; account: string } }) {
   const [h, setH] = useState<HistoryResult | 'error' | null>(null)
+  const storedKey = stored ? `${stored.portfolioId}|${stored.instrument}|${stored.account}` : null
   useEffect(() => {
     let live = true
     const through = asOf, from = new Date(Date.parse(asOf) - 30 * 86_400_000).toISOString()
-    collectHistory({ instrumentId: instrument, from, through }, (body) => backendRequest('market-references/history', body) as Promise<HistoryPageDto>, 4)
-      .then((r) => live && setH(r), () => live && setH('error'))
+    // The public read-only demo reads stored observations only: no acquisition request, no writes.
+    const read: Promise<HistoryResult> = stored ? readStoredReferenceHistory(stored.portfolioId, { asOf, instrument: stored.instrument, account: stored.account }).then((x) => {
+      const obs = x.observations.map((o) => ({ t: o.at, price: o.price, observedAt: o.at, retrievedAt: o.at, method: o.method }))
+      return { instrumentId: x.instrumentId ?? instrument, requested: x.window, observations: obs, opening: null,
+        observed: { from: obs[0]?.t ?? null, through: obs.at(-1)?.t ?? null }, queried: null, missingHourlyCloses: [], partial: x.truncated, incomplete: false,
+        coverage: obs.length ? 'observations_only' : 'unavailable' } satisfies HistoryResult
+    }) : collectHistory({ instrumentId: instrument, from, through }, (body) => backendRequest('market-references/history', body) as Promise<HistoryPageDto>, 4)
+    read.then((r) => live && setH(r), () => live && setH('error'))
     return () => { live = false }
-  }, [instrument, asOf])
+  }, [instrument, asOf, storedKey]) // eslint-disable-line react-hooks/exhaustive-deps
   if (h === null) return <div className="skeleton" style={{ height: 120 }} aria-busy="true" />
   if (h === 'error' || h.observations.length === 0) return <p className="unavailable">{h === 'error' ? 'The backend’s reference history isn’t available for this instrument.' : 'No recorded reference observations in the 30 days before the cutoff.'}</p>
   const data = h.observations.map((o) => o.price)
@@ -182,7 +189,7 @@ function MarketHistory({ instrument, asOf }: { instrument: string; asOf: string 
 export function LivePositionDetail({ id, exp, asset, onClose, onBack }: { id: string; exp: Exposure; asset: string; onClose: () => void; onBack?: () => void }) {
   const i = exp.instruments.find((x) => positionKey(x) === id)
   const { market, event } = useMarketContext(i)
-  const { portfolioId } = useLive()
+  const { portfolioId, readOnlyDemo } = useLive()
   const cl = useClassification(portfolioId, i, exp.asOf)
   if (!i) return <Drawer title="Position" onClose={onClose}><div className="empty"><p>This position is no longer in the portfolio.</p></div></Drawer>
   const t = i.tracked
@@ -234,7 +241,7 @@ export function LivePositionDetail({ id, exp, asset, onClose, onBack }: { id: st
       {/* History is recorded on catalog instruments: a Sample capture's outcome reads its canonical instrument's history. */}
       {market === null ? <div className="skeleton" style={{ height: 120 }} aria-busy="true" />
         : (() => { const id = !md ? null : md.identity.kind === 'canonical' ? i.instrument : md.outcomes.find((o) => o.id === i.instrument)?.canonicalInstrumentId ?? null
-          return id ? <MarketHistory instrument={id} asOf={exp.asOf} /> : <p className="unavailable">This holding has no catalog instrument with recorded reference history.</p> })()}
+          return id ? <MarketHistory instrument={id} asOf={exp.asOf} stored={readOnlyDemo ? { portfolioId, instrument: i.instrument, account: i.account } : undefined} /> : <p className="unavailable">This holding has no catalog instrument with recorded reference history.</p> })()}
       {(md?.settlementRules || md?.event.resolutionRules) && <details className="ov-evidence"><summary>Contract settlement rules</summary><p className="t2 dd-rules">{md.settlementRules ?? md.event.resolutionRules}</p></details>}
       {ed && <div className="row dd-event"><span className="t3">Event page</span><OfficialLinkAction state={ed.official} /></div>}
     </> },

@@ -493,8 +493,9 @@ button.pb-row:focus-visible { outline: 2px solid var(--color-focus-ring); outlin
 .hm-t.compact .mx-btn { min-width: 48px; padding: var(--space-1) var(--space-2); }
 .hm-t.compact th[scope="row"] { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
 /* Long tab strips and segmented controls scroll within their row on narrow screens instead of widening the page. */
-.comp > .tabs, .overlap > .tabs, .comp-bar > .tabs, .comp-bar > .seg, .research-view .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
-.comp-bar > .seg button, .comp-bar > .tabs button { flex: 0 0 auto; }
+.comp > .tabs, .drawer-b > .tabs, .overlap > .tabs, .comp-bar > .tabs, .comp-bar > .seg, .research-view .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.comp-bar > .seg button, .drawer-b > .tabs button, .comp-bar > .tabs button { flex: 0 0 auto; }
+.drawer-b > .tabs { flex-shrink: 0; }
 /* Trading research views (Sample and backend) */
 .res-tabs { padding-bottom: 0; }
 .res-tabs .tabs, .attr-ctl > .tabs, .attr-ctl > .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
@@ -700,6 +701,8 @@ button.hist-b:not(:disabled):hover { filter: brightness(1.15); }
 .legend-row .lg-buy { background: var(--color-text-primary); }
 .legend-row .lg-sell { border: 2px solid var(--color-text-primary); }
 .legend-row .lg-settle { background: var(--color-warn-fg); border-radius: 0; transform: rotate(45deg) scale(0.8); }
+.legend-row .lg-glyph { width: 12px; height: 12px; vertical-align: middle; overflow: visible; }
+.exec-chart .ref-dot { fill: var(--color-data-1); }
 .cal-nav { justify-content: flex-start; }
 .cal-month { min-width: 9rem; text-align: center; font-weight: var(--font-weight-semibold); }
 .cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: var(--space-1); }
@@ -714,6 +717,7 @@ button.hist-b:not(:disabled):hover { filter: brightness(1.15); }
 .cal-cell.partial { border-style: dashed; border-color: var(--color-warn-fg); }
 .cal-cell.has:hover { border-color: var(--color-border-strong); }
 .cal-cell.on { outline: 2px solid var(--color-accent-solid); outline-offset: -1px; }
+.cal-cell.out { background: transparent; border-style: dotted; }
 .cal-cell:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 1px; }
 .cal-cell:disabled { cursor: default; }
 .cal-cell:disabled:not(.has) { opacity: 1; }

@@ -14,10 +14,18 @@ export interface PositionTransaction {
   quantity: string | null; price: string | null; amount: string | null; fee: string | null; asset: string | null
   /** True for the Sample's explicitly hypothetical executions. */
   hypothetical: boolean
+  /** How the record maps to the ledger (episode scope): one of its posted events, an event left out of results
+   *  (conflicting evidence), or no posted event. Membership comes from the ledger event's sources, never from time. */
+  association: 'posted_event' | 'same_event_not_in_results' | 'no_posted_event' | null
+  episodes: string[]
 }
 export interface PositionTransactions { asOf: string; mode: string | null; total: number; offset: number; items: PositionTransaction[]; catalog: { marketId: string | null; eventId: string | null }
   /** Every episode of this account + instrument (open and closed), from the same ledger. */
-  episodes: Episode[] }
+  episodes: Episode[]
+  /** `ledger_event_sources` when records are scoped to an episode by ledger identity. */
+  membership: 'ledger_event_sources' | 'position' | null
+  /** Records of the position that belong to no posted event, with their inclusion states. */
+  unassociated: { total: number; inclusion: string[] } | null }
 
 export function readPositionTransactions(raw: unknown): PositionTransactions {
   if (!isObj(raw) || !isObj(raw.transactions) || !Array.isArray(raw.transactions.items)) throw new ContractError('position_detail')
@@ -25,9 +33,14 @@ export function readPositionTransactions(raw: unknown): PositionTransactions {
   return { asOf: s(raw.asOf) ?? '', mode: s(raw.mode), total: typeof t.total === 'number' ? t.total : 0, offset: typeof t.offset === 'number' ? t.offset : 0,
     episodes: Array.isArray(raw.episodes) ? raw.episodes.filter(isObj).map(readEpisode) : [],
     catalog: { marketId: s(cat.marketId), eventId: s(cat.eventId) },
+    membership: t.membership === 'ledger_event_sources' || t.membership === 'position' ? t.membership : null,
+    unassociated: isObj(t.unassociated) && typeof t.unassociated.total === 'number' ? { total: t.unassociated.total,
+      inclusion: Array.isArray(t.unassociated.inclusion) ? t.unassociated.inclusion.filter((x): x is string => typeof x === 'string') : [] } : null,
     items: (t.items as unknown[]).filter(isObj).flatMap((r) => { const o = isObj(r.observation) ? r.observation : {}, key = s(r.key)
       return key ? [{ key, inclusion: s(r.inclusion) ?? 'unknown', type: s(o.type), timestamp: s(o.timestamp), quantity: s(o.quantity), price: s(o.price),
-        amount: s(o.amount), fee: s(o.fee), asset: s(o.asset), hypothetical: (s(o.id) ?? '').startsWith('simulation:') }] : [] }) }
+        amount: s(o.amount), fee: s(o.fee), asset: s(o.asset), hypothetical: (s(o.id) ?? '').startsWith('simulation:'),
+        association: r.association === 'posted_event' || r.association === 'same_event_not_in_results' || r.association === 'no_posted_event' ? r.association : null,
+        episodes: Array.isArray(r.episodes) ? r.episodes.filter((x): x is string => typeof x === 'string') : [] }] : [] }) }
 }
 
 export function readLivePositionTransactions(portfolioId: string, instrumentId: string, account: string, t: typeof fetch = fetch, asOf?: string,

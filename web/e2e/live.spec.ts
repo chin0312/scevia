@@ -140,8 +140,12 @@ test('Analytics: trading statistics and the daily realized calendar read the bac
       historyCoverage: { declaredComplete: 1, total: 1 }, reporting: { currency: 'USD', missingReference: 1, netRealized: null, knownSubtotal: '0.5' },
       totals: [{ asset: 'USDC', netRealized: '1.5', completeness: 'complete', realizedDays: 2, unknownPostings: 0 }],
       days: [{ day: '2026-12-02', assets: [asset('USDC', 'executions_without_realization', '0', '0')] },
-        { day: '2026-12-03', assets: [asset('USDC', 'complete', '1', null)] },
-        { day: '2026-12-04', assets: [asset('USDC', 'complete', '0.5', '0.5')] }] } }
+        { day: '2026-12-06', assets: [asset('USDC', 'complete', '1', null)] }] } }
+    // The day drill-down lists the actual postings: two partial exits (+0.4 and +0.6), never the position's total.
+    if (path.endsWith('/analytics/realized-day')) return { body: { day: q.get('day'), summary: { day: q.get('day'), assets: [asset('USDC', 'complete', '1', null)] },
+      pagination: { total: 2, offset: 0, limit: 25 }, items: ['0.4', '0.6'].map((realized, k) => ({ eventId: 'e' + k, kind: 'trading', type: 'sell', at: `2026-12-06T0${k + 1}:00:00.000Z`,
+        venue: 'polymarket', account: 'a', asset: 'USDC', instrument: 'i1', quantityDelta: '-2', price: '0.7', fee: null, feeAsset: null, realized, resultKnown: true, reporting: null,
+        episodes: [], market: 'm1', title: 'Partial exit market', outcome: 'yes' })) } }
     return undefined
   })
   await openDemo(page, '/analytics')
@@ -149,13 +153,20 @@ test('Analytics: trading statistics and the daily realized calendar read the bac
   await expect(card.locator('.tile', { hasText: 'Profit factor' })).toContainText('1.64')
   await expect(card.getByRole('table', { name: 'Trading statistics' })).toContainText('50%')
   const cal = page.locator('#pnl-calendar')
-  // A day without a USD reference has no figure; an activity-only day is not shown as zero.
-  await expect(cal.getByRole('gridcell', { name: /^Dec 3, 2026: result in the day breakdown, incomplete/ })).toContainText('See day')
-  await expect(cal.getByRole('gridcell', { name: /^Dec 2, 2026: executions, nothing realized/ })).toBeVisible()
+  // A day without a USD reference has no figure; a day before the Analytics period can't be opened.
+  await expect(cal.getByRole('gridcell', { name: /^Dec 6, 2026: result in the day breakdown, incomplete/ })).toContainText('See day')
+  await expect(cal.getByRole('gridcell', { name: /^Dec 2, 2026: outside the period/ })).toBeDisabled()
   await expect(cal).toContainText('Incomplete in USD')
-  await cal.getByRole('gridcell', { name: /^Dec 3, 2026/ }).click()
+  await cal.getByRole('gridcell', { name: /^Dec 6, 2026/ }).click()
   await expect(cal).toContainText('+1.00 USDC')
-  expect(calls.some((c) => c.includes('realized-calendar?') && c.includes('month=2026-12'))).toBe(true)
+  const postings = cal.getByRole('table', { name: /^Postings on Dec 6, 2026/ })
+  await expect(postings.getByRole('row')).toHaveCount(3)
+  await expect(postings).toContainText('+0.40 USDC')
+  await expect(postings).toContainText('+0.60 USDC')
+  // Statistics read the summary view once; the calendar is bounded by the same period.
+  expect(calls.some((c) => c.includes('position-episodes?') && c.includes('view=summary'))).toBe(true)
+  expect(calls.some((c) => c.includes('realized-calendar?') && c.includes('month=2026-12') && c.includes('from='))).toBe(true)
+  expect(calls.some((c) => c.includes('realized-day?') && c.includes('day=2026-12-06'))).toBe(true)
 })
 
 test('reporting currency: backend FX per currency, no figure or zero P&L without a reference, recovery to USD, no workspace reload', async ({ page }) => {
