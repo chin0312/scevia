@@ -442,7 +442,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const reads = readCache({
     routes: new Map([
       ...['/analytics/performance', '/analytics/reporting-performance', '/analytics/allocation-history', '/analytics/exposure',
-        '/analytics/denominations', '/analytics/settlement', '/analytics/resolved-positions', '/analytics/trade-research']
+        '/analytics/denominations', '/analytics/settlement', '/analytics/resolved-positions', '/analytics/trade-research',
+        '/analytics/position-episodes', '/analytics/realized-calendar']
         .map((path) => [v1(path), 'always'] as const),
       // Reusable only when the response is fixed by its own cutoff (an authorized capture, or an explicit asOf).
       ...['/tracking/valuation', '/accounting/position-detail', '/accounting/instrument-catalog', '/accounting'].map((path) => [v1(path), 'opt_in'] as const),

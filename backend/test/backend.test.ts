@@ -4665,10 +4665,40 @@ it('tracks catalog-backed manual records and derives exact posted exit-fill rese
   }), headers })
   expect(translated.statusCode, translated.body).toBe(200)
   expect(translated.json()).toMatchObject({ asset: null, reportingCurrency: 'EUR',
-    executionActivity: [{ asset: 'USD', buys: 0, sells: 1, missingBuyNotional: 0, missingSellNotional: 1,
-      verifiedBuyVolume: '0', verifiedSellVolume: '0' }],
     groups: [{ knownNetRealized: '0.00426' }], items: [{ asset: 'USD', realized: '0.005325',
       reporting: { netRealized: '0.00426', reference: { rate: '0.8' } } }] })
+  expect(translated.json()).not.toHaveProperty('executionActivity')
+
+  // Position episodes and execution activity: all posted executions in scope, independent of exit-fill filters.
+  const read = (path: string, query: Record<string, string>) => app.inject({ method: 'GET', url: prefix + path + '?' + new URLSearchParams(query), headers })
+  const scope = { accounts: accountId, from: '2026-11-25T00:00:00Z', asOf: '2026-11-25T06:00:00Z' }
+  const episodes = await read('/analytics/position-episodes', { ...scope, currency: 'EUR' })
+  expect(episodes.statusCode, episodes.body).toBe(200)
+  expect(episodes.json()).toMatchObject({ reportingCurrency: 'EUR',
+    activity: { executions: [{ asset: 'USD', executions: 1, buys: 0, sells: 1, volume: { total: '4.870123', sell: '4.870123', completeness: 'complete', qualification: 'recorded' },
+      amountEvidence: [{ evidence: 'user_declared', executions: 1, volume: '4.870123' }], fees: { knownExecutionFees: '0.2' },
+      reporting: { total: '3.8960984', completeness: 'complete' } }], distinctMarkets: 1, distinctEvents: 1 },
+    statistics: [{ asset: 'USD', closed: 1, eligible: 1, profitable: 1, netRealized: '0.005325', profitFactorReason: 'no_losing_episodes', holding: { measured: 0 } }],
+    reporting: { currency: 'EUR', missingReference: 0, statistics: { netRealized: '0.00426' } },
+    pagination: { total: 1 }, items: [{ title: 'Catalog fixture', outcome: 'yes', opening: 'declared_opening', closing: 'exit', status: 'closed',
+      openedAt: '2026-11-25T02:00:00.000Z', closedAt: '2026-11-25T03:00:00.000Z', netRealized: '0.005325', grossRealized: null, durationMs: null,
+      feeInclusiveAcquisitionCost: '4.664798', exitProceeds: '4.870123', exitFees: '0.2', eligibility: 'eligible', reporting: { netRealized: '0.00426' } }] })
+  const episodeId = episodes.json().items[0].id
+  expect((await read('/analytics/position-episodes', { ...scope, search: 'nothing like this' })).json()).toMatchObject({ pagination: { total: 0 }, items: [] })
+  expect((await read('/analytics/position-episodes', { ...scope, status: 'open' })).json()).toMatchObject({ pagination: { total: 0 } })
+  expect((await read('/analytics/position-episodes', { ...scope, from: '2026-11-25T03:00:00Z' })).json()).toMatchObject({ statistics: [], activity: { executions: [] } })
+  expect((await read('/analytics/position-episodes', { ...scope, from: '2026-11-25T07:00:00Z' })).statusCode).toBe(422)
+  const calendar = await read('/analytics/realized-calendar', { accounts: accountId, asOf: '2026-11-25T06:00:00Z', month: '2026-11', currency: 'EUR' })
+  expect(calendar.statusCode, calendar.body).toBe(200)
+  expect(calendar.json()).toMatchObject({ timezone: 'UTC', from: '2026-11-01T00:00:00.000Z', through: '2026-11-25T06:00:00.000Z',
+    days: [{ day: '2026-11-25', assets: [{ asset: 'USD', status: 'complete', netRealized: '0.005325', trading: '0.005325', executions: 1, reporting: { netRealized: '0.00426' } }] }],
+    totals: [{ asset: 'USD', netRealized: '0.005325', completeness: 'complete' }], reporting: { netRealized: '0.00426' } })
+  expect((await read('/analytics/realized-calendar', { accounts: accountId, asOf: '2026-11-25T06:00:00Z', month: '2026-12' })).statusCode).toBe(422)
+  const detail = await read('/accounting/position-detail', { instrumentId: instrument!.id, account: accountId, asOf: '2026-11-25T06:00:00Z', episode: episodeId })
+  expect(detail.statusCode, detail.body).toBe(200)
+  expect(detail.json()).toMatchObject({ episode: episodeId, episodes: [{ id: episodeId, events: [{ type: 'opening_position', price: null }, { type: 'sell', price: '0.71', evidence: 'user_declared' }] }],
+    transactions: { total: 2 } })
+  expect((await read('/accounting/position-detail', { instrumentId: instrument!.id, account: accountId, episode: 'f'.repeat(32) })).statusCode).toBe(404)
 })
 
 it('resumes a paginated Solana backfill inside the same finalized slot after restart and failure', async () => {
