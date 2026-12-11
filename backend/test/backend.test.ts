@@ -4508,24 +4508,38 @@ it('schedules shared Hyperliquid outcome refresh and ingests bounded registered 
   const trade = { coin: native, px: '0.74', sz: '7', side: 'B', tid: 11, hash: '0x' + '2'.repeat(64),
     time: clock.getTime(), fee: '0.01', feeToken: 'USDC' }
   const accountBalances = vi.fn(async () => held)
-  const accountFills = vi.fn(async () => [trade, { ...trade, coin: '@107', tid: 12 }])
-  const adapter = new HyperliquidAccountAdapter(database, { accountBalances, accountFills })
+  const accountFillsByTime = vi.fn(async (_address: string, _start: number) => [trade, { ...trade, coin: '@107', tid: 12 }])
+  // `+1231` is a held outcome of a supported market not registered yet: account acquisition registers it from the catalog.
+  const supportedOutcomes = vi.fn(async () => [{ id: '123', family: 'tournament_winner' as const, deadline: new Date(clock.getTime() + 86_400_000),
+    resolvesAt: new Date(clock.getTime() + 86_400_000), eventId: 'q9', eventName: '2027 Cup winner', title: 'Team A', rules: 'template:sportsTournamentWinner',
+    link: 'https://app.hyperliquid.xyz/outcome/a', eventLink: 'https://app.hyperliquid.xyz/outcome/a',
+    outcomes: [{ id: '#1230', side: 'yes' as const }, { id: '#1231', side: 'no' as const }] }])
+  const adapter = new HyperliquidAccountAdapter(database, { accountBalances, accountFillsByTime, supportedOutcomes })
   const ingestion = new IngestionService(database, new ProviderRegistry([adapter]))
   await ingestion.syncProviderAccount(account!.id, 'current')
   const currentPositions = () => database.select().from(positionSnapshots)
     .where(and(eq(positionSnapshots.providerAccountId, account!.id), eq(positionSnapshots.isCurrent, true)))
-  expect(await currentPositions()).toMatchObject([{ instrumentId, averageCostPrice: null, markPrice: null, origin: 'provider_reported' }])
-  expect(Number((await currentPositions())[0]?.quantity)).toBe(7)
+  const [registered] = await database.select({ id: instruments.id }).from(instruments).innerJoin(markets, eq(instruments.marketId, markets.id))
+    .where(and(eq(markets.providerCode, 'hyperliquid'), eq(markets.externalId, '123'), eq(instruments.externalId, '#1231'), eq(instruments.settlementAssetCode, 'USDC')))
+  expect(registered).toBeDefined()
+  const held7 = (await currentPositions()).find((row) => row.instrumentId === instrumentId)
+  expect(held7).toMatchObject({ averageCostPrice: null, markPrice: null, origin: 'provider_reported' })
+  expect(Number(held7?.quantity)).toBe(7)
+  expect(Number((await currentPositions()).find((row) => row.instrumentId === registered!.id)?.quantity)).toBe(25)
   await ingestion.syncProviderAccount(account!.id, 'history')
   await ingestion.syncProviderAccount(account!.id, 'history')
   const records = await database.select().from(fills).where(eq(fills.providerAccountId, account!.id))
   expect(records).toHaveLength(1)
   expect(records[0]).toMatchObject({ instrumentId, finality: 'provider_reported', feeStatus: 'reported' })
+  // The first pass reads the whole retained history from time 0; the next starts a day before the newest fill.
+  expect(accountFillsByTime.mock.calls.map((call) => call[1])).toEqual([0, clock.getTime() - 24 * 3_600_000])
+  const [coverage] = await database.select().from(dataCoverage).where(and(eq(dataCoverage.providerAccountId, account!.id), eq(dataCoverage.entityType, 'fills')))
+  expect(coverage).toMatchObject({ status: 'complete', reasonCode: null })
   expect(Number(records[0]!.feeAmount)).toBe(0.01)
   expect(await database.select().from(cashBalanceSnapshots).where(eq(cashBalanceSnapshots.providerAccountId, account!.id))).toHaveLength(0)
   accountBalances.mockResolvedValueOnce([])
   await ingestion.syncProviderAccount(account!.id, 'current')
-  expect(Number((await currentPositions())[0]?.quantity)).toBe(0)
+  expect((await currentPositions()).map((row) => Number(row.quantity))).toEqual([0, 0])
 })
 
 it('resolves the curated research example to canonical YES instruments and reports any gap instead of guessing', async () => {
