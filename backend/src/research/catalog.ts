@@ -1,5 +1,61 @@
-// Individually reviewed links to native catalog identifiers. Never match titles or propagate across venues.
-export const evidenceCheckedAt = '2026-12-11T07:26:14Z'
+import { readFileSync } from 'node:fs'
+import { z } from 'zod'
+import { benchmarkId } from '../benchmarks/coingecko.js'
+import { underlyingAssets } from '../analytics/underlying-stress.js'
+
+export const instant = z.iso.datetime({ offset: true })
+const date = z.iso.date()
+const text = z.string().trim().min(1).max(2000)
+const https = z.url({ protocol: /^https$/ })
+const reviewed = z.object({
+  venue: z.enum(['polymarket', 'kalshi', 'jupiter', 'hyperliquid']),
+  nativeMarket: text, nativeEvent: text, reviewedAt: instant, availableBy: instant.optional(), availabilityEvidence: https.optional(),
+  status: z.enum(['reviewed', 'candidate']),
+  contract: z.object({
+    conditions: text, url: https, threshold: z.number().finite().optional(),
+    unit: text.optional(), reference: text.optional(), observationFrom: instant.optional(), observationThrough: instant.optional(),
+  }).strict(),
+  context: z.discriminatedUnion('category', [
+    z.object({ category: z.literal('crypto'), asset: benchmarkId, name: text }).strict(),
+    z.object({ category: z.literal('economics'), series: z.literal('fomc_target_range'),
+      releaseDates: z.array(date).min(1).max(4) }).strict(),
+    z.object({ category: z.literal('sports'), competition: z.literal('NFL'), game: z.string().regex(/^[a-z0-9-]{8,100}$/),
+      season: z.number().int().min(2000).max(2100), home: z.string().regex(/^[A-Z]{2,3}$/),
+      away: z.string().regex(/^[A-Z]{2,3}$/), kickoff: instant, gamebookId: z.uuid().optional() }).strict(),
+  ]),
+}).strict().refine((entry) => !entry.availableBy || Boolean(entry.availabilityEvidence)
+  && Date.parse(entry.availableBy) <= Date.parse(entry.reviewedAt), { message: 'archived_contract_evidence_required' })
+  .refine((entry) => !entry.contract.observationFrom || !entry.contract.observationThrough
+  || Date.parse(entry.contract.observationFrom) < Date.parse(entry.contract.observationThrough), { message: 'invalid_observation_window' })
+
+export type Association = z.infer<typeof reviewed>
+export type NativeIdentity = Pick<Association, 'nativeMarket' | 'nativeEvent'> & { venue: string; identityKind: string }
+
+export function contextCatalog(input: unknown) {
+  const items = z.object({ version: z.literal(1), associations: z.array(reviewed).max(4096) }).strict().parse(input)
+  const accepted = new Map<string, Association>()
+  for (const item of items.associations) {
+    if (item.status === 'candidate') continue
+    const key = JSON.stringify([item.venue, item.nativeEvent, item.nativeMarket])
+    if (accepted.has(key)) throw new Error('duplicate_reviewed_context')
+    accepted.set(key, item)
+  }
+  return (identity: NativeIdentity) => identity.identityKind === 'provider_native'
+    ? accepted.get(JSON.stringify([identity.venue, identity.nativeEvent, identity.nativeMarket])) : undefined
+}
+
+export function loadContextCatalog(filename = process.env.SCEVIA_RESEARCH_ASSOCIATIONS) {
+  const bytes = readFileSync(filename || new URL('../../research/associations.json', import.meta.url))
+  if (bytes.byteLength > 4_000_000) throw new Error('research_catalog_too_large')
+  return contextCatalog(JSON.parse(bytes.toString('utf8')))
+}
+
+export function mappedAsset(id: string) {
+  const supported = underlyingAssets.find((asset) => asset === id)
+  if (!supported) return undefined
+  return { category: 'crypto' as const, asset: supported,
+    name: { bitcoin: 'Bitcoin', ethereum: 'Ethereum', solana: 'Solana', hyperliquid: 'Hyperliquid' }[supported] }
+}
 
 export interface PublishedFact {
   id: string
@@ -8,71 +64,12 @@ export interface PublishedFact {
   sourceUrl: string
   observedOn: string
   availableBy: string
+  retrievedAt?: string
+  rateRange?: { lower: number; upper: number; unit: 'percent'; frequency: 'meeting' }
+  vintage?: { releasedOn: string; updatedOn: string | null; digest: string }
   publicationPrecision: 'exact' | 'conservative_day_bound'
 }
 
-interface ReviewedContext {
-  event: string
-  market: string
-  slug: string
-  conditions: string
-  terms?: { threshold: number; unit: 'USDT' | 'bps'; comparison: 'above' | 'equal'; reference: string; observationAt?: string }
-  context: (
-    | { category: 'crypto'; entity: 'bitcoin'; through: string }
-    | { category: 'economics' | 'sports'; entity: string; facts: readonly PublishedFact[] }
-  )
-}
-
-const catalog: readonly ReviewedContext[] = [
-  {
-    event: '121564',
-    market: '0x74223f22b1c97212e21f0cbe8fa71ce2b8ad4a69f51de22242240390f5b04ca7',
-    slug: 'bitcoin-above-on-december-31/bitcoin-above-82k-on-december-31',
-    conditions: 'The Binance BTC/USDT one-minute candle at noon New York time on 31 December 2025 must close strictly above 82,000 USDT.',
-    terms: { threshold: 82_000, unit: 'USDT', comparison: 'above', reference: 'Binance BTC/USDT one-minute close',
-      observationAt: '2025-12-31T17:00:00Z' },
-    context: { category: 'crypto', entity: 'bitcoin', through: '2025-12-31T17:00:00Z' },
-  },
-  {
-    event: '15665',
-    market: '0xef5604329fee713a68f4faa9d3014614c7486525864a11f2ebb054179a0c362e',
-    slug: 'fed-decision-in-march/no-change-in-fed-interest-rates-after-march-2025-meeting',
-    conditions: 'The upper bound of the federal funds target range must remain unchanged following the March 18–19 meeting. The contract also specifies a no-statement fallback.',
-    terms: { threshold: 0, unit: 'bps', comparison: 'equal', reference: 'FOMC target range upper bound change' },
-    context: {
-      category: 'economics',
-      entity: 'Federal Reserve FOMC target range',
-      facts: [
-        { id: 'fomc-2025-01-29', label: 'January FOMC target range', value: '4.25–4.50%', observedOn: '2025-01-29',
-          availableBy: '2025-01-29T19:00:00Z', publicationPrecision: 'exact', sourceUrl: 'https://www.federalreserve.gov/newsevents/pressreleases/monetary20250129a.htm' },
-        { id: 'fomc-2025-03-19', label: 'March FOMC target range', value: '4.25–4.50%', observedOn: '2025-03-19',
-          availableBy: '2025-03-19T18:00:00Z', publicationPrecision: 'exact', sourceUrl: 'https://www.federalreserve.gov/newsevents/pressreleases/monetary20250319a.htm' },
-      ],
-    },
-  },
-  {
-    event: '17330',
-    market: '0x0d2b2dbef0efeeb942f4de41dabe268552a07426b8fc19a8b85d602f6af5653d',
-    slug: 'nfl-kc-phi-2025-02-09',
-    conditions: 'The contract follows the winner of Super Bowl LIX between Kansas City and Philadelphia. A cancellation without a make-up game settles 50–50.',
-    context: {
-      category: 'sports',
-      entity: 'NFL game 882c1e9c-dc59-11ef-8d24-59614ea9df0f',
-      facts: [
-        { id: 'nfl-super-bowl-lix-final', label: 'Super Bowl LIX final score', value: 'Philadelphia Eagles 40 · Kansas City Chiefs 22',
-          observedOn: '2025-02-09', availableBy: '2025-02-11T00:00:00Z', publicationPrecision: 'conservative_day_bound',
-          sourceUrl: 'https://www.nfl.com/news/eagles-smother-chiefs-with-masterful-defensive-effort-to-dominate-super-bowl-lix-end-three-peat-bid' },
-      ],
-    },
-  },
-]
-
-export function reviewedContext(market: { venue: string; nativeMarket: string; nativeEvent: string; identityKind: string }) {
-  if (market.venue !== 'polymarket' || market.identityKind !== 'provider_native') return undefined
-  return catalog.find((entry) => entry.market === market.nativeMarket && 'polymarket:event:id:' + entry.event === market.nativeEvent)
-}
-
-/** Each revision retains the same fact id and its own first defensible public time. */
 export function publishedFactsAt(facts: readonly PublishedFact[], cutoff: number) {
   const eligible = new Map<string, PublishedFact>()
   for (const fact of facts) {

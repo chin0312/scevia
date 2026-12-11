@@ -1,91 +1,107 @@
 import Fastify from 'fastify'
 import { drizzle } from 'drizzle-orm/pg-proxy'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { BenchmarkUpstreamError } from '../src/benchmarks/coingecko.js'
+import { describe, expect, it, vi } from 'vitest'
+import { BenchmarkData } from '../src/benchmarks/coingecko.js'
 import type { Database } from '../src/db/client.js'
-import { publishedFactsAt, type PublishedFact } from '../src/research/catalog.js'
-import { registerContextRoutes } from '../src/research/routes.js'
+import { contextCatalog, loadContextCatalog, publishedFactsAt, type Association, type PublishedFact } from '../src/research/catalog.js'
+import { registerContextRoutes, researchRange } from '../src/research/routes.js'
+import { ContextSources, fedStatement, nflGame } from '../src/research/sources.js'
 
 const marketId = '239a09c8-4b33-4cc3-9848-cc0d6ad9307e'
 const eventId = '4f6774ac-d966-42ed-9620-523838d0917a'
-const fed = [eventId, 'polymarket', '0xef5604329fee713a68f4faa9d3014614c7486525864a11f2ebb054179a0c362e',
-  'polymarket:event:id:15665', 'provider_native', 'polymarket']
-const btc = [eventId, 'polymarket', '0x74223f22b1c97212e21f0cbe8fa71ce2b8ad4a69f51de22242240390f5b04ca7',
-  'polymarket:event:id:121564', 'provider_native', 'polymarket']
-const sports = [eventId, 'polymarket', '0x0d2b2dbef0efeeb942f4de41dabe268552a07426b8fc19a8b85d602f6af5653d',
-  'polymarket:event:id:17330', 'provider_native', 'polymarket']
-const apps: ReturnType<typeof Fastify>[] = []
-afterEach(async () => { await Promise.all(apps.splice(0).map((app) => app.close())) })
+const identity = { identityKind: 'provider_native', venue: 'polymarket',
+  nativeMarket: '0xef5604329fee713a68f4faa9d3014614c7486525864a11f2ebb054179a0c362e', nativeEvent: 'polymarket:event:id:15665' }
+const reviewed = loadContextCatalog()(identity)!
+const version = { ...reviewed, reviewedAt: '2025-03-01T00:00:00Z' }
+const row = [eventId, identity.venue, identity.nativeMarket, identity.nativeEvent, identity.identityKind, identity.venue, 'Fed decision', null, null]
+const fedHtml = (date: string, zone: string) => '<h1>Federal Reserve issues FOMC statement</h1><time>' + date
+  + '</time><p class="releaseTime">For release at 2:00 p.m. ' + zone
+  + '</p><p>The Committee decided to maintain the target range for the federal funds rate at 4-1/4 to 4-1/2 percent.</p>'
 
-async function read(row: string[] | null, suffix = '', prices?: { history: () => Promise<Array<[number, number]>> }) {
-  const db = drizzle(async (_sql, params) => ({ rows: row && params.includes(marketId) ? [row] : [] }))
+async function request(url: string, entry: Association, source: ContextSources, selected = row) {
+  const db = drizzle(async () => ({ rows: [[...selected, ...Array(13).fill(null)]] }))
   const app = Fastify()
-  apps.push(app)
-  registerContextRoutes(app, db as unknown as Database, prices)
-  return app.inject({ url: '/markets/' + marketId + '/research-context' + suffix })
+  try {
+    registerContextRoutes(app, db as unknown as Database, undefined, contextCatalog({ version: 1, associations: [entry] }), source)
+    return await app.inject({ url: '/markets/' + marketId + '/research-context' + url })
+  } finally { await app.close() }
 }
 
 describe('reviewed research context', () => {
-  it('admits the March decision at the exact publication instant', async () => {
-    const before = await read(fed, '?asOf=2025-03-19T17:59:59.999Z')
-    expect(before.json().facts.map((fact: { id: string }) => fact.id)).toEqual(['fomc-2025-01-29'])
-    const after = await read(fed, '?asOf=2025-03-19T18:00:00Z')
-    expect(after.json()).toMatchObject({ eventId, marketId, category: 'economics', facts: [
-      { value: '4.25–4.50%' }, { value: '4.25–4.50%', availableBy: '2025-03-19T18:00:00Z' },
-    ] })
+  it('separates exact accepted markets from candidates, aliases and other events', () => {
+    const catalog = contextCatalog({ version: 1, associations: [version, { ...version, status: 'candidate', nativeMarket: 'candidate' }] })
+    expect(catalog(identity)).toEqual(version)
+    expect(catalog({ ...identity, nativeMarket: 'candidate' })).toBeUndefined()
+    expect(catalog({ ...identity, nativeEvent: 'other' })).toBeUndefined()
+    expect(catalog({ ...identity, venue: 'kalshi' })).toBeUndefined()
+    expect(catalog({ ...identity, identityKind: 'provider_slug' })).toBeUndefined()
+    expect(() => contextCatalog({ version: 1, associations: [version, version] })).toThrow('duplicate_reviewed_context')
   })
 
-  it('qualifies corrections by their own publication time', () => {
-    const original: PublishedFact = { id: 'release', label: 'Original', value: '2.1%',
-      sourceUrl: 'https://example.test/release', observedOn: '2025-03-01',
-      availableBy: '2025-04-01T12:00:00Z', publicationPrecision: 'exact' }
+  it('withholds the whole association before it was known and chooses releases by their publication, including DST', async () => {
+    const get = vi.fn(async (url: string | URL | Request) => new Response(String(url).includes('20250129')
+      ? fedHtml('January 29, 2025', 'EST') : fedHtml('March 19, 2025', 'EDT')))
+    const source = new ContextSources(get)
+    expect((await request('?asOf=2025-02-28T00:00:00Z', version, source)).statusCode).toBe(404)
+    expect((await request('?asOf=2025-02-30T00:00:00Z', version, source)).statusCode).toBe(422)
+    expect(get).not.toHaveBeenCalled()
+    const before = await request('?asOf=2025-03-19T17:59:59Z', version, source)
+    expect(before.json().facts).toMatchObject([{ id: 'fomc-2025-01-29', availableBy: '2025-01-29T19:00:00.000Z' }])
+    const after = await request('?asOf=2025-03-19T18:00:00Z', version, source)
+    expect(after.json().facts).toHaveLength(2)
+    expect(get).toHaveBeenCalledTimes(2)
+    expect((await request('?asOf=2025-03-19T18:00:00Z', version, source, [...row.slice(0, 5), 'kalshi', ...row.slice(6)])).statusCode).toBe(404)
+  })
+
+  it('rejects wrong release documents and qualifies later vintages separately', () => {
+    expect(() => fedStatement(fedHtml('January 29, 2025', 'EST'), '2025-03-19', '2026-01-01T00:00:00Z')).toThrow()
+    const revisedPage = fedHtml('March 19, 2025', 'EDT') + '<p>Last Update: March 20, 2025</p>'
+    expect(fedStatement(revisedPage, '2025-03-19', '2026-01-01T00:00:00Z')).toMatchObject({
+      availableBy: '2025-03-21T05:00:00.000Z', publicationPrecision: 'conservative_day_bound',
+    })
+    const original: PublishedFact = { id: 'release', label: 'Original', value: '2.1%', sourceUrl: 'https://example.test/release',
+      observedOn: '2025-03-01', availableBy: '2025-04-01T12:00:00Z', publicationPrecision: 'exact' }
     const revised: PublishedFact = { ...original, value: '2.2%', availableBy: '2025-05-01T12:00:00Z' }
-    const invalid = { ...original, value: '2.3%', availableBy: 'invalid' }
-    const facts = [revised, invalid, original, original]
-    expect(publishedFactsAt(facts, Date.parse('2025-04-15T00:00:00Z'))).toEqual([original])
-    expect(publishedFactsAt(facts, Date.parse(revised.availableBy))).toEqual([revised])
+    expect(publishedFactsAt([revised, original], Date.parse('2025-04-15'))).toEqual([original])
+    expect(publishedFactsAt([original, revised], Date.parse(revised.availableBy))).toEqual([revised])
   })
 
-  it('uses a conservative cutoff for the exact NFL game', async () => {
-    expect((await read(sports, '?asOf=2025-02-10T23:59:59Z')).json()).toMatchObject({ facts: [], coverage: 'before_evidence' })
-    expect((await read(sports)).json()).toMatchObject({ category: 'sports', facts: [
-      { value: 'Philadelphia Eagles 40 · Kansas City Chiefs 22', publicationPrecision: 'conservative_day_bound' },
-    ] })
+  it('honors active and resolved research bounds without inventing a future sample', () => {
+    const now = Date.parse('2026-12-12T00:00:00Z')
+    expect(researchRange(now, '2026-12-13T18:00:00Z')?.end).toBe(now)
+    expect(researchRange(now, '2026-12-11T18:00:00Z')?.end).toBe(Date.parse('2026-12-11T18:00:00Z'))
+    expect(researchRange(now, undefined, '2026-10-01T00:00:00Z')).toBeNull()
   })
 
-  it('rejects unmatched events, venue substitution, fallback identities and unsupported markets', async () => {
-    for (const row of [
-      null, [...fed.slice(0, 2), btc[2]!, ...fed.slice(3)], [...fed.slice(0, 3), btc[3]!, ...fed.slice(4)],
-      [...fed.slice(0, 4), 'provider_slug', 'polymarket'], [...fed.slice(0, 5), 'kalshi'],
-      [eventId, 'kalshi', ...fed.slice(2, 5), 'kalshi'],
-    ]) expect((await read(row)).statusCode).toBe(404)
+  it('retains scheduled NFL context and rejects changed game identity', () => {
+    const kickoff = '2026-12-13T18:00:00Z'
+    const game = { category: 'sports' as const, competition: 'NFL' as const, game: 'colts-at-eagles-2026-reg-14',
+      season: 2026, home: 'PHI', away: 'IND', kickoff }
+    const document = (variant: number, gameTime = kickoff) => JSON.stringify({ bannerProps: { content: {
+      awayTeam: { abbreviation: 'IND', fullName: 'Indianapolis Colts', recordOrScoreText: '3-9' },
+      homeTeam: { abbreviation: 'PHI', fullName: 'Philadelphia Eagles', recordOrScoreText: '4-8' }, gameTime, variant,
+    } } })
+    const now = '2026-12-11T12:00:00Z'
+    expect(nflGame(document(4), game, now)).toMatchObject({ status: 'scheduled', home: { score: null } })
+    expect(nflGame(document(3), game, now)).toMatchObject({ status: 'schedule_only', away: { score: null } })
+    expect(() => nflGame(document(4, '2026-12-14T00:00:00Z'), game, now)).toThrow('nfl_schedule_review_required')
+    expect(() => nflGame(document(4), { ...game, away: 'KC' }, now)).toThrow('nfl_identity_mismatch')
   })
 
-  it('excludes the CoinGecko archive from historical knowledge-time reads', async () => {
-    const history = vi.fn(async () => [])
-    expect((await read(btc, '?asOf=2025-12-31T17:00:00Z', { history })).json())
-      .toMatchObject({ coverage: 'publication_time_unknown', spot: null })
-    expect(history).not.toHaveBeenCalled()
-    expect((await read(btc, '?asOf=2025-02-30T17:00:00Z')).statusCode).toBe(422)
-    expect((await read(btc, '?asOf=2099-01-01T00:00:00Z')).statusCode).toBe(422)
-  })
-
-  it('keeps provider gaps and excludes conflicting, future and invalid prices', async () => {
-    const end = Date.parse('2025-12-31T17:00:00Z')
-    const hour = 3_600_000
-    const response = await read(btc, '', { history: async () => [
-      [end, 87_000], [end, 87_000], [end - hour, 88_000], [end - hour, 89_000],
-      [end - 2 * hour, 0], [end - 3 * hour, 92_000], [end + hour, 90_000], [NaN, 100],
-    ] })
-    expect(response.json()).toMatchObject({ coverage: 'retrospective_archive', spot: { unit: 'USD', points: [
-      { observedAt: '2025-12-31T14:00:00.000Z', value: 92_000 }, { observedAt: '2025-12-31T17:00:00.000Z', value: 87_000 },
-    ] } })
-    expect((await read(btc, '', { history: async () => [] })).json()).toMatchObject({ coverage: 'no_spot_observations', spot: null })
-  })
-
-  it('preserves upstream rate-limit guidance', async () => {
-    const response = await read(btc, '', { history: async () => { throw new BenchmarkUpstreamError('benchmark_rate_limited', 73) } })
-    expect(response.statusCode).toBe(503)
-    expect(response.headers['retry-after']).toBe('73')
+  it('shares keyless history across requests and refreshes an incomplete window', async () => {
+    let now = Date.parse('2026-12-11T12:00:00Z')
+    const get = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      expect(init?.headers).toBeUndefined()
+      return Response.json({ prices: [[now - 3_600_000, 1950]] })
+    })
+    const client = new BenchmarkData(null, { now: () => now, transport: get })
+    const read = () => client.historyArchive('ethereum', 'USD', now - 7 * 86_400_000, now)
+    const [a, b] = await Promise.all([read(), read()])
+    expect(a).toEqual(b)
+    expect(a.retrievedAt).toEqual([new Date(now).toISOString()])
+    expect(get).toHaveBeenCalledTimes(1)
+    now += 11 * 60_000
+    expect((await read()).retrievedAt).toEqual([new Date(now).toISOString()])
+    expect(get).toHaveBeenCalledTimes(2)
   })
 })

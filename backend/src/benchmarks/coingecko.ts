@@ -91,6 +91,7 @@ export class BenchmarkData {
   private readonly assets: Lru<BenchmarkAsset | null>
   /** Hourly windows as interleaved [time, price, …] Float64Arrays (16 bytes a point). */
   private readonly windows: Lru<Float64Array>
+  private readonly retrievedAt = new WeakMap<Float64Array, string>()
   private readonly inFlight = new Map<string, Promise<unknown>>()
   private running = 0
   private readonly queue: Array<() => void> = []
@@ -247,13 +248,17 @@ export class BenchmarkData {
 
   /** Hourly prices in `currency` covering [from, to], assembled from cached epoch-aligned 90-day windows. */
   async history(id: string, currency: z.infer<typeof benchmarkCurrency>, from: number, to: number): Promise<Array<[number, number]>> {
+    return (await this.historyArchive(id, currency, from, to)).points
+  }
+
+  async historyArchive(id: string, currency: z.infer<typeof benchmarkCurrency>, from: number, to: number) {
     benchmarkId.parse(id); benchmarkCurrency.parse(currency)
     if (!(from < to) || to - from > 367 * 86_400_000) throw new Error('benchmark_range')
     const first = Math.floor((from - OBSERVATION_TOLERANCE_MS) / WINDOW_MS), last = Math.floor(to / WINDOW_MS)
     const windows = await Promise.all(Array.from({ length: last - first + 1 }, (_, i) => this.window(id, currency, first + i)))
     const out: Array<[number, number]> = []
     for (const w of windows) for (let i = 0; i < w.length; i += 2) if (w[i]! <= to) out.push([w[i]!, w[i + 1]!])
-    return out
+    return { points: out, retrievedAt: [...new Set(windows.flatMap((window) => this.retrievedAt.get(window) ?? []))].sort() }
   }
 
   private window(id: string, currency: string, index: number): Promise<Float64Array> {
@@ -273,6 +278,7 @@ export class BenchmarkData {
       const packed = new Float64Array(prices.length * 2)
       prices.forEach(([t, p], i) => { packed[2 * i] = t; packed[2 * i + 1] = p })
       const complete = (index + 1) * WINDOW_MS + OBSERVATION_TOLERANCE_MS <= now
+      this.retrievedAt.set(packed, new Date(this.now()).toISOString())
       this.windows.set(key, packed, complete ? 24 * 3_600_000 : 10 * 60_000, packed.byteLength + 128)
       return packed
     })

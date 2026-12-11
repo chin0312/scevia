@@ -252,4 +252,4 @@ Smaller screens reflow instead of shrinking. **Page columns follow the width of 
 
 ## Contextual research
 
-- **ResearchContext** (`web/src/components/research/ResearchContext.tsx`) presents contract rules and eligible evidence in a Card with a DataTable and source links. The parent owns the request lifecycle. A market with no eligible evidence omits the panel. The development preview demonstrates the request lifecycle without adding product navigation.
+- **ResearchContext** (`web/src/components/research/ResearchContext.tsx`) presents contract rules, a TimeChart with an expandable DataTable for spot observations, and source-linked Fed releases and NFL game details inside a Card. The parent owns the request lifecycle. A market with no eligible evidence omits the panel. The development preview demonstrates the request lifecycle without adding product navigation.
