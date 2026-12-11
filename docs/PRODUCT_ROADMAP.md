@@ -16,7 +16,7 @@
 
 - [ ] Design searchable optional CoinGecko benchmarks (implemented on `feat/coingecko-benchmarking`, in review; hosted enablement awaits the maintainer's data-use confirmation, see `backend/docs/BENCHMARKS.md`) in Analytics Performance, with no default selection. Support multiple assets, aligned dates and scope, flow-adjusted portfolio returns, and valid excess return, volatility and drawdown. Verify asset identity, coverage, total-return methodology, tokenized RWA distinctions, permissions, plan entitlements, attribution and cost. Use bounded cached acquisition. Consider competition eligibility and deadlines separately from the product decision.
 - [ ] Keep the experience USD-centric. Preserve native funding constraints, qualified FX and historical accounting. Keep native balances and reporting preferences in Portfolio Accounts or Settings where appropriate.
-- [ ] Audit trading costs and capital efficiency before extending analysis. Prioritize gross and net returns, actual fees, entries and exits, holding periods, turnover and liquidity. Historical slippage requires eligible contemporaneous execution reference evidence.
+- [ ] Audit trading costs and capital efficiency before extending analysis. PR #26 adds actual fees per episode and in total, gross versus net realized, entries and exits, holding periods and return on cost; turnover, liquidity and slippage remain open. Prioritize gross and net returns, actual fees, entries and exits, holding periods, turnover and liquidity. Historical slippage requires eligible contemporaneous execution reference evidence.
 
 ## P2 · Research
 
@@ -47,4 +47,18 @@ Evaluate a Daily P&L Calendar within Analytics. Define the timezone and distingu
 
 After PR #16 merges, Benchmarking may proceed alongside Onboarding if dependencies and file ownership are independent. Evaluate later benchmarking extensions for aligned owner-selected portfolios or accounts, such as venue versus combined or Actual versus Paper. Reuse Analytics Performance, with comparable coverage and normalization. Public trader rankings, copy trading and whale tracking remain out of scope.
 
-The first competitive parity change adds account-scoped closed inventory inspection and verified native execution activity within Trade Results. See the [competitive review](research/COMPETITIVE_PARITY.md). Episode statistics, daily P&L and qualified cross-asset execution-volume conversion remain open.
+PR #26 (in review, not merged or deployed) completes the Level 1 workflows within the existing modules. It adds:
+
+- **Overview:** closed positions as episodes, with search, filters and server pagination, and Position DeepDive (lifecycle, episode-scoped transactions, and executions on the reference history).
+- **Analytics → Trading:** a compact statistics card, with execution activity classed by evidence, episode statistics, and settlement outcomes kept separate.
+- **Daily realized P&L calendar** (UTC).
+
+See the [competitive review](research/COMPETITIVE_PARITY.md) and [PORTFOLIO_INTELLIGENCE.md](PORTFOLIO_INTELLIGENCE.md).
+
+Still open:
+- Day win %.
+- A closed-position export.
+- Turnover against a complete time-aligned denominator.
+- Historical slippage, which needs contemporaneous execution references.
+
+MFE/MAE remains out of scope.

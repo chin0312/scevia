@@ -483,10 +483,26 @@ The Performance report can compare the portfolio with up to four CoinGecko-liste
   - *Annualized volatility* is the sample standard deviation (n − 1) of simple returns between consecutive UTC day ends, × √365 (crypto assets trade every calendar day, so the 365-day convention is used for every series). It is reported per series with at least 30 such intervals (otherwise `insufficient_duration`), only for a series observed at every point, and not after a level of zero, where the next daily return is undefined (`complete_loss`).
 - **Not provided.** Beta, factor models, risk-adjusted rankings, hypothetical dollar opportunity cost and attribution against a benchmark are not provided.
 
-### Recorded execution activity
+### Execution activity, closed position episodes and daily realized P&L
 
-Trade Results counts unique replay-posted buys and sells from the selected evidence, after deduplication and decisions, for the same accounts, venue, asset and interval as the report (start exclusive, cutoff inclusive). Deposits, transfers, settlements, declarations of opening inventory, and unposted observations do not count. The report is independent of exit-fill pagination and is scoped to recorded evidence.
+These definitions are in [PORTFOLIO_INTELLIGENCE.md](PORTFOLIO_INTELLIGENCE.md). The backend computes them from the ledger replay (`backend/src/analytics/episodes.ts`).
 
-Verified buy and sell volume sum only explicit verified execution notionals, separately by settlement asset. Declared and price-times-quantity notionals do not enter these sums. The display counts excluded records and omits the side’s volume when executions exist but none have verified notional. No reporting FX or fee adjustment is applied. Exit-fill gains and losses, closed inventory and verified settlement remain distinct populations.
+- **Execution activity.** Posted buys and sells in the period. Each execution's amount carries one evidence class: provider-reported, execution-derived (quantity × price), user-declared, hypothetical Sample, or unavailable. Volume excludes the following:
+  - complete-set conversions;
+  - deposits, withdrawals and transfers;
+  - settlements and redemptions;
+  - unposted and duplicate records.
 
-Closed inventory identifies a flat account and instrument with no pending quantity at the valuation cutoff, including rows without a supported net result. It is a current snapshot of inventory rather than a count of historical episodes. The position records show observed settlement and redemption separately at the same cutoff.
+  Volume is a known subtotal when an amount or reporting reference is missing.
+- **Closed positions.** A closed position is an episode: inventory goes from zero to positive and back to zero, per venue + account + settlement asset + instrument. Partial exits stay in one episode, and a reopen starts a new one. A pending payout is kept separate from a paid settlement. An episode without a trustworthy net result is excluded with its reason and never counted as zero.
+- **Statistics.** Statistics cover eligible closed episodes only.
+  - Win rate = profitable ÷ eligible. Break-even episodes count in the denominator.
+  - Profit factor = Σ gains ÷ Σ |losses|. It is omitted when there are no losses.
+  - Expectancy = Σ net ÷ eligible.
+  - Return on cost = Σ net ÷ Σ fee-inclusive cost.
+  - Holding period is measured from actual timestamps.
+
+  Settlement outcomes are a separate population.
+- **Daily realized P&L.** Days are UTC days. The calendar shows realized results only, never total P&L. A redemption adds no result, so a settlement is counted once. Each day is one of four states: complete, incomplete (no figure shown), executions without realization, or no activity.
+
+Trade Results still groups posted exit fills. These are a third population and are never mixed with episodes.

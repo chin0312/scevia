@@ -212,9 +212,39 @@ Smaller screens reflow instead of shrinking. **Page columns follow the width of 
 - **Asset `Seg`** (`useAsset`): only when a portfolio has more than one native asset; assets are never summed.
 - **`MarketDiscovery`**: backend catalog browse (capability counts, deadline, underlying) and *View prices* (identified outcomes, current or stale reference). Loading, empty and failed states; inspection only.
 - **`ReturnWindowsCard`** (`pages/live/Periodic.tsx`, `#windows`): the backend's trailing windows (7, 30, 90, 182, 365 days; table `aria-label="Trailing returns"`, an unavailable window keeps its coverage reason) and *Compare with the preceding N days* (one request with `compareFrom`/`compareThrough`; this and the previous period as a `dl`, the difference only when the backend finds them comparable, otherwise *Not comparable* with the reason). Loading, error and unavailable states.
-- **`TradeResearchCard`** (`pages/live/TradeResearch.tsx`): *Trade results* from posted exit fills. *Group by* `Seg`, three `Tile`s (fills, missing basis, missing fee), the grouped table (win rate over fills with a known result, excluded count beside it, *small sample* chip under 5) and the paged fills table (`aria-label="Exit fills"`, Previous / Next on the server). Loading skeleton, error with *Try again*, empty.
+- **`TradeResearchCard`** (`pages/live/TradeResearch.tsx`): *Trade results* from posted exit fills. *Group by* `Seg`, three `Tile`s (fills, missing basis, missing fee), the grouped table (win rate over fills with a known result, excluded count beside it, *small sample* chip under 5) and the paged fills table (`aria-label="Exit fills"`, Previous / Next on the server). Loading skeleton, error with *Try again*, empty. Execution counts and volume are no longer repeated here; they live in `TradingStatisticsCard`.
 - **`PeriodicReturnsCard`** (`pages/live/Periodic.tsx`): *Periodicity* `Seg` (Daily / Weekly / Monthly). Monthly draws a year × month `Heatmap` (`aria-label="Monthly returns"`); daily and weekly draw signed bars (`.pr-bars`, `role="list"`, one screen-reader line per period). Period table (`aria-label="Periodic returns"`) with a *partial* `Chip`, *Unavailable* with the reason as title, and *estimate* for carried-forward quality. Maximum drawdown episode `dl` (peak, trough, recovered or *Not yet*). Empty, missing and no-result states.
 - **`TrackedAttributionCard`** (`pages/live/Composition.tsx`): tracked totals `dl`; *Attribute by* `Tabs` (Position, Event, Market, Category, Venue, Account) and *Attribution metric* `Seg`; ranked signed bars (`.ab-list`, top 12 with a value, unavailable rows counted, not ranked) and the table (`aria-label="Attribution by …"`, positions column with eligible and unavailable counts for groups). A group the backend didn't send is stated, never summed from positions.
+- **`TradingStatisticsCard`** (`pages/live/Episodes.tsx`, `#trading-stats`, Analytics › Trading): four `Tile`s in `.tiles.tiles-4` (four across, two by two under 900px card width): Closed positions, Net realized, Profit factor, Execution volume. It is followed by one statistics table (`.stats-table`, `aria-label="Trading statistics"`) with row groups (`.dt-group`):
+  - Activity;
+  - Closed positions;
+  - Holding;
+  - Settlement outcomes.
+
+  There is one column in the reporting currency when the whole portfolio is in scope, otherwise one column per settlement asset. A known subtotal and hypothetical Sample executions are always labelled. Under 560px the cells wrap instead of scrolling. It has loading, error-with-retry and empty states.
+- **`ClosedPositions`** (`pages/live/Episodes.tsx`, Overview › Closed positions tab):
+  - Status `Seg`: Closed / Payout pending / Open.
+  - *Result* and *Sort* selects, and a debounced *Search markets* input (`.search-input`), all served by the backend.
+  - Table `aria-label="Closed positions"`, 25 rows per page (Previous / Next).
+  - An excluded result shows its reason, never a figure.
+  - A title (`.mk .link`, left-aligned) opens `EpisodeDrawer`.
+- **`EpisodeDrawer`** (`pages/live/Episodes.tsx`): one episode in **PositionDeepDive** (research `Drawer`). The list row is shown at once. The full episode (lifecycle events) is read from `position-detail?episode=`, with loading and failed-with-retry states. The tabs are:
+  - **Summary:** facts plus **`Lifecycle`** (`.ep-life`).
+  - **Performance.**
+  - **Transactions:** `PositionLedger` scoped to the episode.
+  - **Market:** **`ExecutionChart`**.
+  - **Exposure.**
+  - **Settlement:** pending versus paid.
+
+  A fact that does not apply, such as the holding period of a declared opening, is omitted rather than shown as unavailable.
+- **`ExecutionChart`** (`.exec-chart`): reference history (`.ref-line`) with buy, sell and settlement markers (`.mk-buy`, `.mk-sell`, `.mk-settle`). Each marker is drawn at its recorded time and price, never at a substitute. Markers are focusable, with a polite readout. A `.legend-row` sits below. When history can't be read, the executions are shown alone, with a note.
+- **`RealizedCalendarCard`** (`pages/live/Episodes.tsx`, `#pnl-calendar`): month navigation (`.cal-nav`) and a `.cal-grid` of `role="gridcell"` buttons (`.cal-cell` with `.gain`, `.loss`, `.partial` and `.on`, plus hover, focus-visible and disabled states). A cell shows one of:
+  - a value;
+  - `·` for executions without realization;
+  - *See day* for an incomplete day.
+
+  Under 560px a cell shows a compact signed value (`.cal-v-short`). Choosing a day opens **`CalendarDay`**: the per-asset breakdown (trading, settlement, other) and the episodes closed that day, each opening `EpisodeDrawer`.
+- **`PositionLedger`** (`pages/live/PositionDetail.tsx`): position or episode transactions, server-paged (25, Previous / Next). State is keyed by the request, so a stale response never shows. It has a retry, and excluded records are marked *not in results*. **`PositionCycles`** lists a position's episodes in its detail.
 - **`ReportingPerformanceCard`**: all assets in the reporting currency; opening and ending value and TWR, or its reason.
 - **Live Scenario Lab** (`pages/live/ScenarioLab.tsx`, `LabHome.tsx`, `labViews.tsx`) uses Build, Analyze and Compare over one portfolio-wide draft. Build reuses the scenario header, assumptions strip and position builder. Funding rows identify the venue and native asset. The Cash & value card shows the reporting bridge, with shortfall actions in the affected bucket’s native asset. The home keeps its Examples section visible. Live examples apply all their steps to the selected portfolio’s eligible frozen holdings. Where a comparable reporting rate is missing, a single-holding example can still use its native price. Analyze’s settlement card shows distinct verified and conditional joint ranges when supported. Saved scenarios are read from their frozen baseline. **ScenarioToPaper** previews and confirms the same backend digest, with a new preview required on conflict.
 - **Live AnalyzeView** (`pages/live/labAnalyze.tsx`): the Fixture's Analyze rail over one backend evaluation (figures picked by `labModel.ts`, never priced in the browser). Portfolio impact (summary, value bridge), Exposure impact (Allocation with focus, Event exposure: *Worst settlement* / *Committed* from the backend `payoffs`, Resolution timeline), Settlement impact (SettlementRange with a coverage note, **OutcomeMatrix** of held markets where “Not possible” cells come from backend exclusions, **Payoffs** dumbbell per event), Positions in detail with per-row *Edit*. A view whose payoffs are partial or unavailable says so instead of drawing zeros.

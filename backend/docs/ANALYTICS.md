@@ -118,3 +118,18 @@ Spot prices are an analytical condition only. They are never a contract price or
 Live check (7 December, Demo, three buckets): BTC spot 46,589. "Crash to 38k" worst/best 199.94/349.94 USD (net of basis −313.66/−163.66); "Rally to 60k" 699.67/849.67 (net 186.07/336.07); "Range 45–50k" 299.79/449.79. JUPUSD 0.999299 and USDC 0.9997 references. The frozen readback matched.
 
 Live check (6 December): mapping POLY-1339768 as "BTC touches 40,000 or below", with spot 44,949. Scenario "BTC to 38k" determined YES, with gross 100 and net 46. Scenario "85–95k" determined NO, with net −54. The frozen readback matched.
+
+
+## Position episodes and realized calendar (PR #26)
+
+- `GET /v1/portfolios/:id/analytics/position-episodes` returns, for the selected accounts, venue, asset and period `(from, asOf]`:
+  - execution activity per asset (the evidence-classed amounts and fees, and the reporting-currency translation at each execution's time);
+  - closed-episode statistics per asset and in the reporting currency (known subtotal, with `reporting_reference_missing` exclusions);
+  - the open-episode count and history coverage;
+  - one server-paged, filtered and sorted episode list.
+
+  Filters: `status`, `settlement`, `result`, `search`, `instrument`, `account`. Sort: `closedAt`, `openedAt`, `netRealized`, `returnOnCost` or `duration`. `limit` ≤ 100. Returns 422 for `from` > `asOf` or a truncated replay.
+- `GET /v1/portfolios/:id/analytics/realized-calendar?month=YYYY-MM` returns realized postings per UTC day and asset, with a status of complete, incomplete or executions without realization. It also returns totals per asset, the reporting total (null unless every value is known and translated), the known subtotal, and history coverage. Returns 422 for a month after `asOf`.
+- `GET /v1/portfolios/:id/accounting/position-detail?episode=<32 hex>` returns the episode's lifecycle events, and that episode's records with stable pagination. Returns 404 for an unknown episode.
+- Both analytics routes are owner-verified and use the always-on read cache.
+- Definitions: [docs/PORTFOLIO_INTELLIGENCE.md](../../docs/PORTFOLIO_INTELLIGENCE.md). Tests: `test/episodes.test.ts` and the route test in `test/backend.test.ts`.

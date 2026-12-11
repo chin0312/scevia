@@ -1,38 +1,98 @@
 # Competitive parity and portfolio quality
 
-Baseline main a98083b. PR #24 at ba73653 owns account identification, initial synchronization, resumable backfill and portfolio entry. This work uses populated portfolio reads. End-to-end connection acceptance depends on merging #24.
+Baseline: main `6a61258`. PR #24 owns account identification, initial synchronization, resumable backfill and portfolio entry. This work reads portfolios that are already populated. End-to-end connection acceptance depends on merging PR #24.
 
-## Primary evidence and implementation matrix
+Sources were checked on 2026-12-11. Product claims come from each vendor's own pages unless the source is labelled as a third party. A feature is listed only when a source describes it. Classifications are Scevia's audit judgments, not vendor statements.
 
-A means satisfactory, B needs refinement, C has backend evidence with incomplete frontend exposure, D requires backend work, E is outside scope. Scevia classifications are audit judgments.
+**Classification**
+- **A**: Scevia has it at a satisfactory level.
+- **B**: Scevia has it, but it needs refinement.
+- **C**: The backend has the evidence, but the frontend exposure is incomplete.
+- **D**: Requires backend work.
+- **E**: Outside Scevia's scope. This covers trading, social features, rankings, copy trading, signals, AI coaching, tax, journals, and market-wide inference.
 
-| Source | Observed workflow and user need | Scevia status and priority |
+**Priority**
+- **P0**: Required for this PR.
+- **P1**: Refinement in this PR where the evidence allows it.
+- **P2**: Later.
+
+The status column shows the state after this PR. Where something changed, the state before is shown as "was …".
+
+## Prediction-market trackers
+
+| Product and source | Verified feature | User value | Scevia status after this PR | Dependency | Priority |
+|---|---|---|---|---|---|
+| [PredictFolio](https://predictfolio.com/) | Wallet positions, P&L, trade history and performance metrics. Public profiles show volume. | Orientation across positions and results | **A** for own-account positions and results. **A** for execution volume, now evidence-classed (was D). **E** for public profiles and rankings. | Ledger replay, execution evidence | P0 |
+| [Polymarket Analytics](https://polymarketanalytics.com/portfolio) ([endpoint index](https://api.polymarketanalytics.com/quickstart)) | Combines several wallets into one portfolio view. Separates a realized P&L time series from leaderboards. | One view across wallets, with realized results over time | **A** for a multi-account portfolio. **A** for the daily realized calendar (was D). **E** for the leaderboard and copy trading. | Ledger, UTC day postings | P0/P1 |
+| [Polydata changelog](https://www.polydata.org/changelog) | Scans the full history of closed positions and shows net fee availability explicitly. | Reconcile every closed position | **A**: closed positions are episodes from the full ledger, and an unknown fee excludes the result with a stated reason (was C). | Episode model | P0 |
+| [PolyHelper](https://polyhelper.io/) | Profile metrics include profit factor. A P&L calendar supports daily review. Accounting definitions are not published. | A quick read on edge, and a daily rhythm | **A**: profit factor and the calendar, each with a published definition and exclusions (was D). | Episode statistics, daily realized | P0 |
+| [Polynyx](https://polynyx.com/) ([smart money](https://polynyx.com/polymarket-smart-money)) | Tracks several wallets as one portfolio across Polymarket, Kalshi and Jupiter. Also offers a smart-money tape, a leaderboard, copy trading and model picks. | Cross-venue consolidation | **A** for a cross-venue portfolio. **E** for the smart-money tape, model picks and copy trading. | None | — |
+| [Polyinit](https://polyinit.com/) ([builders](https://polyinit.com/builders)) | Market browser, bots, leaderboard, copy trading and builder analytics. | Market discovery and automation | **E**: execution, bots, copy trading and leaderboards are outside a read-only portfolio product. | — | — |
+| [OrcaLayer](https://orcalayer.com/) ([FAQ](https://orcalayer.com/faq), [PredAtlas listing](https://predatlas.com/tool/orcalayer), third party) | Realized FIFO P&L, and per-market trade history for a wallet. Adjusts win rates for linked multi-outcome (NegRisk) markets so one win counts once. Split and merge cash is allocated across the linked outcomes. | Win rates that don't double-count linked outcomes | **A** for the principle: a complete-set split or merge is a conversion, never an execution, and its result is counted once (`complete_set_conversion`). **E** for whale tracking and AI coaching. | Ledger conversion legs | P0 |
+| [PredictBoox](https://predictboox.com/) | Kalshi and Polymarket positions and fills in one dashboard, with realized and unrealized P&L per position, win rate, ROI and exportable history. Journal notes and tax workflows are paid features. | One dashboard for active traders | **A** for positions, realized results per closed position, win rate and return on cost. **B** for exports (Records already pages server-side; a closed-position export is P2). **E** for journal notes and tax. | Episodes | P0 |
+
+## General portfolio trackers
+
+| Product and source | Verified feature | User value | Scevia status after this PR | Dependency | Priority |
+|---|---|---|---|---|---|
+| [getquin](https://www.getquin.com/portfolio-tracker/) | Supported broker and manual imports, asset detail and portfolio composition. | Routine monitoring | **A** for composition and manual records. **A** for closed-position inspection (was B). **E** for fund look-through. | — | — |
+| [Delta: transactions](https://support.delta.app/en/articles/4590298-what-do-all-the-numbers-in-the-transactions-tab-mean) and [connections](https://support.delta.app/en/articles/5765798-broker-account-connections) | Transaction metrics per asset, with stated limits on connection history. | Explains where a total comes from | **A**: the position transactions are server-paged, scoped to the episode, and mark excluded records. History coverage is stated on each statistic. Connection limits stay with PR #24. | Records, PR #24 | P0 |
+
+## Professional analysis
+
+| Product and source | Verified feature | User value | Scevia status after this PR | Dependency | Priority |
+|---|---|---|---|---|---|
+| [Portfolio Visualizer](https://api.portfoliovisualizer.com/backtest-portfolio) | Backtests against an explicit benchmark, with drawdowns on a common window and the data-limited start identified. | A fair comparison | **A**: Performance plus the qualified CoinGecko comparison (PR #25). No change here. | — | — |
+| [ETF Research Center](https://backup.etfrc.com/funds/overlap.php) | Overlap by weight and by common holdings. | Avoid hidden concentration | **A**: weighted overlap in Risk. **E** for fund holdings. | — | — |
+
+## Trading journals
+
+| Product and source | Verified feature | User value | Scevia status after this PR | Dependency | Priority |
+|---|---|---|---|---|---|
+| [TradesViz](https://www.tradesviz.com/blog/charts-statistics-reference/) | About 100 overall statistics, including profit factor, expectancy, consecutive wins and fee breakdowns. A daily/weekly/monthly P&L calendar. Executions plotted on trade charts. MFE/MAE. | Diagnose execution quality | **A** for core statistics, a compact table, and a daily calendar with drill-down. **A** for executions drawn at their recorded time and price on the reference history. **E** for MFE/MAE (it needs intraperiod price extremes per position, which reference history cannot supply reliably) and for the economic-events overlay. | Episodes, reference history | P0 |
+| [TradeZella](https://help.tradezella.com/en/articles/7118437-understanding-dashboard-widgets-and-stats) | Net P&L of closed trades, trade win %, day win %, average win/loss, expectancy and profit factor. A colour-coded calendar (green/red/grey). A composite "Zella Score". | A compact daily review | **A** for net realized, win rate, averages, expectancy, profit factor and the calendar. The calendar also separates days with activity but nothing realized, and incomplete days. **E** for a composite score (no published, defensible formula). Day win % is P2. | Episodes, daily realized | P0 |
+| [TraderSync](https://www.stockbrokers.com/review/tools/tradersync) (third-party review) | 40+ reports (win rate, profit factor, expectancy, MAE/MFE, time-of-day), a P&L calendar, and trade replay and simulation. | Pattern finding | **A** for statistics and the calendar. **B**: time-of-day and holding cohorts live in Trading research. **E** for replay simulation, What-If execution and AI. | — | P1 |
+
+## Research reference
+
+| Source | Relevance | Status |
 |---|---|---|
-| [PredictFolio dashboard](https://predictfolio.com/) | Public profiles show value, positions, volume and P&L together for quick orientation. | B for own-account holdings, D for authoritative execution volume. E for rankings. |
-| [Polydata changelog](https://www.polydata.org/changelog) | Full-history closed-position scanning and explicit net fee availability support reconciliation. | C, P0. Tracking exposes flat inventory and position detail exposes scoped executions. D for episode statistics. |
-| [PolyHelper walkthrough](https://polyhelper.io/) | Profile metrics show profit factor and a P&L calendar supports daily review. The walkthrough leaves accounting definitions unspecified. | D, P0 for eligible episode statistics. Calendar is P1 and deferred pending daily realized postings and coverage. |
-| [Delta transaction help](https://support.delta.app/en/articles/4590298-what-do-all-the-numbers-in-the-transactions-tab-mean) and [connection guidance](https://support.delta.app/en/articles/5765798-broker-account-connections) | Asset-level transaction metrics and explicit connection-history limits help explain totals. | C, P0. Reuse authoritative position-detail and server-paged Records. Sync ownership stays in #24. |
-| [getquin FAQ](https://www.getquin.com/portfolio-tracker/) | Supported broker and manual imports, asset details and composition support routine monitoring. | A for composition. B for closed position inspection. Fund look-through is outside scope. |
-| [Polymarket Analytics public trader table](https://polymarketanalytics.com/traders) and [Falcon endpoint index](https://api.polymarketanalytics.com/quickstart) | Profiles show P&L and win percentage. The endpoint index distinguishes realized P&L time series from the leaderboard. | B for clear result labels. D for daily eligible realized series. E for rankings and copy trading. |
-| [Portfolio Visualizer sample backtest](https://api.portfoliovisualizer.com/backtest-portfolio) | Sample allocations run against an explicit benchmark and report drawdowns on a common window, with the data-constrained start identified. | A for existing Performance and qualified CoinGecko comparison. No expansion here. |
-| [ETF Research Center sample overlap](https://backup.etfrc.com/funds/overlap.php) | Shows overlap by weight, count of common holdings, and exposure differences. | A for weighted portfolio overlap in Risk. Fund-level holdings and cross-asset ETF look-through are E. |
-| [Becker microstructure paper](https://www.jbecker.dev/research/prediction-market-microstructure) | Execution role and price are distinct analytical questions. | A/B for personal entry/exit cohorts, recorded liquidity role and settlement calibration. E for market-wide inferences from an owner ledger. |
+| [Becker, prediction-market microstructure](https://www.jbecker.dev/research/prediction-market-microstructure) | Execution role and price are separate analytical questions. | **A/B** for personal entry/exit cohorts, the recorded maker/taker role and settlement calibration. **E** for market-wide inferences from an owner ledger. |
 
-## Product audit and scope
+## What this PR adds (four modules, no new module)
 
-- Overview valuation uses qualified tracking evidence; Performance uses historical reconstruction. Current holdings and closed inventory are separate from lifecycle episodes. Prioritize inspecting closed inventory even when P&L is incomplete.
-- Accounts, Records and source coverage already hold account/instrument identity, inclusion decisions and provenance. Retain server paging and the revision-bound manual/CSV workflows. PR #24 owns acquisitions and empty-state recovery.
-- Existing Analytics performance, CoinGecko benchmarks, allocation and attribution preserve selected scopes. The trade research route groups posted sells. Resolved research and calibration use settlement evidence. Neither fill counts nor instrument counts identify episodes.
-- Risk exposes reviewed settlement and overlap. Position detail uses canonical accounting and classification, and market resolution alone cannot establish account payout.
-- Scenario Lab and Historical Replay remain independent of Actual accounting. Shared drawer, table and status components apply to the populated portfolio experience.
+- **Overview → Closed positions.** Closed positions are episodes. An episode runs from zero to positive inventory and back to zero, per venue + account + settlement asset + instrument. Search, status, result and sort are served by the backend with server pagination. Each row opens Position DeepDive, which shows:
+  - the lifecycle;
+  - episode-scoped transactions with pagination;
+  - executions on the market's reference history at their recorded time and price;
+  - exposure and settlement.
+- **Analytics → Trading.** A compact statistics card: four tiles plus one table. It keeps three populations apart:
+  - execution activity;
+  - closed episodes;
+  - settlement outcomes.
 
-## Deferred definitions and dependencies
+  The card is followed by the daily realized P&L calendar (UTC days, labelled *realized*), and then the existing Trading research.
+- **Trading research** no longer repeats execution counts, which now come from one authoritative activity read.
+- Risk and Scenario Lab are unchanged. Hypothetical scenario positions never feed any of these figures.
 
-Verified execution volume needs posted buy/sell notionals, excluding duplicate records and non-executions. Native amounts stay separate and qualified reporting FX belongs at execution time. An episode starts with a known opening and ends at the next authoritative flat transition per account and instrument. Partial exits contribute to that episode, and reopening starts another. Unknown openings cannot establish duration or return. Profit factor requires positive eligible results divided by absolute eligible losses and is omitted with no eligible losses. Daily realized P&L needs eligible posted results, an explicit timezone and fee, settlement and FX rules. Daily equity change can include external flows. Turnover requires a complete time-aligned denominator. No new provider, World API or secure-release work is included.
+Definitions, exclusions and reconciliation are in [PORTFOLIO_INTELLIGENCE.md](../PORTFOLIO_INTELLIGENCE.md).
 
-## Implemented and verified on the sanitized Sample
+## Deliberately excluded
 
-- Overview keeps closed inventory visible without net P&L and opens the existing ledger table at the captured cutoff for the selected account and instrument. The sanitized Sample reconciled to $4,045.68 and 33 open holdings, with 13 flat positions.
-- The six-month read reported 58 posted buys and 38 posted sells. Counts per asset (buys / sells) were JUPUSD 11 / 4, USD 24 / 21, and USDC 23 / 13. The 38 sells reconciled to the posted exit-fill count across the full page range. None of these Sample records had an explicit verified execution notional. The UI suppressed both volume amounts and reported exclusions.
-- The browser opened the closed ledger at 1920, 1440, 1024, 768 and 390 pixels. The same run visited Records, Trade Results and Risk against the PostgreSQL staging copy. This establishes the Sample experience and does not establish live provider coverage.
-- Initial workspace request shape is preserved. The analysis response gains a compact breakdown by asset computed from ledger replay already performed by Trade Results. A position ledger request is made when the user opens a detail. Production latency was not measured.
+- Social trading, leaderboards, copy trading, smart-money tapes, trade execution, bots and signals.
+- AI coaching and composite scores.
+- Tax workflows and journal notes.
+- MFE/MAE, factor models, Sharpe/Sortino extensions, VaR, Monte Carlo and opportunity cost.
+- Market-wide whale inference.
+
+These are either outside a read-only personal portfolio product, or the evidence cannot support them honestly.
+
+## Earlier Sample audit (before this PR, for the record)
+
+Before episodes existed, the six-month read reported 58 posted buys and 38 posted sells. Per asset:
+
+- JUPUSD: 11 buys / 4 sells
+- USD: 24 buys / 21 sells
+- USDC: 23 buys / 13 sells
+
+Volume was suppressed because no Sample record carried a verified notional. This PR classifies each execution amount by evidence instead. Sample executions are reported as *hypothetical*, and every figure that includes them is labelled that way. The current audit figures are in PORTFOLIO_INTELLIGENCE.md.
