@@ -32,6 +32,7 @@ export function ResearchContext({ data }: { data: ResearchContextData | null }) 
       {data.game && <div>
         <p>{data.game.away.name} at {data.game.home.name}</p>
         <p>Scheduled kickoff · <time dateTime={data.game.scheduledAt}>{utc.format(new Date(data.game.scheduledAt))} UTC</time></p>
+        {data.game.reviewedKickoff && <p>Previously scheduled · <time dateTime={data.game.reviewedKickoff}>{utc.format(new Date(data.game.reviewedKickoff))} UTC</time></p>}
         {data.game.status === 'final' && <p>Final score · {data.game.away.score}–{data.game.home.score}</p>}
         <a className="btn btn-ghost" href={data.game.sourceUrl} target="_blank" rel="noreferrer">NFL Game Center</a>
       </div>}

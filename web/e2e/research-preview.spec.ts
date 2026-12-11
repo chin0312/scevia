@@ -10,7 +10,7 @@ const sports = {
   association: { reviewedAt: '2026-12-10T00:00:00Z', availableBy: null },
   contract: { conditions: 'The result is the winner of the scheduled game.', url: 'https://polymarket.com/event/nfl-kc-phi-2025-02-09' },
   facts: [], spot: null, coverage: 'official_game_center',
-  game: { competition: 'NFL', game: 'chiefs-at-eagles-2024-post-4', status: 'final',
+  game: { competition: 'NFL', game: 'chiefs-at-eagles-2024-post-4', status: 'final', gameId: '882c1e9c-dc59-11ef-8d24-59614ea9df0f', reviewedKickoff: null,
     sourceUrl: 'https://www.nfl.com/games/chiefs-at-eagles-2024-post-4', scheduledAt: '2025-02-09T23:30:00Z',
     retrievedAt: '2026-12-11T00:00:00Z', away: { name: 'Kansas City Chiefs', score: 22 }, home: { name: 'Philadelphia Eagles', score: 40 } },
 }

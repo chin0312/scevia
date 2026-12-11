@@ -76,15 +76,18 @@ describe('reviewed research context', () => {
   it('retains scheduled NFL context and rejects changed game identity', () => {
     const kickoff = '2026-12-13T18:00:00Z'
     const game = { category: 'sports' as const, competition: 'NFL' as const, game: 'colts-at-eagles-2026-reg-14',
-      season: 2026, home: 'PHI', away: 'IND', kickoff }
-    const document = (variant: number, gameTime = kickoff) => JSON.stringify({ bannerProps: { content: {
+      season: 2026, home: 'PHI', away: 'IND', kickoff, gamebookId: 'ac411814-4feb-11f1-abca-2c54536568a9' }
+    const document = (variant: number, gameTime = kickoff) => JSON.stringify({ gameId: game.gamebookId, bannerProps: { content: {
       awayTeam: { abbreviation: 'IND', fullName: 'Indianapolis Colts', recordOrScoreText: '3-9' },
       homeTeam: { abbreviation: 'PHI', fullName: 'Philadelphia Eagles', recordOrScoreText: '4-8' }, gameTime, variant,
     } } })
     const now = '2026-12-11T12:00:00Z'
     expect(nflGame(document(4), game, now)).toMatchObject({ status: 'scheduled', home: { score: null } })
     expect(nflGame(document(3), game, now)).toMatchObject({ status: 'schedule_only', away: { score: null } })
-    expect(() => nflGame(document(4, '2026-12-14T00:00:00Z'), game, now)).toThrow('nfl_schedule_review_required')
+    expect(nflGame(document(4, '2026-12-14T00:00:00Z'), game, now)).toMatchObject({
+      status: 'scheduled', scheduledAt: '2026-12-14T00:00:00Z', reviewedKickoff: kickoff,
+    })
+    expect(() => nflGame(document(4), { ...game, gamebookId: '2fc16359-757d-4cab-955d-28f474684c31' }, now)).toThrow('nfl_game_id_mismatch')
     expect(() => nflGame(document(4), { ...game, away: 'KC' }, now)).toThrow('nfl_identity_mismatch')
   })
 

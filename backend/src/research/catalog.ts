@@ -21,7 +21,7 @@ const reviewed = z.object({
       releaseDates: z.array(date).min(1).max(4) }).strict(),
     z.object({ category: z.literal('sports'), competition: z.literal('NFL'), game: z.string().regex(/^[a-z0-9-]{8,100}$/),
       season: z.number().int().min(2000).max(2100), home: z.string().regex(/^[A-Z]{2,3}$/),
-      away: z.string().regex(/^[A-Z]{2,3}$/), kickoff: instant, gamebookId: z.uuid().optional() }).strict(),
+      away: z.string().regex(/^[A-Z]{2,3}$/), kickoff: instant, gamebookId: z.uuid() }).strict(),
   ]),
 }).strict().refine((entry) => !entry.availableBy || Boolean(entry.availabilityEvidence)
   && Date.parse(entry.availableBy) <= Date.parse(entry.reviewedAt), { message: 'archived_contract_evidence_required' })

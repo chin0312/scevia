@@ -167,7 +167,8 @@
         "season": 2026,
         "home": "PHI",
         "away": "IND",
-        "kickoff": "2026-12-13T18:00:00Z"
+        "kickoff": "2026-12-13T18:00:00Z",
+        "gamebookId": "ac411814-4feb-11f1-abca-2c54536568a9"
       }
     }
   ]

@@ -43,12 +43,12 @@ function team(value: unknown) {
 }
 
 function game(value: unknown) {
-  if (!object(value) || value.competition !== 'NFL' || !text(value.game) || !https(value.sourceUrl)
-    || !instant(value.scheduledAt) || !instant(value.retrievedAt)
+  if (!object(value) || value.competition !== 'NFL' || !text(value.game) || !uuid(value.gameId) || !https(value.sourceUrl)
+    || !instant(value.scheduledAt) || !instant(value.retrievedAt) || (value.reviewedKickoff !== null && !instant(value.reviewedKickoff))
     || (value.status !== 'scheduled' && value.status !== 'final' && value.status !== 'schedule_only')) throw new Error('invalid_research_game')
   const home = team(value.home), away = team(value.away)
   if (value.status === 'final' ? home.score === null || away.score === null : home.score !== null || away.score !== null) throw new Error('invalid_game_score')
-  return { home, away, status: value.status, sourceUrl: value.sourceUrl, scheduledAt: value.scheduledAt }
+  return { home, away, status: value.status, sourceUrl: value.sourceUrl, scheduledAt: value.scheduledAt, reviewedKickoff: value.reviewedKickoff }
 }
 
 export function parseResearchContext(value: unknown, marketId: string, asOf?: string) {

@@ -50,6 +50,8 @@ export function fedStatement(html: string, date: string, retrievedAt: string): P
 export function nflGame(html: string, identity: SportsAssociation, retrievedAt: string) {
   // Read only the NFL page's server-rendered matchup payload. Match season and both club IDs.
   const decoded = html.replaceAll('\\"', '"')
+  const hasGamebook = decoded.includes('/gamecenter/' + identity.gamebookId + '.pdf')
+  if (!hasGamebook && !decoded.includes('"gameId":"' + identity.gamebookId + '"')) throw new Error('nfl_game_id_mismatch')
   const payloads = decoded.matchAll(/"bannerProps":\{"content":(\{"awayTeam":.{1,12000}?"variant":\d+\})\}/g)
   for (const match of payloads) {
     const parsed = matchup.safeParse(JSON.parse(match[1]!))
@@ -59,12 +61,11 @@ export function nflGame(html: string, identity: SportsAssociation, retrievedAt: 
       || game.awayTeam.abbreviation !== identity.away) continue
     const sourceUrl = nflOrigin + identity.game
     const changed = Date.parse(game.gameTime) !== Date.parse(identity.kickoff)
-    const hasGamebook = identity.gamebookId && decoded.includes('/gamecenter/' + identity.gamebookId + '.pdf')
     const final = Boolean(game.variant === 3 && hasGamebook && /^\d{1,3}$/.test(game.homeTeam.recordOrScoreText)
       && /^\d{1,3}$/.test(game.awayTeam.recordOrScoreText) && game.homeTeam.isGameWinner !== game.awayTeam.isGameWinner
       && game.homeTeam.isGameWinner === (Number(game.homeTeam.recordOrScoreText) > Number(game.awayTeam.recordOrScoreText)))
-    if (changed && !final) throw new Error('nfl_schedule_review_required')
-    return { competition: 'NFL', game: identity.game, sourceUrl, scheduledAt: game.gameTime, retrievedAt,
+    return { competition: 'NFL', game: identity.game, gameId: identity.gamebookId, sourceUrl, scheduledAt: game.gameTime,
+      reviewedKickoff: changed ? identity.kickoff : null, retrievedAt,
       status: final ? 'final' as const : game.variant === 4 && Date.parse(game.gameTime) > Date.parse(retrievedAt)
         ? 'scheduled' as const : 'schedule_only' as const,
       home: { name: game.homeTeam.fullName, score: final ? Number(game.homeTeam.recordOrScoreText) : null },
