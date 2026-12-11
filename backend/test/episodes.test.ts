@@ -62,6 +62,16 @@ describe('position episodes', () => {
     expect(stats(episodes)).toMatchObject({ closed: 1, losing: 1, profitFactor: '0', profitFactorReason: null, averageGain: null })
   })
 
+  it('reconciles closed episodes with the ledger’s realized postings', () => {
+    const rows = [ev(buy('1', at(2, 1), 'A', '100', '0.4', '1')), ev(sell('2', at(2, 3), 'A', '40', '0.7', '0.5')), ev(sell('3', at(3, 1), 'A', '60', '0.2', '0.5')),
+      ev(buy('4', at(4, 1), 'A', '10', '0.3')), ev(sell('5', at(4, 2), 'A', '10', '0.5')), ev(buy('6', at(5, 1), 'B', '20', '0.5', '0.2')), ev(sell('7', at(6, 1), 'B', '20', '0.9', '0.2'))]
+    const { state, episodes } = run(rows)
+    const ledger = state.ledger.reduce((total, leg) => total.plus(leg.realized ?? 0), new Decimal(0))
+    const closed = episodes.filter((row) => row.status === 'closed').reduce((total, row) => total.plus(row.netRealized!), new Decimal(0))
+    expect(episodes.filter((row) => row.status === 'closed')).toHaveLength(3)
+    expect(closed.toFixed()).toBe(ledger.toFixed())
+  })
+
   it('never combines accounts holding the same instrument', () => {
     const rows = [ev(buy('1', at(2, 1), 'A', '10', '0.5')), ev(sell('2', at(2, 2), 'A', '10', '0.6')),
       ev({ ...buy('1', at(2, 1), 'A', '10', '0.5'), account: 'acct-2' }), ev({ ...sell('2', at(2, 3), 'A', '10', '0.4'), account: 'acct-2' })]

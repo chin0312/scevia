@@ -141,7 +141,7 @@ export interface Episode {
   returnOnCost: string | null; grossReturnOnCost: string | null
   durationMs: string | null
   settlement: { status: 'not_held_to_settlement' | 'pending_payout' | 'paid' | 'no_payout'; resolvedAt: string | null; entitled: string; paid: string; pending: string; paidAt: string | null }
-  eligibility: 'eligible' | 'open' | 'unresolved_evidence' | 'complete_set_conversion' | 'acquisition_cost_unavailable' | 'fee_unavailable' | 'result_unavailable'
+  eligibility: 'eligible' | 'open' | 'reporting_reference_missing' | 'unresolved_evidence' | 'complete_set_conversion' | 'acquisition_cost_unavailable' | 'fee_unavailable' | 'result_unavailable'
   history: 'declared_complete' | 'not_declared'
   amountEvidence: AmountEvidence[]
   /** Lifecycle postings: execution price and amount evidence only for buys and sells (never a reference price). */
