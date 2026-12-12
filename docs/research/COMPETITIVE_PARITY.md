@@ -97,3 +97,16 @@ Before episodes existed, the six-month read reported 58 posted buys and 38 poste
 - USDC: 23 buys / 13 sells
 
 Volume was suppressed because no Sample record carried a verified notional. This PR classifies each execution amount by evidence instead. Sample executions are reported as *hypothetical*, and every figure that includes them is labelled that way. The current audit figures are in PORTFOLIO_INTELLIGENCE.md.
+
+## Information hierarchy review
+
+Reviewed public interfaces, demos and vendor documentation on 2026-12-13. Private workspaces were outside the review.
+
+| Reference | What the public evidence shows | Application in Scevia |
+|---|---|---|
+| [getquin tracker](https://www.getquin.com/portfolio-tracker/) and [Delta transaction metrics](https://support.delta.app/en/articles/4590298-what-do-all-the-numbers-in-the-transactions-tab-mean) | getquin presents value and portfolio allocation as monitoring surfaces. Delta documents acquisition and value metrics inside the asset's Transactions tab. | Lead with allocation and the active measure. Keep acquisition, denomination and transactions in the holding drawer. |
+| [Portfolio Visualizer](https://portfoliovisualizer.com/backtest-portfolio) and [ETF Research Center](https://rrii.etfrc.com/portfolios/builder.php) | Portfolio Visualizer separates benchmarked performance from drawdowns and asset decomposition. ETF Research Center puts overlap, component holdings and backtest results in portfolio-specific comparison reports. | Keep Return and its benchmark together. Place contribution analysis and overlap after the main results. |
+| [PredictFolio](https://predictfolio.com/), [Polymarket Analytics](https://polymarketanalytics.com/portfolio), [Polydata](https://www.polydata.pro/), [PolyHelper](https://polyhelper.io/) and [Polynyx](https://api.polynyx.com/portfolio) | Public wallet examples and product pages lead with P&L and positions, then surface transaction history, category breakdown or comparative activity. PolyHelper demonstrates a day-by-day P&L calendar. The public descriptions use different performance denominators. | Use position outcomes as the Trading Performance headline, put Daily realized P&L next and keep record-level context in drill-downs. Name the population beside each win rate. |
+| [TradeZella](https://www.tradezella.com/trading-journal), [TradesViz](https://www.tradesviz.com/blog/charts-statistics-reference/) and [TraderSync](https://tradersync.com/) | Vendor demos and help group the daily calendar and trade log as routine review surfaces. Detailed statistics and research use separate reports or filters. | Keep daily review visible and make Detailed trading statistics, Closed positions and advanced research expandable within Analytics. |
+
+Scevia keeps portfolio performance first, explains its composition and drivers next, and makes advanced research optional. Risk leads with current exposure, then concentration, overlap, resolution timing and settlement. Coverage belongs beside a figure when it changes the figure's meaning.

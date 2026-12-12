@@ -154,7 +154,12 @@ test('Analytics: trading statistics and the daily realized calendar read the bac
   await openDemo(page, '/analytics')
   const card = page.locator('#trading-stats')
   await expect(card.locator('.tile', { hasText: 'Profit factor' })).toContainText('1.64')
-  await expect(card.getByRole('table', { name: 'Trading statistics' })).toContainText('50%')
+  await expect(card.locator('.tile', { hasText: 'Position win rate' })).toContainText('50%')
+  const details = page.locator('#trading-detail')
+  await expect(details.getByRole('table', { name: 'Trading statistics' })).toHaveCount(0)
+  await details.locator('summary').click()
+  await expect(details.getByRole('table', { name: 'Trading statistics' })).toContainText('10.00 USDC')
+  expect(await card.evaluate((el) => Boolean(el.compareDocumentPosition(document.querySelector('#pnl-calendar')!) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true)
   const cal = page.locator('#pnl-calendar')
   // A day without a USD reference has no figure; a day before the Analytics period can't be opened.
   await expect(cal.getByRole('gridcell', { name: /^Dec 6, 2026: result in the day breakdown, incomplete/ })).toContainText('See day')
@@ -202,7 +207,7 @@ test('Analytics: the performance report reads the backend; unavailable TWR stays
   await backend(page)
   await openDemo(page, '/analytics')
   const hl = page.locator('#highlights')
-  await expect(hl.locator('.hl-tile', { hasText: 'Time-weighted return' }).locator('.v')).toHaveText('Unavailable')
+  await expect(hl.locator('.hl-tile', { hasText: 'Time-weighted return' })).toHaveCount(0)
   await expect(hl.locator('.hl-tile', { hasText: 'Maximum drawdown' }).locator('.v')).toHaveText('−1.28%')
   await expect(page.locator('#returns svg').first()).toBeVisible()
   // Sections the backend can't support aren't shown as placeholders.
@@ -234,7 +239,11 @@ test('Analytics: trade results grouped by the backend, exit fills paged on the s
   })
   await openDemo(page, '/analytics')
   const research = page.locator('#research')
-  await expect(research.getByRole('tab')).toHaveText(['Cohorts', 'Scatter', 'Matrix', 'Calibration', 'Trade results'])
+  await expect(research.getByRole('tab')).toHaveCount(0)
+  await research.locator('summary').click()
+  await expect(research.getByRole('tab')).toHaveText(['Trade results', 'Cohorts', 'Scatter', 'Matrix', 'Calibration'])
+  await expect(research.getByRole('tab', { name: 'Trade results' })).toHaveAttribute('aria-selected', 'true')
+  await research.getByRole('tab', { name: 'Cohorts' }).click()
   const preset = research.getByRole('radiogroup', { name: 'Cohort preset' })
   await preset.getByRole('radio', { name: 'Custom' }).click()
   await expect(research).toContainText('Hyperliquid')
@@ -260,8 +269,7 @@ test('Analytics: trade results grouped by the backend, exit fills paged on the s
   expect(calls.some((c) => c.includes('resolved-positions?') && c.includes('side=no'))).toBe(true)
   // Maker/Taker uses the fill role the venue reported; with no reported role it says so instead of guessing a split.
   await research.getByRole('tab', { name: 'Cohorts' }).click()
-  await preset.getByRole('radio', { name: 'Maker/Taker' }).click()
-  await expect(research).toContainText('No exit in this period has a reported maker or taker role')
+  await expect(preset.getByRole('radio', { name: 'Maker/Taker' })).toHaveCount(0)
   await preset.getByRole('radio', { name: 'Entry price' }).click()
   // Trade results: the fills themselves, paged on the server.
   await research.getByRole('tab', { name: 'Trade results' }).click()
@@ -288,9 +296,10 @@ test('Risk: backend event concentration on committed capital and market value; v
   await expect(conc.locator('.conc-stats')).toContainText('Effective events1.9')
   await expect(conc).toContainText('59.3%')
   // No verified payout rule covers these markets: no payout is modelled or guessed.
-  await expect(page.locator('#settlement')).toContainText('No verified payout rule covers these markets.')
-  await expect(page.locator('#settlement')).not.toContainText('Gross payout')
-  await expect(page.locator('#payoffs')).toContainText('See position details')
+  await expect(page.locator('#settlement-area')).toContainText('Portfolio settlement needs outcome rules')
+  await expect(page.locator('#settlement')).toHaveCount(0)
+  await expect(page.locator('#payoffs')).toHaveCount(0)
+  await expect(page.locator('.rail a[href="#settlement"]')).toHaveCount(0)
   await expect(page.locator('#ladder')).toContainText('7.50')
   // Liquidity appears only where the backend observed order books: indicative top-of-book coverage, never proceeds.
   await expect(page.locator('#liquidity')).toContainText('Covered at top bid')
@@ -827,6 +836,8 @@ test('Analytics: benchmarks are requested only once selected, compared on the re
     return undefined
   })
   await openDemo(page, '/analytics')
+  await expect(page.getByRole('button', { name: 'Compare with an asset' })).toHaveCount(0)
+  await page.getByRole('tab', { name: 'Return', exact: true }).click()
   const open = page.getByRole('button', { name: 'Compare with an asset' })
   await expect(open).toBeVisible()
   expect(calls.some((c) => c.includes('benchmark'))).toBe(false)

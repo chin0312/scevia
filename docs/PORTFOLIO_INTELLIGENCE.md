@@ -268,3 +268,15 @@ PR #29 owns contextual research, external data providers and World evaluation. T
 - `risk-*` and `risk-concentration-*`: Risk by canonical event.
 
 The capture run also checked for page errors, 5xx responses, placeholder wording, and horizontal overflow (page and detail panel). It found none.
+
+## Product polish
+
+Analytics runs in this order: Performance → Trading Performance → Portfolio Composition → Attribution → Trading Research. The Trading Performance summary leads into the realized calendar, then expandable statistics and closed-position records. The Return tab houses benchmarking. Unusable months, trailing windows and optional comparisons stay out of the presentation. MTD labels an included month-to-date interval. Selected dates identifies a clipped analysis interval.
+
+Risk runs Exposure Summary → Concentration → Overlap & Relationships → Resolution Calendar → Settlement Analysis → Liquidity. A portfolio settlement outcome requires coverage of every modeled position, and concentration percentages require a qualified denominator. Reviewed individual outcomes and observed order books still have their own scopes.
+
+### Approved Sample evidence audit
+
+The unresolved USD episode is **Will China invade Taiwan by September 30, 2026?**, closed 2026-08-24 00:00 UTC, with **+0.49 USDC** realized. The isolated capture has Kraken USDC/USD daily closes stamped August 23 (0.9999) and August 24 (1.0000) at 00:00 UTC. Both were retrieved December 6 at 16:15:14.749 UTC. The episode and realized-day routes use the rate known at the timestamp. Earlier or same-time observations collected later therefore cannot establish the USD result. An evidence update would require authenticated publication or retrieval evidence available at the cutoff. No observation, transaction, identity or capture revision was changed.
+
+The broader review used existing valuation, composition, attribution, calendar, exit-fixture and settlement responses. Recorded native results remain inspectable where the USD conversion is missing. Risk shows reviewed outcomes at the scope they support, and stored market history stays retrospective. See the PR acceptance evidence for counts and reconciled financial results.

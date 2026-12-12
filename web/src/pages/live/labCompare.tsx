@@ -177,7 +177,7 @@ export function CompareView({ root, others = [], draft, actual, info, onOpen, on
         {actual && bases.includes('Absolute') && <label className={cx('pick-chip', withActual && 'on')}><input type="checkbox" checked={withActual} onChange={(e) => setWithActual(e.target.checked)} aria-label={`Include ${startName} in the comparison`} /><i style={{ background: 'var(--color-text-tertiary)' }} />{startName} <small>frozen start, no changes</small></label>}
         {draft && <label className={cx('pick-chip', pickedKeys.includes(DRAFT) && 'on')}>
           <input type="checkbox" checked={pickedKeys.includes(DRAFT)} disabled={!pickedKeys.includes(DRAFT) && pickedKeys.length >= MAX_PICK} onChange={() => toggle(DRAFT)} aria-label={`Include ${draft.name} in the comparison`} />
-          <i style={{ background: COLORS[0] }} />{draft.name}<small>{draft.ev ? `${count(draft.changes, 'change')}, ${draft.savedId ? 'open in Build' : 'not saved'}` : 'calculating or incomplete'}</small></label>}
+          <i style={{ background: COLORS[0] }} />{draft.name}<small>{draft.ev ? `${count(draft.changes, 'change')}, ${draft.savedId ? 'open in Build' : 'not saved'}` : 'valuation pending'}</small></label>}
         {variants?.map((variant, i) => <label key={variant.key} className={cx('pick-chip', pickedKeys.includes(variant.key) && 'on')}>
           <input type="checkbox" checked={pickedKeys.includes(variant.key)} disabled={!pickedKeys.includes(variant.key) && pickedKeys.length >= MAX_PICK}
             onChange={() => toggle(variant.key)} aria-label={`Include ${variant.name} in the comparison`} />
@@ -189,7 +189,7 @@ export function CompareView({ root, others = [], draft, actual, info, onOpen, on
       </div>
       {list?.error && <Callout tone="warn" icon="alert">Saved scenarios couldn’t be loaded. {list.error} <button type="button" className="link" onClick={() => setAgain((n) => n + 1)}>Try again</button></Callout>}
       {failed.length > 0 && <Callout tone="warn" icon="alert">{count(failed.length, 'saved scenario')} couldn’t be evaluated and {failed.length === 1 ? 'is' : 'are'} left out. {loads[failed[0]].error}</Callout>}
-      {!draft?.ev && draft && pickedKeys.includes(DRAFT) && <Callout icon="info">The scenario you’re editing is still calculating or has incomplete positions, so it isn’t shown yet. <button type="button" className="link" onClick={onEditDraft}>Back to Build</button></Callout>}
+      {!draft?.ev && draft && pickedKeys.includes(DRAFT) && <Callout icon="info">Finish the scenario valuation in Build to compare its results. <button type="button" className="link" onClick={onEditDraft}>Back to Build</button></Callout>}
       {saved.length === 0 && list?.v && !draft && <div className="empty"><p>No scenarios yet. Build one to compare it with your current portfolio.</p></div>}
       {variantFailed ? <Callout tone="warn">The research variants couldn’t be calculated. <button type="button" className="link" onClick={onRetryVariants}>Try again</button></Callout> : variants === null && <p role="status">Calculating research variants…</p>}
       {excluded.length > 0 && <Callout icon="info">{excluded.map((x) => x.name).join(', ')} need funding or valuation inputs before comparison. <button type="button" className="link" onClick={onEditDraft}>Back to Build</button></Callout>}
@@ -207,9 +207,10 @@ export function CompareView({ root, others = [], draft, actual, info, onOpen, on
       {showRange && <section className="report-sec" id="c-range" aria-labelledby="c-range-h">
         <div className="report-h"><div><h3 id="c-range-h">Settlement range <InfoTip text="Worst to best feasible value under reviewed settlement rules: cash plus each winning contract’s payout. Not a forecast: no outcome is weighted by likelihood." /></h3><p>{basis === 'Absolute' ? 'Range from worst to best value. The tick is the value at reference prices' : basis === 'Change from start' ? 'Worst → best feasible value minus each scenario’s own starting value' : 'Worst → best feasible value as a change in % of each scenario’s own starting value'}</p></div></div>
         <div>
-          <RangeRows label="Settlement range by scenario" formatValue={(v) => fmtN(v, currencies[0]!)} rows={cols.map((x) => {
+          <RangeRows label="Settlement range by scenario" formatValue={(v) => fmtN(v, currencies[0]!)} rows={cols.flatMap((x) => {
             const lo = x.actual ? (basis === 'Absolute' ? x.M.A.worst : null) : norm(x.M.A.worst, x.M), hi = x.actual ? (basis === 'Absolute' ? x.M.A.best : null) : norm(x.M.A.best, x.M), ref = x.actual ? (basis === 'Absolute' ? x.M.A.total : null) : norm(x.M.A.total, x.M)
-            return { key: x.key, label: <tspan><tspan style={{ fill: x.color }}>● </tspan>{x.name.length > 30 ? `${x.name.slice(0, 29)}…` : x.name}<title>{x.name}</title></tspan>, text: `${x.name}: ${lo == null || hi == null ? 'unavailable' : `${fmtN(lo, x.ev.asset)} to ${fmtN(hi, x.ev.asset)}`}`, lo, hi, ref, color: x.color }
+            if (lo == null || hi == null) return []
+            return [{ key: x.key, label: <tspan><tspan style={{ fill: x.color }}>● </tspan>{x.name.length > 30 ? `${x.name.slice(0, 29)}…` : x.name}<title>{x.name}</title></tspan>, text: `${x.name}: ${fmtN(lo, x.ev.asset)} to ${fmtN(hi, x.ev.asset)}`, lo, hi, ref, color: x.color }]
           })} />
         </div>
       </section>}

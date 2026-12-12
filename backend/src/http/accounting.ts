@@ -1287,6 +1287,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         cohortBoundaries: 'inclusive_lower_exclusive_upper',
         evidenceRevision: selected.context.evidenceRevision, availability: input.truncated ? 'work_limit' : 'available_evidence',
         distribution: { basis: 'net_realized_exit_fills', gains: gains.length, losses: losses.length,
+          winRate: ranked.length ? new AnalyticalDecimal(gains.length).div(ranked.length).toFixed() : null,
           breakeven: ranked.length - gains.length - losses.length, unavailable: rows.length - ranked.length },
         largestGains: gains.slice(0, 5), largestLosses: losses.slice(-5).reverse(),
         dailyExitActivity: [...activity].sort(([left], [right]) => left.localeCompare(right)).map(([day, exits]) => ({ day, exits })),

@@ -55,21 +55,54 @@ function ReadState({ loading, error, retry, what, h = 120 }: { loading: boolean;
 /** Execution activity, closed-position statistics and verified settlement outcomes for the period, kept as three
  *  populations. Whole portfolio: one reporting-currency column when every result translates, otherwise one column per
  *  settlement asset (never summed across assets). */
-export function TradingStatisticsCard({ sc, onEpisodes }: { sc: Scope; onEpisodes?: () => void }) {
+export function TradingStatisticsCard({ sc, first }: { sc: Scope; first: string | null }) {
   const key = JSON.stringify(['episodes-stats', sc])
-  // Figures only (`view=summary`): the closed-positions list pages separately and never reloads these.
   const r = useRead(key, () => readPositionEpisodes(sc.portfolioId, query(sc, { view: 'summary' })))
-  const resolved = useRead(JSON.stringify(['resolved-stats', sc]), () => readResolved(sc.portfolioId, { asset: sc.asset, ...(sc.venue ? { venue: sc.venue } : {}), asOf: sc.asOf, from: sc.from }))
+  const [details, setDetails] = useState(false)
+  const [positions, setPositions] = useState(false)
+  const resolved = useRead(details ? JSON.stringify(['resolved-stats', sc]) : null, () => readResolved(sc.portfolioId, { asset: sc.asset, ...(sc.venue ? { venue: sc.venue } : {}), asOf: sc.asOf, from: sc.from }))
   return (
-    <Card id="trading-stats" flush>
-      <CardHeader title="Trading statistics" sub={`Since ${day(sc.from)}`} info="Executions are posted buys and sells. A closed position runs from the first entry while flat until the position is flat again; its result is net realized after fees. Settlement outcomes count positions held to a verified resolution. The three populations are counted separately." />
-      {!r.value ? <ReadState loading={r.loading} error={r.error} retry={r.retry} what="Trading statistics" h={200} />
-        : <StatisticsBody r={r.value} resolved={resolved.value} sc={sc} onEpisodes={onEpisodes} />}
-    </Card>
+    <section id="patterns" className="anchor section-stack" aria-label="Trading performance">
+      <Card id="trading-stats" flush>
+        <CardHeader title="Trading performance" sub={`${day(sc.from)} – ${day(sc.asOf)}`} info="Closed positions include completed position cycles. Position win rate counts profitable cycles among those with a financial result. Settlement win rate and day win rate use separate populations." />
+        {r.value ? <TradingSummary r={r.value} sc={sc} /> : <ReadState loading={r.loading} error={r.error} retry={r.retry} what="Trading performance" h={120} />}
+      </Card>
+      <RealizedCalendarCard sc={sc} first={first} />
+      <details id="trading-detail" className="card perf-sec perf-stats anchor" onToggle={(event) => setDetails(event.currentTarget.open)}>
+        <summary className="perf-h">Detailed trading statistics</summary>
+        {details && (r.value ? <StatisticsBody r={r.value} resolved={resolved.value} sc={sc} />
+          : <ReadState loading={r.loading} error={r.error} retry={r.retry} what="Trading statistics" />)}
+        {details && resolved.error && <ReadState loading={false} error={resolved.error} retry={resolved.retry} what="Settlement results" />}
+      </details>
+      <details id="closed-positions" className="card perf-sec perf-stats anchor" onToggle={(event) => setPositions(event.currentTarget.open)}>
+        <summary className="perf-h">Closed positions</summary>
+        {positions && <ClosedPositions sc={sc} />}
+      </details>
+    </section>
   )
 }
 
-function StatisticsBody({ r, resolved, sc, onEpisodes }: { r: Awaited<ReturnType<typeof readPositionEpisodes>>; resolved: ResolvedSummary | null; sc: Scope; onEpisodes?: () => void }) {
+function TradingSummary({ r, sc }: { r: Awaited<ReturnType<typeof readPositionEpisodes>>; sc: Scope }) {
+  const closed = r.statistics.reduce((sum, row) => sum + row.closed, 0)
+  const executions = r.activity.executions.reduce((sum, row) => sum + row.executions, 0)
+  const nativeResult = sc.asset ? r.statistics.find((row) => row.asset === sc.asset) : null
+  const figures = nativeResult ?? r.reporting?.statistics
+  const money = sc.asset ? moneyIn({ asset: sc.asset }) : moneyIn({ currency: sc.currency })
+  if (!closed && !executions) return <div className="card-b"><p className="t3">No executions or closed positions in this period.</p></div>
+  return <div className="card-b">
+    <div className="tiles tiles-4">
+      {figures?.netRealized != null && <Tile label="Net realized P&L" value={signedMoney(money)(figures.netRealized)}
+        tone={tone(figures.netRealized)} info="Net result after acquisition and exit fees for closed positions with financial results in the stated currency."
+        foot={figures.eligible < closed ? count(figures.eligible, 'closed position') + ' with results in ' + (sc.asset ?? sc.currency) : 'After fees'} />}
+      {figures?.winRate != null && <Tile label="Position win rate" value={ratio(figures.winRate) ?? ''} foot={`${figures.profitable} of ${figures.eligible} with results`} info="Profitable closed positions divided by closed positions with results. Includes break-even positions in the denominator." />}
+      {figures?.profitFactor != null && <Tile label="Profit factor" value={num(figures.profitFactor)!.toFixed(2)} info="Sum of position gains divided by the absolute sum of position losses, after fees." />}
+      <Tile label="Closed positions" value={String(closed)} info="Completed position cycles in the selected period." />
+    </div>
+    {!sc.asset && !!r.reporting?.missingReference && <p className="t3 comp-denom">{count(r.reporting.missingReference, 'position')} can be reviewed in its settlement asset under Closed positions.</p>}
+  </div>
+}
+
+function StatisticsBody({ r, resolved, sc }: { r: Awaited<ReturnType<typeof readPositionEpisodes>>; resolved: ResolvedSummary | null; sc: Scope }) {
   const executions = r.activity.executions.reduce((a, x) => a + x.executions, 0)
   const closed = r.statistics.reduce((a, x) => a + x.closed, 0)
   if (executions === 0 && closed === 0 && r.openEpisodes === 0) return <div className="card-b"><div className="empty"><p>No executions or closed positions in this period.</p></div></div>
@@ -82,8 +115,6 @@ function StatisticsBody({ r, resolved, sc, onEpisodes }: { r: Awaited<ReturnType
       const activity = r.activity.executions.filter((x) => x.asset === asset), days = r.days?.byAsset.find((x) => x.asset === asset) ?? null
       return { label: asset, s: r.statistics.find((x) => x.asset === asset) ?? null, money: moneyIn({ asset }), activity, days, activeDays: days?.activeTradingDays ?? activity[0]?.activeDays ?? null }
     })
-  const single = columns.length === 1 ? columns[0] : null
-  const lead = single?.s ?? null
   const reportingColumn = !!(r.reporting?.statistics && !sc.asset)
   /** Volume in the column's unit. In the reporting currency, translated at each execution; an execution without a
    *  reference makes the figure a labelled known subtotal. */
@@ -100,7 +131,6 @@ function StatisticsBody({ r, resolved, sc, onEpisodes }: { r: Awaited<ReturnType
     const v = executed[0].volume
     return v.total == null ? NO_AMOUNTS : `${c.money(v.total)}${v.completeness === 'complete' ? '' : '*'}`
   }
-  const qualifications = new Set(r.activity.executions.map((x) => x.volume.qualification))
   const partialVolume = r.activity.executions.some((x) => x.volume.completeness === 'known_subtotal' || x.volume.completeness === 'no_measured_amounts')
   const narrowed = columns.some((c) => c.s && c.s.aligned.excluded > 0)
   const excluded = r.statistics.flatMap((x) => x.excluded)
@@ -109,25 +139,17 @@ function StatisticsBody({ r, resolved, sc, onEpisodes }: { r: Awaited<ReturnType
   const head = (t: string) => <tr className="dt-group"><th scope="rowgroup" colSpan={columns.length + 1}>{t}</th></tr>
   const st = (c: typeof columns[number], f: (s: EpisodeStatistics) => ReactNode) => (c.s && c.s.eligible ? f(c.s) : '—')
   return <>
-    <div className="card-b">
-      <div className="tiles tiles-4">
-        <Tile label="Closed positions" info="Episodes closed in the period. Win rate counts profitable episodes over eligible closed positions, including break-even results." value={String(closed)}
-          foot={lead ? `${ratio(lead.winRate) ?? '—'} profitable of ${lead.eligible} eligible` : `${count(r.openEpisodes, 'position')} still open`} />
-        <Tile label="Net realized" info="Sum of net realized results of eligible closed positions, after acquisition and exit fees." value={lead ? signedMoney(single!.money)(lead.netRealized) : columns.length > 1 ? 'By asset' : '—'}
-          tone={lead ? tone(lead.netRealized) : undefined} foot={lead && lead.eligible < lead.closed ? `${lead.closed - lead.eligible} excluded` : 'After fees'} />
-        <Tile label="Profit factor" info="Sum of gains ÷ absolute sum of losses over eligible closed positions (net of fees). Not shown when there are no losses." value={lead ? (lead.profitFactor ? (num(lead.profitFactor) ?? 0).toFixed(2) : lead.profitFactorReason === 'no_losing_episodes' ? 'No losses' : 'No eligible positions') : columns.length > 1 ? 'By asset' : '—'}
-          foot={lead ? `${lead.profitable} gains, ${lead.losing} losses` : undefined} />
-        <Tile label="Execution volume" info="Executed amount of posted buys and sells before fees: platform-reported, execution quantity × price, or declared. Deposits, transfers, settlements and payouts aren’t trading volume." value={single ? volume(single).replace('*', '') : columns.length > 1 ? 'By asset' : '—'}
-          foot={`${count(executions, 'execution')}${single && volume(single).endsWith('*') ? ', known subtotal' : ''}${qualifications.has('hypothetical') ? ', hypothetical' : ''}`} />
-      </div>
-      {reportingColumn && r.reporting!.completeness !== 'complete' && <p className="t3 comp-denom">Known subtotal in {r.reporting!.currency}: {count(r.reporting!.missingReference, 'closed position')} without a {r.reporting!.currency} reference at its close {r.reporting!.missingReference === 1 ? 'is' : 'are'} excluded{r.activity.executions.some((x) => x.reporting?.missingReference) ? ', and some executions aren’t in the volume' : ''}. Choose one settlement asset for its complete native figures.</p>}
-      {qualifications.has('hypothetical') && <p className="t3 comp-denom">Hypothetical executions use recorded reference prices.</p>}
-    </div>
     <div className="dt-wrap"><table className="dt stats-table" aria-label="Trading statistics">
       <thead><tr><th scope="col">Statistic</th>{columns.map((c) => <th key={c.label} scope="col" className="r">{c.label}</th>)}</tr></thead>
       <tbody>
         {head('Activity')}
         {row('Executions', (c) => (c.activity.length ? `${c.activity.reduce((a, x) => a + x.buys, 0)} buys · ${c.activity.reduce((a, x) => a + x.sells, 0)} sells` : '—'))}
+        {r.activity.executions.some((entry) => entry.volume.buy != null || entry.volume.sell != null) && row('Buy · sell volume', (column) =>
+          column.activity.filter((entry) => entry.executions > 0).map((entry) => {
+            const side = (value: string | null) => value == null ? '—' : native(value, entry.asset)
+            return side(entry.volume.buy) + ' · ' + side(entry.volume.sell)
+          }).join(' / '), 'Recorded amounts in each settlement asset')}
+        {r.activity.distinctMarkets > 0 && row('Markets · events', () => `${r.activity.distinctMarkets} · ${r.activity.distinctEvents}`, 'Across the selected scope')}
         {row('Execution volume', (c) => volume(c).replace('*', ' (known subtotal)'), partialVolume ? 'Some executions have no recorded amount' : undefined)}
         {row('Execution fees', (c) => c.activity.map(({ fees, asset }) => [
           fees.knownExecutionFees === null ? 'No fees measured' : native(fees.knownExecutionFees, asset),
@@ -137,15 +159,12 @@ function StatisticsBody({ r, resolved, sc, onEpisodes }: { r: Awaited<ReturnType
         {head('Closed positions')}
         {row('Closed (eligible)', (c) => (c.s ? `${c.s.closed} (${c.s.eligible})` : '—'), excluded.length ? `Excluded: ${exclusionText(excluded)}` : undefined)}
         {row('Profitable · losing · break-even', (c) => st(c, (s) => `${s.profitable} · ${s.losing} · ${s.breakeven}`))}
-        {row('Win rate', (c) => st(c, (s) => <>{ratio(s.winRate)}{s.eligible < 5 && <> <Chip>small sample</Chip></>}</>))}
-        {row('Net realized', (c) => st(c, (s) => <span className={tone(s.netRealized)}>{signedMoney(c.money)(s.netRealized)}</span>))}
         {row('Gross realized (before fees)', (c) => st(c, (s) => (s.aligned.episodes ? signedMoney(c.money)(s.aligned.grossRealized) : '—')),
           narrowed ? 'Gross, fees and net cover the same positions: those with a known gross result and known fees' : 'Gross − fees = net realized')}
         {row('Fees of closed positions', (c) => st(c, (s) => (s.aligned.episodes ? c.money(s.aligned.fees) : '—')), 'Acquisition and exit fees, each counted once')}
         {narrowed && row('Net realized, same positions', (c) => st(c, (s) => (s.aligned.episodes ? signedMoney(c.money)(s.aligned.netRealized) : '—')))}
         {row('Average gain · average loss', (c) => st(c, (s) => `${s.averageGain ? signedMoney(c.money)(s.averageGain) : '—'} · ${s.averageLoss ? signedMoney(c.money)(s.averageLoss) : '—'}`))}
         {row('Largest gain · largest loss', (c) => st(c, (s) => `${s.largestGain ? signedMoney(c.money)(s.largestGain) : '—'} · ${s.largestLoss ? signedMoney(c.money)(s.largestLoss) : '—'}`))}
-        {row('Profit factor', (c) => c.s?.profitFactor != null ? num(c.s.profitFactor)!.toFixed(2) : c.s?.profitFactorReason === 'no_losing_episodes' ? 'No losses' : 'No eligible positions', 'Gains ÷ losses, after fees')}
         {row('Expectancy', (c) => st(c, (s) => signedMoney(c.money)(s.expectancy)), 'Net result per eligible closed position')}
         {row('Return on cost', (c) => st(c, (s) => pct(s.returnOnCost.value)), 'Net results ÷ fee-inclusive acquisition cost')}
         {head('Holding')}
@@ -159,13 +178,13 @@ function StatisticsBody({ r, resolved, sc, onEpisodes }: { r: Awaited<ReturnType
         {row('Day win rate', (c) => (c.days?.dayWinRate != null ? <>{ratio(c.days.dayWinRate)}{c.days.realizedDays < 5 && <> <Chip>small sample</Chip></>}</> : '—'), 'Profitable ÷ dates with financially complete results, including break-even and partial boundary dates')}
         {row('Average profitable · losing day', (c) => (c.days?.realizedDays ? `${c.days.averageProfitableDay ? signedMoney(c.money)(c.days.averageProfitableDay) : '—'} · ${c.days.averageLosingDay ? signedMoney(c.money)(c.days.averageLosingDay) : '—'}` : '—'))}
         {row('Best · worst day', (c) => (c.days?.bestDay && c.days.worstDay ? <>{signedMoney(c.money)(c.days.bestDay.value)} <small className="t3">{day(c.days.bestDay.day, { month: 'short', day: 'numeric' })}</small> · {signedMoney(c.money)(c.days.worstDay.value)} <small className="t3">{day(c.days.worstDay.day, { month: 'short', day: 'numeric' })}</small></> : '—'))}
-        {head('Settlement outcomes')}
-        <tr><th scope="row">Held to verified settlement<small className="t3" style={{ display: 'block' }}>A separate population from closed positions</small></th>
-          <td className="r tnum" colSpan={columns.length}>{resolved ? `${resolved.wins} of ${count(resolved.eligibleCount, 'verified settlement')} in your favour${resolved.winRate != null ? ` (${Math.round(resolved.winRate * 100)}%)` : ''}${resolved.excludedCount ? `; ${resolved.excludedCount} more settled without a verified settlement rule aren’t counted` : ''}` : '—'}</td></tr>
+        {resolved?.eligibleCount ? <>{head('Settlement results')}
+        <tr><th scope="row">Settlement win rate</th>
+          <td className="r tnum" colSpan={columns.length}>{resolved ? `${resolved.wins} of ${count(resolved.eligibleCount, 'verified settlement')} in your favour${resolved.winRate != null ? ` (${Math.round(resolved.winRate * 100)}%)` : ''}${resolved.excludedCount ? `; ${resolved.excludedCount} more settled without a verified settlement rule aren’t counted` : ''}` : '—'}</td></tr></> : null}
       </tbody>
     </table></div>
     <div className="foot"><span className="t3">{r.historyCoverage.notDeclared ? `${count(r.historyCoverage.notDeclared, 'closed position')} on accounts whose earlier history isn’t declared complete.` : 'Statistics use only eligible closed positions; nothing unknown is counted as zero.'}{r.openEpisodes ? ` ${count(r.openEpisodes, 'position')} still open.` : ''}</span>
-      {onEpisodes && <Button size="sm" variant="ghost" onClick={onEpisodes}>Closed positions</Button>}</div>
+      </div>
   </>
 }
 
@@ -406,7 +425,7 @@ export function RealizedCalendarCard({ sc, first }: { sc: Scope; first: string |
         {c && <span className="t3">Month: {total != null ? <b className={tone(total)}>{signedMoney(unit)(total)}</b>
           : !monthResult?.postings ? <b>{c.days.length ? 'Nothing realized' : 'No activity'}</b>
             : monthResult.knownSubtotal === null ? <b>No realized amount established in {whole ? sc.currency : sc.asset}</b>
-              : <b>{signedMoney(unit)(monthResult.knownSubtotal)} known · incomplete</b>}</span>}
+              : <b>{signedMoney(unit)(monthResult.knownSubtotal)} across dates with recorded amounts</b>}</span>}
       </div>
       {!c ? <ReadState loading={r.loading} error={r.error} retry={r.retry} what="The calendar" h={220} />
         : <div className="card-b">
@@ -422,10 +441,11 @@ export function RealizedCalendarCard({ sc, first }: { sc: Scope; first: string |
                 disabled={!entry || outside} aria-pressed={sel === d} aria-label={`${day(d)}: ${desc}`} onClick={() => setSel(sel === d ? null : d)}>
                 <span className="cal-d">{+d.slice(8)}</span>
                 {entry && <span className={cx('cal-v tnum', dv!.state !== 'activity' && dv!.v == null && 'cal-v-words')}>{dv!.state === 'activity' ? '·' : dv!.v == null ? 'See day' : <><span className="cal-v-full">{signedMoney(unit)(dv!.v)}</span><span className="cal-v-short" aria-hidden="true">{shortSigned(dv!.v)}</span></>}</span>}
-                {(dv?.state === 'incomplete' || entry?.partial) && <span className="cal-flag" aria-hidden="true">partial</span>}
+
               </button>
             })}
           </div>
+          {c.days.some((entry) => entry.partial) && <p className="t3 comp-denom">Dates at the edge of the period cover only the selected hours.</p>}
           {c.days.length === 0 && <p className="t3 comp-denom">No executions or realized results in {label}.</p>}
           {whole && c.reporting && c.reporting.missingReference > 0 && <p className="t3 comp-denom">Some postings lack a {sc.currency} reference. Open a day for amounts in each settlement asset.</p>}
           {c.historyCoverage.declaredComplete < c.historyCoverage.total && <p className="t3 comp-denom">Some accounts’ earlier history isn’t declared complete, so days before their first record may be missing.</p>}
@@ -462,7 +482,7 @@ function CalendarDay({ sc, d, unit, whole }: { sc: Scope; d: CalendarDate; unit:
     <h4 className="comp-h">{day(d.day, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}</h4>
     {d.partial && <p className="t3">Partial UTC day within the selected period.</p>}
     {whole && d.reporting?.postings ? <p className="t3">{d.reporting.netRealized !== null ? signedMoney(unit)(d.reporting.netRealized)
-      : d.reporting.knownSubtotal !== null ? signedMoney(unit)(d.reporting.knownSubtotal) + ' known · incomplete' : 'No realized amount established in ' + sc.currency}</p> : null}
+      : d.reporting.knownSubtotal !== null ? signedMoney(unit)(d.reporting.knownSubtotal) + ' across dates with recorded amounts' : 'No realized amount established in ' + sc.currency}</p> : null}
     <dl className="conc-stats res-counts">{d.assets.map((a) => <div key={a.asset}><dt>{a.asset}{whole && a.reporting?.netRealized != null ? ` (${unit(a.reporting.netRealized)})` : ''}</dt>
       <dd className={tone(a.netRealized)}>{a.status === 'executions_without_realization' ? `${count(a.executions, 'execution')}, nothing realized` : a.netRealized != null ? signedMoney((x) => native(x, a.asset))(a.netRealized) : `Incomplete: ${count(a.unknownPostings, 'posting')} without a recorded result`}
         <small className="t3" style={{ display: 'block' }}>{a.status === 'complete' ? `Trading ${native(a.trading, a.asset)} · settlement ${native(a.settlement, a.asset)} · fees and other ${native(a.other, a.asset)}` : ''}{a.executions && a.status !== 'executions_without_realization' ? `${a.status === 'complete' ? ' · ' : ''}${count(a.executions, 'execution')}` : ''}</small></dd></div>)}</dl>
