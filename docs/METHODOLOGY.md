@@ -508,3 +508,10 @@ These definitions are in [PORTFOLIO_INTELLIGENCE.md](PORTFOLIO_INTELLIGENCE.md).
 - **Daily realized P&L.** Days are UTC days. The calendar shows realized results only, never total P&L. A redemption adds no result, so a settlement is counted once. Each day is one of four states: complete, incomplete (no figure shown), executions without realization, or no activity. The calendar is bounded by the Analytics period. A day's drill-down lists its actual postings, which add up to the day's result.
 
 Trade Results still groups posted exit fills. These are a third population and are never mixed with episodes.
+
+### Position episodes, execution amounts and the realized calendar
+
+- Fee-inclusive Risk basis follows the posted position identified by venue, account, settlement asset and instrument. Reporting conversion happens before grouping. Concentration weights use the corresponding known-basis denominator. Missing basis or FX is a coverage gap.
+- Execution amount uses the recorded platform or declared notional when present. The quantity × price fallback requires one-unit binary economics established by a reviewed rule or the Sample's synthetic contract. Counts, active dates, and distinct catalog markets and events use posted executions. Each side and denomination qualifies volume independently.
+- A qualified opening inventory or a later established flat position can establish an episode even with incomplete earlier account history. A locally reconstructed flat position from an unqualified entry does not establish that boundary. Return on cost and eligible-episode statistics use qualified lifecycles and known amounts. Daily realized P&L includes qualified posted results independently of episode eligibility.
+- Trading frequency divides posted execution dates by the UTC dates included in `(from, asOf]` at ledger millisecond precision. Partial boundary dates are included. A posting population can be financially complete on a partial date. Daily, monthly and drill-down subtotals require at least one known posting in the stated denomination. The reporting calculation converts each posting at its own time and sums exact backend decimals.

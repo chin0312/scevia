@@ -29,8 +29,11 @@ async function backend(page: Page, override: Handler = () => undefined) {
     if (path.endsWith('/analytics/allocation-history')) {
       const basis = q.get('basis'), dim = q.get('dimension')
       const fee = basis === 'fee_inclusive_basis'
-      const rows = dim === 'byUnderlyingSubject' ? [{ id: 'subject_nba', knownValue: '7.87', weight: '1',
-        positionKeys: [fx.BTC, fx.HYPE].map((m) => JSON.stringify(['hyperliquid', fx.ACCOUNT, m.instrument])) }]
+      const positionKey = (instrument: string) => JSON.stringify(['hyperliquid', fx.ACCOUNT, 'USDC', instrument])
+      const rows = dim === 'byPosition' ? [fx.BTC, fx.HYPE].map((row, index) => ({
+        id: positionKey(row.instrument), knownValue: fee ? ['2.5', '5'][index] : ['3.1991', '4.667775'][index], weight: ['0.333333', '0.666667'][index],
+      })) : dim === 'byUnderlyingSubject' ? [{ id: 'subject_nba', knownValue: '7.87', weight: '1',
+        positionKeys: [fx.BTC, fx.HYPE].map((m) => positionKey(m.instrument)) }]
         : dim === 'byInstrument' ? (fee ? [{ id: fx.HYPE.instrument, knownValue: '5', weight: '0.666667' }, { id: fx.BTC.instrument, knownValue: '2.5', weight: '0.333333' }] : [{ id: fx.HYPE.instrument, knownValue: '4.667775', weight: '0.593343' }, { id: fx.BTC.instrument, knownValue: '3.1991', weight: '0.406657' }])
         : dim === 'byEvent' ? (fee ? [{ id: fx.HYPE.event, knownValue: '5', weight: '0.666667' }, { id: fx.BTC.event, knownValue: '2.5', weight: '0.333333' }] : [{ id: fx.HYPE.event, knownValue: '4.667775', weight: '0.593343' }, { id: fx.BTC.event, knownValue: '3.1991', weight: '0.406657' }])
         : basis === 'fee_inclusive_basis' ? [{ id: 'hyperliquid', knownValue: '7.5', weight: '1' }]
@@ -129,7 +132,7 @@ test('Analytics: trading statistics and the daily realized calendar read the bac
     postings: status === 'executions_without_realization' ? 0 : 1, unknownPostings: 0, executions: 1, reporting: { netRealized: rep, missingReference: rep == null ? 1 : 0 } })
   const calls = await backend(page, (path, q) => {
     if (path.endsWith('/analytics/position-episodes')) return { body: { from: q.get('from'), asOf: q.get('asOf'), reportingCurrency: 'USD',
-      activity: { executions: [{ asset: 'USDC', executions: 4, buys: 2, sells: 2, completeSetConversions: 0, excludedUnposted: 0, distinctInstruments: 2, activeDays: 3,
+      activity: { reportingVolume: { total: '20', complete: true }, executions: [{ asset: 'USDC', executions: 4, buys: 2, sells: 2, completeSetConversions: 0, excludedUnposted: 0, distinctInstruments: 2, activeDays: 3,
         firstExecutionAt: '2026-12-02T10:00:00Z', lastExecutionAt: '2026-12-04T10:00:00Z',
         volume: { total: '20', buy: '10', sell: '10', measuredExecutions: 4, unavailableExecutions: 0, completeness: 'complete', qualification: 'recorded' },
         amountEvidence: [{ evidence: 'provider_reported', executions: 4, volume: '20' }], fees: { knownExecutionFees: '0.2', executionsWithUnknownFee: 0, completeness: 'complete' },
@@ -137,10 +140,10 @@ test('Analytics: trading statistics and the daily realized calendar read the bac
       statistics: [{ asset: 'USDC', ...stats }], reporting: { currency: 'USD', missingReference: 0, completeness: 'complete', statistics: stats },
       openEpisodes: 1, historyCoverage: { declaredComplete: 1, notDeclared: 0 }, pagination: { offset: 0, limit: 25, total: 0 }, items: [] } }
     if (path.endsWith('/analytics/realized-calendar')) return { body: { month: q.get('month'), from: '2026-12-01T00:00:00.000Z', through: q.get('asOf'), firstActivityAt: '2026-12-02T10:00:00Z',
-      historyCoverage: { declaredComplete: 1, total: 1 }, reporting: { currency: 'USD', missingReference: 1, netRealized: null, knownSubtotal: '0.5' },
-      totals: [{ asset: 'USDC', netRealized: '1.5', completeness: 'complete', realizedDays: 2, unknownPostings: 0 }],
-      days: [{ day: '2026-12-02', assets: [asset('USDC', 'executions_without_realization', '0', '0')] },
-        { day: '2026-12-06', assets: [asset('USDC', 'complete', '1', null)] }] } }
+      historyCoverage: { declaredComplete: 1, total: 1 }, reporting: { currency: 'USD', missingReference: 1, netRealized: null, knownSubtotal: null, postings: 1, completeness: 'no_known_amounts' },
+      totals: [{ asset: 'USDC', netRealized: '1', knownSubtotal: '1', postings: 1, completeness: 'complete', realizedDays: 1, unknownPostings: 0 }],
+      days: [{ day: '2026-12-02', reporting: { netRealized: null, postings: 0, completeness: 'no_realization' }, assets: [asset('USDC', 'executions_without_realization', null, null)] },
+        { day: '2026-12-06', reporting: { netRealized: null, postings: 1, completeness: 'no_known_amounts' }, assets: [asset('USDC', 'complete', '1', null)] }] } }
     // The day drill-down lists the actual postings: two partial exits (+0.4 and +0.6), never the position's total.
     if (path.endsWith('/analytics/realized-day')) return { body: { day: q.get('day'), summary: { day: q.get('day'), assets: [asset('USDC', 'complete', '1', null)] },
       pagination: { total: 2, offset: 0, limit: 25 }, items: ['0.4', '0.6'].map((realized, k) => ({ eventId: 'e' + k, kind: 'trading', type: 'sell', at: `2026-12-06T0${k + 1}:00:00.000Z`,
@@ -156,7 +159,7 @@ test('Analytics: trading statistics and the daily realized calendar read the bac
   // A day without a USD reference has no figure; a day before the Analytics period can't be opened.
   await expect(cal.getByRole('gridcell', { name: /^Dec 6, 2026: result in the day breakdown, incomplete/ })).toContainText('See day')
   await expect(cal.getByRole('gridcell', { name: /^Dec 2, 2026: outside the period/ })).toBeDisabled()
-  await expect(cal).toContainText('Incomplete in USD')
+  await expect(cal).toContainText('No realized amount established in USD')
   await cal.getByRole('gridcell', { name: /^Dec 6, 2026/ }).click()
   await expect(cal).toContainText('+1.00 USDC')
   const postings = cal.getByRole('table', { name: /^Postings on Dec 6, 2026/ })
@@ -287,7 +290,8 @@ test('Risk: backend event concentration on committed capital and market value; v
   // No verified payout rule covers these markets: no payout is modelled or guessed.
   await expect(page.locator('#settlement')).toContainText('No verified payout rule covers these markets.')
   await expect(page.locator('#settlement')).not.toContainText('Gross payout')
-  await expect(page.locator('#payoffs')).toContainText('Unverified rule')
+  await expect(page.locator('#payoffs')).toContainText('See position details')
+  await expect(page.locator('#ladder')).toContainText('7.50')
   // Liquidity appears only where the backend observed order books: indicative top-of-book coverage, never proceeds.
   await expect(page.locator('#liquidity')).toContainText('Covered at top bid')
 })

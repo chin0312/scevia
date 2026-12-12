@@ -1,3 +1,4 @@
+import { allocationPositionKey } from '../../data/live/allocationHistory'
 /* Overlap Explorer for a backend portfolio, on the shared Overlap shell.
    - Within portfolio: repeated exposure from the backend's own allocation weights (one dimension, one denominator, the
      known marked value). The frontend only selects which backend groups repeat (an instrument in several accounts, an
@@ -99,11 +100,11 @@ function Within({ onOpen, ...ctx }: Ctx & { onOpen: (o: LiveOpen) => void }) {
   const cols = useSnapshot(ctx, across === 'Platform' ? 'byVenue' : 'byAccount')
   const subjectGroups = new Map(alloc.item?.rows.flatMap((r) => (r.positionKeys ?? []).map((key) => [key, r.id] as const)))
   const money = (v: string | number | null | undefined) => (v == null ? 'Unavailable' : native(String(v), currency))
-  const valueOf = (i: InstrumentRow) => num(positions.item?.rows.find((r) => r.id === JSON.stringify([i.venue, i.account, i.instrument]))?.knownValue ?? null)
+  const valueOf = ({ i, asset }: Held) => num(positions.item?.rows.find((r) => r.id === allocationPositionKey(i, asset))?.knownValue ?? null)
   // A group key: unmapped, unclassified, "multiple" or "none" values are opaque and never form a repeated group.
-  const keyOf = (i: InstrumentRow) => { const k = level === 'event' ? (i.event ? ctx.eventGroups.get(i.event) ?? i.event : null) : level === 'category' ? i.category : level === 'underlying' ? subjectGroups.get(JSON.stringify([i.venue, i.account, i.instrument])) ?? null : i.instrument; return k && comparableKey(k) ? k : null }
+  const keyOf = ({ i, asset }: Held) => { const k = level === 'event' ? (i.event ? ctx.eventGroups.get(i.event) ?? i.event : null) : level === 'category' ? i.category : level === 'underlying' ? subjectGroups.get(allocationPositionKey(i, asset)) ?? null : i.instrument; return k && comparableKey(k) ? k : null }
   const groups = new Map<string, Held[]>()
-  for (const h of held) { const k = keyOf(h.i); if (k) groups.set(k, [...(groups.get(k) ?? []), h]) }
+  for (const h of held) { const k = keyOf(h); if (k) groups.set(k, [...(groups.get(k) ?? []), h]) }
   const repeats = (g: Held[]) => (level === 'instrument' ? new Set(g.map((h) => `${h.i.venue}|${h.i.account}`)).size > 1 : g.length > 1)
   const it = alloc.item
   const rows = it?.rows ?? []
@@ -124,7 +125,7 @@ function Within({ onOpen, ...ctx }: Ctx & { onOpen: (o: LiveOpen) => void }) {
     share: repShare, groups: rep.length, affected: affected.length, positions: held.length,
     accounts: new Set(affected.map((h) => `${h.i.venue}|${h.i.account}`)).size, venues: new Set(affected.map((h) => h.i.venue)).size,
     split: { repeated: repShare, single: mapped == null || repShare == null ? null : Math.max(0, mapped - repShare), unclassified: mapped == null ? null : Math.max(0, 1 - mapped) < 5e-4 ? 0 : 1 - mapped },
-    counts: { repeated: affected.length, unclassified: held.filter((h) => !keyOf(h.i)).length, single: held.filter((h) => keyOf(h.i) && !affected.includes(h)).length },
+    counts: { repeated: affected.length, unclassified: held.filter((h) => !keyOf(h)).length, single: held.filter((h) => keyOf(h) && !affected.includes(h)).length },
     rows: rep.sort((a, b) => (b.w ?? 0) - (a.w ?? 0)).map((r) => ({ key: r.id, label: groupLabel(held, level, r.id, ctx.events), amount: money(valueOfKey(r.id)), weight: r.w, count: r.g.length,
       sub: `${count(r.g.length, 'position')}, ${count(new Set(r.g.map((h) => h.i.venue)).size, 'platform')}${new Set(r.g.map((h) => h.i.outcome)).size > 1 ? ', opposing outcomes' : ''}` })),
     otherLabel: level === 'underlying' ? 'Subject coverage gap' : undefined,
@@ -140,7 +141,7 @@ function Within({ onOpen, ...ctx }: Ctx & { onOpen: (o: LiveOpen) => void }) {
   const cell = (r: string, c: string) => {
     const xs = (groups.get(r) ?? []).filter((h) => colKey(h.i) === c)
     if (!xs.length) return null
-    const vals = xs.map((h) => valueOf(h.i))
+    const vals = xs.map((h) => valueOf(h))
     const amount = vals.some((v) => v == null) ? null : vals.reduce<number>((s, v) => s + v!, 0)
     const d = colDenom(c)
     return { weight: amount == null || !d ? null : amount / d, amount: amount == null ? null : money(amount), n: xs.length }
@@ -159,8 +160,8 @@ function Within({ onOpen, ...ctx }: Ctx & { onOpen: (o: LiveOpen) => void }) {
   </>
 }
 
-function liveLevels(held: Held[], names: Map<string, string>, value: (i: InstrumentRow) => string, onPosition: (id: string) => void): OverlapLevel[] {
-  const vals = (g: Held[]) => g.map((h) => value(h.i)).join(', ')
+function liveLevels(held: Held[], names: Map<string, string>, value: (h: Held) => string, onPosition: (id: string) => void): OverlapLevel[] {
+  const vals = (g: Held[]) => g.map((h) => value(h)).join(', ')
   const byInst = new Map<string, Held[]>(), byEvent = new Map<string, Held[]>()
   for (const h of held) {
     byInst.set(h.i.instrument, [...(byInst.get(h.i.instrument) ?? []), h])
@@ -176,7 +177,7 @@ function liveLevels(held: Held[], names: Map<string, string>, value: (i: Instrum
     { id: 'verified', title: 'Verified relationships', help: 'Settlement rules reviewed independently by the backend.', empty: '', rows: [],
       unavailable: 'Reviewed relationships between held events, across platforms, are listed in the Relationships view.' },
     { id: 'positions', title: 'Positions', help: 'Every open position, to open its detail.', empty: 'No open positions.',
-      rows: held.map((h) => ({ key: positionKey(h.i), label: positionTitle(h.i), detail: venueName(h.i.venue), amount: value(h.i), onOpen: () => onPosition(positionKey(h.i)) })) },
+      rows: held.map((h) => ({ key: positionKey(h.i), label: positionTitle(h.i), detail: venueName(h.i.venue), amount: value(h), onOpen: () => onPosition(positionKey(h.i)) })) },
   ]
 }
 

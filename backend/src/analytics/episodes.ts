@@ -42,7 +42,7 @@ const contractPrice = (price: string | null) => {
 
 /** The executed amount of a posted buy or sell and the evidence that establishes it. */
 export function executionAmount(event: Pick<Event, 'type' | 'quantity' | 'price' | 'verifiedNotional' | 'declaredNotional' | 'authority'>,
-  acquisition: string | undefined, unitVerified = true): { evidence: AmountEvidence; notional: string | null; reason: string | null } {
+  acquisition: string | undefined, unitVerified = false): { evidence: AmountEvidence; notional: string | null; reason: string | null } {
   const quantity = event.quantity === null ? null : new D(event.quantity)
   const price = contractPrice(event.price)
   // Quantity × price is an amount only for a catalog-verified binary outcome contract that pays one unit of its
@@ -62,15 +62,22 @@ export function executionAmount(event: Pick<Event, 'type' | 'quantity' | 'price'
 
 export type Translate = (asset: string, at: string, amount: string | null) => string | null
 /** Whether an execution's instrument is a catalog-verified binary outcome contract (one unit of payout per contract). */
-export type UnitVerified = (row: { venue: string; account: string; instrument: string | null }) => boolean
-const allUnits: UnitVerified = () => true
+export type UnitVerified = (row: { venue: string; account: string; asset: string; instrument: string | null }) => boolean
+const noUnits: UnitVerified = () => false
 
 /** Distinct UTC dates with a posted buy or sell in (from, asOf], across every settlement asset in scope. */
-export function executionDates(state: State, options: { from: string; asOf: string; asset?: string | null | undefined }) {
+type ExecutionScope = { from: string; asOf: string; asset?: string | null | undefined }
+const inExecutionScope = (row: Event, scope: ExecutionScope) =>
+  row.timestamp > scope.from && row.timestamp <= scope.asOf && (!scope.asset || row.asset === scope.asset)
+const isFill = (row: Event) => row.type === 'buy' || row.type === 'sell'
+
+export function postedExecutions(state: State, scope: ExecutionScope) {
   const posted = new Set(state.ledger.map((leg) => leg.eventId))
-  return [...new Set(state.events.filter((row) => (row.type === 'buy' || row.type === 'sell') && posted.has(row.economicId)
-    && row.timestamp > options.from && row.timestamp <= options.asOf && (!options.asset || row.asset === options.asset))
-    .map((row) => row.timestamp.slice(0, 10)))].sort()
+  return state.events.filter((row) => isFill(row) && posted.has(row.economicId) && inExecutionScope(row, scope))
+}
+
+export function executionDates(state: State, scope: ExecutionScope) {
+  return [...new Set(postedExecutions(state, scope).map((row) => row.timestamp.slice(0, 10)))].sort()
 }
 
 /** Posted buys and sells in (from, asOf], per settlement asset, with amounts by evidence class. Complete-set
@@ -78,47 +85,66 @@ export function executionDates(state: State, options: { from: string; asOf: stri
  *  counted as volume; a conversion is counted on its own. */
 export function executionActivity(state: State, evidence: Evidence[], options: { from: string; asOf: string; asset?: string | null | undefined; translate?: Translate | undefined; unit?: UnitVerified | undefined }) {
   const acquisition = acquisitionByEvent(evidence)
-  const unit = options.unit ?? allUnits
+  const unit = options.unit ?? noUnits
   const posted = new Set(state.ledger.map((leg) => leg.eventId))
+  const postedFills = new Set(postedExecutions(state, options).map((row) => row.economicId))
+  type Side = 'buy' | 'sell'
   type Total = { buys: number; sells: number; conversions: number; excluded: number; instruments: Set<string>; days: Set<string>; first: string | null; last: string | null
-    volume: { buy: Dec; sell: Dec }; byEvidence: Map<AmountEvidence, { count: number; volume: Dec }>; unavailable: number
-    knownFees: Dec; feesUnknown: number; reporting: { buy: Dec; sell: Dec; missing: number } }
+    volume: { buy: Dec; sell: Dec }; byEvidence: Map<AmountEvidence, { count: number; volume: Dec }>; unavailable: number; unavailableReasons: Map<string, number>
+    knownFees: Dec; feesUnknown: number; crossAssetFees: number; measured: Record<Side, number>; reporting: { buy: Dec; sell: Dec; measured: Record<Side, number> } }
   const totals = new Map<string, Total>()
-  const inPeriod = (row: Event) => row.timestamp > options.from && row.timestamp <= options.asOf && (!options.asset || row.asset === options.asset)
   for (const row of state.events) {
-    if (!inPeriod(row)) continue
-    const fill = row.type === 'buy' || row.type === 'sell', conversion = row.type === 'split' || row.type === 'merge'
+    if (!inExecutionScope(row, options)) continue
+    const fill = isFill(row), conversion = row.type === 'split' || row.type === 'merge'
     if (!fill && !conversion) continue
     const total = totals.get(row.asset) ?? { buys: 0, sells: 0, conversions: 0, excluded: 0, instruments: new Set(), days: new Set(), first: null, last: null,
-      volume: { buy: zero(), sell: zero() }, byEvidence: new Map(), unavailable: 0, knownFees: zero(), feesUnknown: 0, reporting: { buy: zero(), sell: zero(), missing: 0 } }
+      volume: { buy: zero(), sell: zero() }, byEvidence: new Map(), unavailable: 0, unavailableReasons: new Map(), knownFees: zero(), feesUnknown: 0, crossAssetFees: 0, measured: { buy: 0, sell: 0 }, reporting: { buy: zero(), sell: zero(), measured: { buy: 0, sell: 0 } } }
     totals.set(row.asset, total)
-    if (!posted.has(row.economicId)) { total.excluded++; continue }
+    if (!(fill ? postedFills : posted).has(row.economicId)) { total.excluded++; continue }
     if (conversion) { total.conversions++; continue }
     if (row.type === 'buy') total.buys++
     else total.sells++
-    if (row.instrument) total.instruments.add(row.instrument)
+    if (row.instrument) total.instruments.add(JSON.stringify([row.venue, row.instrument]))
     total.days.add(row.timestamp.slice(0, 10))
     total.first = total.first === null || row.timestamp < total.first ? row.timestamp : total.first
     total.last = total.last === null || row.timestamp > total.last ? row.timestamp : total.last
-    if (row.fee === null || (row.feeAsset && row.feeAsset !== row.asset)) total.feesUnknown++
+    if (row.fee === null) total.feesUnknown++
+    else if (row.feeAsset && row.feeAsset !== row.asset) total.crossAssetFees++
     else total.knownFees = total.knownFees.plus(row.fee)
     const amount = executionAmount(row, acquisition.get(row.economicId), unit(row))
     const bucket = total.byEvidence.get(amount.evidence) ?? { count: 0, volume: zero() }
     bucket.count++
     total.byEvidence.set(amount.evidence, bucket)
-    if (amount.notional === null) { total.unavailable++; continue }
+    if (amount.notional === null) {
+      total.unavailable++
+      if (amount.reason) total.unavailableReasons.set(amount.reason, (total.unavailableReasons.get(amount.reason) ?? 0) + 1)
+      continue
+    }
     bucket.volume = bucket.volume.plus(amount.notional)
     const side = row.type === 'buy' ? 'buy' : 'sell'
+    total.measured[side]++
     total.volume[side] = total.volume[side].plus(amount.notional)
     if (options.translate) {
       const converted = options.translate(row.asset, row.timestamp, amount.notional)
-      if (converted === null) total.reporting.missing++
-      else total.reporting[side] = total.reporting[side].plus(converted)
+      if (converted !== null) {
+        total.reporting.measured[side]++
+        total.reporting[side] = total.reporting[side].plus(converted)
+      }
     }
   }
   return [...totals.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([asset, total]) => {
     const executions = total.buys + total.sells
     const measured = executions - total.unavailable
+    const sideVolume = (side: Side, amount: Dec, known: number) => {
+      const count = side === 'buy' ? total.buys : total.sells
+      return { amount: known || !count ? amount.toFixed() : null, measuredExecutions: known, unavailableExecutions: count - known,
+        completeness: !count ? 'no_executions' : !known ? 'no_measured_amounts' : known < count ? 'known_subtotal' : 'complete' }
+    }
+    const buy = sideVolume('buy', total.volume.buy, total.measured.buy), sell = sideVolume('sell', total.volume.sell, total.measured.sell)
+    const reportingBuy = sideVolume('buy', total.reporting.buy, total.reporting.measured.buy)
+    const reportingSell = sideVolume('sell', total.reporting.sell, total.reporting.measured.sell)
+    const translated = reportingBuy.measuredExecutions + reportingSell.measuredExecutions
+    const eligibleFees = executions - total.feesUnknown - total.crossAssetFees
     const hypothetical = total.byEvidence.get('hypothetical')?.count ?? 0
     return {
       asset, executions, buys: total.buys, sells: total.sells, completeSetConversions: total.conversions, excludedUnposted: total.excluded,
@@ -126,19 +152,20 @@ export function executionActivity(state: State, evidence: Evidence[], options: {
       firstExecutionAt: total.first, lastExecutionAt: total.last,
       // No measured amount is not a zero volume: the totals are null then, and say why.
       volume: { basis: 'execution_notional_before_fees', total: measured ? total.volume.buy.plus(total.volume.sell).toFixed() : null,
-        buy: measured ? total.volume.buy.toFixed() : null, sell: measured ? total.volume.sell.toFixed() : null,
-        measuredExecutions: measured, unavailableExecutions: total.unavailable,
+        buy: buy.amount, sell: sell.amount, sides: { buy, sell },
+        measuredExecutions: measured, unavailableExecutions: total.unavailable, unavailableReasons: Object.fromEntries(total.unavailableReasons),
         completeness: executions === 0 ? 'no_executions' : measured === 0 ? 'no_measured_amounts' : total.unavailable ? 'known_subtotal' : 'complete',
         qualification: hypothetical === measured && measured > 0 ? 'hypothetical' : hypothetical > 0 ? 'includes_hypothetical' : 'recorded' },
       amountEvidence: amountEvidenceClasses.flatMap((kind) => {
         const bucket = total.byEvidence.get(kind)
         return bucket ? [{ evidence: kind, executions: bucket.count, volume: kind === 'unavailable' ? null : bucket.volume.toFixed() }] : []
       }),
-      fees: { knownExecutionFees: total.knownFees.toFixed(), executionsWithUnknownFee: total.feesUnknown,
-        completeness: total.feesUnknown ? 'known_subtotal' : 'complete' },
-      reporting: options.translate && measured > total.reporting.missing ? { buy: total.reporting.buy.toFixed(), sell: total.reporting.sell.toFixed(),
-        total: total.reporting.buy.plus(total.reporting.sell).toFixed(), missingReference: total.reporting.missing,
-        completeness: total.reporting.missing || total.unavailable ? 'known_subtotal' : 'complete' } : null,
+      fees: { knownExecutionFees: eligibleFees ? total.knownFees.toFixed() : null, executionsWithUnknownFee: total.feesUnknown,
+        executionsWithCrossAssetFee: total.crossAssetFees,
+        completeness: !executions ? 'no_executions' : !eligibleFees ? 'no_measured_amounts' : eligibleFees < executions ? 'known_subtotal' : 'complete' },
+      reporting: options.translate ? { buy: reportingBuy.amount, sell: reportingSell.amount, sides: { buy: reportingBuy, sell: reportingSell },
+        total: translated ? total.reporting.buy.plus(total.reporting.sell).toFixed() : null, missingReference: measured - translated,
+        completeness: !executions ? 'no_executions' : !translated ? 'no_measured_amounts' : translated < executions ? 'known_subtotal' : 'complete' } : null,
     }
   })
 }
@@ -156,22 +183,23 @@ export interface Episode {
   returnOnCost: string | null; grossReturnOnCost: string | null
   durationMs: string | null
   settlement: { status: 'not_held_to_settlement' | 'pending_payout' | 'paid' | 'no_payout'; resolvedAt: string | null; entitled: string; paid: string; pending: string; paidAt: string | null }
-  eligibility: 'eligible' | 'open' | 'reporting_reference_missing' | 'unresolved_evidence' | 'complete_set_conversion' | 'acquisition_cost_unavailable' | 'fee_unavailable' | 'result_unavailable'
+  eligibility: 'eligible' | 'open' | 'reporting_reference_missing' | 'unresolved_evidence' | 'complete_set_conversion' | 'acquisition_cost_unavailable' | 'fee_unavailable' | 'result_unavailable' | 'opening_boundary_unverified'
+  openingBoundary: 'verified_complete' | 'declared_inventory' | 'verified_flat' | 'first_observed'
   history: 'declared_complete' | 'not_declared'
   amountEvidence: AmountEvidence[]
   /** Lifecycle postings: execution price and amount evidence only for buys and sells (never a reference price). */
-  events: Array<{ eventId: string; type: string; at: string; quantityDelta: string; realized: string | null; price: string | null; evidence: AmountEvidence | null }>
+  events: Array<{ eventId: string; type: string; at: string; quantityDelta: string; realized: string | null; price: string | null; evidence: AmountEvidence | null; amountReason?: string | null }>
 }
 
 /** Position episodes: an episode opens when a position's quantity moves from zero to positive and closes when it
  *  returns to zero. Identity is venue + account + settlement asset + instrument; a reopening starts a new episode.
  *  Settlement payouts stay with the episode that held the entitlement until they are redeemed. */
-export function positionEpisodes(state: State, evidence: Evidence[], unit: UnitVerified = allUnits): Episode[] {
+export function positionEpisodes(state: State, evidence: Evidence[], unit: UnitVerified = noUnits): Episode[] {
   const acquisition = acquisitionByEvent(evidence)
   const affected = affectedPositions(state.discrepancies)
   const events = new Map(state.events.map((row) => [row.economicId, row]))
-  const coverage = new Map(state.cash.map((row) => [JSON.stringify([row.venue, row.account, row.asset]),
-    row.historyCoverage === 'user_declared_complete' || row.historyCoverage === 'simulated_ledger_complete' ? 'declared_complete' as const : 'not_declared' as const]))
+  const coverage = new Map(state.cash.map((row) => [JSON.stringify([row.venue, row.account, row.asset]), row]))
+  const verifiedFlat = new Set<string>()
   type Work = { episode: Episode; quantity: Dec; acquired: Dec; released: Dec; gross: Dec | null; fees: Dec | null; cost: Dec | null; exitFees: Dec | null
     proceeds: Dec | null; grossRealized: Dec | null; netRealized: Dec | null; entitled: Dec; paid: Dec; settlementIds: Set<string>; conversion: boolean }
   const current = new Map<string, Work>()
@@ -203,9 +231,18 @@ export function positionEpisodes(state: State, evidence: Evidence[], unit: UnitV
       owner.episode.lastActivityAt = event.timestamp
       continue
     }
-    if (quantityDelta.isZero()) continue
+    if (quantityDelta.isZero()) {
+      if (event.type === 'opening_position') verifiedFlat.add(key)
+      continue
+    }
     if (!work && quantityDelta.gt(0)) {
       const opening = event.type === 'opening_position' ? 'declared_opening' : event.type === 'split' ? 'complete_set_conversion' : 'recorded_entry'
+      const account = coverage.get(JSON.stringify([event.venue, event.account, event.asset]))
+      const complete = account?.historyCoverage === 'user_declared_complete' || account?.historyCoverage === 'simulated_ledger_complete'
+      const openingBoundary = event.type === 'opening_position' ? 'declared_inventory'
+        : verifiedFlat.has(key) ? 'verified_flat'
+          : complete ? 'verified_complete'
+            : account?.openingInventoryAt && account.openingInventoryAt <= event.timestamp ? 'declared_inventory' : 'first_observed'
       const episode: Episode = { id: createHash('sha256').update(JSON.stringify([key, leg.eventId])).digest('hex').slice(0, 32),
         venue: event.venue, account: event.account, asset: event.asset, instrument: leg.instrument,
         status: 'open', opening, openedAt: event.timestamp, closedAt: null, lastActivityAt: event.timestamp, closing: null,
@@ -213,7 +250,7 @@ export function positionEpisodes(state: State, evidence: Evidence[], unit: UnitV
         grossAcquisitionCost: null, acquisitionFees: null, feeInclusiveAcquisitionCost: null, exitFees: null, fees: null, exitProceeds: null,
         grossRealized: null, netRealized: null, returnOnCost: null, grossReturnOnCost: null, durationMs: null,
         settlement: { status: 'not_held_to_settlement', resolvedAt: null, entitled: '0', paid: '0', pending: '0', paidAt: null },
-        eligibility: 'open', history: coverage.get(JSON.stringify([event.venue, event.account, event.asset])) ?? 'not_declared', amountEvidence: [], events: [] }
+        eligibility: 'open', openingBoundary, history: complete ? 'declared_complete' : 'not_declared', amountEvidence: [], events: [] }
       work = { episode, quantity: zero(), acquired: zero(), released: zero(), gross: zero(), fees: zero(), cost: zero(), exitFees: zero(), proceeds: zero(),
         grossRealized: zero(), netRealized: zero(), entitled: zero(), paid: zero(), settlementIds: new Set(), conversion: opening === 'complete_set_conversion' }
       current.set(key, work)
@@ -221,9 +258,9 @@ export function positionEpisodes(state: State, evidence: Evidence[], unit: UnitV
     }
     if (!work) continue
     const episode = work.episode
-    const fill = event.type === 'buy' || event.type === 'sell'
+    const fill = isFill(event) ? executionAmount(event, acquisition.get(event.economicId), unit(event)) : null
     episode.events.push({ eventId: leg.eventId, type: event.type, at: event.timestamp, quantityDelta: leg.quantityDelta, realized: leg.realized ?? null,
-      price: fill ? event.price : event.type === 'settlement' ? event.price : null, evidence: fill ? executionAmount(event, acquisition.get(event.economicId), unit(event)).evidence : null })
+      price: fill ? event.price : event.type === 'settlement' ? event.price : null, evidence: fill?.evidence ?? null, ...(fill ? { amountReason: fill.reason } : {}) })
     episode.lastActivityAt = event.timestamp
     work.quantity = work.quantity.plus(quantityDelta)
     const fee = event.fee === null || (event.feeAsset && event.feeAsset !== event.asset) ? null : new D(event.fee)
@@ -232,7 +269,7 @@ export function positionEpisodes(state: State, evidence: Evidence[], unit: UnitV
       work.acquired = work.acquired.plus(quantityDelta)
       work.cost = work.cost === null || leg.basisDelta === null ? null : work.cost.plus(leg.basisDelta)
       if (event.type === 'buy') {
-        const amount = executionAmount(event, acquisition.get(event.economicId), unit(event))
+        const amount = fill!
         if (!episode.amountEvidence.includes(amount.evidence)) episode.amountEvidence.push(amount.evidence)
         work.gross = work.gross === null || amount.notional === null ? null : work.gross.plus(amount.notional)
         work.fees = work.fees === null || fee === null ? null : work.fees.plus(fee)
@@ -248,7 +285,7 @@ export function positionEpisodes(state: State, evidence: Evidence[], unit: UnitV
       const quantity = quantityDelta.negated()
       work.released = work.released.plus(quantity)
       if (event.type === 'sell') {
-        const amount = executionAmount(event, acquisition.get(event.economicId), unit(event))
+        const amount = fill!
         if (!episode.amountEvidence.includes(amount.evidence)) episode.amountEvidence.push(amount.evidence)
         work.proceeds = work.proceeds === null || amount.notional === null ? null : work.proceeds.plus(amount.notional)
         work.exitFees = work.exitFees === null || fee === null ? null : work.exitFees.plus(fee)
@@ -271,6 +308,7 @@ export function positionEpisodes(state: State, evidence: Evidence[], unit: UnitV
         episode.closedAt = event.timestamp
         episode.closing = event.type === 'settlement' ? 'settlement' : event.type === 'merge' ? 'complete_set_conversion' : 'exit'
         current.delete(key)
+        if (episode.openingBoundary !== 'first_observed' && !affected(episode)) verifiedFlat.add(key)
       }
     }
   }
@@ -281,20 +319,21 @@ export function positionEpisodes(state: State, evidence: Evidence[], unit: UnitV
     const net = conflicted ? null : work.netRealized, gross = conflicted ? null : work.grossRealized
     const cost = conflicted ? null : work.cost, grossCost = conflicted ? null : work.gross
     const fees = work.fees === null || work.exitFees === null ? null : work.fees.plus(work.exitFees)
+    const qualifiedOpening = episode.openingBoundary !== 'first_observed'
     const pending = work.entitled.minus(work.paid)
     return { ...episode,
       acquiredQuantity: work.acquired.toFixed(), releasedQuantity: work.released.toFixed(), quantity: work.quantity.toFixed(),
       grossAcquisitionCost: text(grossCost), acquisitionFees: conflicted ? null : text(work.fees), feeInclusiveAcquisitionCost: text(cost),
       exitFees: conflicted ? null : text(work.exitFees), fees: conflicted ? null : text(fees), exitProceeds: conflicted ? null : text(work.proceeds),
       grossRealized: text(gross), netRealized: text(net),
-      returnOnCost: closed && net !== null && cost?.gt(0) ? net.div(cost).toFixed() : null,
-      grossReturnOnCost: closed && gross !== null && grossCost?.gt(0) ? gross.div(grossCost).toFixed() : null,
-      durationMs: closed && episode.opening === 'recorded_entry' ? String(Date.parse(episode.closedAt!) - Date.parse(episode.openedAt)) : null,
+      returnOnCost: closed && qualifiedOpening && net !== null && cost?.gt(0) ? net.div(cost).toFixed() : null,
+      grossReturnOnCost: closed && qualifiedOpening && gross !== null && grossCost?.gt(0) ? gross.div(grossCost).toFixed() : null,
+      durationMs: closed && !conflicted && qualifiedOpening && episode.opening === 'recorded_entry' ? String(Date.parse(episode.closedAt!) - Date.parse(episode.openedAt)) : null,
       settlement: { ...episode.settlement, entitled: work.entitled.toFixed(), paid: work.paid.toFixed(), pending: pending.toFixed(),
         status: work.settlementIds.size === 0 ? 'not_held_to_settlement' : pending.gt(0) ? 'pending_payout' : work.entitled.isZero() ? 'no_payout' : 'paid',
         paidAt: pending.gt(0) ? null : episode.settlement.paidAt },
       eligibility: !closed ? 'open' : conflicted ? 'unresolved_evidence' : work.conversion && net === null ? 'complete_set_conversion'
-        : net !== null ? 'eligible' : cost === null ? 'acquisition_cost_unavailable' : fees === null ? 'fee_unavailable' : 'result_unavailable',
+        : net !== null ? qualifiedOpening ? 'eligible' : 'opening_boundary_unverified' : cost === null ? 'acquisition_cost_unavailable' : fees === null ? 'fee_unavailable' : 'result_unavailable',
     }
   })
 }
@@ -326,7 +365,7 @@ const median = (values: Dec[]) => {
 /** Statistics of closed episodes on one denomination. `result` is the episode's net realized result in that
  *  denomination (null when unavailable); everything is computed over the eligible population only. */
 export function episodeStatistics(rows: Array<{ episode: Episode; net: string | null; gross: string | null; cost: string | null; fees: string | null }>) {
-  const eligible = rows.filter((row) => row.net !== null)
+  const eligible = rows.filter((row) => row.net !== null && row.episode.eligibility === 'eligible')
   const results = eligible.map((row) => new D(row.net!))
   const gains = results.filter((value) => value.gt(0)), losses = results.filter((value) => value.lt(0))
   const sumGains = sum(gains), sumLosses = sum(losses).abs()
@@ -338,7 +377,7 @@ export function episodeStatistics(rows: Array<{ episode: Episode; net: string | 
   // Gross, fees and net reconcile only over one population: eligible episodes whose gross result and fees are both known.
   const aligned = eligible.filter((row) => row.gross !== null && row.fees !== null)
   const excluded = new Map<string, number>()
-  for (const row of rows) if (row.net === null) excluded.set(row.episode.eligibility, (excluded.get(row.episode.eligibility) ?? 0) + 1)
+  for (const row of rows) if (row.episode.eligibility !== 'eligible' || row.net === null) excluded.set(row.episode.eligibility, (excluded.get(row.episode.eligibility) ?? 0) + 1)
   return {
     population: 'closed_position_episodes', resultBasis: 'net_realized_after_fees',
     closed: rows.length, eligible: eligible.length,
@@ -398,6 +437,15 @@ export function realizedPostings(state: State, options: { from: string; through:
   return result
 }
 
+export function realizedTotal(rows: { postings: number; missing: number; knownSubtotal: string | null }[]) {
+  const known = rows.flatMap((row) => row.knownSubtotal === null ? [] : [new D(row.knownSubtotal)])
+  const postings = rows.reduce((total, row) => total + row.postings, 0)
+  const missing = rows.reduce((total, row) => total + row.missing, 0)
+  const knownSubtotal = known.length ? sum(known).toFixed() : null
+  return { postings, missing, knownSubtotal, netRealized: missing ? null : knownSubtotal,
+    completeness: !postings ? 'no_realization' as const : !known.length ? 'no_known_amounts' as const : missing ? 'known_subtotal' as const : 'complete' as const }
+}
+
 /** Realized postings per UTC day in [from, through]. A posting with an unknown result marks its day incomplete;
  *  nothing becomes zero. A day with only buys has executions without realization. */
 export function dailyRealized(state: State, options: { from: string; through: string; asset?: string | null | undefined; translate?: Translate | undefined }) {
@@ -425,16 +473,24 @@ export function dailyRealized(state: State, options: { from: string; through: st
       else value.reporting = value.reporting.plus(converted)
     }
   }
-  return [...days.values()].sort((left, right) => left.day.localeCompare(right.day)).map(({ day, assets }) => ({ day,
-    assets: [...assets.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([asset, value]) => ({ asset,
+  return [...days.values()].sort((left, right) => left.day.localeCompare(right.day)).map(({ day, assets }) => {
+    const entries = [...assets.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([asset, value]) => ({ asset,
       status: value.postings === 0 ? 'executions_without_realization' as const : value.unknown ? 'incomplete' as const : 'complete' as const,
       // An incomplete day has no result: a known part of it is not the day's result.
       netRealized: value.postings === 0 || value.unknown ? null : value.net.toFixed(),
       knownSubtotal: value.postings > value.unknown ? value.net.toFixed() : null,
       trading: value.trading.toFixed(), settlement: value.settlement.toFixed(), other: value.other.toFixed(),
       postings: value.postings, unknownPostings: value.unknown, executions: value.executions,
-      reporting: options.translate && value.postings > 0 && !value.unknown
-        ? { netRealized: value.missingReference ? null : value.reporting.toFixed(), missingReference: value.missingReference } : null })) }))
+      reporting: options.translate ? {
+        ...realizedTotal([{ postings: value.postings, missing: value.unknown + value.missingReference,
+          knownSubtotal: value.postings > value.unknown + value.missingReference ? value.reporting.toFixed() : null }]),
+        missingReference: value.missingReference,
+      } : null }))
+    const reporting = options.translate ? realizedTotal(entries.flatMap((entry) => entry.reporting ?? [])) : null
+    return { day, assets: entries, reporting,
+      partial: (day === options.from.slice(0, 10) && !options.from.endsWith('T00:00:00.000Z'))
+        || (day === options.through.slice(0, 10) && !options.through.endsWith('T23:59:59.999Z')) }
+  })
 }
 
 /** Day-level statistics over complete realized days only (a genuine zero is a break-even day). Days with executions
@@ -444,11 +500,16 @@ export function realizedDayStatistics(days: Array<{ day: string; value: string |
   const gains = complete.filter((row) => row.value.gt(0)), losses = complete.filter((row) => row.value.lt(0))
   const best = complete.reduce<typeof complete[number] | null>((top, row) => (!top || row.value.gt(top.value) ? row : top), null)
   const worst = complete.reduce<typeof complete[number] | null>((low, row) => (!low || row.value.lt(low.value) ? row : low), null)
-  const calendarDays = Math.max(1, Math.ceil((Date.parse(asOf) - Date.parse(from)) / 86_400_000))
+  const firstIncluded = new Date(Date.parse(from) + 1).toISOString()
+  const firstDay = firstIncluded.slice(0, 10), lastDay = asOf.slice(0, 10)
+  const calendarDays = Date.parse(from) < Date.parse(asOf) ? (Date.parse(lastDay) - Date.parse(firstDay)) / 86_400_000 + 1 : 0
+  const activeTradingDays = new Set(activeDates.filter((day) => day >= firstDay && day <= lastDay)).size
   return {
-    population: 'complete_realized_utc_days',
-    activeTradingDays: activeDates.length, calendarDays,
-    tradingFrequency: new D(activeDates.length).div(calendarDays).toFixed(),
+    population: 'financially_complete_observed_utc_day_results_including_partial_boundary_days',
+    partialOpeningDay: firstIncluded.endsWith('T00:00:00.000Z') ? null : firstDay,
+    partialClosingDay: asOf.endsWith('T23:59:59.999Z') ? null : lastDay,
+    activeTradingDays, calendarDays,
+    tradingFrequency: calendarDays ? new D(activeTradingDays).div(calendarDays).toFixed() : null,
     realizedDays: complete.length,
     incompleteDays: days.filter((row) => row.state === 'incomplete' || (row.state === 'complete' && row.value === null)).length,
     executionOnlyDays: days.filter((row) => row.state === 'executions_without_realization').length,

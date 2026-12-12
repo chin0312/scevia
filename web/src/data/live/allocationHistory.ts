@@ -82,3 +82,8 @@ export function readAllocation(portfolioId: string, q: AllocationQuery, t: typeo
   }
   return p
 }
+
+
+/** Key used by the historical allocation position rows and their group membership. */
+export const allocationPositionKey = (row: { venue: string; account: string; instrument: string }, asset: string) =>
+  JSON.stringify([row.venue, row.account, asset, row.instrument])

@@ -276,7 +276,7 @@ export function AllAssetsComposition({ scopes, portfolioId, asOf, from, currency
   const hist = useAllocation(portfolioId, from ? { asset: '', ...(counted(hBasis) ? {} : { currency }), asOf, from, dimension: SNAPSHOT_DIM[histDim]!, basis: hBasis, ...sel } : null)
   const money = (v: string | number | null | undefined) => (v == null ? 'Unavailable' : native(String(v), currency))
   const amount = (v: string | number | null | undefined) => (counted(snapBasis) ? (v == null ? 'Unavailable' : count(Number(v), 'position')) : money(v))
-  const positionOf = (key: string) => { try { const [v, account, instrument] = JSON.parse(key) as string[]; return instruments.find((x) => x.i.venue === v && x.i.account === account && x.i.instrument === instrument) ?? null } catch { return null } }
+  const positionOf = (key: string) => { try { const [v, account, asset, instrument] = JSON.parse(key) as string[]; return instruments.find((x) => x.i.venue === v && x.i.account === account && x.asset === asset && x.i.instrument === instrument) ?? null } catch { return null } }
   const positionKeys = (rows: AllocationItem['rows'] | undefined, group: string) =>
     rows?.find((row) => row.id === group)?.positionKeys ?? []
   const membersOf = (id: string) =>

@@ -17,8 +17,8 @@ export interface ExecutionActivity {
   distinctInstruments: number; activeDays: number; firstExecutionAt: string | null; lastExecutionAt: string | null
   volume: { total: string | null; buy: string | null; sell: string | null; measuredExecutions: number; unavailableExecutions: number; completeness: string; qualification: string }
   amountEvidence: { evidence: AmountEvidence; executions: number; volume: string | null }[]
-  fees: { knownExecutionFees: string; executionsWithUnknownFee: number; completeness: string }
-  reporting: { total: string; buy: string; sell: string; missingReference: number; completeness: string } | null
+  fees: { knownExecutionFees: string | null; executionsWithUnknownFee: number; executionsWithCrossAssetFee: number; completeness: string }
+  reporting: { total: string | null; buy: string | null; sell: string | null; missingReference: number; completeness: string } | null
 }
 export interface EpisodeStatistics {
   closed: number; eligible: number; excluded: { reason: string; count: number }[]
@@ -49,14 +49,14 @@ export interface Episode {
   exitFees: string | null; fees: string | null; exitProceeds: string | null; grossRealized: string | null; netRealized: string | null
   returnOnCost: string | null; grossReturnOnCost: string | null; durationMs: string | null
   settlement: { status: 'not_held_to_settlement' | 'pending_payout' | 'paid' | 'no_payout'; resolvedAt: string | null; entitled: string; paid: string; pending: string; paidAt: string | null }
-  eligibility: string; history: 'declared_complete' | 'not_declared'; amountEvidence: AmountEvidence[]
+  eligibility: string; openingBoundary?: string | null; history: 'declared_complete' | 'not_declared'; amountEvidence: AmountEvidence[]
   title: string | null; outcome: string | null; market: string | null; event: string | null; category: string | null
   reporting: { netRealized: string | null } | null
   events: EpisodeEvent[]
 }
 export interface EpisodesResponse {
   from: string; asOf: string; reportingCurrency: string | null
-  activity: { executions: ExecutionActivity[]; activeTradingDays: number | null; distinctMarkets: number; distinctEvents: number }
+  activity: { executions: ExecutionActivity[]; reportingVolume: { total: string | null; complete: boolean } | null; activeTradingDays: number | null; distinctMarkets: number; distinctEvents: number }
   days: { byAsset: (DayStatistics & { asset: string })[]; reporting: (DayStatistics & { currency: string }) | null } | null
   statistics: (EpisodeStatistics & { asset: string })[]
   reporting: { currency: string; missingReference: number; completeness: string; statistics: EpisodeStatistics | null } | null
@@ -101,7 +101,7 @@ export function readEpisode(r: Obj): Episode {
     returnOnCost: s(r.returnOnCost), grossReturnOnCost: s(r.grossReturnOnCost), durationMs: s(r.durationMs),
     settlement: { status: (s(st.status) ?? 'not_held_to_settlement') as Episode['settlement']['status'], resolvedAt: s(st.resolvedAt), entitled: s(st.entitled) ?? '0',
       paid: s(st.paid) ?? '0', pending: s(st.pending) ?? '0', paidAt: s(st.paidAt) },
-    eligibility: s(r.eligibility) ?? 'result_unavailable', history: r.history === 'declared_complete' ? 'declared_complete' : 'not_declared',
+    eligibility: s(r.eligibility) ?? 'result_unavailable', openingBoundary: s(r.openingBoundary), history: r.history === 'declared_complete' ? 'declared_complete' : 'not_declared',
     amountEvidence: (Array.isArray(r.amountEvidence) ? r.amountEvidence.filter((x): x is AmountEvidence => typeof x === 'string') : []),
     title: s(r.title), outcome: s(r.outcome), market: s(r.market), event: s(r.event), category: s(r.category),
     reporting: isObj(r.reporting) ? { netRealized: s(r.reporting.netRealized) } : null,
@@ -117,6 +117,7 @@ export function readEpisodesResponse(raw: unknown): EpisodesResponse {
     days: dy ? { byAsset: arr(dy.byAsset).map((x) => ({ asset: s(x.asset) ?? '', ...readDays(x, 'days') })),
       reporting: isObj(dy.reporting) ? { currency: s(dy.reporting.currency) ?? '', ...readDays(dy.reporting, 'days.reporting') } : null } : null,
     activity: { activeTradingDays: a.activeTradingDays == null ? null : cnt(a.activeTradingDays, 'activeTradingDays'), distinctMarkets: listOnly ? 0 : cnt(a.distinctMarkets, 'distinctMarkets'), distinctEvents: listOnly ? 0 : cnt(a.distinctEvents, 'distinctEvents'),
+      reportingVolume: isObj(a.reportingVolume) ? { total: s(a.reportingVolume.total), complete: a.reportingVolume.complete === true } : null,
       executions: arr(a.executions).map((x) => {
         const v = obj(x.volume), f = obj(x.fees), asset = s(x.asset)
         if (!asset) throw new ContractError('episodes.activity')
@@ -127,8 +128,8 @@ export function readEpisodesResponse(raw: unknown): EpisodesResponse {
           volume: { total: s(v.total), buy: s(v.buy), sell: s(v.sell), measuredExecutions: cnt(v.measuredExecutions, 'measured'),
             unavailableExecutions: cnt(v.unavailableExecutions, 'unavailable'), completeness: s(v.completeness) ?? 'known_subtotal', qualification: s(v.qualification) ?? 'recorded' },
           amountEvidence: arr(x.amountEvidence).map((e) => ({ evidence: s(e.evidence) as AmountEvidence, executions: cnt(e.executions, 'evidence'), volume: s(e.volume) })),
-          fees: { knownExecutionFees: s(f.knownExecutionFees) ?? '0', executionsWithUnknownFee: cnt(f.executionsWithUnknownFee ?? 0, 'fees'), completeness: s(f.completeness) ?? 'known_subtotal' },
-          reporting: isObj(x.reporting) ? { total: s(x.reporting.total) ?? '0', buy: s(x.reporting.buy) ?? '0', sell: s(x.reporting.sell) ?? '0',
+          fees: { knownExecutionFees: s(f.knownExecutionFees), executionsWithUnknownFee: cnt(f.executionsWithUnknownFee ?? 0, 'fees'), executionsWithCrossAssetFee: cnt(f.executionsWithCrossAssetFee ?? 0, 'fees.crossAsset'), completeness: s(f.completeness) ?? 'known_subtotal' },
+          reporting: isObj(x.reporting) ? { total: s(x.reporting.total), buy: s(x.reporting.buy), sell: s(x.reporting.sell),
             missingReference: cnt(x.reporting.missingReference ?? 0, 'missingReference'), completeness: s(x.reporting.completeness) ?? 'known_subtotal' } : null }
       }) },
     statistics: arr(raw.statistics).map((x) => ({ asset: s(x.asset) ?? '', ...readStats(x, 'statistics') })),
@@ -160,15 +161,21 @@ export function readPositionEpisodes(portfolioId: string, q: EpisodeQuery, t: ty
   return backendRequest(`portfolios/${encodeURIComponent(portfolioId)}/analytics/position-episodes?${episodeParams(q)}`, undefined, t).then(readEpisodesResponse)
 }
 
+interface RealizedAmount { netRealized: string | null; knownSubtotal: string | null; postings: number; completeness: string }
+const readRealizedAmount = (raw: Obj): RealizedAmount => ({
+  netRealized: s(raw.netRealized), knownSubtotal: s(raw.knownSubtotal),
+  postings: cnt(raw.postings ?? 0, 'calendar.postings'), completeness: s(raw.completeness) ?? 'no_realization',
+})
+export interface CalendarDate { day: string; assets: CalendarAsset[]; reporting: RealizedAmount | null; partial: boolean }
 export interface CalendarAsset {
-  asset: string; status: 'complete' | 'incomplete' | 'executions_without_realization'; netRealized: string | null
+  asset: string; status: 'complete' | 'incomplete' | 'executions_without_realization'; netRealized: string | null; knownSubtotal: string | null
   trading: string; settlement: string; other: string; postings: number; unknownPostings: number; executions: number
-  reporting: { netRealized: string | null; missingReference: number } | null
+  reporting: (RealizedAmount & { missingReference: number }) | null
 }
 export interface RealizedCalendar {
-  month: string; from: string; through: string; days: { day: string; assets: CalendarAsset[] }[]
-  totals: { asset: string; netRealized: string | null; knownSubtotal: string | null; completeness: string; realizedDays: number; incompleteDays: number; unknownPostings: number }[]
-  reporting: { currency: string; missingReference: number; netRealized: string | null; knownSubtotal: string } | null
+  month: string; from: string; through: string; days: CalendarDate[]
+  totals: (RealizedAmount & { asset: string; realizedDays: number; incompleteDays: number; unknownPostings: number })[]
+  reporting: (RealizedAmount & { currency: string; missingReference: number }) | null
   /** The Analytics period bounding the calendar (UTC). */
   period: { from: string | null; asOf: string }
   historyCoverage: { declaredComplete: number; total: number }; firstActivityAt: string | null
@@ -177,13 +184,13 @@ export function readCalendarResponse(raw: unknown): RealizedCalendar {
   if (!isObj(raw) || !Array.isArray(raw.days) || !Array.isArray(raw.totals)) throw new ContractError('calendar')
   const rep = isObj(raw.reporting) ? raw.reporting : null, hc = obj(raw.historyCoverage)
   return { month: s(raw.month) ?? '', from: s(raw.from) ?? '', through: s(raw.through) ?? '',
-    days: arr(raw.days).map((d) => ({ day: s(d.day) ?? '', assets: arr(d.assets).map((a) => ({ asset: s(a.asset) ?? '', status: (s(a.status) ?? 'incomplete') as CalendarAsset['status'],
-      netRealized: s(a.netRealized), trading: s(a.trading) ?? '0', settlement: s(a.settlement) ?? '0', other: s(a.other) ?? '0',
+    days: arr(raw.days).map((d) => ({ day: s(d.day) ?? '', partial: d.partial === true, reporting: isObj(d.reporting) ? readRealizedAmount(d.reporting) : null, assets: arr(d.assets).map((a) => ({ asset: s(a.asset) ?? '', status: (s(a.status) ?? 'incomplete') as CalendarAsset['status'],
+      netRealized: s(a.netRealized), knownSubtotal: s(a.knownSubtotal), trading: s(a.trading) ?? '0', settlement: s(a.settlement) ?? '0', other: s(a.other) ?? '0',
       postings: cnt(a.postings, 'calendar.postings'), unknownPostings: cnt(a.unknownPostings, 'calendar.unknown'), executions: cnt(a.executions, 'calendar.executions'),
-      reporting: isObj(a.reporting) ? { netRealized: s(a.reporting.netRealized), missingReference: cnt(a.reporting.missingReference ?? 0, 'calendar.reporting') } : null })) })),
-    totals: arr(raw.totals).map((t) => ({ asset: s(t.asset) ?? '', netRealized: s(t.netRealized), knownSubtotal: s(t.knownSubtotal), completeness: s(t.completeness) ?? 'known_subtotal',
+      reporting: isObj(a.reporting) ? { ...readRealizedAmount(a.reporting), missingReference: cnt(a.reporting.missingReference ?? 0, 'calendar.reporting') } : null })) })),
+    totals: arr(raw.totals).map((t) => ({ asset: s(t.asset) ?? '', ...readRealizedAmount(t),
       realizedDays: cnt(t.realizedDays, 'calendar.days'), incompleteDays: cnt(t.incompleteDays ?? 0, 'calendar.incomplete'), unknownPostings: cnt(t.unknownPostings, 'calendar.unknown') })),
-    reporting: rep ? { currency: s(rep.currency) ?? '', missingReference: cnt(rep.missingReference ?? 0, 'calendar.missing'), netRealized: s(rep.netRealized), knownSubtotal: s(rep.knownSubtotal) ?? '0' } : null,
+    reporting: rep ? { currency: s(rep.currency) ?? '', missingReference: cnt(rep.missingReference ?? 0, 'calendar.missing'), ...readRealizedAmount(rep) } : null,
     historyCoverage: { declaredComplete: cnt(hc.declaredComplete ?? 0, 'calendar.coverage'), total: cnt(hc.total ?? 0, 'calendar.coverage') },
     period: { from: s(obj(raw.period).from), asOf: s(obj(raw.period).asOf) ?? s(raw.through) ?? '' },
     firstActivityAt: s(raw.firstActivityAt) }
@@ -205,7 +212,7 @@ export interface DayPosting {
   realized: string | null; resultKnown: boolean | null; reporting: { realized: string | null } | null; episodes: string[]
   market: string | null; title: string | null; outcome: string | null
 }
-export interface RealizedDay { day: string; summary: { day: string; assets: CalendarAsset[] }; total: number; offset: number; limit: number; items: DayPosting[] }
+export interface RealizedDay { day: string; summary: CalendarDate; total: number; offset: number; limit: number; items: DayPosting[] }
 const KINDS = ['execution', 'trading', 'settlement', 'other'] as const
 export function readRealizedDayResponse(raw: unknown): RealizedDay {
   if (!isObj(raw) || !isObj(raw.summary) || !Array.isArray(raw.items)) throw new ContractError('realizedDay')
@@ -243,25 +250,26 @@ export async function exportEpisodes(portfolioId: string, q: EpisodeQuery, t: ty
 export interface StoredHistory {
   /** `sample_capture_catalog`: a Sample alias read through its own capture's catalog instrument. */
   identity: 'catalog_verified' | 'sample_capture_catalog' | 'unverified'; instrumentId: string | null; window: { from: string; through: string }
-  observations: { at: string; price: number; method: string }[]; truncated: boolean
+  observations: { at: string; price: number; method: string; retrievedAt: string | null; availableAtCutoff: boolean }[]; truncated: boolean
 }
-export async function readStoredReferenceHistory(portfolioId: string, q: { asOf: string; episode?: string; instrument?: string; account?: string }, t: typeof fetch = fetch, maxPages = 4): Promise<StoredHistory> {
+export async function readStoredReferenceHistory(portfolioId: string, q: { asOf: string; episode?: string; instrument?: string; account?: string; asset?: string; venue?: string }, t: typeof fetch = fetch, maxPages = 4): Promise<StoredHistory> {
   const out: StoredHistory['observations'] = []
   let cursor: string | null = null, first: Obj | null = null, pages = 0
   do {
     const p = new URLSearchParams({ asOf: q.asOf })
-    for (const k of ['episode', 'instrument', 'account'] as const) if (q[k]) p.set(k, q[k]!)
+    for (const k of ['episode', 'instrument', 'account', 'asset', 'venue'] as const) if (q[k]) p.set(k, q[k]!)
     if (cursor) p.set('cursor', cursor)
     const raw: unknown = await backendRequest(`portfolios/${encodeURIComponent(portfolioId)}/analytics/episode-reference-history?${p}`, undefined, t)
     if (!isObj(raw) || !isObj(raw.window) || !Array.isArray(raw.observations)) throw new ContractError('referenceHistory')
     first ??= raw
     for (const o of raw.observations.filter(isObj)) {
-      const at = s(o.effectiveAt), price = Number(s(o.price))
-      if (at && Number.isFinite(price)) out.push({ at, price, method: s(o.method) ?? '' })
+      const at = s(o.effectiveAt), amount = s(o.price)
+      if (at && amount !== null && Number.isFinite(Number(amount))) out.push({ at, price: Number(amount), method: s(o.method) ?? '',
+        retrievedAt: s(o.retrievedAt), availableAtCutoff: o.availableAtCutoff === true })
     }
     cursor = s(raw.nextCursor); pages++
   } while (cursor && pages < maxPages)
   const w = obj(first!.window)
   return { identity: first!.identity === 'catalog_verified' || first!.identity === 'sample_capture_catalog' ? first!.identity : 'unverified', instrumentId: s(first!.instrumentId),
-    window: { from: s(w.from) ?? '', through: s(w.through) ?? '' }, observations: out, truncated: cursor !== null }
+    window: { from: s(w.from) ?? '', through: s(w.through) ?? '' }, observations: [...new Map(out.map((point) => [point.at, point])).values()], truncated: cursor !== null }
 }

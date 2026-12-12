@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { Decimal } from 'decimal.js'
 import { replayAccounting } from '../src/accounting/ledger.js'
 import type { Evidence, FinancialObservation } from '../src/accounting/model.js'
-import { dailyRealized, episodeMembership, episodeStatistics, executionActivity, executionAmount, executionDates, positionEpisodes, realizedDayStatistics, realizedPostings, sourceRecordKey } from '../src/analytics/episodes.js'
+import { dailyRealized, episodeMembership, episodeStatistics, executionActivity, executionAmount, executionDates, positionEpisodes, realizedDayStatistics, realizedPostings, realizedTotal, sourceRecordKey } from '../src/analytics/episodes.js'
 
 const at = (day: number, hour: number) => `2026-11-${String(day).padStart(2, '0')}T${String(hour).padStart(2, '0')}:00:00.000Z`
 type Row = Partial<FinancialObservation> & { id: string; timestamp: string; type: FinancialObservation['type'] }
@@ -21,8 +21,12 @@ const buy = (id: string, time: string, instrument: string, quantity: string, pri
 const sell = (id: string, time: string, instrument: string, quantity: string, price: string, fee: string | null = '0', extra: Partial<Row> = {}) =>
   ({ id, timestamp: time, type: 'sell' as const, instrument, quantity, price, fee, ...extra })
 const run = (rows: Evidence[], asOf = at(30, 23)) => {
-  const state = replayAccounting(rows, asOf)
-  return { state, episodes: positionEpisodes(state, rows) }
+  // Most fixtures model known opening inventory. Incomplete initial history is exercised separately.
+  const scopes = new Map(rows.map(({ observation: row }) => [JSON.stringify([row.venue, row.account, row.asset]), row]))
+  const opening = [...scopes.values()].map(({ venue, account, asset }) =>
+    ev({ venue, account, asset, id: 'inventory', timestamp: at(1, 0), type: 'opening_inventory' }, 'manual'))
+  const state = replayAccounting([...opening, ...rows], asOf)
+  return { state, episodes: positionEpisodes(state, rows, () => true) }
 }
 const stats = (episodes: ReturnType<typeof positionEpisodes>) => episodeStatistics(episodes.filter((row) => row.status === 'closed')
   .map((episode) => ({ episode, net: episode.netRealized, gross: episode.grossRealized, cost: episode.feeInclusiveAcquisitionCost, fees: episode.fees })))
@@ -125,7 +129,7 @@ describe('position episodes', () => {
     const { state, episodes } = run(rows)
     expect(episodes.map((row) => [row.instrument, row.opening, row.closing, row.eligibility])).toEqual([
       ['Y', 'complete_set_conversion', 'complete_set_conversion', 'complete_set_conversion'], ['N', 'complete_set_conversion', 'complete_set_conversion', 'complete_set_conversion']])
-    expect(executionActivity(state, rows, { from: at(1, 0), asOf: at(30, 0) })).toMatchObject([{ executions: 0, completeSetConversions: 2, volume: { total: null, completeness: 'no_executions' } }])
+    expect(executionActivity(state, rows, { from: at(1, 0), asOf: at(30, 0), unit: () => true })).toMatchObject([{ executions: 0, completeSetConversions: 2, volume: { total: null, completeness: 'no_executions' } }])
     expect(dailyRealized(state, { from: at(1, 0), through: at(30, 0) })).toMatchObject([{ day: '2026-11-02', assets: [{ postings: 1, netRealized: '0' }] }])
   })
 })
@@ -144,7 +148,7 @@ describe('execution activity', () => {
       ev(sell('s', at(2, 7), 'A', '5', '0.8', '0.1')),
     ]
     const { state } = run(rows)
-    const [activity] = executionActivity(state, rows, { from: at(1, 0), asOf: at(30, 0) })
+    const [activity] = executionActivity(state, rows, { from: at(1, 0), asOf: at(30, 0), unit: () => true })
     expect(activity).toMatchObject({ asset: 'USD', executions: 5, buys: 4, sells: 1, excludedUnposted: 1, distinctInstruments: 3,
       volume: { buy: '12.12', sell: '4', total: '16.12', completeness: 'complete', qualification: 'recorded' },
       fees: { knownExecutionFees: '0.1', executionsWithUnknownFee: 1 },
@@ -154,24 +158,24 @@ describe('execution activity', () => {
   })
 
   it('labels hypothetical Sample executions, invalid prices and buy-only periods', () => {
-    expect(executionAmount({ type: 'buy', quantity: '10', price: '0.4', authority: 'user_declared' }, 'demo')).toEqual({ evidence: 'hypothetical', notional: '4', reason: null })
+    expect(executionAmount({ type: 'buy', quantity: '10', price: '0.4', authority: 'user_declared' }, 'demo', true)).toEqual({ evidence: 'hypothetical', notional: '4', reason: null })
     expect(executionAmount({ type: 'buy', quantity: '10', price: '1.5', authority: 'provider_evidence' }, 'provider')).toEqual({ evidence: 'unavailable', notional: null, reason: 'execution_price_outside_contract_range' })
     expect(executionAmount({ type: 'buy', quantity: '10', price: null, authority: 'provider_evidence' }, 'provider')).toMatchObject({ evidence: 'unavailable', reason: 'execution_price_unavailable' })
     const rows = [ev(buy('1', at(2, 1), 'A', '10', '0.4'), 'demo'), ev(buy('2', at(3, 1), 'B', '10', '0.2'), 'demo')]
     const { state } = run(rows)
-    expect(executionActivity(state, rows, { from: at(1, 0), asOf: at(30, 0) })).toMatchObject([{ buys: 2, sells: 0, activeDays: 2,
+    expect(executionActivity(state, rows, { from: at(1, 0), asOf: at(30, 0), unit: () => true })).toMatchObject([{ buys: 2, sells: 0, activeDays: 2,
       volume: { total: '6', qualification: 'hypothetical' }, amountEvidence: [{ evidence: 'hypothetical', executions: 2, volume: '6' }] }])
-    expect(executionActivity(state, rows, { from: at(2, 12), asOf: at(30, 0) })).toMatchObject([{ buys: 1, volume: { total: '2' } }])
+    expect(executionActivity(state, rows, { from: at(2, 12), asOf: at(30, 0), unit: () => true })).toMatchObject([{ buys: 1, volume: { total: '2' } }])
   })
 
   it('keeps settlement assets apart and qualifies reporting-currency volume when a reference is missing', () => {
     const rows = [ev(buy('1', at(2, 1), 'A', '10', '0.5')), ev({ ...buy('2', at(2, 1), 'P', '10', '0.4'), venue: 'polymarket', asset: 'USDC' })]
     const { state } = run(rows)
     const translate = (asset: string, _at: string, amount: string | null) => asset === 'USD' && amount !== null ? new Decimal(amount).mul('0.9').toFixed() : null
-    expect(executionActivity(state, rows, { from: at(1, 0), asOf: at(30, 0), translate }).map((row) => [row.asset, row.volume.total, row.reporting])).toEqual([
-      ['USD', '5', { buy: '4.5', sell: '0', total: '4.5', missingReference: 0, completeness: 'complete' }],
-      // No USDC amount translates: there is no reporting figure at all, not a zero.
-      ['USDC', '4', null]])
+    expect(executionActivity(state, rows, { from: at(1, 0), asOf: at(30, 0), translate, unit: () => true })).toMatchObject([
+      { asset: 'USD', volume: { total: '5' }, reporting: { buy: '4.5', sell: '0', total: '4.5', missingReference: 0, completeness: 'complete' } },
+      { asset: 'USDC', volume: { total: '4' }, reporting: { buy: null, sell: '0', total: null, missingReference: 1, completeness: 'no_measured_amounts' } },
+    ])
   })
 })
 
@@ -198,8 +202,8 @@ describe('daily realized results', () => {
     const rows = [ev(buy('1', at(1, 1), 'A', '10', '0.4')), ev(sell('2', at(2, 1), 'A', '10', '0.6')), ev(buy('3', at(2, 2), 'B', '10', '0.4')), ev(sell('4', at(3, 1), 'B', '10', '0.6'))]
     const { state } = run(rows)
     const translate = (_asset: string, time: string, amount: string | null) => time.startsWith('2026-11-02') && amount !== null ? new Decimal(amount).mul(2).toFixed() : null
-    expect(dailyRealized(state, { from: at(1, 0), through: at(30, 0), translate }).flatMap((row) => row.assets.map((asset) => asset.reporting))).toEqual([
-      null, { netRealized: '4', missingReference: 0 }, { netRealized: null, missingReference: 1 }])
+    expect(dailyRealized(state, { from: at(1, 0), through: at(30, 0), translate, unit: () => true }).flatMap((row) => row.assets.map((asset) => asset.reporting))).toMatchObject([
+      { netRealized: null, completeness: 'no_realization' }, { netRealized: '4', missingReference: 0 }, { netRealized: null, missingReference: 1 }])
   })
 })
 
@@ -280,7 +284,7 @@ describe('populations', () => {
     const rows = [ev(buy('1', at(2, 1), 'A', '10', '0.4')), ev({ ...buy('2', at(2, 5), 'P', '10', '0.4'), venue: 'polymarket', asset: 'USDC' }),
       ev(buy('3', at(3, 1), 'A', '10', '0.4')), ev({ ...buy('4', at(4, 1), 'P', '10', '0.4'), venue: 'polymarket', asset: 'USDC' })]
     const { state } = run(rows)
-    const activity = executionActivity(state, rows, { from: at(1, 0), asOf: at(30, 0) })
+    const activity = executionActivity(state, rows, { from: at(1, 0), asOf: at(30, 0), unit: () => true })
     expect(activity.map((row) => row.activeDays)).toEqual([2, 2])
     expect(executionDates(state, { from: at(1, 0), asOf: at(30, 0) })).toEqual(['2026-11-02', '2026-11-03', '2026-11-04'])
   })
@@ -293,7 +297,7 @@ describe('populations', () => {
       .toEqual({ evidence: 'unavailable', notional: null, reason: 'contract_unit_unverified' })
     // A genuine zero: a measured execution at price 0.
     const zero = [ev(buy('z', at(2, 1), 'A', '10', '0'))]
-    expect(executionActivity(run(zero).state, zero, { from: at(1, 0), asOf: at(30, 0) })[0]!.volume).toMatchObject({ total: '0', completeness: 'complete' })
+    expect(executionActivity(run(zero).state, zero, { from: at(1, 0), asOf: at(30, 0), unit: () => true })[0]!.volume).toMatchObject({ total: '0', completeness: 'complete' })
   })
   it('reconciles gross, fees and net over one aligned population', () => {
     const rows = [ev(buy('a1', at(2, 1), 'A', '100', '0.40', '1')), ev(sell('a2', at(2, 3), 'A', '100', '0.60', '1')),
@@ -330,13 +334,83 @@ describe('day-level results', () => {
   })
   it('computes the day win rate over complete realized days only, break-even included', () => {
     const result = realizedDayStatistics([
-      { day: 'd1', value: '5', state: 'complete' }, { day: 'd2', value: '-2', state: 'complete' }, { day: 'd3', value: '0', state: 'complete' },
-      { day: 'd4', value: null, state: 'incomplete' }, { day: 'd5', value: null, state: 'executions_without_realization' }],
-    ['d1', 'd2', 'd5'], '2026-11-01T00:00:00.000Z', '2026-11-11T00:00:00.000Z')
+      { day: '2026-11-02', value: '5', state: 'complete' }, { day: '2026-11-03', value: '-2', state: 'complete' }, { day: '2026-11-04', value: '0', state: 'complete' },
+      { day: '2026-11-05', value: null, state: 'incomplete' }, { day: '2026-11-06', value: null, state: 'executions_without_realization' }],
+    ['2026-11-02', '2026-11-03', '2026-11-06'], '2026-11-01T00:00:00.000Z', '2026-11-11T00:00:00.000Z')
     expect(result).toMatchObject({ realizedDays: 3, incompleteDays: 1, executionOnlyDays: 1, profitableDays: 1, losingDays: 1, breakevenDays: 1,
-      averageProfitableDay: '5', averageLosingDay: '-2', bestDay: { day: 'd1', value: '5' }, worstDay: { day: 'd2', value: '-2' }, activeTradingDays: 3, calendarDays: 10 })
+      averageProfitableDay: '5', averageLosingDay: '-2', bestDay: { day: '2026-11-02', value: '5' }, worstDay: { day: '2026-11-03', value: '-2' }, activeTradingDays: 3, calendarDays: 11 })
     expect(new Decimal(result.dayWinRate!).toFixed(4)).toBe('0.3333')
-    expect(result.tradingFrequency).toBe('0.3')
+    expect(new Decimal(result.tradingFrequency!).toFixed(4)).toBe('0.2727')
   })
 })
 
+
+it('qualifies an incomplete Actual lifecycle only after a recorded opening inventory and a verified flat boundary', () => {
+  const rows = [
+    ev(buy('observed', at(2, 1), 'A', '10', '0.4')),
+    ev(sell('local-zero', at(2, 2), 'A', '10', '0.6')),
+    ev({ id: 'known', timestamp: at(3, 1), type: 'opening_position', instrument: 'B', quantity: '10', amount: '4' }, 'manual'),
+    ev(sell('verified-close', at(3, 2), 'B', '10', '0.6')),
+    ev(buy('reopen', at(4, 1), 'B', '10', '0.4')),
+    ev(sell('close', at(4, 2), 'B', '10', '0.6')),
+  ]
+  const state = replayAccounting(rows, at(30, 23))
+  const episodes = positionEpisodes(state, rows, () => true)
+  expect(episodes).toMatchObject([
+    { openingBoundary: 'first_observed', eligibility: 'opening_boundary_unverified', netRealized: '2', durationMs: null, returnOnCost: null },
+    { openingBoundary: 'declared_inventory', eligibility: 'eligible', netRealized: '2', durationMs: null },
+    { openingBoundary: 'verified_flat', eligibility: 'eligible', netRealized: '2', durationMs: '3600000' },
+  ])
+  expect(stats(episodes)).toMatchObject({ closed: 3, eligible: 2, netRealized: '4', excluded: [{ reason: 'opening_boundary_unverified', count: 1 }] })
+})
+
+it('qualifies each side independently in native and reporting currency', () => {
+  const rows = [
+    ev(buy('buy', at(2, 1), 'A', '10', '0.4', null, { verifiedNotional: '4' })),
+    ev(sell('sell', at(2, 2), 'A', '5', '0.6', null)),
+    ev(sell('sell2', at(2, 3), 'A', '5', '0.6', '0.1', { feeAsset: 'USDC', verifiedNotional: '3' })),
+  ]
+  const { state } = run(rows)
+  const translate = (_asset: string, time: string, amount: string | null) => time === at(2, 1) ? amount : null
+  const [activity] = executionActivity(state, rows, { from: at(1, 0), asOf: at(30, 0), translate })
+  expect(activity).toMatchObject({
+    buys: 1, sells: 2,
+    volume: { buy: '4', sell: '3', total: '7', sides: { buy: { completeness: 'complete' }, sell: { completeness: 'known_subtotal', unavailableExecutions: 1 } } },
+    reporting: { buy: '4', sell: null, missingReference: 1, sides: { sell: { completeness: 'no_measured_amounts' } } },
+    fees: { knownExecutionFees: null, executionsWithUnknownFee: 2, executionsWithCrossAssetFee: 1 },
+  })
+  expect(executionActivity(state, rows, { from: at(1, 0), asOf: at(2, 2) })[0]?.volume).toMatchObject({ buy: '4', sell: null })
+  expect(executionActivity(state, rows, { from: at(1, 0), asOf: at(2, 1) })[0]?.volume).toMatchObject({ buy: '4', sell: '0', sides: { sell: { completeness: 'no_executions' } } })
+})
+
+it.each([
+  [at(7, 23), at(8, 1), 2, '2026-11-07', '2026-11-08'],
+  [at(8, 0), at(9, 0), 2, '2026-11-08', '2026-11-09'],
+  [at(8, 0), at(8, 1), 1, '2026-11-08', '2026-11-08'],
+  ['2026-11-07T23:59:59.999Z', '2026-11-08T23:59:59.999Z', 1, null, null],
+])('uses included UTC dates for (%s, %s]', (from, asOf, calendarDays, partialOpeningDay, partialClosingDay) => {
+  const rows = [ev(buy('outside', from, 'X', '10', '0.4')), ev(buy('first', new Date(Date.parse(from) + 1).toISOString(), 'A', '10', '0.4')),
+    ev(buy('last', asOf, 'B', '10', '0.4', '0', { asset: 'USDC' }))]
+  const dates = executionDates(replayAccounting(rows, asOf), { from, asOf })
+  expect(realizedDayStatistics([], dates, from, asOf)).toMatchObject({
+    activeTradingDays: calendarDays, calendarDays, tradingFrequency: '1', partialOpeningDay, partialClosingDay,
+  })
+})
+
+it('keeps empty, all-missing, partial and complete-zero realized results distinct', () => {
+  expect(realizedTotal([])).toMatchObject({ knownSubtotal: null, netRealized: null, completeness: 'no_realization' })
+  const rows = [
+    ev(buy('a', at(2, 1), 'A', '10', '0.4')),
+    ev(sell('a-exit', at(3, 1), 'A', '10', '0.6', null)),
+    ev(buy('b', at(2, 1), 'B', '10', '0.4', '0', { asset: 'USDC' })),
+    ev(sell('b-exit', at(3, 2), 'B', '10', '0.4', '0', { asset: 'USDC' })),
+  ]
+  const { state } = run(rows)
+  const days = dailyRealized(state, { from: at(3, 0), through: at(3, 23), translate: () => null })
+  expect(days[0]).toMatchObject({ partial: true, assets: [
+    { asset: 'USD', knownSubtotal: null, netRealized: null, status: 'incomplete' },
+    { asset: 'USDC', knownSubtotal: '0', netRealized: '0', status: 'complete' },
+  ], reporting: { knownSubtotal: null, netRealized: null, completeness: 'no_known_amounts', missing: 2 } })
+  const translated = dailyRealized(state, { from: at(3, 0), through: at(3, 23), translate: (_asset, _at, amount) => amount })
+  expect(translated[0]?.reporting).toMatchObject({ knownSubtotal: '0', netRealized: null, completeness: 'known_subtotal' })
+})

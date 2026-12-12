@@ -11,7 +11,7 @@ const s = (v: unknown) => (typeof v === 'string' && v ? v : null)
 
 export interface PositionTransaction {
   key: string; inclusion: string; type: string | null; timestamp: string | null
-  quantity: string | null; price: string | null; amount: string | null; fee: string | null; asset: string | null
+  quantity: string | null; price: string | null; amount: string | null; fee: string | null; feeAsset: string | null; asset: string | null
   /** True for the Sample's explicitly hypothetical executions. */
   hypothetical: boolean
   /** How the record maps to the ledger (episode scope): one of its posted events, an event left out of results
@@ -38,17 +38,19 @@ export function readPositionTransactions(raw: unknown): PositionTransactions {
       inclusion: Array.isArray(t.unassociated.inclusion) ? t.unassociated.inclusion.filter((x): x is string => typeof x === 'string') : [] } : null,
     items: (t.items as unknown[]).filter(isObj).flatMap((r) => { const o = isObj(r.observation) ? r.observation : {}, key = s(r.key)
       return key ? [{ key, inclusion: s(r.inclusion) ?? 'unknown', type: s(o.type), timestamp: s(o.timestamp), quantity: s(o.quantity), price: s(o.price),
-        amount: s(o.amount), fee: s(o.fee), asset: s(o.asset), hypothetical: (s(o.id) ?? '').startsWith('simulation:'),
+        amount: s(o.amount), fee: s(o.fee), feeAsset: s(o.feeAsset), asset: s(o.asset), hypothetical: (o.type === 'buy' || o.type === 'sell') && (raw.mode === 'paper' || raw.mode === 'sample' || (s(o.id) ?? '').startsWith('simulation:')),
         association: r.association === 'posted_event' || r.association === 'same_event_not_in_results' || r.association === 'no_posted_event' ? r.association : null,
         episodes: Array.isArray(r.episodes) ? r.episodes.filter((x): x is string => typeof x === 'string') : [] }] : [] }) }
 }
 
 export function readLivePositionTransactions(portfolioId: string, instrumentId: string, account: string, t: typeof fetch = fetch, asOf?: string,
-  page: { offset?: number; limit?: number; episode?: string | null } = {}) {
+  page: { offset?: number; limit?: number; episode?: string | null; asset?: string; venue?: string } = {}) {
   const q = new URLSearchParams({ instrumentId, account, limit: String(page.limit ?? 50) })
   if (asOf) q.set('asOf', asOf)
   if (page.offset) q.set('offset', String(page.offset))
   if (page.episode) q.set('episode', page.episode)
+  if (page.asset) q.set('asset', page.asset)
+  if (page.venue) q.set('venue', page.venue)
   return backendRequest(`portfolios/${encodeURIComponent(portfolioId)}/accounting/position-detail?${q}`, undefined, t).then(readPositionTransactions)
 }
 

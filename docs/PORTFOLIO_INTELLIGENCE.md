@@ -48,6 +48,10 @@ A volume that includes hypothetical Sample executions is always labelled that wa
 
 **Scope.** All figures cover the whole period. The paged closed-positions list never determines them.
 
+The activity summary takes executions, side counts, active dates, distinct instruments and traded market and event counts from posted buys and sells. Unposted records remain a separate exclusion count. Market and event counts use catalog identity within each venue. The export and list filters leave the summary scoped to the selected period and portfolio scope.
+
+Native and translated buy and sell volumes each have a separate evidence population. An absent side is zero, an entirely unmeasured side is null and a partially measured side is a qualified subtotal. Explicit platform and declared amounts retain their evidence. Derived amounts require a reviewed one-unit binary contract or the declared synthetic contract of the owning Sample capture. Canonical identity and a price in range are insufficient. Fee totals require a measured fee in the execution asset. Other-asset execution fees are counted as excluded from that asset's total.
+
 ## 2. Closed position episodes
 
 **Identity.** An episode is keyed by venue + account + settlement asset + instrument. Its id is the first 32 hex characters of `sha256([key, openingEventId])`.
@@ -88,9 +92,9 @@ The result is recognized at settlement. A later redemption moves cash and adds n
 **Results.**
 - `grossRealized` and `netRealized` are the episode's posted realized legs, net of acquisition and exit fees.
 - `returnOnCost` = net realized ÷ fee-inclusive acquisition cost.
-- `durationMs` runs from the first recorded entry to the close, using actual timestamps. It is only measured for `recorded_entry` episodes.
+- `durationMs` runs from the first recorded entry to the close, using actual timestamps. It is measured for a recorded entry with an established opening boundary and a resolved lifecycle.
 
-**Eligibility.** An episode without a trustworthy net result has `netRealized = null` and one reason:
+**Eligibility.** Closed episode statistics require both a qualified opening boundary and a known net result. Exclusion reasons include:
 
 - `open`
 - `unresolved_evidence`
@@ -99,10 +103,11 @@ The result is recognized at settlement. A later redemption moves cash and adds n
 - `fee_unavailable`
 - `result_unavailable`
 - `reporting_reference_missing` (whole-portfolio reporting statistics only)
+- `opening_boundary_unverified` (known posted results stay visible, with no exact duration or return on cost)
 
 An excluded episode is counted and listed with its reason. It is never treated as zero.
 
-**History coverage.** An episode reports `history: declared_complete` when its account's earlier history is declared complete. Otherwise an earlier opening may be missing, and the statistics state how many episodes this affects.
+**History coverage.** The opening boundary is classified separately from account history. A complete declared interval establishes the initial inventory. An accepted opening inventory or position establishes inventory as of its declared time. An exit that reaches flat from qualified inventory establishes a later flat boundary. A first observed entry with no established preceding inventory stays unqualified, including when replaying the recorded trades eventually reaches a local zero. An explicit opening position may qualify the financial result while leaving acquisition time unmeasured. These checks use the posted ledger, account coverage, and its unresolved evidence.
 
 **Reconciliation.** For every asset, the sum of eligible episodes' net realized results, plus excluded episodes' posted realized legs, equals the ledger's realized total for the closing events in the period. `backend/test/episodes.test.ts` asserts this.
 
@@ -113,7 +118,7 @@ The statistics cover only eligible closed episodes in the period. They are compu
 | Statistic | Definition |
 |---|---|
 | Win rate | profitable ÷ eligible. A break-even episode (net exactly 0) counts in the denominator and as neither win nor loss. |
-| Profit factor | Σ gains ÷ Σ \|losses\|. Null with `no_losing_episodes` when there is no loss; never infinity. |
+| Profit factor | Σ gains ÷ Σ \|losses\|. `no_eligible_episodes` identifies an empty population. `no_losing_episodes` identifies an eligible population with no loss. |
 | Expectancy | Σ net ÷ eligible. |
 | Average and largest gain/loss | Over profitable or losing episodes respectively. |
 | Return on cost | Σ net ÷ Σ fee-inclusive acquisition cost, plus the mean of per-episode returns. |
@@ -121,11 +126,11 @@ The statistics cover only eligible closed episodes in the period. They are compu
 | Gross → fees → net | One aligned population (`aligned`): eligible episodes whose gross result **and** fees are both known. Gross − fees = net over exactly these episodes; the count left out is stated. |
 | Fees | Acquisition and exit fees of the aligned episodes, each counted once. A linked fee charge is part of its execution's fee, never added again. |
 
-**Day statistics** (`days.byAsset[]`, and `days.reporting` in the reporting currency, translated at each posting's own time), over complete realized UTC days in the period only:
+**Day statistics** (`days.byAsset[]`, and `days.reporting` in the reporting currency, translated at each posting's own time), over UTC dates with financially complete observed realized results. Partial boundary dates participate when their included postings are financially complete.
 
 | Statistic | Definition |
 |---|---|
-| Active trading days · frequency | Distinct UTC dates with a posted buy or sell; ÷ calendar days in the period. |
+| Active trading days · frequency | Distinct UTC dates with a posted buy or sell ÷ UTC dates intersecting `(from, asOf]` at ledger millisecond precision. A cutoff at midnight includes its new date. The response identifies partial opening and closing dates separately. |
 | Profitable · losing · break-even days | Complete realized days with a net > 0, < 0 and exactly 0. |
 | Day win rate | Profitable ÷ complete realized days, break-even included in the denominator. |
 | Average profitable · losing day | Mean over profitable or losing days. |
@@ -156,11 +161,11 @@ Redemptions are excluded because the result was already recognized at settlement
 - **executions without realization**: trades occurred, but nothing was realized;
 - **no activity**: the day is absent.
 
-A day with a known zero result shows 0. An incomplete day never shows a number.
+A fully qualified zero is a break-even result. An incomplete day with known postings has a separate known subtotal. A day with recorded realized postings and no known amount has a null result and subtotal.
 
 **Period.** The calendar is bounded by the Analytics period `(from, asOf]` (UTC days). Months outside it can't be opened; days outside it are disabled.
 
-**Reporting currency.** Each realized posting is translated at its own time's reference (`postings_translated_at_their_own_time`). This translates native results; it is not an FX-inclusive return. A day with any untranslated asset shows no whole-portfolio figure; it shows "See day" with its native amounts per asset. The month total is likewise null when any day is incomplete or lacks a reference, and the native totals per asset are shown instead.
+**Reporting currency.** Each realized posting is translated at its own time's reference (`postings_translated_at_their_own_time`). This translates native results; it is not an FX-inclusive return. The backend returns a consolidated decimal result for each date and month. Every amount used in a complete result must be known and convertible. A subtotal requires at least one qualified posting in the denomination, even when it sums to zero. The calendar and day drawer consume this same result alongside the native breakdown.
 
 **Drill-down.** A day opens its per-asset breakdown, then the day's actual postings from `GET /analytics/realized-day` (server-paged, 25 per page): each realized leg (a partial exit shows its own +10, never the episode's +30) and each execution, with its time, market, quantity, price and result. The realized postings add up to the day's result. A posting opens the position cycle it belongs to (by ledger event identity) in Position DeepDive.
 
@@ -173,9 +178,9 @@ A day with a known zero result shows 0. An incomplete day never shows a number.
 | `GET /portfolios/:id/analytics/position-episodes` | Activity, statistics per asset and in the reporting currency, open-episode count, history coverage, and one server-paged list. Filters: `status`, `settlement`, `result`, `search`, `instrument`, `account`, `asset`, `venue`. Sort: `closedAt`, `openedAt`, `netRealized`, `returnOnCost` or `duration`. `limit` ≤ 100. Returns 422 for `from` > `asOf` or a truncated replay. |
 | `GET /portfolios/:id/analytics/realized-calendar?month=YYYY-MM` | Days, totals per asset, the reporting total (null unless complete), the known subtotal and history coverage. Returns 422 for a month after `asOf`. |
 | `…/analytics/position-episodes?view=summary` / `view=items` | `summary`: figures only (no list). `items`: the paged list only. Paging the list never reloads the statistics. |
-| `GET /portfolios/:id/analytics/position-episodes/export` | The whole filtered population as CSV (bounded at 5,000 rows, 422 `episode_export_limit` above), 6 per minute. Sample files start with a comment line saying executions are hypothetical. Text cells are protected against spreadsheet formula injection. |
+| `GET /portfolios/:id/analytics/position-episodes/export` | The whole filtered population as CSV (bounded at 5,000 rows, 422 `episode_export_limit` above), 6 per minute. Paper and Sample files disclose their mode and hypothetical executions using persisted portfolio metadata. Formula-like text is neutralized before CSV quoting. Validated decimals retain their numeric representation. |
 | `GET /portfolios/:id/analytics/realized-day?day=YYYY-MM-DD` | One UTC day's summary and its postings, paged (`limit` ≤ 100). |
-| `GET /portfolios/:id/analytics/episode-reference-history?episode=<id>` (or `instrument` + `account`) | Stored reference observations for the episode's window (a day either side, never after the cutoff), or a held position's 30 days. Read-only: no acquisition, no writes, bounded pages with a stored cursor. A Sample alias instrument reads its own capture's catalog instrument (`identity: sample_capture_catalog`); an instrument without a verified identity returns none. |
+| `GET /portfolios/:id/analytics/episode-reference-history?episode=<id>` (or `instrument` + `account`) | Stored reference observations for the episode's window (a day either side, never after the cutoff), or a held position's 30 days. Read-only: no acquisition, no writes, bounded pages ordered by effective time, retrieval time and unique revision. The route returns retrieval time and whether the observation was available at the cutoff. Charts select the last revision per effective timestamp across fetched pages. The archive supports retrospective research. A Sample alias instrument reads its own capture's catalog instrument (`identity: sample_capture_catalog`); an instrument without a verified identity returns none. |
 | `GET /portfolios/:id/accounting/position-detail?episode=<id>` | The episode with its lifecycle events, and that episode's transactions (by ledger event identity) with stable server pagination. Returns 404 for an unknown episode. |
 
 All routes are owner-verified and read-only. The episode analysis is memoized per evidence snapshot and scope, so the summary, list, day and export reads of one snapshot replay the ledger once.
@@ -196,7 +201,7 @@ Two isolated copies were read with this branch's backend. Neither is production,
 | Figure | Value |
 |---|---|
 | Executions | 93 (JUPUSD 15, USD 45, USDC 33); volume complete per asset: 112.62 JUPUSD, 277.60 USD, 218.47 USDC, all hypothetical |
-| Active trading days | 46 of 183 (union across assets; the largest single asset had fewer) |
+| Active trading days | 46 of 184 (25.00%). The earlier elapsed-time calculation reported 46 of 183 (25.14%). The UTC date population includes both partial boundary dates, June 8 and Dec 8. |
 | Closed positions | 13; 12 with a USD result (1 USDC position has no USD reference at its close) |
 | Net realized | +$40.18 (gross +$43.58 − fees $3.40, over the same 12 positions) |
 | Win rate · profit factor · expectancy | 83% · 12.25 · +$3.35 |
@@ -212,18 +217,22 @@ These figures describe the hypothetical Sample. They don't establish live provid
 
 **Actual portfolios.** No isolated environment holds a connected Actual portfolio. Connection and backfill acceptance belongs to PR #24. The Actual path is covered by the backend integration test on an Actual portfolio with catalog-backed recorded records: episodes, membership by ledger event, day postings, export and stored history (`backend/test/backend.test.ts`, "catalog-backed manual records"). Captured Jupiter on-chain fills are verified at the decoder and ingestion level (`backend/test/solana-ingestion.test.ts`).
 
+**Final hardening checks.** The fixed release window runs from June 8 at 18:52:12.112 UTC (exclusive) to December 8 at the same time (inclusive). The browser's Analytics period preset starts June 9 for this cutoff and displays 46 of 183 dates. The approved clone's observation and history-window counts remained 32,090 and 0 before and after all 13 reference-history reads. Twelve episodes had reference observations. The public demo rejected a notification write with HTTP 403. A separate pre-existing notification GET writes when candidates are present, which reproduces HTTP 500 on the read-only clone on main and this branch. [Follow-up #30](https://github.com/chin0312/scevia/issues/30)
+
+Local cold and warm requests used one process and the same read-only approved clone. The first and repeated summary reads took 286 and 164 ms. Items took 243 and 50 ms, the month took 243 and 20 ms, the day took 210 and 18 ms, stored history took 180 and 18 ms, and the position-basis allocation took 247 and 26 ms. These are single local observations during the verification run. The CoinGecko tests used recorded transports.
+
 ## 7. Known limits
 
 - MFE/MAE is not computed. Reference history has no reliable intraperiod extremes for each position.
 - Execution markers are drawn at their recorded time and price on the stored reference history. The scale is never clamped, buys, sells and settlements have different shapes, and gaps longer than 6 hours (or 4× the usual spacing) are left open. The chart never acquires history: the public read-only demo makes no POST for it.
 - Turnover is not shown. No time-aligned denominator (average invested capital per day in the same population) exists, and a turnover against a point-in-time value would mislead.
 - Slippage is not computed: there is no recorded intended price.
-- Episodes whose account history is not declared complete may have an earlier, unrecorded opening. They are counted and labelled.
+- Episodes whose preceding inventory cannot be established retain their posted results. Exact holding period, return on cost and closed-episode outcome statistics require a qualified lifecycle.
 - Connection backfill and its coverage are owned by PR #24.
 
 ## 8. Risk: canonical event identity
 
-Risk groups holdings by the catalog's **canonical event** (`instrument.event`): every market and outcome of one event, across accounts and settlement assets, is one event. An instrument without a verified event stays its own row, is labelled a standalone market, and is never counted as an event. Titles are the canonical event names (`GET /market-events/names`); a venue ticker is never shown as a title, and the market title is used instead. Header, summary, concentration, largest event, top-3, downside ladder, resolution timeline and group detail all read the same grouping, so their counts and titles agree. On the approved Sample: 32 positions across 23 events. On the staging copy, with one extra market: 33 positions across 24 events, with resolution buckets 8 + 2 + 7 + 3 + 4 = 24.
+Risk groups holdings by the catalog's **canonical event** (`instrument.event`): every market and outcome of one event, across accounts and settlement assets, is one event. An instrument without a verified event stays its own row, is labelled a standalone market, and is never counted as an event. Titles are the canonical event names (`GET /market-events/names`); a venue ticker is never shown as a title, and the market title is used instead. Header, summary, concentration, largest event, top-3, downside ladder, resolution timeline and group detail all read the same grouping, so their counts and titles agree. The position key is venue, account, settlement asset and instrument. The approved Sample reconciles 32 position rows to 32 instrument rows and 23 events on $351.003719160351… of committed basis. The Actual regression records $30 and $70 in the same instrument, a $10 opposing outcome and $20 in a second market of the same event. All three groupings reconcile to $130 USD. An additional 30 JUPUSD stays native where reporting FX is missing, and an opening position without acquisition evidence has no cost row. On the staging copy, with one extra market: 33 positions across 24 events, with resolution buckets 8 + 2 + 7 + 3 + 4 = 24.
 
 Amounts in different settlement assets are combined only in the reporting currency, each holding at its own asset's rate. Without every rate, an event's figure is shown only when it has a single asset, natively. An event with several holdings opens as a group of its positions.
 
