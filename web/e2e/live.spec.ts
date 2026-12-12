@@ -305,6 +305,28 @@ test('Risk: backend event concentration on committed capital and market value; v
   await expect(page.locator('#liquidity')).toContainText('Covered at top bid')
 })
 
+test('Risk: reviewed payouts remain visible without a cost basis or current valuation', async ({ page }) => {
+  const positions = [fx.BTC, fx.HYPE].map(({ instrument, market }) => ({
+    instrument, market, venue: 'hyperliquid', account: fx.ACCOUNT, asset: 'USDC', supported: true,
+  }))
+  await backend(page, (path, q) => {
+    if (path.endsWith('/analytics/allocation-history') && q.get('dimension') === 'byPosition') {
+      return { body: { items: [], total: 0, offset: 0, limit: 1 } }
+    }
+    if (path.endsWith('/analytics/settlement')) {
+      const outcome = (payout: string) => ({ contributions: positions.map((position) => ({ ...position, payout })) })
+      return { body: { currency: 'USD', asOf: fx.AS_OF, positions,
+        result: { status: 'exact', worst: outcome('0'), best: outcome('10'), feasibleCountExact: '2' } } }
+    }
+  })
+  await openDemo(page, '/risk')
+  const settlement = page.locator('#settlement')
+  await expect(settlement.getByRole('img', { name: /Feasible settlement value of holdings: worst / })).toBeVisible()
+  await expect(settlement).toContainText('Gross payout')
+  await expect(settlement.getByRole('columnheader', { name: 'Outcome' })).toBeVisible()
+  await expect(settlement).not.toContainText(/Today|Settlement P&L|Change from current value/)
+})
+
 test('Overlap: compare portfolios reads the backend weighted overlap; relationships come from reviewed event detail', async ({ page }) => {
   const btcEvent = { event: { id: fx.BTC.event, providerCode: 'hyperliquid', name: fx.BTC.title }, identity: { kind: 'canonical', nativeId: 'btc' }, navigation: { kind: 'venue', url: 'https://app.hyperliquid.xyz/' }, markets: [],
     relationships: [{ eventAId: fx.BTC.event, eventBId: fx.HYPE.event, relationshipClass: 'mutually_exclusive', review: 'confirmed' }] }

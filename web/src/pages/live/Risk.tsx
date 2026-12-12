@@ -354,19 +354,19 @@ export default function LiveRisk() {
             <CardHeader title="Settlement outcomes" info={HELP.settlementPaths} sub={cashOf == null ? `Position payouts in ${currency}` : `Portfolio value at settlement in ${currency}`}
               right={<div className="row exp-tools"><Tabs label="Settlement path" options={['Worst case', 'Best case'] as const} value={pathView} onChange={setPathView} /></div>} />
               <div className="card-b">
-                <SettlementRange worst={(cashOf ?? 0) + payoutOf(jx.worst)!} best={(cashOf ?? 0) + payoutOf(jx.best)!} current={supportedValue == null || cashOf == null ? null : cashOf + supportedValue} path={pathView} partial={false} fmt={nfmt} axis={(v) => v.toLocaleString('en-US', { maximumFractionDigits: 0 })} />
+                <SettlementRange worst={(cashOf ?? 0) + payoutOf(jx.worst)!} best={(cashOf ?? 0) + payoutOf(jx.best)!} current={supportedValue == null || cashOf == null ? null : cashOf + supportedValue} path={pathView} partial={false} includesCash={cashOf != null} fmt={nfmt} axis={(v) => v.toLocaleString('en-US', { maximumFractionDigits: 0 })} />
                 <dl className="conc-stats settle-stats" aria-label="Settlement values">
                   <div><dt>Gross payout</dt><dd>{nfmt(payoutOf(path)!)}</dd></div>
-                  {supportedBasis != null && <div><dt>Settlement P&amp;L</dt><dd className={supportedBasis == null ? 't3' : payoutOf(path)! - supportedBasis >= 0 ? 'gain' : 'loss'}>{supportedBasis == null ? '…' : `${payoutOf(path)! - supportedBasis >= 0 ? '+' : '−'}${nfmt(Math.abs(payoutOf(path)! - supportedBasis))}`}</dd></div>}
-                  {supportedValue != null && <div><dt>Change from current value</dt><dd className={supportedValue == null ? 't3' : payoutOf(path)! - supportedValue >= 0 ? 'gain' : 'loss'}>{supportedValue == null ? 'Unavailable' : `${payoutOf(path)! - supportedValue >= 0 ? '+' : '−'}${nfmt(Math.abs(payoutOf(path)! - supportedValue))}`}</dd></div>}
+                  {supportedBasis != null && <div><dt>Settlement P&amp;L</dt><dd className={payoutOf(path)! - supportedBasis >= 0 ? 'gain' : 'loss'}>{`${payoutOf(path)! - supportedBasis >= 0 ? '+' : '−'}${nfmt(Math.abs(payoutOf(path)! - supportedBasis))}`}</dd></div>}
+                  {supportedValue != null && <div><dt>Change from current value</dt><dd className={payoutOf(path)! - supportedValue >= 0 ? 'gain' : 'loss'}>{`${payoutOf(path)! - supportedValue >= 0 ? '+' : '−'}${nfmt(Math.abs(payoutOf(path)! - supportedValue))}`}</dd></div>}
                   {cashOf != null && <div><dt>With cash</dt><dd>{nfmt(cashOf + payoutOf(path)!)}</dd></div>}
                 </dl>
               </div>
               <div className="dt-wrap"><table className="dt">
-                <thead><tr><th scope="col">Event</th><th scope="col">Outcome</th><th scope="col" aria-label="Contribution" /><th scope="col" className="r">Settlement P&amp;L</th></tr></thead>
+                <thead><tr><th scope="col">Event</th><th scope="col">Outcome</th>{supportedBasis != null && <><th scope="col" aria-label="Contribution" /><th scope="col" className="r">Settlement P&amp;L</th></>}</tr></thead>
                 <tbody>{pathParts.map(({ c, i, asset: a, pnl, outcome }) => <tr key={allocationPositionKey(c, c.asset)} className="clickable" tabIndex={0} onClick={() => setDeep({ key: `${i.venue}|${i.account}|${i.instrument}`, asset: a })} onKeyDown={(ev) => { if (ev.key === 'Enter') { ev.preventDefault(); setDeep({ key: `${i.venue}|${i.account}|${i.instrument}`, asset: a }) } }}>
-                  <td className="mkt"><PlatformBadge p={i.venue} size={16} /> {title(i)}</td><td className="t2">{outcome}</td><td className="contrib"><span className="pat-track signed"><i className={(pnl ?? 0) >= 0 ? 'pos' : 'neg'} style={{ width: `${(Math.abs(pnl ?? 0) / pMax) * 50}%`, ...((pnl ?? 0) >= 0 ? { left: '50%' } : { right: '50%' }) }} /></span></td>
-                  <td className={cx('r', (pnl ?? 0) >= 0 ? 'gain' : 'loss')}>{pnl == null ? '—' : `${pnl >= 0 ? '+' : '−'}${nfmt(Math.abs(pnl))}`}</td></tr>)}</tbody>
+                  <td className="mkt"><PlatformBadge p={i.venue} size={16} /> {title(i)}</td><td className="t2">{outcome}</td>{supportedBasis != null && <><td className="contrib"><span className="pat-track signed"><i className={(pnl ?? 0) >= 0 ? 'pos' : 'neg'} style={{ width: `${(Math.abs(pnl ?? 0) / pMax) * 50}%`, ...((pnl ?? 0) >= 0 ? { left: '50%' } : { right: '50%' }) }} /></span></td>
+                  <td className={cx('r', (pnl ?? 0) >= 0 ? 'gain' : 'loss')}>{pnl == null ? '—' : `${pnl >= 0 ? '+' : '−'}${nfmt(Math.abs(pnl))}`}</td></>}</tr>)}</tbody>
               </table></div>
               <div className="foot"><span>{jx.feasibleCount ? `One feasible joint outcome of ${count(Number(jx.feasibleCount), 'possible combination')}, across platforms and settlement assets` : 'Supported positions only'}</span><span /></div>
           </Card>}
