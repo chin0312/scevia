@@ -186,7 +186,9 @@ export function ClosedPositions({ sc, title = true }: { sc: Scope; title?: boole
   const [text, setText] = useState('')
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(0)
-  const [open, setOpen] = useState<Episode | null>(null)
+  const scope = JSON.stringify([sc.portfolioId, sc.from, sc.asOf, sc.asset, sc.currency, sc.venue])
+  const [selected, setSelected] = useState<{ scope: string; episode: Episode } | null>(null)
+  const open = selected?.scope === scope ? selected.episode : null
   useEffect(() => { const t = setTimeout(() => setSearch(text.trim()), 300); return () => clearTimeout(t) }, [text])
   useEffect(() => setPage(0), [status, result, sort, search, sc.portfolioId, sc.from, sc.asOf, sc.asset, sc.venue])
   const [by, dir] = SORTS[status === 'Open' && sort === 'Closed, newest' ? 'Opened, newest' : sort]
@@ -227,7 +229,7 @@ export function ClosedPositions({ sc, title = true }: { sc: Scope; title?: boole
         <div className="dt-wrap"><table className="dt rec-table" aria-label={status === 'Open' ? 'Open position episodes' : 'Closed positions'}>
           <thead><tr><th scope="col">Market</th><th scope="col">{status === 'Open' ? 'Opened' : 'Held'}</th><th scope="col" className="r">Cost (with fees)</th><th scope="col" className="r">{status === 'Open' ? 'Realized so far' : 'Net result'}</th><th scope="col" className="r">Return on cost</th><th scope="col">Status</th></tr></thead>
           <tbody>{r.value.items.map((e) => <tr key={e.id}>
-            <td className="mkt"><div className="mk"><PlatformBadge p={e.venue} /><div><button type="button" className="link" onClick={() => setOpen(e)}>{e.title ?? 'Unnamed market'}</button>
+            <td className="mkt"><div className="mk"><PlatformBadge p={e.venue} /><div><button type="button" className="link" onClick={() => setSelected({ scope, episode: e })}>{e.title ?? 'Unnamed market'}</button>
               <small className="t3" style={{ display: 'block' }}>{e.outcome ? `${e.outcome.toUpperCase()} · ` : ''}{venueName(e.venue)} · {e.asset}</small></div></div></td>
             <td className="tnum">{e.status === 'open' ? day(e.openedAt) : `${day(e.openedAt, { month: 'short', day: 'numeric' })} – ${day(e.closedAt)}`}<small className="t3" style={{ display: 'block' }}>{e.status === 'open' ? `${e.quantity} contracts` : e.openingBoundary === 'first_observed' ? 'first observed entry' : e.opening === 'declared_opening' ? 'declared opening' : duration(e.durationMs)}</small></td>
             <td className="r tnum">{money(e)(e.feeInclusiveAcquisitionCost)}</td>
@@ -239,7 +241,7 @@ export function ClosedPositions({ sc, title = true }: { sc: Scope; title?: boole
         <div className="foot"><span>{count(total, status === 'Open' ? 'open position' : 'position')}, page {page + 1} of {pages}</span>
           <span className="row"><Button size="sm" variant="ghost" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>Previous</Button><Button size="sm" variant="ghost" disabled={page >= pages - 1} onClick={() => setPage((p) => p + 1)}>Next</Button></span></div>
       </>}
-    {open && <EpisodeDrawer portfolioId={sc.portfolioId} episode={open} asOf={sc.asOf} onClose={() => setOpen(null)} />}
+    {open && <EpisodeDrawer portfolioId={sc.portfolioId} episode={open} asOf={sc.asOf} onClose={() => setSelected(null)} />}
   </>
 }
 

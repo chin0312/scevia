@@ -21,7 +21,7 @@ import { backendRequest } from '../../data/liveWorkspace'
 import { readLiveEvent, readLiveMarket, type EventDetail, type MarketDetail } from '../../data/live/marketDetail'
 import type { Exposure, InstrumentRow } from '../../data/live/contracts'
 import { colorAt } from '../../components/research/Treemap'
-import { contract, day, instant, native, num, pricePlaces, useLive, venueName } from './common'
+import { contract, day, instant, native, num, pricePlaces, useLive, useRead, venueName } from './common'
 import { readLivePositionTransactions, readPositionClassification, type PositionClassification, type PositionTransactions } from '../../data/live/positionDetail'
 
 export const positionKey = (i: InstrumentRow) => `${i.venue}|${i.account}|${i.instrument}`
@@ -159,23 +159,21 @@ const linkState = (d: MarketDetail | EventDetail | 'error' | null, what: string)
 /** Recorded reference history for one instrument over the 30 days before the cutoff. Observations only: nothing is
  *  filled between them, and missing hourly closes are counted. */
 function MarketHistory({ instrument, asOf, stored }: { instrument: string; asOf: string; stored?: { portfolioId: string; instrument: string; account: string; asset: string; venue: string } }) {
-  const [h, setH] = useState<HistoryResult | 'error' | null>(null)
-  const storedKey = stored ? `${stored.portfolioId}|${stored.instrument}|${stored.account}` : null
-  useEffect(() => {
-    let live = true
+  const history = useRead(JSON.stringify(['position-reference-history', instrument, asOf, stored ?? null]), () => {
     const through = asOf, from = new Date(Date.parse(asOf) - 30 * 86_400_000).toISOString()
-    // The public read-only demo reads stored observations only: no acquisition request, no writes.
-    const read: Promise<HistoryResult> = stored ? readStoredReferenceHistory(stored.portfolioId, { asOf, instrument: stored.instrument, account: stored.account, asset: stored.asset, venue: stored.venue }).then((x) => {
+    if (!stored) return collectHistory({ instrumentId: instrument, from, through },
+      (body) => backendRequest('market-references/history', body) as Promise<HistoryPageDto>, 4)
+    return readStoredReferenceHistory(stored.portfolioId, { asOf, instrument: stored.instrument, account: stored.account, asset: stored.asset, venue: stored.venue }).then((x) => {
       const obs = x.observations.map((o) => ({ t: o.at, price: o.price, observedAt: o.at, retrievedAt: o.retrievedAt ?? o.at, method: o.method }))
       return { instrumentId: x.instrumentId ?? instrument, requested: x.window, observations: obs, opening: null,
         observed: { from: obs[0]?.t ?? null, through: obs.at(-1)?.t ?? null }, queried: null, missingHourlyCloses: [], partial: x.truncated, incomplete: false,
         coverage: obs.length ? 'observations_only' : 'unavailable' } satisfies HistoryResult
-    }) : collectHistory({ instrumentId: instrument, from, through }, (body) => backendRequest('market-references/history', body) as Promise<HistoryPageDto>, 4)
-    read.then((r) => live && setH(r), () => live && setH('error'))
-    return () => { live = false }
-  }, [instrument, asOf, storedKey]) // eslint-disable-line react-hooks/exhaustive-deps
-  if (h === null) return <div className="skeleton" style={{ height: 120 }} aria-busy="true" />
-  if (h === 'error' || h.observations.length === 0) return <p className="unavailable">{h === 'error' ? 'The backend’s reference history isn’t available for this instrument.' : 'No recorded reference observations in the 30 days before the cutoff.'}</p>
+    })
+  })
+  const h = history.value
+  if (!h) return history.loading ? <div className="skeleton" style={{ height: 120 }} aria-busy="true" />
+    : <p className="t3">Couldn’t load reference history. <button type="button" className="link" onClick={history.retry}>Try again</button></p>
+  if (!h.observations.length) return <p className="t3">No recorded reference observations in the 30 days before the cutoff.</p>
   const data = h.observations.map((o) => o.price)
   const lo = Math.min(...data), hi = Math.max(...data), pad = Math.max(0.01, (hi - lo) * 0.15)
   const ticks = [0, Math.floor((data.length - 1) / 2), data.length - 1].filter((v, k, a) => a.indexOf(v) === k)

@@ -256,6 +256,7 @@ export default function LiveRisk() {
           actions={<>{control}<Pills label="Group exposure" options={GROUP_BY} value={groupBy} onChange={setGroupBy} /><Link className="btn btn-primary" to="/scenario-lab">Stress-test in Lab</Link></>} />
         <LiveNotices live={live} scope={whole ? undefined : scope} />
         {failed.map((s) => <Unavailable key={s.asset} r={s.exposure} what={`Exposure in ${s.asset}`} />)}
+        {whole && posBasis.error && <p className="t3" role="status">Couldn’t load cost by position. <button type="button" className="link" onClick={posBasis.retry}>Try again</button></p>}
         <p className="summary anchor" id="summary">
           You have <b>{money(committed)}</b>{basisGaps > 0 ? ' in known' : ''} committed across {across(evRows.length || mappedEvents)}.{above.length > 0 && <> <b>{count(above.length, 'event')}</b> ({above.slice(0, 2).map((e) => e.name).join(', ')}{above.length > 2 ? ', …' : ''}) {above.length > 1 ? 'are' : 'is'} above your {limit}% limit.</>}
           {top3 != null && <> Your three largest cost allocations total <b>{money(top3)}</b>{totalValue ? ` (${((top3 / totalValue) * 100).toFixed(top3 / totalValue < 0.01 ? 1 : 0)}% of portfolio value)` : ''}.</>}
