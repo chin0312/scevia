@@ -21,6 +21,20 @@ export interface AccountingOptions { carryForward?: boolean }
 const CARRIED_MS = 86_400_000
 export const STALE_CARRIED_MS = 7 * 86_400_000
 
+/** Positions whose replay is affected by unresolved evidence (a conflict in the instrument, its complete-set
+ *  counterpart, or the whole account scope). Same-time mark conflicts don't affect financial results. */
+export function affectedPositions(discrepancies: Array<{ reason: string; scope: Pick<FinancialObservation, 'venue' | 'account' | 'asset' | 'instrument' | 'type' | 'completeSet'> }>) {
+  const positionIssues = new Set(discrepancies.filter(({ scope, reason }) => scope.instrument !== null
+    || reason === 'provider_activity_requires_reconciliation' || scope.type === 'opening_inventory')
+    .filter(({ reason }) => reason !== 'same_time_marks_conflict')
+    .flatMap(({ scope }) => [scope.type === 'unresolved_activity' ? null : scope.instrument, ...(scope.completeSet ? [scope.completeSet.counterInstrument] : [])]
+      .map((instrument) => JSON.stringify([scope.venue, scope.account, scope.asset, instrument]))))
+  return (entry: Pick<FinancialObservation, 'venue' | 'account' | 'asset' | 'instrument'>) =>
+    positionIssues.has(JSON.stringify([entry.venue, entry.account, entry.asset, entry.instrument]))
+      || positionIssues.has(JSON.stringify([entry.venue, entry.account, entry.asset, null]))
+      || positionIssues.has(JSON.stringify([entry.venue, entry.account, 'UNKNOWN', null]))
+}
+
 export function replayAccounting(evidence: Evidence[], asOf: string, providerEvidencePresent = false, options: AccountingOptions = {}) {
   return prepareAccounting(evidence, asOf, providerEvidencePresent, options)(asOf, [])!
 }
@@ -439,15 +453,7 @@ export function prepareAccounting(evidence: Evidence[], cutoff: string, provider
   const affected = (entry: Pick<FinancialObservation, 'venue' | 'account' | 'asset'>) =>
     affectedScopes.has(JSON.stringify([entry.venue, entry.account, entry.asset]))
       || affectedScopes.has(JSON.stringify([entry.venue, entry.account, 'UNKNOWN']))
-  const positionIssues = new Set(discrepancies.filter(({ scope, reason }) => scope.instrument !== null
-    || reason === 'provider_activity_requires_reconciliation' || scope.type === 'opening_inventory')
-    .filter(({ reason }) => reason !== 'same_time_marks_conflict')
-    .flatMap(({ scope }) => [scope.type === 'unresolved_activity' ? null : scope.instrument, ...(scope.completeSet ? [scope.completeSet.counterInstrument] : [])]
-      .map((instrument) => JSON.stringify([scope.venue, scope.account, scope.asset, instrument]))))
-  const positionAffected = (entry: Pick<FinancialObservation, 'venue' | 'account' | 'asset' | 'instrument'>) =>
-    positionIssues.has(JSON.stringify([entry.venue, entry.account, entry.asset, entry.instrument]))
-      || positionIssues.has(JSON.stringify([entry.venue, entry.account, entry.asset, null]))
-      || positionIssues.has(JSON.stringify([entry.venue, entry.account, 'UNKNOWN', null]))
+  const positionAffected = affectedPositions(discrepancies)
   return (asOf: string, references: Evidence[]) => {
     const projected = new Map(positions)
     for (const item of references) {

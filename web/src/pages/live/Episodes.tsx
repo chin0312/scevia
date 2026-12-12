@@ -1,0 +1,511 @@
+/* Position episodes for backend portfolios: trading statistics (Analytics), the daily realized P&L calendar
+   (Analytics), closed positions (Overview) and the episode detail drawer. Every figure is the backend's
+   (/analytics/position-episodes, /analytics/realized-calendar, /accounting/position-detail); nothing is recomputed from
+   a loaded page. Three populations stay apart: executions, closed position episodes and verified settlements. */
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Drawer } from '../../components/overlays'
+import { Button, Callout, Card, CardHeader, Chip, PlatformBadge, Seg, Tile, cx } from '../../components/ui'
+import { count } from '../../lib/text'
+import { readResolved, type ResolvedSummary } from '../../data/live/research'
+import { exportEpisodes, readPositionEpisodes, readRealizedCalendar, readRealizedDay, type AmountEvidence, type CalendarDate, type DayPosting, type DayStatistics, type Episode, type EpisodeEvent, type EpisodeStatistics, type EpisodeQuery, type ExecutionActivity, readStoredReferenceHistory } from '../../data/live/episodes'
+import { BackendError } from '../../data/liveWorkspace'
+import { day, instant, native, num, reporting, useRead, venueName } from './common'
+import { PositionLedger } from './PositionDetail'
+import { readLivePositionTransactions } from '../../data/live/positionDetail'
+import { PositionDeepDive, type DeepDiveModel, type Fact } from '../../components/PositionDeepDive'
+
+export const duration = (ms: string | null | undefined) => {
+  const n = num(ms)
+  if (n == null) return 'Unavailable'
+  const h = n / 3_600_000
+  return h < 1 ? `${Math.max(1, Math.round(n / 60_000))} min` : h < 48 ? `${h.toFixed(h < 10 ? 1 : 0)} h` : `${(h / 24).toFixed(h < 240 ? 1 : 0)} days`
+}
+const pct = (d: string | null | undefined, places = 1) => { const n = num(d); return n == null ? 'Unavailable' : `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(n * 100).toFixed(places)}%` }
+const ratio = (d: string | null | undefined) => { const n = num(d); return n == null ? null : `${Math.round(n * 100)}%` }
+const tone = (d: string | null | undefined) => { const n = num(d); return n == null || n === 0 ? undefined : n > 0 ? 'gain' as const : 'loss' as const }
+/** Signed money in one denomination: a settlement asset, or the reporting currency. */
+type Money = (d: string | null | undefined) => string
+/** A calendar cell's value on a narrow card: sign and magnitude only (the unit is in the card's subtitle). */
+const shortSigned = (d: string | null | undefined) => { const n = num(d); if (n == null) return ''; const a = Math.abs(n)
+  return `${n > 0 ? '+' : n < 0 ? '−' : ''}${a >= 1000 ? `${(a / 1000).toFixed(1)}k` : a >= 100 ? a.toFixed(0) : a.toFixed(2)}` }
+const signedMoney = (fmt: Money): Money => (d) => { const n = num(d); return n == null ? 'Unavailable' : `${n > 0 ? '+' : ''}${fmt(d)}` }
+const moneyIn = (unit: { asset: string } | { currency: string }): Money => (d) => ('asset' in unit ? native(d, unit.asset) : num(d) == null ? 'Unavailable' : reporting(num(d)!, unit.currency))
+
+export const EVIDENCE_LABEL: Record<AmountEvidence, string> = { provider_reported: 'Reported by the platform', execution_derived: 'Execution quantity × price',
+  user_declared: 'Declared by you', hypothetical: 'Hypothetical execution', unavailable: 'Amount unavailable' }
+const EXCLUSION: Record<string, string> = { unresolved_evidence: 'conflicting evidence', opening_boundary_unverified: 'no established opening inventory', complete_set_conversion: 'complete-set conversion',
+  acquisition_cost_unavailable: 'unknown acquisition cost', fee_unavailable: 'unknown fees', result_unavailable: 'no recorded result', reporting_reference_missing: 'no reporting-currency reference at close' }
+const CLOSING: Record<string, string> = { exit: 'Sold', settlement: 'Held to settlement', complete_set_conversion: 'Merged' }
+const PAYOUT: Record<string, string> = { pending_payout: 'Payout pending', paid: 'Paid out', no_payout: 'No payout due', not_held_to_settlement: '' }
+const EVENT_LABEL: Record<string, string> = { buy: 'Buy', sell: 'Sell', opening_position: 'Declared opening', settlement: 'Settlement', redemption: 'Payout', split: 'Split', merge: 'Merge', paper_resolution_review: 'Settlement correction' }
+export const episodeTitle = (e: Pick<Episode, 'title' | 'outcome'>) => `${e.title ?? 'Unnamed market'}${e.outcome ? ` (${e.outcome.toUpperCase()})` : ''}`
+const NO_AMOUNTS = 'No recorded amounts'
+const exclusionText = (rows: { reason: string; count: number }[]) => rows.map((r) => `${r.count} with ${EXCLUSION[r.reason] ?? r.reason.replaceAll('_', ' ')}`).join(', ')
+
+interface Scope { portfolioId: string; from: string; asOf: string; asset: string | null; currency: string; venue?: string | null }
+const query = (sc: Scope, extra: Partial<EpisodeQuery> = {}): EpisodeQuery => ({ from: sc.from, asOf: sc.asOf, asset: sc.asset, currency: sc.asset ? null : sc.currency, venue: sc.venue ?? null, ...extra })
+
+function ReadState({ loading, error, retry, what, h = 120 }: { loading: boolean; error: string | null; retry: () => void; what: string; h?: number }) {
+  if (loading) return <div className="card-b"><div className="skeleton" style={{ height: h }} aria-busy="true" aria-label={`Loading ${what}`} /></div>
+  return <div className="card-b"><Callout tone="warn" icon="alert">{what} couldn’t be loaded. {error} <button type="button" className="link" onClick={retry}>Try again</button></Callout></div>
+}
+
+/* ---------------- Trading statistics ---------------- */
+
+/** Execution activity, closed-position statistics and verified settlement outcomes for the period, kept as three
+ *  populations. Whole portfolio: one reporting-currency column when every result translates, otherwise one column per
+ *  settlement asset (never summed across assets). */
+export function TradingStatisticsCard({ sc, first }: { sc: Scope; first: string | null }) {
+  const key = JSON.stringify(['episodes-stats', sc])
+  const r = useRead(key, () => readPositionEpisodes(sc.portfolioId, query(sc, { view: 'summary' })))
+  const [details, setDetails] = useState(false)
+  const [positions, setPositions] = useState(false)
+  const resolved = useRead(details ? JSON.stringify(['resolved-stats', sc]) : null, () => readResolved(sc.portfolioId, { asset: sc.asset, ...(sc.venue ? { venue: sc.venue } : {}), asOf: sc.asOf, from: sc.from }))
+  return (
+    <section id="patterns" className="anchor section-stack" aria-label="Trading performance">
+      <Card id="trading-stats" flush>
+        <CardHeader title="Trading performance" sub={`${day(sc.from)} – ${day(sc.asOf)}`} info="Closed positions include completed position cycles. Position win rate counts profitable cycles among those with a financial result. Settlement win rate and day win rate use separate populations." />
+        {r.value ? <TradingSummary r={r.value} sc={sc} /> : <ReadState loading={r.loading} error={r.error} retry={r.retry} what="Trading performance" h={120} />}
+      </Card>
+      <RealizedCalendarCard sc={sc} first={first} />
+      <details id="trading-detail" className="card perf-sec perf-stats anchor" onToggle={(event) => setDetails(event.currentTarget.open)}>
+        <summary className="perf-h">Detailed trading statistics</summary>
+        {details && (r.value ? <StatisticsBody r={r.value} resolved={resolved.value} sc={sc} />
+          : <ReadState loading={r.loading} error={r.error} retry={r.retry} what="Trading statistics" />)}
+        {details && resolved.error && <ReadState loading={false} error={resolved.error} retry={resolved.retry} what="Settlement results" />}
+      </details>
+      <details id="closed-positions" className="card perf-sec perf-stats anchor" onToggle={(event) => setPositions(event.currentTarget.open)}>
+        <summary className="perf-h">Closed positions</summary>
+        {positions && <ClosedPositions sc={sc} />}
+      </details>
+    </section>
+  )
+}
+
+function TradingSummary({ r, sc }: { r: Awaited<ReturnType<typeof readPositionEpisodes>>; sc: Scope }) {
+  const closed = r.statistics.reduce((sum, row) => sum + row.closed, 0)
+  const executions = r.activity.executions.reduce((sum, row) => sum + row.executions, 0)
+  const nativeResult = sc.asset ? r.statistics.find((row) => row.asset === sc.asset) : null
+  const figures = nativeResult ?? r.reporting?.statistics
+  const money = sc.asset ? moneyIn({ asset: sc.asset }) : moneyIn({ currency: sc.currency })
+  if (!closed && !executions) return <div className="card-b"><p className="t3">No executions or closed positions in this period.</p></div>
+  return <div className="card-b">
+    <div className="tiles tiles-4">
+      {figures?.netRealized != null && <Tile label="Net realized P&L" value={signedMoney(money)(figures.netRealized)}
+        tone={tone(figures.netRealized)} info="Net result after acquisition and exit fees for closed positions with financial results in the stated currency."
+        foot={figures.eligible < closed ? count(figures.eligible, 'closed position') + ' with results in ' + (sc.asset ?? sc.currency) : 'After fees'} />}
+      {figures?.winRate != null && <Tile label="Position win rate" value={ratio(figures.winRate) ?? ''} foot={`${figures.profitable} of ${figures.eligible} with results`} info="Profitable closed positions divided by closed positions with results. Includes break-even positions in the denominator." />}
+      {figures?.profitFactor != null && <Tile label="Profit factor" value={num(figures.profitFactor)!.toFixed(2)} info="Sum of position gains divided by the absolute sum of position losses, after fees." />}
+      <Tile label="Closed positions" value={String(closed)} info="Completed position cycles in the selected period." />
+    </div>
+    {!sc.asset && !!r.reporting?.missingReference && <p className="t3 comp-denom">{count(r.reporting.missingReference, 'position')} can be reviewed in its settlement asset under Closed positions.</p>}
+  </div>
+}
+
+function StatisticsBody({ r, resolved, sc }: { r: Awaited<ReturnType<typeof readPositionEpisodes>>; resolved: ResolvedSummary | null; sc: Scope }) {
+  const executions = r.activity.executions.reduce((a, x) => a + x.executions, 0)
+  const closed = r.statistics.reduce((a, x) => a + x.closed, 0)
+  if (executions === 0 && closed === 0 && r.openEpisodes === 0) return <div className="card-b"><div className="empty"><p>No executions or closed positions in this period.</p></div></div>
+  // Columns: the reporting currency when every eligible result translates; otherwise each settlement asset.
+  const columns: { label: string; s: EpisodeStatistics | null; money: Money; activity: ExecutionActivity[]; days: DayStatistics | null; activeDays: number | null }[] = r.reporting?.statistics && !sc.asset && r.activity.executions.length + r.statistics.length > 0
+    ? [{ label: r.reporting.currency, s: r.reporting.statistics, money: moneyIn({ currency: r.reporting.currency }), activity: r.activity.executions, days: r.days?.reporting ?? null,
+      // Active days across assets are a union of dates (the backend's), never the largest per-asset count.
+      activeDays: r.activity.activeTradingDays }]
+    : [...new Set([...r.statistics.map((x) => x.asset), ...r.activity.executions.map((x) => x.asset)])].sort().map((asset) => {
+      const activity = r.activity.executions.filter((x) => x.asset === asset), days = r.days?.byAsset.find((x) => x.asset === asset) ?? null
+      return { label: asset, s: r.statistics.find((x) => x.asset === asset) ?? null, money: moneyIn({ asset }), activity, days, activeDays: days?.activeTradingDays ?? activity[0]?.activeDays ?? null }
+    })
+  const reportingColumn = !!(r.reporting?.statistics && !sc.asset)
+  /** Volume in the column's unit. In the reporting currency, translated at each execution; an execution without a
+   *  reference makes the figure a labelled known subtotal. */
+  const volume = (c: typeof columns[number]) => {
+    const executed = c.activity.filter((x) => x.executions > 0)
+    if (!executed.length) return '—'
+    // When no execution has a measured amount the volume is not zero: it has no recorded amounts.
+    if (executed.every((x) => x.volume.total == null)) return NO_AMOUNTS
+    if (reportingColumn) {
+      const rep = r.activity.reportingVolume
+      if (rep?.total == null) return NO_AMOUNTS
+      return c.money(rep.total) + (rep.complete ? '' : '*')
+    }
+    const v = executed[0].volume
+    return v.total == null ? NO_AMOUNTS : `${c.money(v.total)}${v.completeness === 'complete' ? '' : '*'}`
+  }
+  const partialVolume = r.activity.executions.some((x) => x.volume.completeness === 'known_subtotal' || x.volume.completeness === 'no_measured_amounts')
+  const narrowed = columns.some((c) => c.s && c.s.aligned.excluded > 0)
+  const excluded = r.statistics.flatMap((x) => x.excluded)
+  const row = (label: ReactNode, cell: (c: typeof columns[number]) => ReactNode, info?: string) =>
+    <tr><th scope="row">{label}{info && <small className="t3" style={{ display: 'block' }}>{info}</small>}</th>{columns.map((c) => <td key={c.label} className="r tnum">{cell(c)}</td>)}</tr>
+  const head = (t: string) => <tr className="dt-group"><th scope="rowgroup" colSpan={columns.length + 1}>{t}</th></tr>
+  const st = (c: typeof columns[number], f: (s: EpisodeStatistics) => ReactNode) => (c.s && c.s.eligible ? f(c.s) : '—')
+  return <>
+    <div className="dt-wrap"><table className="dt stats-table" aria-label="Trading statistics">
+      <thead><tr><th scope="col">Statistic</th>{columns.map((c) => <th key={c.label} scope="col" className="r">{c.label}</th>)}</tr></thead>
+      <tbody>
+        {head('Activity')}
+        {row('Executions', (c) => (c.activity.length ? `${c.activity.reduce((a, x) => a + x.buys, 0)} buys · ${c.activity.reduce((a, x) => a + x.sells, 0)} sells` : '—'))}
+        {r.activity.executions.some((entry) => entry.volume.buy != null || entry.volume.sell != null) && row('Buy · sell volume', (column) =>
+          column.activity.filter((entry) => entry.executions > 0).map((entry) => {
+            const side = (value: string | null) => value == null ? '—' : native(value, entry.asset)
+            return side(entry.volume.buy) + ' · ' + side(entry.volume.sell)
+          }).join(' / '), 'Recorded amounts in each settlement asset')}
+        {r.activity.distinctMarkets > 0 && row('Markets · events', () => `${r.activity.distinctMarkets} · ${r.activity.distinctEvents}`, 'Across the selected scope')}
+        {row('Execution volume', (c) => volume(c).replace('*', ' (known subtotal)'), partialVolume ? 'Some executions have no recorded amount' : undefined)}
+        {row('Execution fees', (c) => c.activity.map(({ fees, asset }) => [
+          fees.knownExecutionFees === null ? 'No fees measured' : native(fees.knownExecutionFees, asset),
+          fees.executionsWithUnknownFee ? count(fees.executionsWithUnknownFee, 'missing fee') : '',
+          fees.executionsWithCrossAssetFee ? count(fees.executionsWithCrossAssetFee, 'fee in another asset') + ' excluded' : '',
+        ].filter(Boolean).join(' · ')).join(' / ') || '—')}
+        {head('Closed positions')}
+        {row('Closed (eligible)', (c) => (c.s ? `${c.s.closed} (${c.s.eligible})` : '—'), excluded.length ? `Excluded: ${exclusionText(excluded)}` : undefined)}
+        {row('Profitable · losing · break-even', (c) => st(c, (s) => `${s.profitable} · ${s.losing} · ${s.breakeven}`))}
+        {row('Gross realized (before fees)', (c) => st(c, (s) => (s.aligned.episodes ? signedMoney(c.money)(s.aligned.grossRealized) : '—')),
+          narrowed ? 'Gross, fees and net cover the same positions: those with a known gross result and known fees' : 'Gross − fees = net realized')}
+        {row('Fees of closed positions', (c) => st(c, (s) => (s.aligned.episodes ? c.money(s.aligned.fees) : '—')), 'Acquisition and exit fees, each counted once')}
+        {narrowed && row('Net realized, same positions', (c) => st(c, (s) => (s.aligned.episodes ? signedMoney(c.money)(s.aligned.netRealized) : '—')))}
+        {row('Average gain · average loss', (c) => st(c, (s) => `${s.averageGain ? signedMoney(c.money)(s.averageGain) : '—'} · ${s.averageLoss ? signedMoney(c.money)(s.averageLoss) : '—'}`))}
+        {row('Largest gain · largest loss', (c) => st(c, (s) => `${s.largestGain ? signedMoney(c.money)(s.largestGain) : '—'} · ${s.largestLoss ? signedMoney(c.money)(s.largestLoss) : '—'}`))}
+        {row('Expectancy', (c) => st(c, (s) => signedMoney(c.money)(s.expectancy)), 'Net result per eligible closed position')}
+        {row('Return on cost', (c) => st(c, (s) => pct(s.returnOnCost.value)), 'Net results ÷ fee-inclusive acquisition cost')}
+        {head('Holding')}
+        {row('Median · mean holding period', (c) => (c.s && c.s.holding.measured ? `${duration(c.s.holding.medianMs)} · ${duration(c.s.holding.meanMs)}` : '—'),
+          columns.some((c) => c.s?.holding.unmeasured) ? 'Exact duration requires a qualified recorded entry' : 'First entry to final exit')}
+        {head('Days')}
+        {row('Active trading days', (c) => (c.activeDays == null ? '—' : c.days ? `${c.activeDays} of ${c.days.calendarDays}` : String(c.activeDays)), 'UTC dates with a posted buy or sell, including partial boundary days')}
+        {row('Trading frequency', (c) => (c.days?.tradingFrequency != null ? `${ratio(c.days.tradingFrequency)} of days` : '—'), 'Active trading days ÷ days in the period')}
+        {row('Profitable · losing · break-even days', (c) => (c.days?.realizedDays ? `${c.days.profitableDays} · ${c.days.losingDays} · ${c.days.breakevenDays}` : '—'),
+          columns.some((c) => c.days?.incompleteDays) ? `Financially complete results on observed dates; ${columns.map((c) => c.days?.incompleteDays ?? 0).reduce((a, b) => Math.max(a, b), 0)} incomplete excluded` : 'Financially complete results on observed dates')}
+        {row('Day win rate', (c) => (c.days?.dayWinRate != null ? <>{ratio(c.days.dayWinRate)}{c.days.realizedDays < 5 && <> <Chip>small sample</Chip></>}</> : '—'), 'Profitable ÷ dates with financially complete results, including break-even and partial boundary dates')}
+        {row('Average profitable · losing day', (c) => (c.days?.realizedDays ? `${c.days.averageProfitableDay ? signedMoney(c.money)(c.days.averageProfitableDay) : '—'} · ${c.days.averageLosingDay ? signedMoney(c.money)(c.days.averageLosingDay) : '—'}` : '—'))}
+        {row('Best · worst day', (c) => (c.days?.bestDay && c.days.worstDay ? <>{signedMoney(c.money)(c.days.bestDay.value)} <small className="t3">{day(c.days.bestDay.day, { month: 'short', day: 'numeric' })}</small> · {signedMoney(c.money)(c.days.worstDay.value)} <small className="t3">{day(c.days.worstDay.day, { month: 'short', day: 'numeric' })}</small></> : '—'))}
+        {resolved?.eligibleCount ? <>{head('Settlement results')}
+        <tr><th scope="row">Settlement win rate</th>
+          <td className="r tnum" colSpan={columns.length}>{resolved ? `${resolved.wins} of ${count(resolved.eligibleCount, 'verified settlement')} in your favour${resolved.winRate != null ? ` (${Math.round(resolved.winRate * 100)}%)` : ''}${resolved.excludedCount ? `; ${resolved.excludedCount} more settled without a verified settlement rule aren’t counted` : ''}` : '—'}</td></tr></> : null}
+      </tbody>
+    </table></div>
+    <div className="foot"><span className="t3">{r.historyCoverage.notDeclared ? `${count(r.historyCoverage.notDeclared, 'closed position')} on accounts whose earlier history isn’t declared complete.` : 'Statistics use only eligible closed positions; nothing unknown is counted as zero.'}{r.openEpisodes ? ` ${count(r.openEpisodes, 'position')} still open.` : ''}</span>
+      </div>
+  </>
+}
+
+/* ---------------- Closed positions ---------------- */
+
+const STATUS = ['Closed', 'Payout pending', 'Open'] as const
+const RESULT = ['All results', 'Profitable', 'Losing', 'Break-even', 'Excluded'] as const
+const SORTS = { 'Closed, newest': ['closedAt', 'desc'], 'Net result, highest': ['netRealized', 'desc'], 'Net result, lowest': ['netRealized', 'asc'], 'Return on cost': ['returnOnCost', 'desc'], 'Holding period': ['duration', 'desc'], 'Opened, newest': ['openedAt', 'desc'] } as const
+type SortLabel = keyof typeof SORTS
+const PAGE = 25
+
+/** Closed position episodes (and open ones, on request), searchable, filterable and server-paginated. Rows open the
+ *  episode detail. A portfolio with no open positions stays fully researchable here. */
+export function ClosedPositions({ sc, title = true }: { sc: Scope; title?: boolean }) {
+  const [status, setStatus] = useState<(typeof STATUS)[number]>('Closed')
+  const [result, setResult] = useState<(typeof RESULT)[number]>('All results')
+  const [sort, setSort] = useState<SortLabel>('Closed, newest')
+  const [text, setText] = useState('')
+  const [search, setSearch] = useState('')
+  const [page, setPage] = useState(0)
+  const scope = JSON.stringify([sc.portfolioId, sc.from, sc.asOf, sc.asset, sc.currency, sc.venue])
+  const [selected, setSelected] = useState<{ scope: string; episode: Episode } | null>(null)
+  const open = selected?.scope === scope ? selected.episode : null
+  useEffect(() => { const t = setTimeout(() => setSearch(text.trim()), 300); return () => clearTimeout(t) }, [text])
+  useEffect(() => setPage(0), [status, result, sort, search, sc.portfolioId, sc.from, sc.asOf, sc.asset, sc.venue])
+  const [by, dir] = SORTS[status === 'Open' && sort === 'Closed, newest' ? 'Opened, newest' : sort]
+  const q = query(sc, { status: status === 'Open' ? 'open' : 'closed', settlement: status === 'Payout pending' ? 'pending_payout' : null,
+    result: status === 'Open' || result === 'All results' ? null : result === 'Break-even' ? 'breakeven' : (result.toLowerCase() as 'profitable' | 'losing' | 'excluded'),
+    search: search || null, sort: by, direction: dir, offset: page * PAGE, limit: PAGE, view: 'items' })
+  const r = useRead(JSON.stringify(['episodes', sc.portfolioId, q]), () => readPositionEpisodes(sc.portfolioId, q))
+  const total = r.value?.total ?? 0
+  const pages = Math.max(1, Math.ceil(total / PAGE))
+  const [exporting, setExporting] = useState(false)
+  const [exportError, setExportError] = useState<string | null>(null)
+  // The whole filtered scope (not the page), bounded by the backend; Sample files are labelled inside.
+  const download = () => {
+    setExporting(true); setExportError(null)
+    exportEpisodes(sc.portfolioId, q).then((x) => {
+      const url = URL.createObjectURL(new Blob([x.csv], { type: 'text/csv;charset=utf-8' }))
+      const a = document.createElement('a')
+      a.href = url; a.download = x.filename; a.click()
+      setTimeout(() => URL.revokeObjectURL(url), 0)
+    }, (e: unknown) => setExportError(e instanceof BackendError && e.code === 'episode_export_limit' ? 'More than 5,000 positions match. Narrow the period or filters to export.'
+      : e instanceof BackendError && e.kind === 'rate_limited' ? 'Too many exports in a short time. Try again in a minute.' : 'The export couldn’t be prepared. Try again.'))
+      .finally(() => setExporting(false))
+  }
+  const money = (e: Episode) => (d: string | null | undefined) => native(d, e.asset)
+  return <>
+    {title && <div className="card-b"><p className="t3">Positions you have fully exited or held to settlement since {day(sc.from)}. Each entry-to-exit cycle is one row. Filters apply to this list and its export.</p></div>}
+    <div className="card-b res-tools">
+      <Seg label="Position status" options={STATUS} value={status} onChange={setStatus} />
+      {status !== 'Open' && <label className="tool">Result<select className="select" aria-label="Result" value={result} onChange={(e) => setResult(e.target.value as typeof result)}>{RESULT.map((x) => <option key={x}>{x}</option>)}</select></label>}
+      <label className="tool">Sort<select className="select" aria-label="Sort" value={sort} onChange={(e) => setSort(e.target.value as SortLabel)}>{(Object.keys(SORTS) as SortLabel[]).filter((k) => status !== 'Open' || !k.startsWith('Closed')).map((x) => <option key={x}>{x}</option>)}</select></label>
+      <input className="text-input search-input" type="search" placeholder="Search markets" aria-label="Search markets" value={text} onChange={(e) => setText(e.target.value)} />
+      <Button size="sm" variant="ghost" icon="download" disabled={exporting || !total} onClick={download} aria-label={`Export ${count(total, 'position')} as CSV`}>{exporting ? 'Preparing…' : 'Export CSV'}</Button>
+    </div>
+    {exportError && <div className="card-b"><Callout tone="warn" icon="alert">{exportError}</Callout></div>}
+    {!r.value ? <ReadState loading={r.loading} error={r.error} retry={r.retry} what="Positions" h={160} />
+      : r.value.items.length === 0 ? <div className="card-b"><div className="empty"><p>{search ? `No position matches “${search}”.` : status === 'Open' ? 'No open positions.' : status === 'Payout pending' ? 'No settled position is waiting for a payout.' : 'No position closed in this period.'}</p></div></div>
+      : <>
+        <div className="dt-wrap"><table className="dt rec-table" aria-label={status === 'Open' ? 'Open position episodes' : 'Closed positions'}>
+          <thead><tr><th scope="col">Market</th><th scope="col">{status === 'Open' ? 'Opened' : 'Held'}</th><th scope="col" className="r">Cost (with fees)</th><th scope="col" className="r">{status === 'Open' ? 'Realized so far' : 'Net result'}</th><th scope="col" className="r">Return on cost</th><th scope="col">Status</th></tr></thead>
+          <tbody>{r.value.items.map((e) => <tr key={e.id}>
+            <td className="mkt"><div className="mk"><PlatformBadge p={e.venue} /><div><button type="button" className="link" onClick={() => setSelected({ scope, episode: e })}>{e.title ?? 'Unnamed market'}</button>
+              <small className="t3" style={{ display: 'block' }}>{e.outcome ? `${e.outcome.toUpperCase()} · ` : ''}{venueName(e.venue)} · {e.asset}</small></div></div></td>
+            <td className="tnum">{e.status === 'open' ? day(e.openedAt) : `${day(e.openedAt, { month: 'short', day: 'numeric' })} – ${day(e.closedAt)}`}<small className="t3" style={{ display: 'block' }}>{e.status === 'open' ? `${e.quantity} contracts` : e.openingBoundary === 'first_observed' ? 'first observed entry' : e.opening === 'declared_opening' ? 'declared opening' : duration(e.durationMs)}</small></td>
+            <td className="r tnum">{money(e)(e.feeInclusiveAcquisitionCost)}</td>
+            <td className={cx('r tnum', tone(e.netRealized))}>{e.netRealized == null ? <span className="t3">{EXCLUSION[e.eligibility] ?? 'Unavailable'}</span> : signedMoney(money(e))(e.netRealized)}</td>
+            <td className="r tnum">{e.status === 'open' ? '—' : pct(e.returnOnCost)}</td>
+            <td>{e.status === 'open' ? 'Open' : CLOSING[e.closing ?? 'exit']}{PAYOUT[e.settlement.status] && <small className="t3" style={{ display: 'block' }}>{PAYOUT[e.settlement.status]}</small>}</td>
+          </tr>)}</tbody>
+        </table></div>
+        <div className="foot"><span>{count(total, status === 'Open' ? 'open position' : 'position')}, page {page + 1} of {pages}</span>
+          <span className="row"><Button size="sm" variant="ghost" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>Previous</Button><Button size="sm" variant="ghost" disabled={page >= pages - 1} onClick={() => setPage((p) => p + 1)}>Next</Button></span></div>
+      </>}
+    {open && <EpisodeDrawer portfolioId={sc.portfolioId} episode={open} asOf={sc.asOf} onClose={() => setSelected(null)} />}
+  </>
+}
+
+/* ---------------- Episode detail ---------------- */
+
+/** One episode: summary, lifecycle, its transactions (paginated, scoped to the episode) and the market reference
+ *  history with the recorded executions at their own times and prices. */
+export function EpisodeDrawer({ portfolioId, episode: listed, asOf, onClose }: { portfolioId: string; episode: Episode; asOf: string; onClose: () => void }) {
+  // List rows carry no events; the detail read returns the same episode with its posted lifecycle.
+  const full = useRead(`episode:${portfolioId}:${listed.id}:${asOf}`, () => readLivePositionTransactions(portfolioId, listed.instrument, listed.account, fetch, asOf, { episode: listed.id, limit: 1, asset: listed.asset, venue: listed.venue })
+    .then((r) => r.episodes.find((x) => x.id === listed.id) ?? null))
+  const e: Episode = full.value ? { ...listed, events: full.value.events } : listed
+  const lifecycle = full.loading ? <p className="t3 dd-note">Loading lifecycle…</p>
+    : full.error ? <Callout tone="warn">Lifecycle could not be loaded. {full.error} <Button size="sm" onClick={full.retry}>Retry</Button></Callout>
+    : <Lifecycle events={e.events} asset={e.asset} />
+  const m = (d: string | null | undefined) => native(d, e.asset)
+  const summary: Fact[] = [
+    { label: 'Status', value: e.status === 'open' ? 'Open' : CLOSING[e.closing ?? 'exit'], foot: PAYOUT[e.settlement.status] || undefined },
+    { label: e.openingBoundary === 'first_observed' ? 'First observed entry' : 'Opened', value: instant(e.openedAt), foot: e.opening === 'declared_opening' ? 'declared opening, acquisition time not recorded' : e.opening === 'complete_set_conversion' ? 'from a complete-set split' : undefined },
+    { label: 'Closed', value: e.closedAt ? instant(e.closedAt) : 'Still open' },
+    ...(e.durationMs !== null ? [{ label: 'Holding period', value: duration(e.durationMs) }] : []),
+    { label: 'Net realized', value: signedMoney(m)(e.netRealized), tone: tone(e.netRealized), foot: e.openingBoundary === 'first_observed' ? 'Posted results · earlier inventory not established' : e.netRealized == null && e.status === 'closed' ? EXCLUSION[e.eligibility] : 'after fees' },
+    { label: 'Return on cost', value: pct(e.returnOnCost), foot: 'net result ÷ cost with fees' },
+  ]
+  const performance: Fact[] = [
+    { label: 'Acquisition cost, before fees', value: m(e.grossAcquisitionCost) },
+    { label: 'Acquisition cost, with fees', value: m(e.feeInclusiveAcquisitionCost) },
+    { label: e.closing === 'settlement' ? 'Exit proceeds and payout' : 'Exit proceeds', value: m(e.exitProceeds) },
+    { label: 'Acquisition · exit fees', value: `${m(e.acquisitionFees)} · ${m(e.exitFees)}` },
+    { label: 'Gross realized', value: signedMoney(m)(e.grossRealized), tone: tone(e.grossRealized) },
+    { label: 'Net realized', value: signedMoney(m)(e.netRealized), tone: tone(e.netRealized) },
+    { label: 'Entries · exits', value: `${e.entries} · ${e.exits}` },
+    { label: 'Contracts acquired · released', value: `${e.acquiredQuantity} · ${e.releasedQuantity}` },
+  ]
+  const model: DeepDiveModel = {
+    header: <><PlatformBadge p={e.venue} />{e.outcome && <Chip>{e.outcome.toUpperCase()}</Chip>}<Chip>{e.asset}</Chip>{e.amountEvidence.includes('hypothetical') && <Chip tone="info">Hypothetical</Chip>}
+      <span className="spacer" /><span className="t3">{e.status === 'open' ? `${e.quantity} contracts held` : `Closed ${day(e.closedAt)}`}</span></>,
+    summary: { facts: summary, body: <><h5 className="caps">Lifecycle</h5>{lifecycle}</> },
+    performance: { facts: performance, body: <p className="t3 dd-note">Results of this entry-to-exit cycle only, from the posted ledger. Earlier or later cycles in the same market are separate positions.{e.amountEvidence.length ? ` Amounts: ${e.amountEvidence.map((x) => EVIDENCE_LABEL[x].toLowerCase()).join(', ')}.` : ''}</p> },
+    transactions: { body: <PositionLedger portfolioId={portfolioId} instrument={e.instrument} account={e.account} asset={e.asset} venue={e.venue} asOf={asOf} episode={e.id} /> },
+    market: { body: <><h5 className="caps">Executions on the reference price</h5>{full.value ? <ExecutionChart portfolioId={portfolioId} episode={e} asOf={asOf} /> : lifecycle}</> },
+    exposure: { facts: [{ label: 'Platform', value: venueName(e.venue) }, { label: 'Category', value: e.category ?? 'No category' }, { label: 'Settlement asset', value: e.asset }],
+      body: <p className="t3 dd-note">{e.status === 'open' ? 'Current exposure, related events and cross-venue overlap are in Portfolio risk.' : 'This position no longer carries market exposure.'}</p> },
+    settlement: e.settlement.status === 'not_held_to_settlement' ? (e.status === 'open' ? 'Not settled yet.' : 'Exited before settlement.') : { facts: [
+      ...(e.settlement.resolvedAt ? [{ label: 'Resolved', value: instant(e.settlement.resolvedAt) }] : []),
+      { label: 'Payout due', value: m(e.settlement.entitled) },
+      { label: 'Paid', value: m(e.settlement.paid), foot: e.settlement.paidAt ? day(e.settlement.paidAt) : undefined },
+      { label: 'Pending', value: m(e.settlement.pending) },
+    ], body: <p className="t3 dd-note">The result is recognized when the position settles; the payout itself moves cash and adds no result.</p> },
+  }
+  return (
+    <Drawer title={episodeTitle(e)} sub={`${venueName(e.venue)} · ${e.status === 'open' ? 'Open position' : 'Closed position'}`} onClose={onClose} size="research">
+      <PositionDeepDive m={model} />
+    </Drawer>
+  )
+}
+
+export function Lifecycle({ events, asset }: { events: EpisodeEvent[]; asset: string }) {
+  if (!events.length) return <p className="t3 dd-note">No posted lifecycle events.</p>
+  return <ol className="plain-list ep-life">{events.map((x, k) => {
+    const q = num(x.quantityDelta) ?? 0
+    return <li key={x.eventId + k}><span className="tnum t3">{instant(x.at)}</span>
+      <span><b>{EVENT_LABEL[x.type] ?? x.type.replaceAll('_', ' ')}</b>{q !== 0 && ` ${q > 0 ? '+' : '−'}${Math.abs(q)} contracts`}{x.price != null && (x.type === 'buy' || x.type === 'sell') ? ` at ${x.price}` : x.type === 'settlement' && x.price != null ? ` at ${x.price} per contract` : ''}
+        {x.evidence === 'hypothetical' && <small className="t3"> hypothetical</small>}</span>
+      <span className={cx('r tnum', tone(x.realized))}>{x.realized != null ? signedMoney((d) => native(d, asset))(x.realized) : ''}</span></li>
+  })}</ol>
+}
+
+/** Gaps longer than this (or 4× the usual spacing) break the reference line: nothing is drawn across missing data. */
+const GAP_MS = 6 * 3_600_000
+const glyph = (type: string, x: number, y: number, r: number) => type === 'buy' ? `M${x},${y - r}L${x + r},${y + r * 0.8}L${x - r},${y + r * 0.8}Z`
+  : type === 'sell' ? `M${x - r},${y - r * 0.8}L${x + r},${y - r * 0.8}L${x},${y + r}Z` : `M${x},${y - r}L${x + r},${y}L${x},${y + r}L${x - r},${y}Z`
+const MARK_CLASS: Record<string, string> = { buy: 'mk-buy', sell: 'mk-sell', settlement: 'mk-settle' }
+
+/** Stored reference history of the episode's instrument with the recorded executions at their own time and execution
+ *  price. Read-only (no acquisition); the scale is never clamped, so every marker sits at its recorded price; markers
+ *  differ by shape; gaps in the reference are left open. A settlement marker uses the settlement rate. */
+function ExecutionChart({ portfolioId, episode: e, asOf }: { portfolioId: string; episode: Episode; asOf: string }) {
+  const h = useRead(JSON.stringify(['episode-history', portfolioId, e.id, asOf]), () => readStoredReferenceHistory(portfolioId, { asOf, episode: e.id }))
+  const marks = useMemo(() => e.events.filter((x) => x.price != null && (x.type === 'buy' || x.type === 'sell' || x.type === 'settlement'))
+    .map((x) => ({ t: Date.parse(x.at), price: num(x.price)!, type: x.type, hypothetical: x.evidence === 'hypothetical', at: x.at, q: x.quantityDelta })), [e.events])
+  const [hot, setHot] = useState<number | null>(null)
+  if (!h.value) return h.loading ? <div className="skeleton" style={{ height: 160 }} aria-busy="true" aria-label="Loading reference history" />
+    : <p className="unavailable">The stored reference history couldn’t be read. <button type="button" className="link" onClick={h.retry}>Try again</button></p>
+  const hist = h.value
+  const obs = hist.observations.map((o) => ({ t: Date.parse(o.at), price: o.price }))
+  const W = 640, H = 200, P = { l: 40, r: 12, t: 10, b: 24 }
+  const t0 = Date.parse(hist.window.from), t1 = Math.max(t0 + 1, Date.parse(hist.window.through))
+  // The scale covers every recorded price (at least 0–1); nothing is pinned to an edge.
+  const prices = [...obs.map((o) => o.price), ...marks.map((m) => m.price)]
+  const lo = Math.min(0, ...prices), hi = Math.max(1, ...prices)
+  const X = (t: number) => P.l + ((t - t0) / (t1 - t0)) * (W - P.l - P.r), Y = (v: number) => P.t + (1 - (v - lo) / (hi - lo)) * (H - P.t - P.b)
+  const steps = obs.slice(1).map((o, k) => o.t - obs[k].t).sort((a, b) => a - b)
+  const gap = Math.max(GAP_MS, 4 * (steps[Math.floor(steps.length / 2)] ?? 0))
+  const line = obs.map((o, k) => `${k && o.t - obs[k - 1].t <= gap ? 'L' : 'M'}${X(o.t).toFixed(1)},${Y(o.price).toFixed(1)}`).join('')
+  const gaps = obs.slice(1).filter((o, k) => o.t - obs[k].t > gap).length
+  // An observation with no neighbour inside the gap limit is drawn as a dot, never hidden.
+  const isolated = obs.filter((o, k) => (k === 0 || o.t - obs[k - 1].t > gap) && (k === obs.length - 1 || obs[k + 1].t - o.t > gap))
+  const hotMark = hot == null ? null : marks[hot]
+  const ticks = [hi, (hi + lo) / 2, lo]
+  return <div className="chart exec-chart">
+    <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="group" aria-label="Stored market reference price with recorded executions">
+      <g className="axis"><line x1={P.l} x2={W - P.r} y1={Y(lo)} y2={Y(lo)} />{ticks.map((v) => <text key={v} x={P.l - 6} y={Y(v) + 4} textAnchor="end">{v.toFixed(2)}</text>)}
+        <text x={P.l} y={H - 6}>{day(hist.window.from, { month: 'short', day: 'numeric' })}</text><text x={W - P.r} y={H - 6} textAnchor="end">{day(hist.window.through, { month: 'short', day: 'numeric' })}</text></g>
+      {line && <path d={line} className="ref-line" />}
+      {isolated.map((o) => <circle key={o.t} cx={X(o.t)} cy={Y(o.price)} r={2.5} className="ref-dot" />)}
+      {marks.map((x, k) => {
+        const label = `${EVENT_LABEL[x.type]} ${x.q.replace('-', '')} at ${x.price} on ${instant(x.at)}${x.hypothetical ? ', hypothetical' : ''}`
+        return <path key={k} d={glyph(x.type, X(x.t), Y(x.price), hot === k ? 7 : 5.5)} className={MARK_CLASS[x.type]} tabIndex={0} role="img" aria-label={label}
+          onPointerEnter={() => setHot(k)} onPointerLeave={() => setHot(null)} onFocus={() => setHot(k)} onBlur={() => setHot(null)} />
+      })}
+    </svg>
+    <div className="legend-row t3"><span><i className="lg-ref" /> Reference price</span>
+      {(['buy', 'sell', 'settlement'] as const).filter((t) => t !== 'settlement' || marks.some((x) => x.type === 'settlement')).map((t) =>
+        <span key={t}><svg className="lg-glyph" viewBox="0 0 12 12" aria-hidden="true"><path d={glyph(t, 6, 6, 4.5)} className={MARK_CLASS[t]} /></svg> {EVENT_LABEL[t]}</span>)}</div>
+    <div className="t3 tm-readout" aria-live="polite">{hotMark ? `${EVENT_LABEL[hotMark.type]} ${hotMark.q.replace('-', '')} contracts at ${hotMark.price}, ${instant(hotMark.at)}${hotMark.hypothetical ? ' (hypothetical execution)' : ''}` : 'Markers are recorded executions at their own time and price.'}</div>
+    <p className="t3 dd-note">{hist.identity === 'unverified' ? 'This instrument has no verified catalog identity, so no reference history is drawn; executions are shown alone.'
+      : obs.length === 0 ? 'No stored reference observations in this window; executions are shown alone.'
+        : `${count(obs.length, 'stored observation')}${gaps ? `, ${count(gaps, 'gap')} left open` : ''}. Reference observations support retrospective research. Execution markers use recorded execution prices.${hist.truncated ? ' Showing the first observations of a longer history.' : ''}`}</p>
+  </div>
+}
+
+/* ---------------- Daily realized P&L calendar ---------------- */
+
+const WEEK = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+const monthOf = (t: string) => t.slice(0, 7)
+const shift = (m: string, by: number) => { const d = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7) - 1 + by, 1)); return d.toISOString().slice(0, 7) }
+
+/** Daily net realized P&L (after fees) for one UTC month. Realized results only: a day without postings is empty, a
+ *  day with executions but nothing realized says so, and a day with an unknown result is marked incomplete. */
+export function RealizedCalendarCard({ sc, first }: { sc: Scope; first: string | null }) {
+  // The calendar is bounded by the Analytics period: (from, asOf], in UTC days.
+  const periodStart = new Date(Date.parse(sc.from) + 1).toISOString().slice(0, 10), lastDay = sc.asOf.slice(0, 10)
+  const last = monthOf(sc.asOf), earliest = [monthOf(periodStart), first ? monthOf(first) : last].sort()[1]
+  const [month, setMonth] = useState(last)
+  const [sel, setSel] = useState<string | null>(null)
+  useEffect(() => { setMonth(last); setSel(null) }, [last, sc.portfolioId, sc.from])
+  const whole = !sc.asset
+  const r = useRead(JSON.stringify(['calendar', sc.portfolioId, month, sc.from, sc.asOf, sc.asset, sc.currency, sc.venue]), () => readRealizedCalendar(sc.portfolioId, { month, from: sc.from, asOf: sc.asOf, asset: sc.asset, currency: whole ? sc.currency : null, venue: sc.venue ?? null }))
+  const c = r.value
+  // One unit per calendar: the reporting currency for the whole portfolio, the asset for one settlement asset.
+  const unit: Money = whole ? (d) => (num(d) == null ? 'Unavailable' : reporting(num(d)!, sc.currency)) : (d) => native(d, sc.asset!)
+  const dayValue = (d: CalendarDate) => {
+    const result = whole ? d.reporting : d.assets[0]
+    return { v: result?.netRealized ?? null, state: !result?.postings ? 'activity' : result.netRealized === null ? 'incomplete' : 'complete' }
+  }
+  const byDay = new Map((c?.days ?? []).map((d) => [d.day, d]))
+  const startDow = (new Date(Date.UTC(+month.slice(0, 4), +month.slice(5, 7) - 1, 1)).getUTCDay() + 6) % 7
+  const days = new Date(Date.UTC(+month.slice(0, 4), +month.slice(5, 7), 0)).getUTCDate()
+  const cells = [...Array(startDow).fill(null), ...Array.from({ length: days }, (_, k) => `${month}-${String(k + 1).padStart(2, '0')}`)]
+  const monthResult = whole ? c?.reporting : c?.totals[0]
+  const total = monthResult?.netRealized ?? null
+  const selected = sel ? byDay.get(sel) : undefined
+  const label = new Date(`${month}-01T00:00:00Z`).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+  return (
+    <Card id="pnl-calendar" flush>
+      <CardHeader title="Daily realized P&L" sub={`Net of fees, UTC days${whole ? `, in ${sc.currency}` : `, in ${sc.asset}`}`} info="Realized results posted each UTC day: exits, settlements (recognized once, when the position settles; the later payout adds nothing), complete-set conversions and standalone fees. Unrealized changes aren’t included, so this isn’t total daily P&L." />
+      <div className="card-b res-tools cal-nav">
+        <Button size="sm" variant="ghost" aria-label="Previous month" disabled={month <= earliest} onClick={() => { setMonth((m) => shift(m, -1)); setSel(null) }}>Previous</Button>
+        <b className="cal-month">{label}</b>
+        <Button size="sm" variant="ghost" aria-label="Next month" disabled={month >= last} onClick={() => { setMonth((m) => shift(m, 1)); setSel(null) }}>Next</Button>
+        {c && <span className="t3">Month: {total != null ? <b className={tone(total)}>{signedMoney(unit)(total)}</b>
+          : !monthResult?.postings ? <b>{c.days.length ? 'Nothing realized' : 'No activity'}</b>
+            : monthResult.knownSubtotal === null ? <b>No realized amount established in {whole ? sc.currency : sc.asset}</b>
+              : <b>{signedMoney(unit)(monthResult.knownSubtotal)} across dates with recorded amounts</b>}</span>}
+      </div>
+      {!c ? <ReadState loading={r.loading} error={r.error} retry={r.retry} what="The calendar" h={220} />
+        : <div className="card-b">
+          <div className="cal-grid" role="grid" aria-label={`Daily realized P&L, ${label}`}>
+            {WEEK.map((w) => <div key={w} className="cal-wd t3" role="columnheader">{w}</div>)}
+            {cells.map((d, k) => {
+              if (!d) return <div key={'x' + k} className="cal-cell empty" aria-hidden="true" />
+              const entry = byDay.get(d), outside = d > lastDay || d < periodStart
+              const dv = entry ? dayValue(entry) : null
+              const n = num(dv?.v)
+              const desc = outside ? 'outside the period' : !entry ? 'no recorded activity' : dv!.state === 'activity' ? 'executions, nothing realized' : `${dv!.v == null ? 'result in the day breakdown' : signedMoney(unit)(dv!.v)}${dv!.state === 'incomplete' ? ', incomplete' : ''}`
+              return <button key={d} type="button" role="gridcell" className={cx('cal-cell', entry && 'has', n != null && n > 0 && 'gain', n != null && n < 0 && 'loss', sel === d && 'on', dv?.state === 'incomplete' && 'partial', outside && 'out')}
+                disabled={!entry || outside} aria-pressed={sel === d} aria-label={`${day(d)}: ${desc}`} onClick={() => setSel(sel === d ? null : d)}>
+                <span className="cal-d">{+d.slice(8)}</span>
+                {entry && <span className={cx('cal-v tnum', dv!.state !== 'activity' && dv!.v == null && 'cal-v-words')}>{dv!.state === 'activity' ? '·' : dv!.v == null ? 'See day' : <><span className="cal-v-full">{signedMoney(unit)(dv!.v)}</span><span className="cal-v-short" aria-hidden="true">{shortSigned(dv!.v)}</span></>}</span>}
+
+              </button>
+            })}
+          </div>
+          {c.days.some((entry) => entry.partial) && <p className="t3 comp-denom">Dates at the edge of the period cover only the selected hours.</p>}
+          {c.days.length === 0 && <p className="t3 comp-denom">No executions or realized results in {label}.</p>}
+          {whole && c.reporting && c.reporting.missingReference > 0 && <p className="t3 comp-denom">Some postings lack a {sc.currency} reference. Open a day for amounts in each settlement asset.</p>}
+          {c.historyCoverage.declaredComplete < c.historyCoverage.total && <p className="t3 comp-denom">Some accounts’ earlier history isn’t declared complete, so days before their first record may be missing.</p>}
+          {selected && <CalendarDay key={JSON.stringify([sc.portfolioId, sc.asOf, sc.from, sc.asset, sc.currency, sc.venue, selected.day])} sc={sc} d={selected} unit={unit} whole={whole} />}
+        </div>}
+    </Card>
+  )
+}
+
+const POSTING_LABEL: Record<string, string> = { ...EVENT_LABEL, fee: 'Fee', rebate: 'Rebate', reward: 'Reward', deposit: 'Deposit', withdrawal: 'Withdrawal' }
+const DAY_PAGE = 25
+
+/** One UTC day: its per-asset result, then the actual postings (realized legs and executions), server-paged. The
+ *  realized postings add up to the day's result; a partial exit shows its own leg, never the episode's total. */
+function CalendarDay({ sc, d, unit, whole }: { sc: Scope; d: CalendarDate; unit: Money; whole: boolean }) {
+  const [page, setPage] = useState(0)
+  useEffect(() => setPage(0), [d.day])
+  const q = { day: d.day, from: sc.from, asOf: sc.asOf, asset: sc.asset, currency: whole ? sc.currency : null, venue: sc.venue ?? null, offset: page * DAY_PAGE, limit: DAY_PAGE }
+  const r = useRead(JSON.stringify(['realized-day', sc.portfolioId, q]), () => readRealizedDay(sc.portfolioId, q))
+  const [open, setOpen] = useState<Episode | null>(null)
+  const [opening, setOpening] = useState<string | null>(null)
+  const [openError, setOpenError] = useState(false)
+  // A posting opens the position cycle it belongs to (by ledger event identity).
+  const openPosting = (p: DayPosting) => {
+    if (!p.instrument || !p.episodes.length) return
+    setOpening(p.eventId); setOpenError(false)
+    readLivePositionTransactions(sc.portfolioId, p.instrument, p.account, fetch, sc.asOf, { episode: p.episodes[0], limit: 1, asset: p.asset, venue: p.venue })
+      .then((x) => { const e = x.episodes.find((y) => y.id === p.episodes[0]); if (e) setOpen(e); else setOpenError(true) }, () => setOpenError(true))
+      .finally(() => setOpening(null))
+  }
+  const pages = r.value ? Math.max(1, Math.ceil(r.value.total / DAY_PAGE)) : 1
+  const complete = whole ? d.reporting?.netRealized != null : d.assets.every((a) => a.status !== 'incomplete')
+  return <div className="cal-day" aria-live="polite">
+    <h4 className="comp-h">{day(d.day, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}</h4>
+    {d.partial && <p className="t3">Partial UTC day within the selected period.</p>}
+    {whole && d.reporting?.postings ? <p className="t3">{d.reporting.netRealized !== null ? signedMoney(unit)(d.reporting.netRealized)
+      : d.reporting.knownSubtotal !== null ? signedMoney(unit)(d.reporting.knownSubtotal) + ' across dates with recorded amounts' : 'No realized amount established in ' + sc.currency}</p> : null}
+    <dl className="conc-stats res-counts">{d.assets.map((a) => <div key={a.asset}><dt>{a.asset}{whole && a.reporting?.netRealized != null ? ` (${unit(a.reporting.netRealized)})` : ''}</dt>
+      <dd className={tone(a.netRealized)}>{a.status === 'executions_without_realization' ? `${count(a.executions, 'execution')}, nothing realized` : a.netRealized != null ? signedMoney((x) => native(x, a.asset))(a.netRealized) : `Incomplete: ${count(a.unknownPostings, 'posting')} without a recorded result`}
+        <small className="t3" style={{ display: 'block' }}>{a.status === 'complete' ? `Trading ${native(a.trading, a.asset)} · settlement ${native(a.settlement, a.asset)} · fees and other ${native(a.other, a.asset)}` : ''}{a.executions && a.status !== 'executions_without_realization' ? `${a.status === 'complete' ? ' · ' : ''}${count(a.executions, 'execution')}` : ''}</small></dd></div>)}</dl>
+    {!r.value ? (r.loading ? <div className="skeleton" style={{ height: 60 }} aria-busy="true" aria-label="Loading the day’s postings" /> : <p className="unavailable">This day’s postings couldn’t be loaded. <button type="button" className="link" onClick={r.retry}>Try again</button></p>)
+      : r.value.items.length === 0 ? <p className="t3">No postings on this day in the selected scope.</p>
+        : <>
+          <div className="dt-wrap"><table className="dt compact day-postings" aria-label={`Postings on ${day(d.day)}`}>
+            <thead><tr><th scope="col">Time (UTC)</th><th scope="col">Market</th><th scope="col">Posting</th><th scope="col" className="r">Contracts</th><th scope="col" className="r">Price</th><th scope="col" className="r">Realized</th></tr></thead>
+            <tbody>{r.value.items.map((p) => { const q = num(p.quantityDelta) ?? 0
+              return <tr key={p.eventId + p.kind + p.asset}>
+                <td className="tnum">{p.at.slice(11, 16)}</td>
+                <td>{p.episodes.length && p.instrument ? <button type="button" className="link" disabled={opening === p.eventId} onClick={() => openPosting(p)}>{p.title ?? 'Unnamed market'}</button> : (p.title ?? <span className="t3">{venueName(p.venue)} account</span>)}
+                  <small className="t3" style={{ display: 'block' }}>{p.outcome ? `${p.outcome.toUpperCase()} · ` : ''}{venueName(p.venue)} · {p.asset}</small></td>
+                <td>{POSTING_LABEL[p.type] ?? p.type.replaceAll('_', ' ')}{p.fee != null && p.feeAsset && p.feeAsset !== p.asset && <small className="t3" style={{ display: 'block' }}>{native(p.fee, p.feeAsset)} fee in a separate asset</small>}{p.kind === 'execution' && <small className="t3" style={{ display: 'block' }}>execution, no result</small>}</td>
+                <td className="r tnum">{q === 0 ? '—' : `${q > 0 ? '+' : '−'}${Math.abs(q)}`}</td>
+                <td className="r tnum">{p.price ?? '—'}</td>
+                <td className={cx('r tnum', tone(p.realized))}>{p.kind === 'execution' ? '' : p.resultKnown === false ? <span className="t3">result not recorded</span> : signedMoney((x) => native(x, p.asset))(p.realized)}</td>
+              </tr> })}</tbody>
+          </table></div>
+          <div className="foot"><span className="t3">{count(r.value.total, 'posting')}{complete ? '. The realized postings add up to the day’s result.' : '. Postings without a recorded result keep the day incomplete.'}</span>
+            {pages > 1 && <span className="row"><Button size="sm" variant="ghost" disabled={page === 0} onClick={() => setPage((x) => x - 1)}>Previous</Button><span className="t3 tnum">{page + 1} / {pages}</span><Button size="sm" variant="ghost" disabled={page >= pages - 1} onClick={() => setPage((x) => x + 1)}>Next</Button></span>}</div>
+          {openError && <Callout tone="warn" icon="alert">That position couldn’t be opened. Try again.</Callout>}
+        </>}
+    {open && <EpisodeDrawer portfolioId={sc.portfolioId} episode={open} asOf={sc.asOf} onClose={() => setOpen(null)} />}
+  </div>
+}

@@ -27,6 +27,8 @@ export interface CompositionProps {
   /** Donut centre, e.g. the denominator total. */
   center?: ReactNode
   note?: ReactNode
+  onViewChange?: (view: View) => void
+  onChartChange?: (chart: Chart) => void
   unavailable?: ReactNode
   onOpen?: (key: string) => void
   /** Formats a numeric amount on the current basis (treemap labels). */
@@ -48,7 +50,7 @@ export function CompositionExplorer(p: CompositionProps) {
     <Card id={p.id ?? 'composition'}>
       <CardHeader title={p.title ?? 'Portfolio composition'} sub={p.sub} info="Each group’s share of the stated denominator. A position without a known amount is counted and excluded, never valued at zero. Cash isn’t part of composition." />
       <div className="card-b comp">
-        <Tabs label="Composition views" options={VIEWS} value={view} onChange={setView} />
+        <Tabs label="Composition views" options={VIEWS} value={view} onChange={(next) => { setView(next); p.onViewChange?.(next); if (next === 'Breakdown') p.onChartChange?.('Donut') }} />
         {p.loading ? <div className="skeleton" style={{ height: 160 }} />
           : view === 'Breakdown' ? <Breakdown {...p} />
           : <History h={p.history} />}
@@ -97,7 +99,7 @@ function Breakdown(p: CompositionProps) {
     </div>
     <div className="comp-bar comp-bar-split">
       <div className="ctl"><span className="ctl-label t3">Measure</span><Seg label="Basis" options={p.bases.map((b) => b.label)} value={basis?.label ?? p.bases[0].label} onChange={(l) => p.onBasis(byLabel(p.bases, l))} /></div>
-      <div className="ctl"><span className="ctl-label t3">Chart</span><Seg label="Chart" options={CHARTS.filter((c) => c !== 'Treemap' || p.tree)} value={chart} onChange={setChart} /></div>
+      <div className="ctl"><span className="ctl-label t3">Chart</span><Seg label="Chart" options={CHARTS.filter((c) => c !== 'Treemap' || p.tree)} value={chart} onChange={(next) => { setChart(next); p.onChartChange?.(next) }} /></div>
     </div>
     {isTree ? (p.tree!.unavailable || !p.tree!.root ? <p className="unavailable">{p.tree!.unavailable ?? 'No hierarchy to show.'}</p>
       : <Treemap root={p.tree!.root} fmt={p.fmtAmount} onLeaf={p.tree!.onLeaf} label="Composition treemap" />)

@@ -32,7 +32,7 @@ export interface ResearchGroupRow { id: string | null; secondaryId: string | nul
 export interface TradeResearch { from: string; asOf: string; sampleCount: number; postedCount: number; missingBasis: number; missingFee: number; availability: string; groups: ResearchGroupRow[]; items: ExitFill[]; total: number; offset: number; limit: number
   methodology: string | null; cohortBoundaries: string | null; evidenceRevision: string | null
   holdingDuration: { methodology: string | null; available: number; unavailable: number } | null
-  distribution: { basis: string | null; gains: number; losses: number; breakeven: number; unavailable: number } | null
+  distribution: { basis: string | null; winRate: string | null; gains: number; losses: number; breakeven: number; unavailable: number } | null
   largestGains: ExitFill[]; largestLosses: ExitFill[]
   dailyExitActivity: { day: string; exits: number }[]
   categoryCoverage: { labeled: number; unlabeled: number } | null
@@ -65,7 +65,7 @@ export async function readTradeResearch(portfolioId: string, q: { asset: string 
     total: cnt(pg.total, 'pagination.total'), offset: cnt(pg.offset ?? q.offset, 'pagination.offset'), limit: optCnt(pg.limit) ?? q.limit,
     methodology: s(r.methodology), cohortBoundaries: s(r.cohortBoundaries), evidenceRevision: s(r.evidenceRevision),
     holdingDuration: hd && optCnt(hd.available) != null && optCnt(hd.unavailable) != null ? { methodology: s(hd.methodology), available: optCnt(hd.available)!, unavailable: optCnt(hd.unavailable)! } : null,
-    distribution: dist && [dist.gains, dist.losses, dist.breakeven, dist.unavailable].every((x) => optCnt(x) != null) ? { basis: s(dist.basis), gains: dist.gains as number, losses: dist.losses as number, breakeven: dist.breakeven as number, unavailable: dist.unavailable as number } : null,
+    distribution: dist && [dist.gains, dist.losses, dist.breakeven, dist.unavailable].every((x) => optCnt(x) != null) ? { basis: s(dist.basis), winRate: s(dist.winRate), gains: dist.gains as number, losses: dist.losses as number, breakeven: dist.breakeven as number, unavailable: dist.unavailable as number } : null,
     largestGains: fills(r.largestGains), largestLosses: fills(r.largestLosses),
     dailyExitActivity: arr(r.dailyExitActivity).flatMap((d) => { const day = s(d.day), exits = optCnt(d.exits); return day && exits != null ? [{ day, exits }] : [] }),
     liquidityRoleCoverage: (() => { const c = isObj(r.liquidityRoleCoverage) ? r.liquidityRoleCoverage : null; const m = optCnt(c?.maker), t = optCnt(c?.taker), u = optCnt(c?.unknown); return m != null && t != null && u != null ? { maker: m, taker: t, unknown: u } : null })(),

@@ -407,7 +407,7 @@ These are arithmetic on backend results for display; they never replace a backen
 - **Worst-case settlement P&L (Risk tile)**: minus capital committed (every open position pays nothing). Verified relationships can only make it better. The settlement card shows the backend's own worst/best paths per settlement asset.
 - **Downside ladder**: cumulative committed capital of events, largest first.
 - **Outcome payoffs**: the backend's verified payout per instrument (worst/best) minus its fee-inclusive basis; positions without a verified rule have none.
-- **Monthly returns (Performance report)**: ratio of the backend TWR index at consecutive month ends minus one; realized per month is the change in tracked net realized.
+- **Monthly returns (Performance report)**: ratio of the backend TWR index at consecutive month ends minus one; realized per month is the change in tracked net realized. Period and monthly changes require measured values at both report boundaries. When a P&L chart starts at a later covered valuation, it names that starting date.
 - **Attribution bridge**: changes between the period's first and last eligible points of tracked net realized, fees on closed, and net P&L; change in unrealized = net P&L change − realized change. The table's "Other realized" row is the bridge's realized minus the sum of exits (settlements and conversion timing).
 - **Summary movers**: per-holding change in tracked net unrealized plus net realized since the start of the selected period (no stored "last visit"), from `/analytics/performance`; the "led by" holding moved in the same direction as the whole-portfolio change.
 
@@ -482,3 +482,42 @@ The Performance report can compare the portfolio with up to four CoinGecko-liste
   - *Maximum drawdown* is the lowest `level / prior peak − 1` within the interval. It is reported only for a series observed at every point (otherwise `observation_gaps`).
   - *Annualized volatility* is the sample standard deviation (n − 1) of simple returns between consecutive UTC day ends, × √365 (crypto assets trade every calendar day, so the 365-day convention is used for every series). It is reported per series with at least 30 such intervals (otherwise `insufficient_duration`), only for a series observed at every point, and not after a level of zero, where the next daily return is undefined (`complete_loss`).
 - **Not provided.** Beta, factor models, risk-adjusted rankings, hypothetical dollar opportunity cost and attribution against a benchmark are not provided.
+
+### Execution activity, closed position episodes and daily realized P&L
+
+These definitions are in [PORTFOLIO_INTELLIGENCE.md](PORTFOLIO_INTELLIGENCE.md). The backend computes them from the ledger replay (`backend/src/analytics/episodes.ts`).
+
+- **Execution activity.** Posted buys and sells in the period. Each execution's amount carries one evidence class: provider-reported, execution-derived (quantity × price), user-declared, hypothetical Sample, or unavailable. Volume excludes the following:
+  - complete-set conversions;
+  - deposits, withdrawals and transfers;
+  - settlements and redemptions;
+  - unposted and duplicate records.
+
+  Quantity × price is used only for a catalog-verified binary instrument (one contract pays one unit). Volume is a known subtotal when an amount or reporting reference is missing, and null (never 0) when no execution has a measured amount. Active trading days across assets are a union of UTC dates.
+- **Closed positions.** A closed position is an episode: inventory goes from zero to positive and back to zero, per venue + account + settlement asset + instrument. Partial exits stay in one episode, and a reopen starts a new one. Records belong to an episode only through the ledger events they were posted as, never by time. A pending payout is kept separate from a paid settlement. An episode without a trustworthy net result is excluded with its reason and never counted as zero.
+- **Statistics.** Statistics cover eligible closed episodes only.
+  - Win rate = profitable ÷ eligible. Break-even episodes count in the denominator.
+  - Profit factor = Σ gains ÷ Σ |losses|. It is omitted when there are no losses.
+  - Expectancy = Σ net ÷ eligible.
+  - Return on cost = Σ net ÷ Σ fee-inclusive cost.
+  - Holding period is measured from actual timestamps.
+  - Gross, fees and net are shown over one aligned population (episodes with a known gross result and known fees).
+  - Day statistics use complete realized UTC days only: profitable, losing and break-even days; day win rate (break-even in the denominator); average and best/worst day; active trading days ÷ calendar days as frequency.
+
+  Settlement outcomes are a separate population. Whole-portfolio figures translate each native result at its own time (episode close or posting); this is not an FX-inclusive return. Turnover and slippage aren't computed: there is no time-aligned denominator or intended price.
+- **Daily realized P&L.** Days are UTC days. The calendar shows realized results only, never total P&L. A redemption adds no result, so a settlement is counted once. Each day is one of four states: complete, incomplete (no figure shown), executions without realization, or no activity. The calendar is bounded by the Analytics period. A day's drill-down lists its actual postings, which add up to the day's result.
+
+Trade Results still groups posted exit fills. These are a third population and are never mixed with episodes.
+
+### Position episodes, execution amounts and the realized calendar
+
+- Fee-inclusive Risk basis follows the posted position identified by venue, account, settlement asset and instrument. Reporting conversion happens before grouping. Concentration weights use the corresponding known-basis denominator. Missing basis or FX is a coverage gap.
+- Execution amount uses the recorded platform or declared notional when present. The quantity × price fallback requires one-unit binary economics established by a reviewed rule or the Sample's synthetic contract. Counts, active dates, and distinct catalog markets and events use posted executions. Each side and denomination qualifies volume independently.
+- A qualified opening inventory or a later established flat position can establish an episode even with incomplete earlier account history. A locally reconstructed flat position from an unqualified entry does not establish that boundary. Return on cost and eligible-episode statistics use qualified lifecycles and known amounts. Daily realized P&L includes qualified posted results independently of episode eligibility.
+- Trading frequency divides posted execution dates by the UTC dates included in `(from, asOf]` at ledger millisecond precision. Partial boundary dates are included. A posting population can be financially complete on a partial date. Daily, monthly and drill-down subtotals require at least one known posting in the stated denomination. The reporting calculation converts each posting at its own time and sums exact backend decimals.
+
+### Analytical scope in the product
+
+Position win rate counts completed cycles with a financial result. Exit win rate counts recorded sales with a net result in the selected denomination. Settlement win rate counts positions held through a verified outcome. Day win rate counts UTC days with a fully stated realized result within the selected interval. These populations have separate denominators.
+
+Portfolio settlement ranges require coverage for every open position. Concentration percentages require a qualified cost or marked-value denominator. Composition names its observed denominator and keeps missing classifications visible as a separate group. Monthly return requires eligible boundaries, with MTD used for a month still in progress. The historical FX cutoff remains the time the source evidence could be known.

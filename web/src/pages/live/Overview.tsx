@@ -7,10 +7,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { LivePositionDetail } from './PositionDetail'
+import { ClosedPositions } from './Episodes'
 import { BackendRecordDetail, DataSourcesCard, TransactionHistory, useBackendRecords } from '../../components/PortfolioSidebar'
 import { LiveHoldingActions } from '../../components/HoldingActions'
 import { listAccounts } from '../../data/live/records'
-import { describeInstruments, type InstrumentInfo } from '../../data/live/instruments'
 import { readAllocation } from '../../data/live/allocationHistory'
 import { readAssetPerformance, readReportingPerformance, readResolved } from '../../data/live/research'
 import { scopeCash, committedShare as shareOf, completeAllocation, currentPnl, lifetimePnl, pnlOf, portfolioValue, venueValue } from './overviewFigures'
@@ -91,7 +91,7 @@ export default function LiveOverview() {
   }), [inScope, v.holdings])
   const events = useBareEventNames(held.map((x) => ({ title: x.d?.title ?? null, event: x.d?.event ?? null, venue: x.d?.venue ?? null })))
   const title = (d: InstrumentRow | null) => heldTitle(d?.title, d?.event ? events.get(d.event) : null) ?? 'Unnamed market'
-  const closed = useMemo(() => v.holdings.filter((h) => (!asset || all || h.asset === asset) && (!venue || h.venue === venue) && num(h.quantity) === 0 && h.tracked?.netRealized != null), [v.holdings, asset, all, venue])
+  const closed = useMemo(() => v.holdings.filter((h) => (!asset || all || h.asset === asset) && (!venue || h.venue === venue) && num(h.quantity) === 0 && num(h.pendingQuantity) === 0 && h.quantityStatus !== 'partial'), [v.holdings, asset, all, venue])
   const exposures = inScope.flatMap((sc) => (sc.exposure.ok ? [{ sc, e: sc.exposure.value }] : []))
   const exposureFailures = inScope.filter((sc) => !sc.exposure.ok)
   const staleMarks = held.filter((x) => x.h.markStatus === 'stale' || x.h.mark == null).length
@@ -215,7 +215,6 @@ export default function LiveOverview() {
   const records = useBackendRecords(holdTab === 'Activity' ? live.portfolioId : null, 30, scopes)
   const [record, setRecord] = useState<string | null>(null)
   const [balances, setBalances] = useState(false)
-  const closedTitles = useClosedTitles(live.portfolioId, closed, v.asOf)
   const select = (key: string) => setSel((c) => (c?.by === allocBy && c.key === key ? null : { by: allocBy, key }))
   const showInHoldings = () => { setHoldTab('Open positions'); scrollToSection('holdings') }
   const selSlice = sel && sel.by === allocBy ? slices.find((x) => x.key === sel.key) ?? null : null
@@ -298,7 +297,7 @@ export default function LiveOverview() {
 
         <div className="tiles">
           <Tile label="Realized P&L" info="Closed and resolved positions, after fees, from the backend’s accounting." value={lifetime.loading ? '…' : smoney(currentPnl(whole, total, realized))} tone={tone(currentPnl(whole, total, realized))}
-            foot={realized?.unavailablePositions ? `${count(realized.unavailablePositions, 'position')} not included` : closed.length ? `${count(closed.length, 'closed position')}, after fees` : 'No closed positions yet'} />
+            foot={realized?.unavailablePositions ? `${count(realized.unavailablePositions, 'position')} not included` : closed.length ? 'After fees' : 'No closed positions yet'} />
           <Tile label="Unrealized P&L" info="Open positions at mark price minus cost basis. Cost basis includes fees paid on those purchases, so unrealized P&L is after acquisition fees." value={lifetime.loading ? '…' : smoney(currentPnl(whole, total, unrealized))} tone={tone(currentPnl(whole, total, unrealized))}
             foot={unrealized?.unavailablePositions ? `${count(unrealized.unavailablePositions, 'position')} without a mark` : `${count(held.length, 'open position')}, after purchase fees`} />
           <Tile label="Capital committed" info="Cost basis of open positions, including purchase fees: what you’d lose if every open contract resolved against you." value={committedTotal != null ? money(committedTotal) : committed.loading ? '…' : '—'}
@@ -358,7 +357,7 @@ export default function LiveOverview() {
         <Card id="holdings" flush>
           <div className="card-h">
             <Tabs label="Holdings view" options={['Open positions', 'Resolved', 'Activity'] as const} value={holdTab} onChange={setHoldTab}
-              render={(o) => (o === 'Open positions' ? `Open positions (${held.length})` : o === 'Resolved' ? 'Recently closed' : o)} />
+              render={(o) => (o === 'Open positions' ? `Open positions (${held.length})` : o === 'Resolved' ? 'Closed positions' : o)} />
             {holdTab === 'Open positions' && categories.length > 1 && <Pills label="Category" options={['All categories', ...categories]} value={sel?.by === 'Category' ? categories.find((c) => c.toLowerCase() === sel.key.toLowerCase()) ?? 'All categories' : 'All categories'}
               onChange={(c) => setSel(c === 'All categories' ? (sel?.by === 'Platform' ? sel : null) : { by: 'Category', key: c })} />}
           </div>
@@ -369,7 +368,7 @@ export default function LiveOverview() {
               <tbody>
                 {rows.length === 0 && <tr><td colSpan={11}><div className="empty"><p>{held.length ? 'No open positions match this filter.' : 'No open positions.'}</p>{held.length > 0 && <button type="button" className="link" onClick={() => setSel(null)}>Clear filters</button>}</div></td></tr>}
                 {rows.map((x) => {
-                  const { h, d } = x, t = h.tracked, pnl = t?.netUnrealized ?? t?.grossUnrealized ?? null, p = payoffOf(x), w = weightOf(x)
+                  const { h, d } = x, t = h.tracked, pnl = t?.netUnrealized ?? null, p = payoffOf(x), w = weightOf(x)
                   const entry = t?.averageFeeInclusiveBasis ?? t?.averageExecutionPrice ?? null, places = pricePlaces(entry, h.mark)
                   const wpx = (n: number) => `${Math.min((Math.abs(n) / maxPay) * 100, 100)}%`
                   return (
@@ -396,25 +395,8 @@ export default function LiveOverview() {
             </table></div>
             <div className="foot"><span>{all && scopes.length > 1 ? 'Amounts in each position’s settlement asset.' : ''}</span><span>Sorted by {sort.key === 'upl' ? 'unrealized' : sort.key === 'days' ? 'resolution' : sort.key} {sort.dir === 1 ? '↑' : '↓'}</span></div>
           </>}
-          {holdTab === 'Resolved' && (closed.length === 0 ? <div className="card-b"><div className="empty"><p>No closed positions yet.</p></div></div> : (
-            <div className="dt-wrap"><table className="dt">
-              <thead><tr><th scope="col">Market</th><th scope="col">Side</th><th scope="col">Outcome</th><th scope="col" className="r">Entry</th><th scope="col" className="r">Cost</th><th scope="col" className="r">Fees</th><th scope="col" className="r">Net P&amp;L</th></tr></thead>
-              <tbody>{closed.map((h) => {
-                const info = closedTitles.get(h.instrument), r = num(h.tracked?.netRealized)
-                return (
-                  <tr key={h.account + h.instrument}>
-                    <td className="mkt"><div className="mk"><PlatformBadge p={h.venue} /><div><b>{marketTitle(info?.title) ?? 'Unnamed market'}</b><small>{venueName(h.venue)}</small></div></div></td>
-                    <td>{isSide(info?.outcome) ? <SideChip side={info.outcome} /> : <span className="t3">—</span>}</td>
-                    <td><Chip tone={info?.lifecycle === 'resolved' ? undefined : 'info'}>{info?.lifecycle === 'resolved' ? 'Resolved' : 'Closed early'}</Chip></td>
-                    <td className="r">{h.tracked?.averageExecutionPrice == null ? '—' : contract(h.tracked.averageExecutionPrice, pricePlaces(h.tracked.averageExecutionPrice), '').trim()}</td>
-                    <td className="r t2">{h.tracked?.feeInclusiveBasis == null ? '—' : native(h.tracked.feeInclusiveBasis, h.asset)}</td>
-                    <td className="r t3">{h.tracked?.acquisitionFees == null ? '—' : native(h.tracked.acquisitionFees, h.asset)}</td>
-                    <td className={cx('r', (r ?? 0) < 0 ? 'loss' : (r ?? 0) > 0 ? 'gain' : undefined)}>{r == null ? '—' : `${sgn(r)} ${h.asset}`}</td>
-                  </tr>
-                )
-              })}</tbody>
-            </table></div>
-          ))}
+          {holdTab === 'Resolved' && <ClosedPositions title={false} sc={{ portfolioId: live.portfolioId, asOf: v.asOf, asset: all ? null : asset, currency: cur, venue,
+            from: new Date((start ? Date.parse(start) : Date.parse(v.asOf) - 366 * DAY) - 1).toISOString() }} />}
           {holdTab === 'Activity' && (
             <div className="card-b" style={{ paddingTop: 0 }}>
               {records.state === 'ready' ? (records.items.length === 0 ? <div className="empty"><p>No transactions yet.</p></div> : records.items.slice(0, 8).map((r) => (
@@ -455,22 +437,6 @@ export default function LiveOverview() {
 }
 
 const tone = (d: string | null | undefined) => { const n = num(d); return n == null ? undefined : n < 0 ? 'loss' as const : 'gain' as const }
-
-/** Titles and lifecycle of closed holdings (not in the exposure, which lists open positions). */
-function useClosedTitles(portfolioId: string, closed: ValuedHolding[], asOf: string): Map<string, InstrumentInfo> {
-  const ids = closed.map((h) => h.instrument)
-  const key = portfolioId + '|' + ids.join(',')
-  const [st, setSt] = useState<{ key: string; v: Map<string, InstrumentInfo> } | null>(null)
-  useEffect(() => {
-    if (!ids.length) return
-    let on = true
-    describeInstruments(ids, fetch, { portfolioId, asOf, accountOf: (i) => closed.find((h) => h.instrument === i)?.account ?? null })
-      .then((v) => on && setSt({ key, v }), () => undefined)
-    return () => { on = false }
-  }, [key]) // eslint-disable-line react-hooks/exhaustive-deps
-  return st?.key === key ? st.v : EMPTY_TITLES
-}
-const EMPTY_TITLES = new Map<string, InstrumentInfo>()
 
 /** The portfolio's imported/manual account ids (manual records are allowed there; connected ones are reviewed). */
 function useManualAccounts(portfolioId: string): Set<string> {

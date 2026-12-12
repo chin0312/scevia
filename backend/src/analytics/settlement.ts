@@ -1,7 +1,7 @@
 import { Decimal } from 'decimal.js'
 
 const D = Decimal.clone({ precision: 160 })
-export interface SettlementLeg { instrument: string; account?: string; venue?: string; quantity: string; mark: string | null }
+export interface SettlementLeg { instrument: string; asset?: string; account?: string; venue?: string; quantity: string; mark: string | null }
 export interface BinaryGroup { id: string; yes: string; no: string; fixed?: 'yes' | 'no'; unitPayout?: string; asset?: string; legs: SettlementLeg[] }
 export interface SettlementConstraint { left: string; right: string; kind: 'equivalent' | 'exclusive' | 'implies' }
 
@@ -132,7 +132,7 @@ function enumerateComponent(groups: BinaryGroup[], constraints: SettlementConstr
     const scenarios = [group.yes, group.no].map((winner) => {
       const contributions = group.legs.map((leg) => {
         const payout = leg.instrument === winner ? new D(leg.quantity).mul(group.unitPayout ?? '1').toFixed() : '0'
-        return { market: group.id, instrument: leg.instrument, account: leg.account ?? null, venue: leg.venue ?? null, payout,
+        return { market: group.id, instrument: leg.instrument, account: leg.account ?? null, venue: leg.venue ?? null, ...(leg.asset ? { asset: leg.asset } : {}), payout,
           changeFromReference: leg.mark === null ? null : new D(payout).minus(new D(leg.quantity).mul(leg.mark)).toFixed() }
       })
       const payout = contributions.reduce((total, leg) => total.plus(leg.payout), new D(0))

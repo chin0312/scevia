@@ -3,6 +3,7 @@
    evidence each was recorded from. Nothing is recalculated here; a missing value stays null. */
 import { backendRequest } from '../liveWorkspace'
 import { ContractError } from './contracts'
+import { readEpisode, type Episode } from './episodes'
 
 type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -10,24 +11,46 @@ const s = (v: unknown) => (typeof v === 'string' && v ? v : null)
 
 export interface PositionTransaction {
   key: string; inclusion: string; type: string | null; timestamp: string | null
-  quantity: string | null; price: string | null; amount: string | null; fee: string | null; asset: string | null
+  quantity: string | null; price: string | null; amount: string | null; fee: string | null; feeAsset: string | null; asset: string | null
   /** True for the Sample's explicitly hypothetical executions. */
   hypothetical: boolean
+  /** How the record maps to the ledger (episode scope): one of its posted events, an event left out of results
+   *  (conflicting evidence), or no posted event. Membership comes from the ledger event's sources, never from time. */
+  association: 'posted_event' | 'same_event_not_in_results' | 'no_posted_event' | null
+  episodes: string[]
 }
-export interface PositionTransactions { asOf: string; mode: string | null; total: number; items: PositionTransaction[]; catalog: { marketId: string | null; eventId: string | null } }
+export interface PositionTransactions { asOf: string; mode: string | null; total: number; offset: number; items: PositionTransaction[]; catalog: { marketId: string | null; eventId: string | null }
+  /** Every episode of this account + instrument (open and closed), from the same ledger. */
+  episodes: Episode[]
+  /** `ledger_event_sources` when records are scoped to an episode by ledger identity. */
+  membership: 'ledger_event_sources' | 'position' | null
+  /** Records of the position that belong to no posted event, with their inclusion states. */
+  unassociated: { total: number; inclusion: string[] } | null }
 
 export function readPositionTransactions(raw: unknown): PositionTransactions {
   if (!isObj(raw) || !isObj(raw.transactions) || !Array.isArray(raw.transactions.items)) throw new ContractError('position_detail')
   const t = raw.transactions as Obj, cat = isObj(raw.catalog) ? raw.catalog : {}
-  return { asOf: s(raw.asOf) ?? '', mode: s(raw.mode), total: typeof t.total === 'number' ? t.total : 0,
+  return { asOf: s(raw.asOf) ?? '', mode: s(raw.mode), total: typeof t.total === 'number' ? t.total : 0, offset: typeof t.offset === 'number' ? t.offset : 0,
+    episodes: Array.isArray(raw.episodes) ? raw.episodes.filter(isObj).map(readEpisode) : [],
     catalog: { marketId: s(cat.marketId), eventId: s(cat.eventId) },
+    membership: t.membership === 'ledger_event_sources' || t.membership === 'position' ? t.membership : null,
+    unassociated: isObj(t.unassociated) && typeof t.unassociated.total === 'number' ? { total: t.unassociated.total,
+      inclusion: Array.isArray(t.unassociated.inclusion) ? t.unassociated.inclusion.filter((x): x is string => typeof x === 'string') : [] } : null,
     items: (t.items as unknown[]).filter(isObj).flatMap((r) => { const o = isObj(r.observation) ? r.observation : {}, key = s(r.key)
       return key ? [{ key, inclusion: s(r.inclusion) ?? 'unknown', type: s(o.type), timestamp: s(o.timestamp), quantity: s(o.quantity), price: s(o.price),
-        amount: s(o.amount), fee: s(o.fee), asset: s(o.asset), hypothetical: (s(o.id) ?? '').startsWith('simulation:') }] : [] }) }
+        amount: s(o.amount), fee: s(o.fee), feeAsset: s(o.feeAsset), asset: s(o.asset), hypothetical: (o.type === 'buy' || o.type === 'sell') && (raw.mode === 'paper' || raw.mode === 'sample' || (s(o.id) ?? '').startsWith('simulation:')),
+        association: r.association === 'posted_event' || r.association === 'same_event_not_in_results' || r.association === 'no_posted_event' ? r.association : null,
+        episodes: Array.isArray(r.episodes) ? r.episodes.filter((x): x is string => typeof x === 'string') : [] }] : [] }) }
 }
 
-export function readLivePositionTransactions(portfolioId: string, instrumentId: string, account: string, t: typeof fetch = fetch) {
-  const q = new URLSearchParams({ instrumentId, account, limit: '50' })
+export function readLivePositionTransactions(portfolioId: string, instrumentId: string, account: string, t: typeof fetch = fetch, asOf?: string,
+  page: { offset?: number; limit?: number; episode?: string | null; asset?: string; venue?: string } = {}) {
+  const q = new URLSearchParams({ instrumentId, account, limit: String(page.limit ?? 50) })
+  if (asOf) q.set('asOf', asOf)
+  if (page.offset) q.set('offset', String(page.offset))
+  if (page.episode) q.set('episode', page.episode)
+  if (page.asset) q.set('asset', page.asset)
+  if (page.venue) q.set('venue', page.venue)
   return backendRequest(`portfolios/${encodeURIComponent(portfolioId)}/accounting/position-detail?${q}`, undefined, t).then(readPositionTransactions)
 }
 

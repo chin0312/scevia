@@ -30,7 +30,7 @@ export function LiveAttribution({ portfolioId, pts, asOf, from, currency, asset,
   const res = r.value
   const accounts = new Map<string, string>()
   const label = (id: string | null, items: ExitFill[]) => {
-    if (id == null) return by === 'Category' ? 'Uncategorized' : 'Unknown'
+    if (id == null) return by === 'Category' ? 'No category recorded' : 'No group recorded'
     if (by === 'Platform') return venueName(id)
     if (by === 'Market') return marketTitle(items[0]?.title) ?? 'Unnamed market'
     if (by === 'Account') { const v = items[0]?.venue; const n = [...accounts.values()].filter((x) => x.startsWith(venueName(v ?? ''))).length; const name = accounts.get(id) ?? `${venueName(v ?? 'Account')}${n ? ` ${n + 1}` : ''}`; accounts.set(id, name); return name }
@@ -39,7 +39,8 @@ export function LiveAttribution({ portfolioId, pts, asOf, from, currency, asset,
   const net = (g: { knownNetRealized: string | null }) => num(g.knownNetRealized)
   const groups = (res?.groups ?? []).map((g) => { const items = (res?.items ?? []).filter((f) => keyOf(by, f) === g.id); return { ...g, items, label: label(g.id, items), sub: by === 'Market' ? venueName(items[0]?.venue ?? '') : null, net: net(g) } })
     .sort((a, b) => (by === 'Market' ? Math.abs(b.net ?? 0) - Math.abs(a.net ?? 0) : (b.net ?? -Infinity) - (a.net ?? -Infinity)))
-  const shown = by === 'Market' && !all ? groups.slice(0, 12) : groups
+  const measured = groups.filter((group) => group.net !== null)
+  const shown = by === 'Market' && !all ? measured.slice(0, 12) : measured
   const maxAbs = Math.max(1e-9, ...shown.map((g) => Math.abs(g.net ?? 0)))
   const realized = change(pts, 'realized'), fees = change(pts, 'fees'), netPnl = change(pts, 'pnl')
   const unrealized = netPnl != null && realized != null ? netPnl - realized : null
@@ -59,10 +60,10 @@ export function LiveAttribution({ portfolioId, pts, asOf, from, currency, asset,
     <Card id="attribution" flush>
       <CardHeader title="Attribution" info={HELP.attribution} />
       {steps && <div className="card-b attr-bridge"><Waterfall label="Net P&L bridge" steps={steps} fmt={smoney} yFmt={axis} /></div>}
-      <div className="attr-tools"><span className="t3">Realized by</span><Seg label="Group by" options={BY} value={by} onChange={(b) => { setBy(b); setAll(false) }} /></div>
+      <div className="attr-tools"><span className="t3">Exit results by</span><Seg label="Group by" options={BY} value={by} onChange={(b) => { setBy(b); setAll(false) }} /></div>
       {r.loading ? <div className="card-b"><div className="skeleton" style={{ height: 'var(--space-12)' }} aria-busy="true" aria-label="Loading attribution" /></div>
         : r.error ? <div className="card-b"><p className="unavailable" role="status">Attribution unavailable. {r.error} <button type="button" className="link" onClick={r.retry}>Try again</button></p></div>
-        : groups.length === 0 ? <div className="empty"><p>No positions were closed or reduced in this period.</p></div> : (
+        : measured.length === 0 ? <div className="card-b"><p className="t3">{groups.length ? 'Review the exit records in Trading research for results in their settlement assets.' : 'No positions were closed or reduced in this period.'}</p></div> : (
         <div className="dt-wrap"><table className="dt attr-t">
           <thead><tr><th scope="col">{by}</th><th scope="col" className="r">Exits</th><th scope="col" className="r">Realized</th><th scope="col" aria-label="Share" /></tr></thead>
           <tbody>
@@ -73,16 +74,17 @@ export function LiveAttribution({ portfolioId, pts, asOf, from, currency, asset,
                 <td className={cx('r', (g.net ?? 0) >= 0 ? 'gain' : 'loss')}>{g.net == null ? <span className="t3">Unavailable</span> : smoney(g.net)}</td>
                 <td className="attr-bar"><i className={(g.net ?? 0) >= 0 ? 'pos' : 'neg'} style={{ width: `${(Math.abs(g.net ?? 0) / maxAbs) * 100}%` }} /></td>
               </tr>))}
-            {by === 'Market' && groups.length > 12 && <tr><td colSpan={4}><button type="button" className="link" onClick={() => setAll((x) => !x)}>{all ? 'Show top 12' : `Show all ${groups.length} markets`}</button></td></tr>}
+            {by === 'Market' && measured.length > 12 && <tr><td colSpan={4}><button type="button" className="link" onClick={() => setAll((x) => !x)}>{all ? 'Show top 12' : `Show all ${measured.length} markets`}</button></td></tr>}
           </tbody>
           <tfoot>
-            <tr><th scope="row">{other != null ? 'Realized at exits' : 'Realized'}</th><td className="r t2">{res?.sampleCount}</td><td className={cx('r', (total ?? 0) >= 0 ? 'gain' : 'loss')}>{total == null ? '—' : smoney(total)}</td><td /></tr>
+            {total != null && <tr><th scope="row">Realized at exits</th><td className="r t2">{res?.sampleCount}</td><td className={cx('r', (total ?? 0) >= 0 ? 'gain' : 'loss')}>{total == null ? '—' : smoney(total)}</td><td /></tr>}
             {other != null && <tr><th scope="row">Other realized <small className="t3">settlements and conversion timing</small></th><td /><td className={cx('r', other >= 0 ? 'gain' : 'loss')}>{smoney(other)}</td><td /></tr>}
             {other != null && realized != null && <tr><th scope="row">Realized</th><td /><td className={cx('r', realized >= 0 ? 'gain' : 'loss')}>{smoney(realized)}</td><td /></tr>}
-            {unrealized != null && <tr><th scope="row">Change in unrealized</th><td /><td className={cx('r', unrealized >= 0 ? 'gain' : 'loss')}>{smoney(unrealized)}</td><td /></tr>}
-            {netPnl != null && <tr><th scope="row">Net P&amp;L</th><td /><td className={cx('r', netPnl >= 0 ? 'gain' : 'loss')}>{smoney(netPnl)}</td><td /></tr>}
+            {!steps && unrealized != null && <tr><th scope="row">Change in unrealized</th><td /><td className={cx('r', unrealized >= 0 ? 'gain' : 'loss')}>{smoney(unrealized)}</td><td /></tr>}
+            {!steps && netPnl != null && <tr><th scope="row">Net P&amp;L</th><td /><td className={cx('r', netPnl >= 0 ? 'gain' : 'loss')}>{smoney(netPnl)}</td><td /></tr>}
           </tfoot>
         </table></div>)}
+      {measured.length > 0 && groups.some((group) => group.excludedCount > 0) && <p className="card-b t3">Grouped amounts cover exits with results in {asset ?? currency}. Review the activity in Trading research for the underlying records.</p>}
       {open && (
         <Drawer title={open.title} sub={`${count(open.items.length, 'exit')}, worst first`} onClose={() => setOpen(null)}>
           {[...open.items].sort((a, b) => (num(a.reportingNet ?? a.realized) ?? 0) - (num(b.reportingNet ?? b.realized) ?? 0)).map((f) => {

@@ -310,7 +310,7 @@ export function jointSettlement(parts: Array<{ asset: string; rate: string | nul
         const rate = rates.get(part.asset)
         if (!rate) return { status: 'unavailable' as const, reason: 'missing_fx_reference' }
         groups.set(group.id, { ...group, asset: currency, unitPayout: new D(group.unitPayout ?? '1').mul(rate).toFixed(),
-          legs: group.legs.map((leg) => ({ ...leg, mark: leg.mark === null ? null : new D(leg.mark).mul(rate).toFixed() })) })
+          legs: group.legs.map((leg) => ({ ...leg, asset: part.asset, mark: leg.mark === null ? null : new D(leg.mark).mul(rate).toFixed() })) })
       } else if (!groups.get(group.id)?.legs.length) groups.set(group.id, { ...group, asset: currency, unitPayout: '1', legs: [] })
     }
   }

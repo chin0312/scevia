@@ -9,7 +9,7 @@ type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v)
 const dec = (v: unknown): Dec | null => (typeof v === 'string' && readDecimal(v) != null ? v : null)
 
-export interface JointPart { market: string; instrument: string; account: string; venue: string; payout: Dec; change: Dec | null }
+export interface JointPart { market: string; instrument: string; asset: string; account: string; venue: string; payout: Dec; change: Dec | null }
 export interface JointSettlement {
   currency: string; asOf: string; cash: Dec | null
   status: 'exact' | 'unavailable'; reason: string | null; feasibleCount: string | null
@@ -19,8 +19,8 @@ export interface JointSettlement {
 }
 
 const parts = (x: unknown): JointPart[] => (isObj(x) && Array.isArray(x.contributions) ? x.contributions : []).flatMap((c) =>
-  isObj(c) && typeof c.instrument === 'string' && typeof c.market === 'string' && dec(c.payout) != null
-    ? [{ market: c.market, instrument: c.instrument, account: typeof c.account === 'string' ? c.account : '', venue: typeof c.venue === 'string' ? c.venue : '', payout: c.payout as Dec, change: dec(c.changeFromReference) }] : [])
+  isObj(c) && typeof c.instrument === 'string' && typeof c.market === 'string' && typeof c.asset === 'string' && dec(c.payout) != null
+    ? [{ market: c.market, instrument: c.instrument, asset: c.asset, account: typeof c.account === 'string' ? c.account : '', venue: typeof c.venue === 'string' ? c.venue : '', payout: c.payout as Dec, change: dec(c.changeFromReference) }] : [])
 
 export function readJointSettlementResponse(raw: unknown): JointSettlement {
   if (!isObj(raw) || typeof raw.currency !== 'string' || typeof raw.asOf !== 'string' || !isObj(raw.result)) throw new ContractError('joint_settlement')
