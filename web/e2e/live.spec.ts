@@ -285,6 +285,21 @@ test('Analytics: trade results grouped by the backend, exit fills paged on the s
   await expect(attr).toContainText('Change in unrealized')
 })
 
+test('Analytics: an earlier valuation cannot stand in for missing period-end P&L', async ({ page }) => {
+  await backend(page, (path) => {
+    if (!path.endsWith('/analytics/reporting-performance')) return
+    const report = reportingPerformance('USD')
+    report.history[2].trackedHoldings.netUnrealized.unavailablePositions = 1
+    return { body: report }
+  })
+  await openDemo(page, '/analytics')
+  const summary = page.locator('#highlights')
+  await expect(summary).toContainText('Realized P&L')
+  await expect(summary.getByText('Net P&L', { exact: true })).toHaveCount(0)
+  await expect(page.locator('#returns').getByRole('tab', { name: 'Net P&L' })).toBeVisible()
+  await expect(page.getByText(/Over this period you made/)).toHaveCount(0)
+})
+
 test('Risk: backend event concentration on committed capital and market value; verified settlement only', async ({ page }) => {
   await backend(page)
   await openDemo(page, '/risk')

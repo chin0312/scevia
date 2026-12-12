@@ -107,7 +107,7 @@ export default function LiveAnalytics() {
           actions={<>{control}<Button icon="compare" variant={compare ? undefined : 'ghost'} disabled={!prior || !whole} title={prior ? undefined : 'Your history doesn’t cover a full prior period'} onClick={() => setCompareOn((c) => !c)}>{!prior || !whole ? 'No prior period' : compare ? 'Comparing to prior' : 'Compare to prior'}</Button></>} />
         <LiveNotices live={live} scope={whole ? undefined : scope} />
         <div className="period-row"><PeriodControl value={period} onChange={setPeriod} bounds={{ start: first, end: today, available }} />
-          <span className="t3 history-from">History from {day(start, { month: 'short', day: 'numeric', year: 'numeric' })}</span></div>
+          {start && <span className="t3 history-from">History from {day(start, { month: 'short', day: 'numeric', year: 'numeric' })}</span>}</div>
         {whole && netPnl != null && <p className="summary">
           Over this period you made <b className={netPnl >= 0 ? 'gain' : 'loss'}>{smoney(netPnl)}</b> net{compare && priorNet != null ? <>, <b>{smoney(netPnl - priorNet)}</b> vs. the prior period</> : ''}{realized != null && unrealized != null ? <>: <b>{smoney(realized)}</b> realized in the period, and <b>{smoney(unrealized)}</b> change in unrealized P&amp;L</> : ''}.
         </p>}

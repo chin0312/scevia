@@ -407,7 +407,7 @@ These are arithmetic on backend results for display; they never replace a backen
 - **Worst-case settlement P&L (Risk tile)**: minus capital committed (every open position pays nothing). Verified relationships can only make it better. The settlement card shows the backend's own worst/best paths per settlement asset.
 - **Downside ladder**: cumulative committed capital of events, largest first.
 - **Outcome payoffs**: the backend's verified payout per instrument (worst/best) minus its fee-inclusive basis; positions without a verified rule have none.
-- **Monthly returns (Performance report)**: ratio of the backend TWR index at consecutive month ends minus one; realized per month is the change in tracked net realized.
+- **Monthly returns (Performance report)**: ratio of the backend TWR index at consecutive month ends minus one; realized per month is the change in tracked net realized. Period and monthly changes require measured values at both report boundaries. When a P&L chart starts at a later covered valuation, it names that starting date.
 - **Attribution bridge**: changes between the period's first and last eligible points of tracked net realized, fees on closed, and net P&L; change in unrealized = net P&L change − realized change. The table's "Other realized" row is the bridge's realized minus the sum of exits (settlements and conversion timing).
 - **Summary movers**: per-holding change in tracked net unrealized plus net realized since the start of the selected period (no stored "last visit"), from `/analytics/performance`; the "led by" holding moved in the same direction as the whole-portfolio change.
 

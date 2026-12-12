@@ -24,8 +24,11 @@ export function reportPoints(rp: ReportingPerformance | null): ReportPoint[] {
       ret: p.eligible && p.twr != null ? num(p.twr) : null, dd: p.eligible && p.drawdown != null ? num(p.drawdown) : null }
   })
 }
-/** Change of a cumulative series between the first and last points where it is known. */
-export const change = (pts: ReportPoint[], k: 'pnl' | 'realized' | 'fees') => { const xs = pts.filter((p) => p[k] != null); return xs.length > 1 ? xs.at(-1)![k]! - xs[0][k]! : null }
+/** Change over the returned period requires measured opening and closing values. */
+export function change(pts: ReportPoint[], key: 'pnl' | 'realized' | 'fees') {
+  const opening = pts[0]?.[key], closing = pts.at(-1)?.[key]
+  return pts.length > 1 && opening != null && closing != null ? closing - opening : null
+}
 
 export interface Episode { peak: string; trough: string; recovered: string | null; depth: number; days: number }
 /** Episodes of the backend's drawdown series: from the last point at its peak, through its lowest point, to the first point back at the peak. */
@@ -51,7 +54,7 @@ export function monthsOf(pts: ReportPoint[], custom = false) {
     const before = i === 0 ? inM[0] : pts.filter((p) => p.t.slice(0, 7) === ms[i - 1]).at(-1)!
     const end = inM.at(-1)!
     const value = end.ret != null && before.ret != null && end.t !== before.t ? (1 + end.ret!) / (1 + before.ret) - 1 : null
-    const r0 = i === 0 ? inM.find((p) => p.realized != null)?.realized ?? null : before.realized, r1 = [...inM].reverse().find((p) => p.realized != null)?.realized ?? null
+    const r0 = before.realized, r1 = end.realized
     const last = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).toISOString().slice(0, 10)
     const boundary = end.t.slice(0, 10) < last
     const openingIsClipped = i === 0 && before.t !== `${m}-01T00:00:00.000Z`
@@ -81,7 +84,9 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
   // Adding a benchmark opens the Return view, where the comparison is drawn on one normalized scale.
   const benchCount = useRef(benchmark?.selected ?? 0)
   useEffect(() => { const n = benchmark?.selected ?? 0; if (n > benchCount.current) setView('Return'); benchCount.current = n }, [benchmark?.selected])
-  const pnlBase = pts.find((p) => p.pnl != null)?.pnl ?? 0
+  const pnlOpening = pts.find((p) => p.pnl != null)
+  const pnlBase = pnlOpening?.pnl ?? 0
+  const pnlStart = pnlOpening && pnlOpening.t !== pts[0]?.t ? short(pnlOpening.t) : null
   const pnl: TimePoint[] = pts.map((p) => ({ t: p.t, v: p.pnl == null ? null : p.pnl - pnlBase }))
   const value: TimePoint[] = pts.map((p) => ({ t: p.t, v: p.value }))
   const retBase = pts.find((p) => p.ret != null)?.ret ?? 0
@@ -118,7 +123,7 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
     return (<><div className="t3">{instant(t)}</div>
       <dl className="tip-kv">
         <dt>Value</dt><dd>{v == null ? 'Unavailable' : money(v)}</dd>
-        <dt>Net P&amp;L in period</dt><dd>{n == null ? 'Unavailable' : smoney(n)}</dd>
+        <dt>{pnlStart ? `Net P&L since ${pnlStart}` : 'Net P&L in period'}</dt><dd>{n == null ? 'Unavailable' : smoney(n)}</dd>
         <dt>{compared ? 'Return (comparison)' : 'Return'}</dt><dd>{r == null ? (compared ? 'Not compared' : 'Unavailable') : spct(r, 2)}</dd>
         <dt>Drawdown</dt><dd>{d == null ? 'Unavailable' : d < 0 ? spct(d, 2) : 'None'}</dd>
       </dl>{view === 'Return' && benchmark ? benchmark.readout(t) : null}</>)
@@ -127,7 +132,7 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
   const main = view === 'Value'
     ? { series: [{ id: 'value', label: 'Portfolio value', color: 'var(--color-gain-fg)', points: value, area: 0.12 }, ...(capital != null ? [{ id: 'cap', label: 'Starting capital', color: 'var(--color-text-tertiary)', points: pts.map((p) => ({ t: p.t, v: capital })), dash: '4 4', step: true, width: 1.4 }] : [])], yFmt: (v: number) => money(v), zero: false }
     : view === 'Net P&L'
-      ? { series: [{ id: 'pnl', label: 'Cumulative net P&L', color: 'var(--color-text-primary)', points: pnl }, ...(priorLine ? [{ id: 'prior', label: 'Prior period, aligned by elapsed time', color: 'var(--color-text-tertiary)', points: priorLine, dash: '4 4', width: 1.3 }] : [])], yFmt: (v: number) => smoney(v), zero: true }
+      ? { series: [{ id: 'pnl', label: pnlStart ? `Net P&L since ${pnlStart}` : 'Cumulative net P&L', color: 'var(--color-text-primary)', points: pnl }, ...(priorLine ? [{ id: 'prior', label: 'Prior period, aligned by elapsed time', color: 'var(--color-text-tertiary)', points: priorLine, dash: '4 4', width: 1.3 }] : [])], yFmt: (v: number) => smoney(v), zero: true }
       : { series: [{ id: 'ret', label: benchmark?.series.length ? 'Portfolio time-weighted return' : 'Time-weighted return', color: 'var(--color-text-primary)', points: ret, width: benchmark?.series.length ? 2.4 : undefined }, ...(benchmark?.series ?? [])], yFmt: pctFmt, zero: true }
   const start = pts[0]?.t, end = pts.at(-1)?.t
   return (
