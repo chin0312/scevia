@@ -6,6 +6,7 @@ import { readStored, scopedKey, writeStored } from '../../lib/storage'
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Drawer, InfoTip } from '../../components/overlays'
 import { Button, Callout, Card, CardHeader, Chip, PlatformBadge, Seg, cx } from '../../components/ui'
+import { useReporting } from '../../lib/reporting'
 import { count } from '../../lib/text'
 import { readReportingPerformance, readResolved, type ResolvedSummary } from '../../data/live/research'
 import { exportEpisodes, readPositionEpisodes, readRealizedCalendar, readRealizedDay, readRealizedPeriods, type AmountEvidence, type CalendarDate, type DayPosting, type DayStatistics, type Episode, type EpisodeEvent, type EpisodeStatistics, type EpisodeQuery, type ExecutionActivity, readStoredReferenceHistory } from '../../data/live/episodes'
@@ -284,30 +285,32 @@ export function ClosedPositions({ sc, title = true }: { sc: Scope; title?: boole
 /** One episode: summary, lifecycle, its transactions (paginated, scoped to the episode) and the market reference
  *  history with the recorded executions at their own times and prices. */
 export function EpisodeDrawer({ portfolioId, episode: listed, asOf, onClose }: { portfolioId: string; episode: Episode; asOf: string; onClose: () => void }) {
+  const { currency } = useReporting()
   // List rows carry no events; the detail read returns the same episode with its posted lifecycle.
-  const full = useRead(`episode:${portfolioId}:${listed.id}:${asOf}`, () => readLivePositionTransactions(portfolioId, listed.instrument, listed.account, fetch, asOf, { episode: listed.id, limit: 1, asset: listed.asset, venue: listed.venue })
+  const full = useRead(`episode:${portfolioId}:${listed.id}:${asOf}:${currency}`, () => readLivePositionTransactions(portfolioId, listed.instrument, listed.account, fetch, asOf, { episode: listed.id, limit: 1, asset: listed.asset, venue: listed.venue, currency })
     .then((r) => r.episodes.find((x) => x.id === listed.id) ?? null))
-  const e: Episode = full.value ? { ...listed, events: full.value.events } : listed
+  const e: Episode = full.value ? { ...listed, events: full.value.events, reporting: full.value.reporting } : { ...listed, reporting: null }
   const lifecycle = full.loading ? <p className="t3 dd-note">Loading lifecycle…</p>
     : full.error ? <Callout tone="warn">Lifecycle could not be loaded. {full.error} <Button size="sm" onClick={full.retry}>Retry</Button></Callout>
-    : <Lifecycle events={e.events} asset={e.asset} />
-  const m = (d: string | null | undefined) => native(d, e.asset)
+    : <Lifecycle events={e.events} asset={e.reporting ? currency : e.asset} reporting={!!e.reporting} />
+  const m = (d: string | null | undefined) => native(d, e.reporting ? currency : e.asset)
+  const amount = (key: keyof Omit<NonNullable<Episode['reporting']>, 'netRealized'> | 'netRealized', fallback: string | null) => !full.value ? null : e.reporting ? e.reporting[key] ?? null : fallback
   const summary: Fact[] = [
     { label: 'Status', value: e.status === 'open' ? 'Open' : CLOSING[e.closing ?? 'exit'], foot: PAYOUT[e.settlement.status] || undefined },
     { label: e.openingBoundary === 'first_observed' ? 'First observed entry' : 'Opened', value: instant(e.openedAt), foot: e.opening === 'declared_opening' ? 'declared opening, acquisition time not recorded' : e.opening === 'complete_set_conversion' ? 'from a complete-set split' : undefined },
     { label: 'Closed', value: e.closedAt ? instant(e.closedAt) : 'Still open' },
     ...(e.durationMs !== null ? [{ label: 'Holding period', value: duration(e.durationMs) }] : []),
-    { label: 'Net realized', value: signedMoney(m)(e.netRealized), tone: tone(e.netRealized), foot: e.openingBoundary === 'first_observed' ? 'Results from recorded trades only' : e.netRealized == null && e.status === 'closed' ? EXCLUSION[e.eligibility] : 'after fees' },
+    { label: 'Net realized', value: signedMoney(m)(amount('netRealized', e.netRealized)), tone: tone(amount('netRealized', e.netRealized)), foot: e.openingBoundary === 'first_observed' ? 'Results from recorded trades only' : e.netRealized == null && e.status === 'closed' ? EXCLUSION[e.eligibility] : 'after fees' },
     { label: 'Return on cost', value: pct(e.returnOnCost), foot: 'net result ÷ cost with fees' },
   ]
   const performance: Fact[] = [
-    { label: 'Acquisition cost, before fees', value: m(e.grossAcquisitionCost) },
-    { label: 'Acquisition cost, with fees', value: m(e.feeInclusiveAcquisitionCost) },
-    { label: e.closing === 'settlement' ? 'Exit proceeds and payout' : 'Exit proceeds', value: m(e.exitProceeds) },
-    { label: 'Fees to open', value: m(e.acquisitionFees) },
-    { label: 'Fees to close', value: m(e.exitFees) },
-    { label: 'Gross realized', value: signedMoney(m)(e.grossRealized), tone: tone(e.grossRealized) },
-    { label: 'Net realized', value: signedMoney(m)(e.netRealized), tone: tone(e.netRealized) },
+    { label: 'Acquisition cost, before fees', value: m(amount('grossAcquisitionCost', e.grossAcquisitionCost)) },
+    { label: 'Acquisition cost, with fees', value: m(amount('feeInclusiveAcquisitionCost', e.feeInclusiveAcquisitionCost)) },
+    { label: e.closing === 'settlement' ? 'Exit proceeds and payout' : 'Exit proceeds', value: m(amount('exitProceeds', e.exitProceeds)) },
+    { label: 'Fees to open', value: m(amount('acquisitionFees', e.acquisitionFees)) },
+    { label: 'Fees to close', value: m(amount('exitFees', e.exitFees)) },
+    { label: 'Gross realized', value: signedMoney(m)(amount('grossRealized', e.grossRealized)), tone: tone(amount('grossRealized', e.grossRealized)) },
+    { label: 'Net realized', value: signedMoney(m)(amount('netRealized', e.netRealized)), tone: tone(amount('netRealized', e.netRealized)) },
     { label: 'Entries and exits', value: `${count(e.entries, 'entry')}, ${count(e.exits, 'exit')}` },
     { label: 'Contracts', value: `${e.acquiredQuantity} acquired, ${e.releasedQuantity} released` },
   ]
@@ -322,9 +325,9 @@ export function EpisodeDrawer({ portfolioId, episode: listed, asOf, onClose }: {
       body: <p className="t3 dd-note">{e.status === 'open' ? 'Current exposure, related events and cross-venue overlap are in Portfolio risk.' : 'This position no longer carries market exposure.'}</p> },
     settlement: e.settlement.status === 'not_held_to_settlement' ? (e.status === 'open' ? 'Not settled yet.' : 'Exited before settlement.') : { facts: [
       ...(e.settlement.resolvedAt ? [{ label: 'Resolved', value: instant(e.settlement.resolvedAt) }] : []),
-      { label: 'Payout due', value: m(e.settlement.entitled) },
-      { label: 'Paid', value: m(e.settlement.paid), foot: e.settlement.paidAt ? day(e.settlement.paidAt) : undefined },
-      { label: 'Pending', value: m(e.settlement.pending) },
+      { label: 'Payout due', value: m(amount('payoutDue', e.settlement.entitled)) },
+      { label: 'Paid', value: m(amount('payoutPaid', e.settlement.paid)), foot: e.settlement.paidAt ? day(e.settlement.paidAt) : undefined },
+      { label: 'Pending', value: m(amount('payoutPending', e.settlement.pending)) },
     ], body: <p className="t3 dd-note">The result is recognized when the position settles; the payout itself moves cash and adds no result.</p> },
   }
   return (
@@ -334,14 +337,15 @@ export function EpisodeDrawer({ portfolioId, episode: listed, asOf, onClose }: {
   )
 }
 
-export function Lifecycle({ events, asset }: { events: EpisodeEvent[]; asset: string }) {
+export function Lifecycle({ events, asset, reporting }: { events: EpisodeEvent[]; asset: string; reporting?: boolean }) {
   if (!events.length) return <p className="t3 dd-note">No posted lifecycle events.</p>
   return <ol className="plain-list ep-life">{events.map((x, k) => {
     const q = num(x.quantityDelta) ?? 0
+    const realized = reporting ? x.reportingRealized : x.realized
     return <li key={x.eventId + k}><span className="tnum t3">{instant(x.at)}</span>
       <span><b>{EVENT_LABEL[x.type] ?? x.type.replaceAll('_', ' ')}</b>{q !== 0 && ` ${q > 0 ? '+' : '−'}${Math.abs(q)} contracts`}{x.price != null && (x.type === 'buy' || x.type === 'sell') ? ` at ${x.price}` : x.type === 'settlement' && x.price != null ? ` at ${x.price} per contract` : ''}
         {x.evidence === 'hypothetical' && <small className="t3"> hypothetical</small>}</span>
-      <span className={cx('r tnum', tone(x.realized))}>{x.realized != null ? signedMoney((d) => native(d, asset))(x.realized) : ''}</span></li>
+      <span className={cx('r tnum', tone(realized))}>{realized != null ? signedMoney((d) => native(d, asset))(realized) : ''}</span></li>
   })}</ol>
 }
 

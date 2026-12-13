@@ -41,7 +41,7 @@ export interface DayStatistics {
   averageProfitableDay: string | null; averageLosingDay: string | null
   bestDay: { day: string; value: string } | null; worstDay: { day: string; value: string } | null
 }
-export interface EpisodeEvent { eventId: string; type: string; at: string; quantityDelta: string; realized: string | null; price: string | null; evidence: AmountEvidence | null }
+export interface EpisodeEvent { reportingRealized?: string | null; eventId: string; type: string; at: string; quantityDelta: string; realized: string | null; price: string | null; evidence: AmountEvidence | null }
 export interface Episode {
   id: string; venue: string; account: string; asset: string; instrument: string; status: 'open' | 'closed'
   opening: 'recorded_entry' | 'declared_opening' | 'complete_set_conversion'; openedAt: string; closedAt: string | null; lastActivityAt: string
@@ -53,7 +53,7 @@ export interface Episode {
   settlement: { status: 'not_held_to_settlement' | 'pending_payout' | 'paid' | 'no_payout'; resolvedAt: string | null; entitled: string; paid: string; pending: string; paidAt: string | null }
   eligibility: string; openingBoundary?: string | null; history: 'declared_complete' | 'not_declared'; amountEvidence: AmountEvidence[]
   title: string | null; outcome: string | null; market: string | null; event: string | null; category: string | null
-  reporting: { netRealized: string | null; feeInclusiveAcquisitionCost?: string | null } | null
+  reporting: { netRealized: string | null; feeInclusiveAcquisitionCost?: string | null; grossAcquisitionCost?: string | null; acquisitionFees?: string | null; exitFees?: string | null; exitProceeds?: string | null; grossRealized?: string | null; payoutDue?: string | null; payoutPaid?: string | null; payoutPending?: string | null } | null
   events: EpisodeEvent[]
 }
 export interface TradingRealized { amount: string | null; net: string | null; unrealized: string | null; unrealizedChange: string | null; known: number; missing: number; points: { at: string; amount: string | null }[] }
@@ -119,9 +119,11 @@ export function readEpisode(r: Obj): Episode {
     eligibility: s(r.eligibility) ?? 'result_unavailable', openingBoundary: s(r.openingBoundary), history: r.history === 'declared_complete' ? 'declared_complete' : 'not_declared',
     amountEvidence: (Array.isArray(r.amountEvidence) ? r.amountEvidence.filter((x): x is AmountEvidence => typeof x === 'string') : []),
     title: s(r.title), outcome: s(r.outcome), market: s(r.market), event: s(r.event), category: s(r.category),
-    reporting: isObj(r.reporting) ? { netRealized: s(r.reporting.netRealized), feeInclusiveAcquisitionCost: s(r.reporting.feeInclusiveAcquisitionCost) } : null,
+    reporting: isObj(r.reporting) ? { netRealized: s(r.reporting.netRealized), feeInclusiveAcquisitionCost: s(r.reporting.feeInclusiveAcquisitionCost), grossAcquisitionCost: s(r.reporting.grossAcquisitionCost),
+      acquisitionFees: s(r.reporting.acquisitionFees), exitFees: s(r.reporting.exitFees), exitProceeds: s(r.reporting.exitProceeds),
+      grossRealized: s(r.reporting.grossRealized), payoutDue: s(r.reporting.payoutDue), payoutPaid: s(r.reporting.payoutPaid), payoutPending: s(r.reporting.payoutPending) } : null,
     events: arr(r.events).map((e) => ({ eventId: s(e.eventId) ?? '', type: s(e.type) ?? '', at: s(e.at) ?? '', quantityDelta: s(e.quantityDelta) ?? '0',
-      realized: s(e.realized), price: s(e.price), evidence: s(e.evidence) as AmountEvidence | null })) }
+      realized: s(e.realized), reportingRealized: s(e.reportingRealized), price: s(e.price), evidence: s(e.evidence) as AmountEvidence | null })) }
 }
 
 export function readEpisodesResponse(raw: unknown): EpisodesResponse {

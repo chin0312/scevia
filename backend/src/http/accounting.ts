@@ -621,7 +621,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
     const query = z.object({ instrumentId: z.uuid(), account: z.uuid().optional(),
       asset: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/).optional(), venue: z.string().min(1).max(160).optional(),
-      asOf: z.iso.datetime({ offset: true }).optional(), episode: z.string().regex(/^[0-9a-f]{32}$/).optional(),
+      currency: reportingCurrency.optional(), asOf: z.iso.datetime({ offset: true }).optional(), episode: z.string().regex(/^[0-9a-f]{32}$/).optional(),
       limit: z.coerce.number().int().min(1).max(100).default(30),
       offset: z.coerce.number().int().min(0).max(10000).default(0) }).strict().safeParse(request.query)
     if (!query.success || (query.data.asOf && Date.parse(query.data.asOf) > Date.now())) {
@@ -687,17 +687,53 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           [catalog.title, catalog.eventUpdatedAt <= cutoff ? catalog.eventTitle : null].filter(Boolean).join(' ')),
         venue: catalog.venue, settlementAsset: catalog.asset, outcome: catalog.outcome }
       }
-      return { catalog: catalog ? { marketId: catalog.marketId, eventId: catalog.eventId } : null, classification, context: query.data.asOf ? 'historical_reconstruction' : 'current_reconstruction', asOf,
+      const show = records.slice(offset, offset + limit)
+      const assets = holdings.map((row) => row.asset).concat(episodes.map((row) => row.asset),
+        show.flatMap(({ adjusted }) => adjusted.feeAsset ? [adjusted.asset, adjusted.feeAsset] : [adjusted.asset]))
+      const convert = await translator(tx, request.principalId!, query.data.currency, asOf, asOf, assets, [asOf])
+      const amount = (asset: string, value: string | null) => convert?.(asset, asOf, value) ?? null
+      const reporting = convert ? {
+        currency: query.data.currency!,
+        holding: holdings.length === 1 ? (() => {
+          const row = holdings[0]!
+          const p = row.trackedPerformance
+          return {
+            basis: amount(row.asset, row.basis),
+            marketValue: amount(row.asset, row.marketValue),
+            grossUnrealized: amount(row.asset, p.grossUnrealized),
+            netUnrealized: amount(row.asset, p.netUnrealized),
+            grossRealized: amount(row.asset, p.grossRealized),
+            netRealized: amount(row.asset, p.netRealized),
+            acquisitionFees: amount(row.asset, p.acquisitionFees),
+          }
+        })() : null,
+      } : null
+      return { reporting, catalog: catalog ? { marketId: catalog.marketId, eventId: catalog.eventId } : null, classification, context: query.data.asOf ? 'historical_reconstruction' : 'current_reconstruction', asOf,
         portfolioId, instrumentId, account: account ?? null,
         mode: input.paper ? 'paper' : input.demoCapture ? 'sample' : 'actual',
-        holdings, episodes,
+        holdings, episodes: convert ? episodes.map((row) => ({ ...row, events: row.events.map((event) => ({ ...event, reportingRealized: amount(row.asset, event.realized) })), reporting: {
+          netRealized: amount(row.asset, row.netRealized),
+          grossRealized: amount(row.asset, row.grossRealized),
+          feeInclusiveAcquisitionCost: amount(row.asset, row.feeInclusiveAcquisitionCost),
+          grossAcquisitionCost: amount(row.asset, row.grossAcquisitionCost),
+          acquisitionFees: amount(row.asset, row.acquisitionFees),
+          exitFees: amount(row.asset, row.exitFees),
+          exitProceeds: amount(row.asset, row.exitProceeds),
+          payoutDue: amount(row.asset, row.settlement.entitled),
+          payoutPaid: amount(row.asset, row.settlement.paid),
+          payoutPending: amount(row.asset, row.settlement.pending),
+        } })) : episodes,
         episode: selectedEpisode?.id ?? null,
         transactions: { total: records.length, limit, offset,
           membership: selectedEpisode ? 'ledger_event_sources' : 'position',
           // Position records that belong to no posted event (excluded, duplicate, unresolved or conflicting evidence).
           unassociated: { total: unassociated.length, inclusion: [...new Set(unassociated.map((row) => row.inclusion))].sort() },
-          items: records.slice(offset, offset + limit).map((row) => ({
-            key: row.key, inclusion: row.inclusion, observation: row.adjusted, episodes: row.link.episodes, association: row.link.association,
+          items: show.map((row) => ({
+            key: row.key, inclusion: row.inclusion, observation: row.adjusted,
+            reporting: convert ? { amount: amount(row.adjusted.asset, row.adjusted.amount),
+              fee: amount(row.adjusted.feeAsset ?? row.adjusted.asset, row.adjusted.fee),
+              price: amount(row.adjusted.asset, row.adjusted.price) } : null,
+            episodes: row.link.episodes, association: row.link.association,
           })) } }
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
   })
