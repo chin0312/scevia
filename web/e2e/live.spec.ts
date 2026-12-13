@@ -146,6 +146,7 @@ test('Analytics: trading statistics and the daily realized calendar read the bac
       historyCoverage: { declaredComplete: 1, total: 1 }, reporting: { currency: 'USD', missingReference: 1, netRealized: null, knownSubtotal: null, postings: 1, completeness: 'no_known_amounts' },
       totals: [{ asset: 'USDC', netRealized: '1', knownSubtotal: '1', postings: 1, completeness: 'complete', realizedDays: 1, unknownPostings: 0 }],
       days: [{ day: '2026-12-02', reporting: { netRealized: null, postings: 0, completeness: 'no_realization' }, assets: [asset('USDC', 'executions_without_realization', null, null)] },
+        { day: '2026-12-05', reporting: { netRealized: '0', postings: 0, completeness: 'no_realization' }, assets: [asset('USDC', 'executions_without_realization', '0', '0')] },
         { day: '2026-12-06', reporting: { netRealized: null, postings: 1, completeness: 'no_known_amounts' }, assets: [asset('USDC', 'complete', '1', null)] }] } }
     // The day drill-down lists the actual postings: two partial exits (+0.4 and +0.6), never the position's total.
     if (path.endsWith('/analytics/realized-day')) return { body: { day: q.get('day'), summary: { day: q.get('day'), assets: [asset('USDC', 'complete', '1', null)] },
@@ -175,7 +176,8 @@ test('Analytics: trading statistics and the daily realized calendar read the bac
   expect(await card.evaluate((el) => Boolean(el.compareDocumentPosition(document.querySelector('#pnl-calendar')!) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true)
   const cal = page.locator('#pnl-calendar')
   // A day without a USD reference has no figure; a day before the Analytics period can't be opened.
-  await expect(cal.getByRole('gridcell', { name: /^Dec 6, 2026: result in the day breakdown, incomplete/ })).toContainText('View')
+  await expect(cal.getByRole('gridcell', { name: /^Dec 6, 2026: result in the day breakdown, incomplete/ })).toContainText('—')
+  await expect(cal.getByRole('gridcell', { name: /^Dec 5, 2026:.*0\.00/ })).toContainText('$0.00')
   await expect(cal.getByRole('gridcell', { name: /^Dec 2, 2026: outside the period/ })).toBeDisabled()
   await expect(cal).not.toContainText('+1.00 USDC')
   await cal.getByRole('gridcell', { name: /^Dec 6, 2026/ }).click()
