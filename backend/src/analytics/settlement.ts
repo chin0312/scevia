@@ -8,12 +8,13 @@ export interface SettlementConstraint { left: string; right: string; kind: 'equi
 const validIdentity = (value: unknown): value is string =>
   typeof value === 'string' && value.length <= 160 && value.trim().length > 0
 
-function financialDecimal(value: unknown) {
+function financialDecimal(value: unknown, converted = false) {
   // Bound precision and magnitude before Decimal parsing and fixed-point serialization.
-  return typeof value === 'string' && /^-?\d{1,40}(?:\.\d{1,30})?(?![\s\S])/.test(value) ? new D(value) : null
+  const pattern = converted ? /^-?\d{1,40}(?:\.\d{1,90})?(?![\s\S])/ : /^-?\d{1,40}(?:\.\d{1,30})?(?![\s\S])/
+  return typeof value === 'string' && pattern.test(value) ? new D(value) : null
 }
 
-function invalidInput(groups: BinaryGroup[], constraints: SettlementConstraint[], ids: Set<string>) {
+function invalidInput(groups: BinaryGroup[], constraints: SettlementConstraint[], ids: Set<string>, converted: boolean) {
   const assets = new Set(groups.map((group) => group.asset))
   if (assets.size > 1 || [...assets].some((asset) => asset !== undefined && !validIdentity(asset))) return 'incompatible_settlement_assets'
   const instruments = new Set<string>()
@@ -24,7 +25,7 @@ function invalidInput(groups: BinaryGroup[], constraints: SettlementConstraint[]
     if (instruments.has(group.yes) || instruments.has(group.no)) return 'conflicting_instrument_assignment'
     instruments.add(group.yes)
     instruments.add(group.no)
-    const payout = financialDecimal(group.unitPayout === undefined ? '1' : group.unitPayout)
+    const payout = financialDecimal(group.unitPayout === undefined ? '1' : group.unitPayout, converted)
     if (!payout || !payout.gt(0)) return 'invalid_payout_unit'
     for (const leg of group.legs) {
       if (!leg || ![group.yes, group.no].includes(leg.instrument)
@@ -33,7 +34,7 @@ function invalidInput(groups: BinaryGroup[], constraints: SettlementConstraint[]
       const quantity = financialDecimal(leg.quantity)
       if (!quantity || quantity.lt(0)) return 'invalid_quantity'
       if (leg.mark !== null) {
-        const mark = financialDecimal(leg.mark)
+        const mark = financialDecimal(leg.mark, converted)
         if (!mark || mark.lt(0) || mark.gt(payout)) return 'invalid_reference_mark'
       }
     }
@@ -44,7 +45,7 @@ function invalidInput(groups: BinaryGroup[], constraints: SettlementConstraint[]
 }
 
 /** Each reviewed group pays one unit to the winning side and zero to the other. */
-export function settlementRisk(groups: BinaryGroup[], constraints: SettlementConstraint[], missingRules: string[] = []) {
+export function settlementRisk(groups: BinaryGroup[], constraints: SettlementConstraint[], missingRules: string[] = [], converted = false) {
   if (!Array.isArray(groups) || !Array.isArray(constraints) || !Array.isArray(missingRules) || groups.some((group) => !group)) {
     return { status: 'unavailable' as const, reason: 'invalid_rule_input' }
   }
@@ -56,7 +57,7 @@ export function settlementRisk(groups: BinaryGroup[], constraints: SettlementCon
   if (ids.size !== groups.length + missingRules.length || [...ids].some((id) => !validIdentity(id))) {
     return { status: 'unavailable' as const, reason: 'invalid_group_identity' }
   }
-  const invalid = invalidInput(groups, constraints, ids)
+  const invalid = invalidInput(groups, constraints, ids, converted)
   if (invalid) return { status: 'unavailable' as const, reason: invalid }
   const neighbors = new Map(marketIds.map((id) => [id, new Set<string>()]))
   for (const { left, right } of constraints) {

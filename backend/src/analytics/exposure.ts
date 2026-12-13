@@ -319,6 +319,6 @@ export function jointSettlement(parts: Array<{ asset: string; rate: string | nul
   const missing = [...new Set(parts.flatMap((part) => part.jointInputs.missing))].filter((id) => !groups.has(id))
   const ids = new Set([...groups.keys(), ...missing])
   return settlementRisk([...groups.values()], [...constraints.values()].filter((edge) => ids.has(edge.left) && ids.has(edge.right))
-    .map(({ left, right, kind }) => ({ left, right, kind })), missing)
+    .map(({ left, right, kind }) => ({ left, right, kind })), missing, true)
 }
 
