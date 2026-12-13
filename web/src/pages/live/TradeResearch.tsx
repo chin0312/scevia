@@ -34,11 +34,11 @@ function useRead<T>(key: string, read: () => Promise<T>, enabled = true) {
 
 /** `asset: null` is the whole portfolio: grouped results come in `currency` (the backend converts each exit at its
  *  own cutoff); each fill keeps its own native amounts. `unit` is what grouped amounts are shown in. */
-interface Q { revision?: string; portfolioId: string; asset: string | null; currency: string | null; venue?: string | null; unit: string; asOf: string; from: string }
+interface Q { revision?: string; fxAsOf?: string; portfolioId: string; asset: string | null; currency: string | null; venue?: string | null; unit: string; asOf: string; from: string }
 /** One backend read for a grouping; keyed by everything that scopes the result. */
 function useResearch(q: Q, group: ResearchGroup, second: ResearchGroup | '', page = 0, limit = PAGE, enabled = true) {
-  const key = JSON.stringify([q.portfolioId, q.revision, q.asset, q.currency, q.venue, q.asOf, q.from, group, second, page, limit])
-  return useRead<TradeResearch>(key, () => readTradeResearch(q.portfolioId, { asset: q.asset, currency: q.currency, translation: 'cutoff', ...(q.venue ? { venue: q.venue } : {}), asOf: q.asOf, from: q.from, groupBy: group, ...(second ? { secondaryGroupBy: second } : {}), offset: page * limit, limit }), enabled)
+  const key = JSON.stringify([q.portfolioId, q.revision, q.fxAsOf, q.asset, q.currency, q.venue, q.asOf, q.from, group, second, page, limit])
+  return useRead<TradeResearch>(key, () => readTradeResearch(q.portfolioId, { asset: q.asset, currency: q.currency, translation: 'cutoff', fxAsOf: q.fxAsOf, ...(q.venue ? { venue: q.venue } : {}), asOf: q.asOf, from: q.from, groupBy: group, ...(second ? { secondaryGroupBy: second } : {}), offset: page * limit, limit }), enabled)
 }
 
 function labeler(r: TradeResearch | null | undefined) {
@@ -56,11 +56,11 @@ function Loading({ cur, retry, children }: { cur: { v: TradeResearch | null; err
   return <>{children(cur.v)}</>
 }
 
-export function TradeResearchCard({ revision, portfolioId, asset, venue, currency, asOf, from }: { revision?: string; portfolioId: string; asset: string | null; venue?: string | null; currency: string; asOf: string; from: string | null }) {
+export function TradeResearchCard({ revision, fxAsOf, portfolioId, asset, venue, currency, asOf, from }: { revision?: string; fxAsOf?: string; portfolioId: string; asset: string | null; venue?: string | null; currency: string; asOf: string; from: string | null }) {
   const { ref, ready } = useApproachingSection()
   if (!from) return null
   return <section id="research" ref={ref} className="card anchor">
-    <TradeResearchViews ready={ready} q={{ revision, portfolioId, asset, currency: asset ? null : currency, venue, unit: asset ?? currency, asOf, from }} />
+    <TradeResearchViews ready={ready} q={{ revision, fxAsOf, portfolioId, asset, currency: asset ? null : currency, venue, unit: asset ?? currency, asOf, from }} />
   </section>
 }
 

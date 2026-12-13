@@ -43,8 +43,8 @@ const EVENT_LABEL: Record<string, string> = { buy: 'Buy', sell: 'Sell', opening_
 export const episodeTitle = (e: Pick<Episode, 'title' | 'outcome'>) => `${e.title ?? 'Unnamed market'}${e.outcome ? ` (${e.outcome.toUpperCase()})` : ''}`
 const exclusionText = (rows: { reason: string; count: number }[]) => rows.map((r) => `${r.count} with ${EXCLUSION[r.reason] ?? r.reason.replaceAll('_', ' ')}`).join(', ')
 
-interface Scope { translation?: 'cutoff'; portfolioId: string; from: string; asOf: string; asset: string | null; currency: string; venue?: string | null; accounts?: string; revision?: string }
-const query = (sc: Scope, extra: Partial<EpisodeQuery> = {}): EpisodeQuery => ({ from: sc.from, asOf: sc.asOf, asset: sc.asset, currency: sc.asset ? null : sc.currency, venue: sc.venue ?? null, accounts: sc.accounts, translation: sc.translation, ...extra })
+interface Scope { translation?: 'cutoff'; fxAsOf?: string; portfolioId: string; from: string; asOf: string; asset: string | null; currency: string; venue?: string | null; accounts?: string; revision?: string }
+const query = (sc: Scope, extra: Partial<EpisodeQuery> = {}): EpisodeQuery => ({ from: sc.from, asOf: sc.asOf, asset: sc.asset, currency: sc.asset ? null : sc.currency, venue: sc.venue ?? null, accounts: sc.accounts, translation: sc.translation, fxAsOf: sc.fxAsOf, ...extra })
 
 function ReadState({ loading, error, retry, what, h = 120 }: { loading: boolean; error: string | null; retry: () => void; what: string; h?: number }) {
   if (loading) return <div className="card-b"><div className="skeleton" style={{ height: h }} aria-busy="true" aria-label={`Loading ${what}`} /></div>
@@ -559,7 +559,7 @@ function DailyRealizedCalendar({ sc, month, onMonth }: { sc: Scope & { through: 
   const last = monthOf(sc.through), earliest = monthOf(periodStart)
   const [sel, setSel] = useState<string | null>(null)
   const whole = !sc.asset
-  const r = useRead(JSON.stringify(['calendar', sc, month]), () => readRealizedCalendar(sc.portfolioId, { month, from: sc.from, asOf: sc.asOf, ...(sc.through === sc.asOf ? {} : { through: sc.through }), asset: sc.asset, currency: whole ? sc.currency : null, venue: sc.venue ?? null, accounts: sc.accounts, translation: sc.translation }))
+  const r = useRead(JSON.stringify(['calendar', sc, month]), () => readRealizedCalendar(sc.portfolioId, { month, from: sc.from, asOf: sc.asOf, ...(sc.through === sc.asOf ? {} : { through: sc.through }), asset: sc.asset, currency: whole ? sc.currency : null, venue: sc.venue ?? null, accounts: sc.accounts, translation: sc.translation, fxAsOf: sc.fxAsOf }))
   const c = r.value
   // One unit per calendar: the reporting currency for the whole portfolio, the asset for one settlement asset.
   const unit: Money = whole ? (d) => (num(d) == null ? 'Unavailable' : reporting(num(d)!, sc.currency)) : (d) => native(d, sc.asset!)
@@ -623,7 +623,7 @@ const DAY_PAGE = 25
 function CalendarDay({ sc, d, unit, whole }: { sc: Scope & { through: string }; d: CalendarDate; unit: Money; whole: boolean }) {
   const [page, setPage] = useState(0)
   useEffect(() => setPage(0), [d.day])
-  const q = { day: d.day, from: sc.from, asOf: sc.asOf, ...(sc.through === sc.asOf ? {} : { through: sc.through }), asset: sc.asset, currency: whole ? sc.currency : null, venue: sc.venue ?? null, accounts: sc.accounts, translation: sc.translation, offset: page * DAY_PAGE, limit: DAY_PAGE }
+  const q = { day: d.day, from: sc.from, asOf: sc.asOf, ...(sc.through === sc.asOf ? {} : { through: sc.through }), asset: sc.asset, currency: whole ? sc.currency : null, venue: sc.venue ?? null, accounts: sc.accounts, translation: sc.translation, fxAsOf: sc.fxAsOf, offset: page * DAY_PAGE, limit: DAY_PAGE }
   const r = useRead(JSON.stringify(['realized-day', sc.portfolioId, q]), () => readRealizedDay(sc.portfolioId, q))
   const [open, setOpen] = useState<Episode | null>(null)
   const [opening, setOpening] = useState<string | null>(null)

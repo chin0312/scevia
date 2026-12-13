@@ -14,19 +14,20 @@ import { assetDisplay, isVirtualAsset } from '../data/venues'
    each valuation date (the backend supplies it); a constant-rate view must say so. */
 
 /** Currencies the product can represent and format (an existing value in any of them can still be shown). */
-export type CurrencyCode = 'USD' | 'EUR' | 'GBP' | 'SGD' | 'MYR'
+export type CurrencyCode = 'USD' | 'EUR' | 'GBP' | 'SGD' | 'MYR' | 'USDC'
 /** Reporting currencies users can choose. Starts with USD (default), EUR and GBP; more are added when there is real
  *  demand and reliable reference coverage. The backend schema may accept more; that doesn't make them selectable. */
-export type ReportingCurrency = 'USD' | 'EUR' | 'GBP'
+export type ReportingCurrency = 'USD' | 'EUR' | 'GBP' | 'USDC'
 export interface CurrencyInfo { code: CurrencyCode; name: string; symbol: string }
 export const ALL_CURRENCIES: CurrencyInfo[] = [
   { code: 'USD', name: 'US Dollar', symbol: '$' },
   { code: 'EUR', name: 'Euro', symbol: '€' },
   { code: 'GBP', name: 'British Pound', symbol: '£' },
+  { code: 'USDC', name: 'USD Coin', symbol: 'USDC ' },
   { code: 'SGD', name: 'Singapore Dollar', symbol: 'S$' },
   { code: 'MYR', name: 'Malaysian Ringgit', symbol: 'RM' },
 ]
-export const REPORTING_CURRENCIES: ReportingCurrency[] = ['USD', 'EUR', 'GBP']
+export const REPORTING_CURRENCIES: ReportingCurrency[] = ['USD', 'EUR', 'GBP', 'USDC']
 export const CURRENCIES = ALL_CURRENCIES.filter((c) => (REPORTING_CURRENCIES as string[]).includes(c.code))
 export const currencyInfo = (c: string) => ALL_CURRENCIES.find((x) => x.code === c) ?? ALL_CURRENCIES[0]
 export const isReportingCurrency = (v: unknown): v is ReportingCurrency => (REPORTING_CURRENCIES as unknown[]).includes(v)
@@ -126,6 +127,12 @@ export function fixtureFx(today = FIXTURE_DATE, prefs: FxPreferences = AUTO_FX, 
       if (base === quote) return ref(base, quote, 1, 'fiat', null, 'identity')
       // A virtual denomination has no exchange rate in either direction.
       if (isVirtualAsset(base) || isVirtualAsset(quote)) return { ...ref(base, quote, null, 'fiat', null, 'unsupported'), source: 'none', sourceName: 'none', methodology: 'virtual_denomination_not_convertible' }
+      if (quote === 'USDC') {
+        const target = toUsd('USDC')
+        const source = base in table ? ref(base, 'USD', 1 / table[base].rate, 'fiat', table[base].observedAt) : toUsd(base)
+        const rate = source.rate != null && target.rate != null ? source.rate / target.rate : null
+        return { ...target, base, quote, rate, freshness: rate == null ? 'unavailable' : source.freshness === 'stale' ? 'stale' : target.freshness }
+      }
       if (quote === 'USD') return toUsd(base)
       if (base === 'USD') return fromUsd(quote)
       const a = toUsd(base), b = fromUsd(quote)

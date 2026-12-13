@@ -176,7 +176,7 @@ export function readEpisodesResponse(raw: unknown): EpisodesResponse {
 }
 
 export interface EpisodeQuery {
-  translation?: 'cutoff'
+  translation?: 'cutoff'; fxAsOf?: string
   from: string; asOf: string; asset?: string | null; currency?: string | null; venue?: string | null; accounts?: string | null
   status?: 'closed' | 'open' | 'all'; settlement?: 'exit' | 'settlement' | 'pending_payout' | null; result?: 'profitable' | 'losing' | 'breakeven' | 'excluded' | null
   /** `summary`: figures only; `items`: the paged list only (pagination never reloads the statistics). */
@@ -185,7 +185,7 @@ export interface EpisodeQuery {
 }
 export function episodeParams(q: EpisodeQuery) {
   const p = new URLSearchParams({ from: q.from, asOf: q.asOf })
-  for (const k of ['translation', 'asset', 'currency', 'venue', 'accounts', 'status', 'settlement', 'result', 'search', 'sort', 'direction', 'view'] as const) {
+  for (const k of ['translation', 'fxAsOf', 'asset', 'currency', 'venue', 'accounts', 'status', 'settlement', 'result', 'search', 'sort', 'direction', 'view'] as const) {
     const v = q[k]
     if (v) p.set(k, String(v))
   }
@@ -231,9 +231,9 @@ export function readCalendarResponse(raw: unknown): RealizedCalendar {
     period: { from: s(obj(raw.period).from), asOf: s(obj(raw.period).asOf) ?? s(raw.through) ?? '' },
     firstActivityAt: s(raw.firstActivityAt) }
 }
-interface DayScope { translation?: 'cutoff'; asOf: string; through?: string; from?: string | null; asset?: string | null; currency?: string | null; venue?: string | null; accounts?: string | null }
+interface DayScope { translation?: 'cutoff'; fxAsOf?: string; asOf: string; through?: string; from?: string | null; asset?: string | null; currency?: string | null; venue?: string | null; accounts?: string | null }
 const scopeParams = (p: URLSearchParams, q: DayScope) => {
-  for (const k of ['translation', 'from', 'through', 'asset', 'currency', 'venue', 'accounts'] as const) if (q[k]) p.set(k, q[k]!)
+  for (const k of ['translation', 'fxAsOf', 'from', 'through', 'asset', 'currency', 'venue', 'accounts'] as const) if (q[k]) p.set(k, q[k]!)
   return p
 }
 export function readRealizedCalendar(portfolioId: string, q: DayScope & { month: string }, t: typeof fetch = fetch) {

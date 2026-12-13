@@ -7,7 +7,8 @@ import { polygonPusd } from '../providers/polymarket/collateral.js'
 import { solanaJupUsdMint } from '../providers/jupiter/prediction.js'
 import { fxReferences } from '../db/schema.js'
 
-export const reportingCurrency = z.enum(['USD', 'SGD', 'EUR', 'GBP', 'MYR'])
+const fiatReportingCurrencies = ['USD', 'SGD', 'EUR', 'GBP', 'MYR'] as const
+export const reportingCurrency = z.enum([...fiatReportingCurrencies, 'USDC'])
 export const fiatReferenceSource = z.enum(['ecb_euro_reference'])
 export const stablecoinReferenceSource = z.enum(['kraken_usdc_usd_ohlc', 'coingecko_polygon_pusd_usd', 'coingecko_polygon_pusd_usd_daily',
   'coingecko_solana_jupusd_usd', 'coingecko_solana_jupusd_usd_daily'])
@@ -41,7 +42,7 @@ export const referenceFamily = (source: string) => source === 'coingecko_polygon
 export const fxEvidenceMode = z.enum(['knowledge', 'retrospective'])
 export type FxMode = z.infer<typeof fxEvidenceMode>
 export const referenceInput = z.object({
-  base: z.enum(['USD', 'SGD', 'EUR', 'GBP', 'MYR', 'USDC', 'PUSD', 'JUPUSD']), quote: reportingCurrency,
+  base: z.enum(['USD', 'SGD', 'EUR', 'GBP', 'MYR', 'USDC', 'PUSD', 'JUPUSD']), quote: z.enum(fiatReportingCurrencies),
   rate: z.string().regex(/^\d{1,12}(?:\.\d{1,18})?$/).refine((rate) => new Decimal(rate).gt(0)),
   source: z.string().min(1).max(120), methodology: z.enum(['fiat_reference', 'stablecoin_market_reference']),
   tokenIdentity: z.union([z.object({ chain: z.literal('polygon-pos'), contract: z.enum([polygonPusd, defillamaContracts.USDC]),
@@ -177,6 +178,10 @@ export function selectRate(rows: FxRows, base: string, quote: string, asOf: stri
   }
   if (!path.length && !conflict && isStablecoin(base) && !['USD', 'EUR'].includes(quote)) {
     const a = edge(base, 'USD'); const b = edge('USD', 'EUR'); const c = edge('EUR', quote)
+    if (a && b && c) path = [a, b, c]
+  }
+  if (!path.length && !conflict && quote === 'USDC' && base !== 'USD' && base !== 'EUR') {
+    const a = edge(base, 'EUR'); const b = edge('EUR', 'USD'); const c = edge('USD', quote)
     if (a && b && c) path = [a, b, c]
   }
   const previous = directLastKnown as Orientation | null

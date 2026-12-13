@@ -55,7 +55,7 @@ export default function LiveAnalytics() {
   const compare = compareOn && !!prior
 
   const hasPeriod = !!range.from && range.from < range.to
-  const sc = hasPeriod ? { portfolioId: live.portfolioId, from: range.from!, asOf: range.to, asset, currency, venue, revision, translation: 'cutoff' as const } : null
+  const sc = hasPeriod ? { portfolioId: live.portfolioId, from: range.from!, asOf: range.to, asset, currency, venue, revision, translation: 'cutoff' as const, fxAsOf: asOf } : null
   const tradingScope = sc && period === 'All' && start ? { ...sc, from: new Date(Date.parse(start) - 1).toISOString() } : sc
   const summary = useTradingSummary(tradingScope)
   const params = (from: string, asOf: string) => ({ from, asOf, currency, ...(venue ? { venue } : {}) })
@@ -144,8 +144,8 @@ export default function LiveAnalytics() {
           <AllAssetsComposition scopes={live.scopes.flatMap((sc) => (sc.exposure.ok ? [{ asset: sc.asset, exp: sc.exposure.value }] : []))} portfolioId={live.portfolioId} asOf={asOf} from={range.from} through={range.to} currency={currency} venue={venue} revision={revision} />
         </section>
 
-        {range.from && Date.parse(range.from) < Date.parse(range.to) && <LiveAttribution portfolioId={live.portfolioId} pts={pts} asOf={range.to} from={range.from} currency={currency} asset={asset} venue={venue} smoney={smoney} revision={revision} initial={settings.defaultGrouping === 'platform' ? 'Platform' : 'Category'} />}
-        {range.from && Date.parse(range.from) < Date.parse(range.to) && <TradeResearchCard revision={revision} portfolioId={live.portfolioId} asset={asset} venue={venue} currency={currency} asOf={range.to} from={range.from} />}
+        {range.from && Date.parse(range.from) < Date.parse(range.to) && <LiveAttribution portfolioId={live.portfolioId} pts={pts} asOf={range.to} from={range.from} currency={currency} asset={asset} venue={venue} smoney={smoney} revision={revision} fxAsOf={asOf} initial={settings.defaultGrouping === 'platform' ? 'Platform' : 'Category'} />}
+        {range.from && Date.parse(range.from) < Date.parse(range.to) && <TradeResearchCard revision={revision} fxAsOf={asOf} portfolioId={live.portfolioId} asset={asset} venue={venue} currency={currency} asOf={range.to} from={range.from} />}
       </main>
     </div>
   )

@@ -50,6 +50,16 @@ describe('reporting performance', () => {
     expect(selectRate([archived], 'EUR', 'USD', '2026-01-01T00:00:00.000Z', { mode: 'retrospective' }).rate).toBeNull()
   })
 
+  it('reports in USDC using the inverse market reference instead of assuming dollar parity', () => {
+    const cutoff = '2026-01-02T12:00:00.000Z'
+    const rate = { revision: 'usdc-market', base: 'USDC', quote: 'USD', rate: '0.8',
+      source: 'kraken_usdc_usd_ohlc', methodology: 'stablecoin_market_reference',
+      observedAt: new Date('2026-01-02T10:00:00.000Z'), retrievedAt: new Date('2026-01-02T10:01:00.000Z') }
+    expect(selectRate([rate], 'USD', 'USDC', cutoff)).toMatchObject({ rate: '1.25', legs: [{ inverted: true }] })
+    expect(reportAmounts([rate], [{ asset: 'USD', value: '8' }, { asset: 'USDC', value: '1' }], 'USDC', cutoff).completeValue).toBe('11')
+    expect(selectRate([rate], 'USD', 'USDC', '2026-01-04T12:00:00.000Z').rate).toBeNull()
+  })
+
   it('uses the previous ECB business-day reference over a weekend without backdating retrieval', () => {
     const weekend = '2026-11-22T00:00:00.000Z'
     const friday = { revision: 'friday', base: 'EUR', quote: 'GBP', rate: '0.83735', source: 'ecb_euro_reference',

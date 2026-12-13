@@ -18,14 +18,14 @@ type By = (typeof BY)[number]
 const GROUP: Record<By, ResearchGroup> = { Category: 'category', Platform: 'venue', Market: 'market', Side: 'outcome', Account: 'account' }
 const keyOf = (by: By, f: ExitFill) => (by === 'Category' ? f.category : by === 'Platform' ? f.venue : by === 'Market' ? f.market : by === 'Side' ? f.outcome : f.account)
 
-export function LiveAttribution({ portfolioId, pts, asOf, from, currency, asset, venue, smoney, revision, initial }: {
+export function LiveAttribution({ portfolioId, pts, asOf, from, currency, asset, venue, smoney, revision, fxAsOf, initial }: {
   portfolioId: string; pts: ReportPoint[]; asOf: string; from: string; currency: string; asset: string | null; venue?: string | null
-  smoney: (n: number) => string; revision?: string; initial: 'Category' | 'Platform'
+  smoney: (n: number) => string; revision?: string; fxAsOf?: string; initial: 'Category' | 'Platform'
 }) {
   const [by, setBy] = useState<By>(initial)
   const [all, setAll] = useState(false)
   const [selection, setOpen] = useState<{ key: string; id: string | null; title: string; page: number } | null>(null)
-  const q = { asset, currency: asset ? null : currency, translation: 'cutoff' as const, ...(venue ? { venue } : {}), asOf, from, groupBy: GROUP[by], offset: 0, limit: 1 }
+  const q = { asset, currency: asset ? null : currency, translation: 'cutoff' as const, fxAsOf, ...(venue ? { venue } : {}), asOf, from, groupBy: GROUP[by], offset: 0, limit: 1 }
   const key = JSON.stringify(['attr', portfolioId, q, revision])
   const open = selection?.key === key ? selection : null
   useEffect(() => { setOpen(null) }, [key])

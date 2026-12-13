@@ -77,10 +77,10 @@ export function useBenchmarks({ portfolioId, from, to, currency, whole, revision
   const ids = sel.map((x) => x.id)
   const [picking, setPicking] = useState(false)
   // Nothing is requested until the capability is confirmed, even with a selection restored from this session.
-  const key = offer?.enabled === true && whole && from && ids.length ? JSON.stringify(['bench', portfolioId, revision, from, to, currency, ids]) : null
+  const key = offer?.enabled === true && currency !== 'USDC' && whole && from && ids.length ? JSON.stringify(['bench', portfolioId, revision, from, to, currency, ids]) : null
   const r = useRead(key, () => readBenchmarkComparison(portfolioId, { from: from!, asOf: to, currency, ids }))
   const c = r.value
-  if (!offer?.enabled) return null
+  if (!offer?.enabled || currency === 'USDC') return null
   const max = Math.min(offer.maxAssets, BENCHMARK_COLORS.length)
   const rowOf = (id: string) => c?.rows.find((x) => x.id === id) ?? null
   const remove = (id: string) => update((xs) => xs.filter((x) => x.id !== id))
