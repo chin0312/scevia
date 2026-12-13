@@ -131,20 +131,20 @@ export function useWholeScopes(live: LivePortfolio, history: boolean): LiveScope
   return live.scopes.map((sc) => (sc.performance.ok || sc.performance.code !== 'load_on_platform_selection' ? sc
     : { ...sc, performance: { ok: false, kind: 'not_eligible', code: 'loading_scope' } }))
 }
-export function useScope(live: LivePortfolio, history = true) {
+export function useScope(live: LivePortfolio, history = true, loadNative = true) {
   const venues = live.venues.map((v) => v.venue).sort((a, b) => VENUE_ORDER.indexOf(a) - VENUE_ORDER.indexOf(b) || a.localeCompare(b))
   const chosen = useSyncExternalStore(subscribeScope, () => scopeChoice.get(live.portfolioId) ?? ALL_ASSETS)
   const venue = venues.includes(chosen) && venues.length > 1 ? chosen : null
   const [loaded, setLoaded] = useState<{ loader: LivePortfolio['loadVenue']; venue: string; scopes: LiveScope[] }>()
   const loader = live.loadVenue
   useEffect(() => {
-    if (!loader || !venue) return
+    if (!loader || !venue || !loadNative) return
     let active = true
     void loader(venue, history).then((scopes) => {
       if (active) setLoaded({ loader, venue, scopes })
     }, () => undefined)
     return () => { active = false }
-  }, [loader, venue, history])
+  }, [loader, venue, history, loadNative])
   const own = venue
     ? loaded && loaded.loader === loader && loaded.venue === venue ? loaded.scopes : live.venues.find((v) => v.venue === venue)!.scopes
     : live.scopes

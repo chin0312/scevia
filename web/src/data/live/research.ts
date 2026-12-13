@@ -28,8 +28,8 @@ export interface ExitFill { id: string; at: string; venue: string; asset: string
   entryExecutionPriceBand: string | null; meanAcquisitionAgeMs: string | null; holdingDurationBand: string | null
   /** The exit's fill role as the venue reported it; 'unknown' when not reported. */
   liquidityRole: 'maker' | 'taker' | 'unknown' }
-export interface ResearchGroupRow { id: string | null; secondaryId: string | null; sampleCount: number; eligibleCount: number; winningCount: number; excludedCount: number; winRate: string | null; knownNetRealized: string | null }
-export interface TradeResearch { from: string; asOf: string; sampleCount: number; postedCount: number; missingBasis: number; missingFee: number; availability: string; groups: ResearchGroupRow[]; items: ExitFill[]; total: number; offset: number; limit: number
+export interface ResearchGroupRow { title?: string | null; venue?: string | null; id: string | null; secondaryId: string | null; sampleCount: number; eligibleCount: number; winningCount: number; excludedCount: number; winRate: string | null; knownNetRealized: string | null }
+export interface TradeResearch { totalNetRealized?: string | null; from: string; asOf: string; sampleCount: number; postedCount: number; missingBasis: number; missingFee: number; availability: string; groups: ResearchGroupRow[]; items: ExitFill[]; total: number; offset: number; limit: number
   methodology: string | null; cohortBoundaries: string | null; evidenceRevision: string | null
   holdingDuration: { methodology: string | null; available: number; unavailable: number } | null
   distribution: { basis: string | null; winRate: string | null; gains: number; losses: number; breakeven: number; unavailable: number } | null
@@ -52,15 +52,15 @@ const fill = (i: Obj): ExitFill | null => {
 }
 const fills = (v: unknown) => arr(v).map(fill).filter((x): x is ExitFill => !!x)
 
-export async function readTradeResearch(portfolioId: string, q: { asset: string | null; currency?: string | null; venue?: string | null; region?: string; asOf: string; from: string; groupBy: ResearchGroup; secondaryGroupBy?: ResearchGroup; category?: string; offset: number; limit: number }, transport: typeof fetch = fetch): Promise<TradeResearch> {
-  const p = new URLSearchParams({ ...(q.asset ? { asset: q.asset } : {}), ...(q.currency ? { currency: q.currency } : {}), asOf: q.asOf, from: q.from, groupBy: q.groupBy, offset: String(q.offset), limit: String(q.limit), ...(q.secondaryGroupBy ? { secondaryGroupBy: q.secondaryGroupBy } : {}), ...(q.category ? { category: q.category } : {}), ...(q.venue ? { venue: q.venue } : {}), ...(q.region ? { region: q.region } : {}) })
+export async function readTradeResearch(portfolioId: string, q: { asset: string | null; currency?: string | null; venue?: string | null; region?: string; asOf: string; from: string; groupBy: ResearchGroup; secondaryGroupBy?: ResearchGroup; category?: string; groupId?: string; groupMissing?: boolean; order?: 'net_ascending'; offset: number; limit: number }, transport: typeof fetch = fetch): Promise<TradeResearch> {
+  const p = new URLSearchParams({ ...(q.asset ? { asset: q.asset } : {}), ...(q.currency ? { currency: q.currency } : {}), asOf: q.asOf, from: q.from, groupBy: q.groupBy, offset: String(q.offset), limit: String(q.limit), ...(q.secondaryGroupBy ? { secondaryGroupBy: q.secondaryGroupBy } : {}), ...(q.category ? { category: q.category } : {}), ...(q.venue ? { venue: q.venue } : {}), ...(q.region ? { region: q.region } : {}), ...(q.groupId !== undefined ? { groupId: q.groupId } : {}), ...(q.groupMissing ? { groupMissing: 'true' } : {}), ...(q.order ? { order: q.order } : {}) })
   const r = await backendRequest(`portfolios/${encodeURIComponent(portfolioId)}/analytics/trade-research?${p}`, undefined, transport)
   if (!isObj(r) || !Array.isArray(r.groups) || !Array.isArray(r.items)) throw new ContractError('trade_research')
   const pg = isObj(r.pagination) ? r.pagination : {}
   const hd = isObj(r.holdingDuration) ? r.holdingDuration : null, dist = isObj(r.distribution) ? r.distribution : null, cov = isObj(r.categoryCoverage) ? r.categoryCoverage : null
   return {
-    from: s(r.from) ?? q.from, asOf: s(r.asOf) ?? q.asOf, sampleCount: cnt(r.sampleCount, 'sampleCount'), postedCount: cnt(r.postedCount, 'postedCount'), missingBasis: cnt(r.missingBasis, 'missingBasis'), missingFee: cnt(r.missingFee, 'missingFee'), availability: s(r.availability) ?? 'unknown',
-    groups: arr(r.groups).map((g) => ({ id: s(g.id), secondaryId: s(g.secondaryId), sampleCount: cnt(g.sampleCount, 'groups.sampleCount'), eligibleCount: cnt(g.eligibleCount, 'groups.eligibleCount'), winningCount: cnt(g.winningCount, 'groups.winningCount'), excludedCount: cnt(g.excludedCount, 'groups.excludedCount'), winRate: s(g.winRate), knownNetRealized: s(g.knownNetRealized) })),
+    totalNetRealized: s(r.totalNetRealized), from: s(r.from) ?? q.from, asOf: s(r.asOf) ?? q.asOf, sampleCount: cnt(r.sampleCount, 'sampleCount'), postedCount: cnt(r.postedCount, 'postedCount'), missingBasis: cnt(r.missingBasis, 'missingBasis'), missingFee: cnt(r.missingFee, 'missingFee'), availability: s(r.availability) ?? 'unknown',
+    groups: arr(r.groups).map((g) => ({ title: s(g.title), venue: s(g.venue), id: s(g.id), secondaryId: s(g.secondaryId), sampleCount: cnt(g.sampleCount, 'groups.sampleCount'), eligibleCount: cnt(g.eligibleCount, 'groups.eligibleCount'), winningCount: cnt(g.winningCount, 'groups.winningCount'), excludedCount: cnt(g.excludedCount, 'groups.excludedCount'), winRate: s(g.winRate), knownNetRealized: s(g.knownNetRealized) })),
     items: fills(r.items),
     total: cnt(pg.total, 'pagination.total'), offset: cnt(pg.offset ?? q.offset, 'pagination.offset'), limit: optCnt(pg.limit) ?? q.limit,
     methodology: s(r.methodology), cohortBoundaries: s(r.cohortBoundaries), evidenceRevision: s(r.evidenceRevision),

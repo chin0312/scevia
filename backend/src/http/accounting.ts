@@ -1151,9 +1151,10 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       liquidityRole: z.enum(['maker', 'taker', 'unknown']).optional(),
       side: z.enum(['yes', 'no', 'up', 'down']).optional(),
       groupBy: researchDimension.default('venue'), secondaryGroupBy: researchDimension.optional(),
+      groupId: z.string().max(512).optional(), groupMissing: z.literal('true').optional(), order: z.literal('net_ascending').optional(),
       offset: z.coerce.number().int().min(0).max(5000).default(0),
       limit: z.coerce.number().int().min(1).max(100).default(50) }).strict().safeParse(request.query)
-    if (!parsed.success || (!parsed.data.asset && !parsed.data.currency) || parsed.data.secondaryGroupBy === parsed.data.groupBy) {
+    if (!parsed.success || (!parsed.data.asset && !parsed.data.currency) || parsed.data.secondaryGroupBy === parsed.data.groupBy || (parsed.data.groupId !== undefined && parsed.data.groupMissing)) {
       return reply.code(422).send({ error: { code: 'invalid_trade_research_scope' } })
     }
     const query = parsed.data
@@ -1258,7 +1259,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           averageEntryExecutionPrice: averageEntry?.toFixed() ?? null, entryExecutionPriceBand: priceBand(averageEntry),
           meanAcquisitionAgeMs: duration?.toFixed() ?? null, holdingDurationBand,
           realizedReturn: basis?.gt(0) && leg?.realized != null ? new AnalyticalDecimal(leg.realized).div(basis).toFixed() : null }]
-      }).sort((a, b) => b.at.localeCompare(a.at) || a.id.localeCompare(b.id))
+      }).filter((row) => query.groupMissing ? row[query.groupBy] === null : query.groupId === undefined || row[query.groupBy] === query.groupId).sort((a, b) => b.at.localeCompare(a.at) || a.id.localeCompare(b.id))
       const groups = new Map<string, { id: string | null; secondaryId: string | null; rows: typeof rows }>()
       for (const row of rows) {
         const id = row[query.groupBy], secondaryId = query.secondaryGroupBy ? row[query.secondaryGroupBy] : null
@@ -1268,6 +1269,11 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         groups.set(key, group)
       }
       const net = (row: typeof rows[number]) => query.currency ? row.reporting?.netRealized ?? null : row.realized
+      if (query.order === 'net_ascending') rows.sort((a, b) => {
+        const left = net(a), right = net(b)
+        if (left === null || right === null) return Number(left === null) - Number(right === null)
+        return new AnalyticalDecimal(left).cmp(right)
+      })
       const gross = (row: typeof rows[number]) => query.currency ? row.reporting?.grossRealized ?? null : row.grossRealized
       const ranked = rows.filter((row) => net(row) !== null)
         .sort((left, right) => new AnalyticalDecimal(net(right)!).cmp(net(left)!) || left.id.localeCompare(right.id))
@@ -1298,13 +1304,15 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         },
         categoryCoverage: { labeled: rows.filter((row) => row.category !== null).length,
           unlabeled: rows.filter((row) => row.category === null).length },
+        totalNetRealized: rows.length && !input.truncated && rows.every((row) => net(row) !== null)
+          ? rows.reduce((total, row) => total.plus(net(row)!), new AnalyticalDecimal(0)).toFixed() : null,
         sampleCount: rows.length, postedCount: rows.filter((row) => row.posted).length,
         missingBasis: rows.filter((row) => row.costBasis === null).length, missingFee: rows.filter((row) => row.fee === null).length,
         groups: [...groups.values()].map(({ id, secondaryId, rows: group }) => {
           const eligible = group.filter((row) => net(row) !== null)
           const eligibleGross = group.filter((row) => gross(row) !== null)
           const wins = eligible.filter((row) => new AnalyticalDecimal(net(row)!).gt(0)).length
-          return { id, secondaryId, sampleCount: group.length, eligibleCount: eligible.length, winningCount: wins,
+          return { id, secondaryId, title: query.groupBy === 'market' ? group[0]?.title : null, venue: group[0]?.venue, sampleCount: group.length, eligibleCount: eligible.length, winningCount: wins,
             excludedCount: group.length - eligible.length, winRate: eligible.length ? new AnalyticalDecimal(wins).div(eligible.length).toFixed() : null,
             knownGrossRealized: eligibleGross.length ? eligibleGross.reduce((total, row) => total.plus(gross(row)!), new AnalyticalDecimal(0)).toFixed() : null,
             eligibleGrossCount: eligibleGross.length,

@@ -4672,6 +4672,13 @@ it('tracks catalog-backed manual records and derives exact posted exit-fill rese
   // Position episodes and execution activity: all posted executions in scope, independent of exit-fill filters.
   const read = (path: string, query: Record<string, string>) => app.inject({ method: 'GET', url: prefix + path + '?' + new URLSearchParams(query), headers })
   const scope = { accounts: accountId, from: '2026-11-25T00:00:00Z', asOf: '2026-11-25T06:00:00Z' }
+  const group = await read('/analytics/trade-research', { ...scope, currency: 'EUR', groupBy: 'market', groupId: market!.id, order: 'net_ascending', limit: '1' })
+  expect(group.statusCode, group.body).toBe(200)
+  expect(group.json()).toMatchObject({ totalNetRealized: '0.00426', pagination: { total: 1 }, groups: [{ title: 'Catalog fixture', sampleCount: 1 }] })
+  const anotherPage = await read('/analytics/trade-research', { ...scope, currency: 'EUR', groupBy: 'market', groupId: market!.id, order: 'net_ascending', offset: '1', limit: '1' })
+  expect(anotherPage.json()).toMatchObject({ pagination: { total: 1 }, items: [] })
+  const missingGroup = await read('/analytics/trade-research', { ...scope, currency: 'EUR', groupBy: 'market', groupMissing: 'true' })
+  expect(missingGroup.json()).toMatchObject({ totalNetRealized: null, pagination: { total: 0 }, items: [] })
   const episodes = await read('/analytics/position-episodes', { ...scope, currency: 'EUR' })
   expect(episodes.statusCode, episodes.body).toBe(200)
   expect(episodes.json()).toMatchObject({ reportingCurrency: 'EUR',

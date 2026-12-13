@@ -11,7 +11,7 @@ export const isCustom = (v: PeriodValue): v is Range => typeof v !== 'string'
 export const periodName = (v: PeriodValue) => (isCustom(v) ? 'Custom' : v)
 
 /** `bounds` replaces the workspace history for a backend portfolio (its history start, latest date and covered presets). */
-export interface PeriodBounds { start: string; end: string; available: (p: Period) => boolean }
+export interface PeriodBounds { start: string; end: string; allLabel?: string; available: (p: Period) => boolean }
 export function PeriodControl({ value, onChange, bounds }: { value: PeriodValue; onChange: (v: PeriodValue) => void; bounds?: PeriodBounds }) {
   const F = useFinance()
   const HISTORY_START = bounds?.start ?? F.HISTORY_START, TODAY = bounds?.end ?? F.TODAY, periodAvailable = bounds?.available ?? F.periodAvailable
@@ -38,12 +38,12 @@ export function PeriodControl({ value, onChange, bounds }: { value: PeriodValue;
       <div className="seg" role="radiogroup" aria-label="Period">
         {PERIODS.map((p) => {
           const ok = periodAvailable(p)
-          return <button key={p} type="button" role="radio" aria-checked={!custom && value === p} className={cx(!custom && value === p && 'on')} disabled={!ok} title={ok ? undefined : 'Your history doesn’t cover this period'} onClick={() => pick(p)}>{p}</button>
+          return <button key={p} type="button" role="radio" aria-checked={!custom && value === p} className={cx(!custom && value === p && 'on')} disabled={!ok} title={ok ? undefined : 'Your history doesn’t cover this period'} onClick={() => pick(p)}>{p === 'All' ? bounds?.allLabel ?? p : p}</button>
         })}
         <button type="button" role="radio" aria-checked={custom} className={cx(custom && 'on')} onClick={() => setEditing(true)}>Custom</button>
       </div>
       <select className="select period-select" aria-label="Period" value={custom ? 'Custom' : (value as string)} onChange={(e) => (e.target.value === 'Custom' ? setEditing(true) : pick(e.target.value as Period))}>
-        {PERIODS.map((p) => <option key={p} value={p} disabled={!periodAvailable(p)}>{p}</option>)}
+        {PERIODS.map((p) => <option key={p} value={p} disabled={!periodAvailable(p)}>{p === 'All' ? bounds?.allLabel ?? p : p}</option>)}
         <option value="Custom">Custom…</option>
       </select>
       {custom && (

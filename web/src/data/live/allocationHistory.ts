@@ -71,13 +71,14 @@ export function samplingFor(from: string, asOf: string): Sampling {
 }
 const cache = new Map<string, Promise<AllocationHistory>>()
 /** Cached per portfolio and full query (asset, cutoff, range, dimension, basis, sampling): the route is rate limited. */
-export function readAllocation(portfolioId: string, q: AllocationQuery, t: typeof fetch = fetch): Promise<AllocationHistory> {
+export function readAllocation(portfolioId: string, q: AllocationQuery, t: typeof fetch = fetch, revision?: string): Promise<AllocationHistory> {
   const params = new URLSearchParams({ ...(q.currency ? { currency: q.currency } : q.asset ? { asset: q.asset } : {}), asOf: q.asOf, from: q.from, dimension: q.dimension, basis: q.basis, sampling: q.sampling ?? samplingFor(q.from, q.asOf), limit: String(q.limit ?? 31), classification: 'retrospective_current_catalog', ...(q.venue ? { venue: q.venue } : {}) })
-  const key = portfolioId + '?' + params
+  const key = JSON.stringify([portfolioId, params.toString(), revision])
   let p = cache.get(key)
   if (!p) {
     p = backendRequest('portfolios/' + encodeURIComponent(portfolioId) + '/analytics/allocation-history?' + params, undefined, t).then(readAllocationHistory)
     p.catch(() => cache.delete(key))
+    if (cache.size >= 32) cache.delete(cache.keys().next().value!)
     cache.set(key, p)
   }
   return p

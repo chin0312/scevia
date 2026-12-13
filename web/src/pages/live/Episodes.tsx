@@ -5,7 +5,7 @@ import { readStored, scopedKey, writeStored } from '../../lib/storage'
    a loaded page. Three populations stay apart: executions, closed position episodes and verified settlements. */
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Drawer, InfoTip } from '../../components/overlays'
-import { Button, Callout, Card, CardHeader, Chip, PlatformBadge, Seg, Tile, cx } from '../../components/ui'
+import { Button, Callout, Card, CardHeader, Chip, PlatformBadge, Seg, cx } from '../../components/ui'
 import { count } from '../../lib/text'
 import { readReportingPerformance, readResolved, type ResolvedSummary } from '../../data/live/research'
 import { exportEpisodes, readPositionEpisodes, readRealizedCalendar, readRealizedDay, readRealizedPeriods, type AmountEvidence, type CalendarDate, type DayPosting, type DayStatistics, type Episode, type EpisodeEvent, type EpisodeStatistics, type EpisodeQuery, type ExecutionActivity, readStoredReferenceHistory } from '../../data/live/episodes'
@@ -56,9 +56,11 @@ function ReadState({ loading, error, retry, what, h = 120 }: { loading: boolean;
 /** Execution activity, closed-position statistics and verified settlement outcomes for the period, kept as three
  *  populations. Whole portfolio: one reporting-currency column when every result translates, otherwise one column per
  *  settlement asset (never summed across assets). */
-export function TradingStatisticsCard({ sc, returns, historyFrom, performanceReady }: { sc: Scope; returns: CalendarReturns; historyFrom: string | null; performanceReady: boolean }) {
-  const key = JSON.stringify(['episodes-stats', sc])
-  const r = useRead(key, () => readPositionEpisodes(sc.portfolioId, query(sc, { view: 'summary' })))
+export function useTradingSummary(sc: Scope | null) {
+  return useRead(sc ? JSON.stringify(['episodes-stats', sc]) : null, () => readPositionEpisodes(sc!.portfolioId, query(sc!, { view: 'summary' })))
+}
+
+export function TradingStatisticsCard({ sc, summary: r, performanceReady }: { sc: Scope; summary: ReturnType<typeof useTradingSummary>; performanceReady: boolean }) {
   const preference = scopedKey('scevia-trading-statistics', sc.portfolioId)
   const [expanded, setExpanded] = useState(() => location.hash === '#trading-detail' || readStored(preference, false, (value) => typeof value === 'boolean' ? value : null))
   useEffect(() => {
@@ -67,12 +69,8 @@ export function TradingStatisticsCard({ sc, returns, historyFrom, performanceRea
   const { ref: closedRef, ready: closedNear } = useApproachingSection(performanceReady)
   const resolved = useRead(expanded ? JSON.stringify(['resolved-stats', sc]) : null, () => readResolved(sc.portfolioId, { asset: sc.asset, ...(sc.accounts ? { accounts: sc.accounts } : {}), ...(sc.venue ? { venue: sc.venue } : {}), asOf: sc.asOf, from: sc.from }))
   return (
-    <section id="patterns" className="anchor section-stack" aria-label="Trading performance">
-      <Card id="trading-stats" flush>
-        <CardHeader title="Trading performance" sub={`${day(sc.from)} – ${day(sc.asOf)}`} info="Position win rate uses closed positions with a recorded gain, loss or break-even result." />
-        {r.value ? <TradingSummary r={r.value} sc={sc} /> : <ReadState loading={r.loading} error={r.error} retry={r.retry} what="Trading performance" h={120} />}
-      </Card>
-      <ReturnsCalendar sc={sc} returns={returns} historyFrom={historyFrom} />
+    <div id="patterns" className="anchor section-stack">
+      <span id="trading-stats" className="anchor" />
       <details id="trading-detail" className="card anchor perf-sec perf-stats" aria-label="Trading statistics" open={expanded}
         onFocus={(event) => { if (event.target === event.currentTarget) setExpanded(true) }}
         onToggle={(event) => { const open = event.currentTarget.open; setExpanded(open); writeStored(preference, open) }}>
@@ -85,28 +83,8 @@ export function TradingStatisticsCard({ sc, returns, historyFrom, performanceRea
         <CardHeader title="Closed positions" />
         {closedNear ? <ClosedPositions sc={sc} title={false} /> : <div className="card-b"><div className="skeleton" style={{ height: 120 }} aria-busy="true" /></div>}
       </section>
-    </section>
-  )
-}
-
-function TradingSummary({ r, sc }: { r: Awaited<ReturnType<typeof readPositionEpisodes>>; sc: Scope }) {
-  const closed = r.statistics.reduce((sum, row) => sum + row.closed, 0)
-  const executions = r.activity.executions.reduce((sum, row) => sum + row.executions, 0)
-  const nativeResult = sc.asset ? r.statistics.find((row) => row.asset === sc.asset) : null
-  const figures = nativeResult ?? r.reporting?.statistics
-  const money = sc.asset ? moneyIn({ asset: sc.asset }) : moneyIn({ currency: sc.currency })
-  if (!closed && !executions) return <div className="card-b"><p className="t3">No executions or closed positions in this period.</p></div>
-  return <div className="card-b">
-    <div className="tiles tiles-4">
-      {figures?.netRealized != null && <Tile label="Net realized P&L" value={signedMoney(money)(figures.netRealized)}
-        tone={tone(figures.netRealized)} info="Net result after acquisition and exit fees for closed positions with financial results in the stated currency."
-        foot={figures.eligible < closed ? count(figures.eligible, 'closed position') + ' with results in ' + (sc.asset ?? sc.currency) : 'After fees'} />}
-      {figures?.winRate != null && <Tile label="Position win rate" value={ratio(figures.winRate) ?? ''} foot={`${figures.profitable} of ${figures.eligible} with results`} info="Profitable closed positions divided by closed positions with results. Break-even positions count toward the total." />}
-      {figures?.profitFactor != null && <Tile label="Profit factor" value={num(figures.profitFactor)!.toFixed(2)} info="Sum of position gains divided by the absolute sum of position losses, after fees." />}
-      <Tile label="Closed positions" value={String(closed)} info="Completed position cycles in the selected period." />
     </div>
-    {!sc.asset && !!r.reporting?.missingReference && <p className="t3 comp-denom">{count(r.reporting.missingReference, 'position')} can be reviewed in its settlement asset under Closed positions.</p>}
-  </div>
+  )
 }
 
 function StatisticsBody({ r, resolved, sc }: { r: Awaited<ReturnType<typeof readPositionEpisodes>>; resolved: ResolvedSummary | null; sc: Scope }) {
@@ -442,7 +420,7 @@ const periodLabel = (key: string, cutoff: string, opening: string) => {
   return day(key + '-01T00:00:00Z', { month: 'short' }) + (key === cutoff.slice(0, 7) && opening <= key + '-01T00:00:00.000Z' && cutoff.slice(0, 10) < lastDay ? ' MTD' : '')
 }
 
-function ReturnsCalendar({ sc, returns, historyFrom }: { sc: Scope; returns: CalendarReturns; historyFrom: string | null }) {
+export function ReturnsCalendar({ sc, returns, historyFrom }: { sc: Scope; returns: CalendarReturns; historyFrom: string | null }) {
   const [granularity, setGranularity] = useState<Granularity>(location.hash === '#monthly' ? 'Monthly' : 'Daily')
   const [metric, setMetric] = useState<CalendarMetric>('P&L')
   const [year, setYear] = useState(sc.asOf.slice(0, 4))

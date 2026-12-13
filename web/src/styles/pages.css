@@ -209,6 +209,7 @@
 /* Performance report: one container, sections divided by rules instead of separate cards. */
 .perf-report { padding: 0; }
 .perf-summary { padding: var(--space-5) var(--space-6); }
+@container (max-width: 440px) { .perf-summary.hl.hl-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .perf-sec { padding: var(--space-5) var(--space-6); border-top: 1px solid var(--color-border-subtle); min-width: 0; }
 .perf-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-3); }
 .perf-range { gap: var(--space-2); align-items: center; }

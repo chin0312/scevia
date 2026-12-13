@@ -63,8 +63,8 @@ export interface BenchmarkView {
 
 /** Selection and comparison for the whole-portfolio report. Nothing is requested until an asset is selected. The
  *  selection is kept per portfolio for the browser session, so it survives period changes and revisits. */
-export function useBenchmarks({ portfolioId, from, to, currency, whole, onRange, onWhole }: {
-  portfolioId: string; from: string | null; to: string; currency: string; whole: boolean
+export function useBenchmarks({ portfolioId, from, to, currency, whole, revision, onRange, onWhole }: {
+  portfolioId: string; from: string | null; to: string; currency: string; whole: boolean; revision?: string
   onRange: (from: string, to: string) => void; onWhole: () => void
 }): BenchmarkView | null {
   const [offer, setOffer] = useState<{ enabled: boolean; maxAssets: number } | null>(null)
@@ -77,7 +77,7 @@ export function useBenchmarks({ portfolioId, from, to, currency, whole, onRange,
   const ids = sel.map((x) => x.id)
   const [picking, setPicking] = useState(false)
   // Nothing is requested until the capability is confirmed, even with a selection restored from this session.
-  const key = offer?.enabled === true && whole && from && ids.length ? JSON.stringify(['bench', portfolioId, from, to, currency, ids]) : null
+  const key = offer?.enabled === true && whole && from && ids.length ? JSON.stringify(['bench', portfolioId, revision, from, to, currency, ids]) : null
   const r = useRead(key, () => readBenchmarkComparison(portfolioId, { from: from!, asOf: to, currency, ids }))
   const c = r.value
   if (!offer?.enabled) return null
