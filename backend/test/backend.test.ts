@@ -4672,6 +4672,18 @@ it('tracks catalog-backed manual records and derives exact posted exit-fill rese
   // Position episodes and execution activity: all posted executions in scope, independent of exit-fill filters.
   const read = (path: string, query: Record<string, string>) => app.inject({ method: 'GET', url: prefix + path + '?' + new URLSearchParams(query), headers })
   const scope = { accounts: accountId, from: '2026-11-25T00:00:00Z', asOf: '2026-11-25T06:00:00Z' }
+  const tradingScope = { ...scope, currency: 'EUR', translation: 'cutoff', fxAsOf: '2026-11-25T06:00:00Z' }
+  const [tradingSummary, tradingWeeks, tradingCalendar, tradingDay] = await Promise.all([
+    read('/analytics/position-episodes', { ...tradingScope, view: 'summary' }),
+    read('/analytics/realized-periods', { ...tradingScope, group: 'week' }),
+    read('/analytics/realized-calendar', { ...tradingScope, month: '2026-11' }),
+    read('/analytics/realized-day', { ...tradingScope, day: '2026-11-25' }),
+  ])
+  for (const response of [tradingSummary, tradingWeeks, tradingCalendar, tradingDay]) expect(response.statusCode, response.body).toBe(200)
+  expect(tradingSummary.json().tradingRealized).toMatchObject({ amount: '0.0026625', known: 1, missing: 0 })
+  expect(tradingWeeks.json().items[0].reporting).toMatchObject({ netRealized: '0.0026625' })
+  expect(tradingCalendar.json().reporting.netRealized).toBe('0.0026625')
+  expect(tradingDay.json().items.find((row: { type: string }) => row.type === 'sell').reporting.realized).toBe('0.0026625')
   const group = await read('/analytics/trade-research', { ...scope, currency: 'EUR', groupBy: 'market', groupId: market!.id, order: 'net_ascending', limit: '1' })
   expect(group.statusCode, group.body).toBe(200)
   expect(group.json()).toMatchObject({ totalNetRealized: '0.00426', pagination: { total: 1 }, groups: [{ title: 'Catalog fixture', sampleCount: 1 }] })

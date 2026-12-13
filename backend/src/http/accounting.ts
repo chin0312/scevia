@@ -1474,7 +1474,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const window = state.events.filter((row) => row.timestamp > from && row.timestamp <= asOf)
       const tradingAssets = [...new Set(state.events.map((row) => row.asset).concat(state.ledger.map((leg) => leg.asset)))]
       const translate = await translator(tx, request.principalId!, query.currency, from, asOf,
-        query.translation ? tradingAssets : [...closedAll.map((row) => row.asset), ...window.map((row) => row.asset)], [...closedAll.map((row) => row.closedAt!), ...window.map((row) => row.timestamp)], query.translation ? fxAsOf : undefined)
+        query.translation ? tradingAssets : [...closedAll.map((row) => row.asset), ...window.map((row) => row.asset)], query.translation ? [fxAsOf] : [...closedAll.map((row) => row.closedAt!), ...window.map((row) => row.timestamp)], query.translation ? fxAsOf : undefined)
       const list = episodeList(analysis, query, from, asOf, translate)
       const base = { context: analysis.selected.context, from, asOf, fxAsOf: query.translation ? fxAsOf : null, asset: query.asset ?? null, reportingCurrency: query.currency ?? null }
       const items = query.view === 'summary' ? null : {
@@ -1488,7 +1488,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         }) }
       if (query.view === 'items') return { ...base, ...items }
       const { closed, open } = list
-      const latestTranslation = query.translation ? translate : await translator(tx, request.principalId!, query.currency, asOf, asOf, tradingAssets, [asOf])
+      const latestTranslation = query.translation ? translate : undefined
       const tradingAmounts = latestTranslation ? cumulativeTradingRealized(state, { from, asOf, asset: query.asset, translate: latestTranslation }) : null
       const unrealized = latestTranslation ? tradingUnrealized(state, query.asset, asOf, latestTranslation) : null
       const openingUnrealized = latestTranslation ? tradingUnrealized(replayAccounting(analysis.selected.evidence, from), query.asset, asOf, latestTranslation) : null
@@ -1656,7 +1656,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         if (convert) translations.set(month, convert)
       }
       const translate: Translate | undefined = query.translation
-        ? await translator(tx, request.principalId!, query.currency, fxAsOf, fxAsOf, state.ledger.map((row) => row.asset), [fxAsOf])
+        ? await translator(tx, request.principalId!, query.currency, fxAsOf, fxAsOf, state.ledger.map((row) => row.asset), [fxAsOf], fxAsOf)
         : query.currency ? (asset, at, amount) =>
         translations.get(at.slice(0, 7))?.(asset, at, amount) ?? null : undefined
       const days = dailyRealized(state, { from: start, through, asset: query.asset, translate, tradingOnly: !!query.translation })
@@ -1715,7 +1715,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       if ('error' in scoped) return reply.code(422).send({ error: { code: scoped.error } })
       const { state, selected } = scoped.analysis
       const window = state.events.filter((row) => row.timestamp >= start && row.timestamp <= through)
-      const translate = await translator(tx, request.principalId!, query.currency, start, through, window.map((row) => row.asset), window.map((row) => row.timestamp), query.translation ? fxAsOf : undefined)
+      const translate = await translator(tx, request.principalId!, query.currency, start, through, query.translation ? state.ledger.map((row) => row.asset) : window.map((row) => row.asset), query.translation ? [fxAsOf] : window.map((row) => row.timestamp), query.translation ? fxAsOf : undefined)
       const days = dailyRealized(state, { from: start, through, asset: query.asset, translate, tradingOnly: !!query.translation })
       const assets = [...new Set(days.flatMap((row) => row.assets.map((entry) => entry.asset)))].sort()
       const totals = assets.map((asset) => {
