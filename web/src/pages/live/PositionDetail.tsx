@@ -263,7 +263,7 @@ export function LivePositionDetail({ id, exp, asset, onClose, onBack }: { id: st
     ], body: <p className="t3 dd-note">Payouts across outcomes, from verified settlement rules, are in Portfolio risk.</p> },
   }
   return (
-    <Drawer title={positionTitle(i)} sub={`${md?.event.name && md.event.name !== i.title ? `${md.event.name} · ` : ''}${venueName(i.venue)}${i.category ? `, ${i.category}` : ''}`} onClose={onClose} size="research"
+    <Drawer title={positionTitle(i)} sub={`${md?.event.name && md.event.name !== i.title ? `${md.event.name}, ` : ''}${venueName(i.venue)}${i.category ? `, ${i.category}` : ''}`} onClose={onClose} size="research"
       actions={(() => {
         // The most specific verified page wins: the market's, then the event's; the venue's home page only when neither
         // exists. The event page sits beside a market page because they are different pages.

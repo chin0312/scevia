@@ -15,7 +15,7 @@ export type AmountEvidence = 'provider_reported' | 'execution_derived' | 'user_d
 export interface ExecutionActivity {
   asset: string; executions: number; buys: number; sells: number; completeSetConversions: number; excludedUnposted: number
   distinctInstruments: number; activeDays: number; firstExecutionAt: string | null; lastExecutionAt: string | null
-  volume: { total: string | null; buy: string | null; sell: string | null; measuredExecutions: number; unavailableExecutions: number; completeness: string; qualification: string }
+  volume: { total: string | null; buy: string | null; sell: string | null; sides?: Record<'buy' | 'sell', { unavailableExecutions: number }>; measuredExecutions: number; unavailableExecutions: number; completeness: string; qualification: string }
   amountEvidence: { evidence: AmountEvidence; executions: number; volume: string | null }[]
   fees: { knownExecutionFees: string | null; executionsWithUnknownFee: number; executionsWithCrossAssetFee: number; completeness: string }
   reporting: { total: string | null; buy: string | null; sell: string | null; missingReference: number; completeness: string } | null
@@ -125,7 +125,9 @@ export function readEpisodesResponse(raw: unknown): EpisodesResponse {
           completeSetConversions: cnt(x.completeSetConversions, 'conversions'), excludedUnposted: cnt(x.excludedUnposted, 'excluded'),
           distinctInstruments: cnt(x.distinctInstruments, 'instruments'), activeDays: cnt(x.activeDays, 'activeDays'),
           firstExecutionAt: s(x.firstExecutionAt), lastExecutionAt: s(x.lastExecutionAt),
-          volume: { total: s(v.total), buy: s(v.buy), sell: s(v.sell), measuredExecutions: cnt(v.measuredExecutions, 'measured'),
+          volume: { total: s(v.total), buy: s(v.buy), sell: s(v.sell),
+            sides: isObj(v.sides) ? { buy: { unavailableExecutions: cnt(obj(v.sides.buy).unavailableExecutions ?? 0, 'buy unavailable') }, sell: { unavailableExecutions: cnt(obj(v.sides.sell).unavailableExecutions ?? 0, 'sell unavailable') } } : undefined,
+            measuredExecutions: cnt(v.measuredExecutions, 'measured'),
             unavailableExecutions: cnt(v.unavailableExecutions, 'unavailable'), completeness: s(v.completeness) ?? 'known_subtotal', qualification: s(v.qualification) ?? 'recorded' },
           amountEvidence: arr(x.amountEvidence).map((e) => ({ evidence: s(e.evidence) as AmountEvidence, executions: cnt(e.executions, 'evidence'), volume: s(e.volume) })),
           fees: { knownExecutionFees: s(f.knownExecutionFees), executionsWithUnknownFee: cnt(f.executionsWithUnknownFee ?? 0, 'fees'), executionsWithCrossAssetFee: cnt(f.executionsWithCrossAssetFee ?? 0, 'fees.crossAsset'), completeness: s(f.completeness) ?? 'known_subtotal' },

@@ -2,7 +2,7 @@
    (Analytics), closed positions (Overview) and the episode detail drawer. Every figure is the backend's
    (/analytics/position-episodes, /analytics/realized-calendar, /accounting/position-detail); nothing is recomputed from
    a loaded page. Three populations stay apart: executions, closed position episodes and verified settlements. */
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Drawer } from '../../components/overlays'
 import { Button, Callout, Card, CardHeader, Chip, PlatformBadge, Seg, Tile, cx } from '../../components/ui'
 import { count } from '../../lib/text'
@@ -55,7 +55,7 @@ function ReadState({ loading, error, retry, what, h = 120 }: { loading: boolean;
 /** Execution activity, closed-position statistics and verified settlement outcomes for the period, kept as three
  *  populations. Whole portfolio: one reporting-currency column when every result translates, otherwise one column per
  *  settlement asset (never summed across assets). */
-export function TradingStatisticsCard({ sc, first }: { sc: Scope; first: string | null }) {
+export function TradingStatisticsCard({ sc, first, monthlyReturns }: { sc: Scope; first: string | null; monthlyReturns?: ReactNode }) {
   const key = JSON.stringify(['episodes-stats', sc])
   const r = useRead(key, () => readPositionEpisodes(sc.portfolioId, query(sc, { view: 'summary' })))
   const [details, setDetails] = useState(false)
@@ -64,10 +64,13 @@ export function TradingStatisticsCard({ sc, first }: { sc: Scope; first: string 
   return (
     <section id="patterns" className="anchor section-stack" aria-label="Trading performance">
       <Card id="trading-stats" flush>
-        <CardHeader title="Trading performance" sub={`${day(sc.from)} – ${day(sc.asOf)}`} info="Closed positions include completed position cycles. Position win rate counts profitable cycles among those with a financial result. Settlement win rate and day win rate use separate populations." />
+        <CardHeader title="Trading performance" sub={`${day(sc.from)} – ${day(sc.asOf)}`} info="Closed positions include completed position cycles. Position win rate uses closed positions with a recorded gain, loss or break-even result." />
         {r.value ? <TradingSummary r={r.value} sc={sc} /> : <ReadState loading={r.loading} error={r.error} retry={r.retry} what="Trading performance" h={120} />}
       </Card>
-      <RealizedCalendarCard sc={sc} first={first} />
+      {monthlyReturns ? <div className="grid g-21 top">
+        <RealizedCalendarCard sc={sc} first={first} />
+        {monthlyReturns}
+      </div> : <RealizedCalendarCard sc={sc} first={first} />}
       <details id="trading-detail" className="card perf-sec perf-stats anchor" onToggle={(event) => setDetails(event.currentTarget.open)}>
         <summary className="perf-h">Detailed trading statistics</summary>
         {details && (r.value ? <StatisticsBody r={r.value} resolved={resolved.value} sc={sc} />
@@ -94,7 +97,7 @@ function TradingSummary({ r, sc }: { r: Awaited<ReturnType<typeof readPositionEp
       {figures?.netRealized != null && <Tile label="Net realized P&L" value={signedMoney(money)(figures.netRealized)}
         tone={tone(figures.netRealized)} info="Net result after acquisition and exit fees for closed positions with financial results in the stated currency."
         foot={figures.eligible < closed ? count(figures.eligible, 'closed position') + ' with results in ' + (sc.asset ?? sc.currency) : 'After fees'} />}
-      {figures?.winRate != null && <Tile label="Position win rate" value={ratio(figures.winRate) ?? ''} foot={`${figures.profitable} of ${figures.eligible} with results`} info="Profitable closed positions divided by closed positions with results. Includes break-even positions in the denominator." />}
+      {figures?.winRate != null && <Tile label="Position win rate" value={ratio(figures.winRate) ?? ''} foot={`${figures.profitable} of ${figures.eligible} with results`} info="Profitable closed positions divided by closed positions with results. Break-even positions count toward the total." />}
       {figures?.profitFactor != null && <Tile label="Profit factor" value={num(figures.profitFactor)!.toFixed(2)} info="Sum of position gains divided by the absolute sum of position losses, after fees." />}
       <Tile label="Closed positions" value={String(closed)} info="Completed position cycles in the selected period." />
     </div>
@@ -143,47 +146,58 @@ function StatisticsBody({ r, resolved, sc }: { r: Awaited<ReturnType<typeof read
       <thead><tr><th scope="col">Statistic</th>{columns.map((c) => <th key={c.label} scope="col" className="r">{c.label}</th>)}</tr></thead>
       <tbody>
         {head('Activity')}
-        {row('Executions', (c) => (c.activity.length ? `${c.activity.reduce((a, x) => a + x.buys, 0)} buys · ${c.activity.reduce((a, x) => a + x.sells, 0)} sells` : '—'))}
-        {r.activity.executions.some((entry) => entry.volume.buy != null || entry.volume.sell != null) && row('Buy · sell volume', (column) =>
-          column.activity.filter((entry) => entry.executions > 0).map((entry) => {
-            const side = (value: string | null) => value == null ? '—' : native(value, entry.asset)
-            return side(entry.volume.buy) + ' · ' + side(entry.volume.sell)
-          }).join(' / '), 'Recorded amounts in each settlement asset')}
-        {r.activity.distinctMarkets > 0 && row('Markets · events', () => `${r.activity.distinctMarkets} · ${r.activity.distinctEvents}`, 'Across the selected scope')}
-        {row('Execution volume', (c) => volume(c).replace('*', ' (known subtotal)'), partialVolume ? 'Some executions have no recorded amount' : undefined)}
-        {row('Execution fees', (c) => c.activity.map(({ fees, asset }) => [
-          fees.knownExecutionFees === null ? 'No fees measured' : native(fees.knownExecutionFees, asset),
-          fees.executionsWithUnknownFee ? count(fees.executionsWithUnknownFee, 'missing fee') : '',
-          fees.executionsWithCrossAssetFee ? count(fees.executionsWithCrossAssetFee, 'fee in another asset') + ' excluded' : '',
-        ].filter(Boolean).join(' · ')).join(' / ') || '—')}
+        {row('Executions', (c) => c.activity.length ? c.activity.reduce((sum, x) => sum + x.executions, 0) : '—')}
+        {row('Buys', (c) => c.activity.length ? c.activity.reduce((sum, x) => sum + x.buys, 0) : '—')}
+        {row('Sells', (c) => c.activity.length ? c.activity.reduce((sum, x) => sum + x.sells, 0) : '—')}
+        {(['buy', 'sell'] as const).map((side) => r.activity.executions.some((entry) => entry[side === 'buy' ? 'buys' : 'sells'] > 0) &&
+          <Fragment key={side}>{row(side === 'buy' ? 'Buy volume' : 'Sell volume', (column) => column.activity.filter((entry) => entry.executions > 0).map((entry) => {
+            const value = entry.volume[side]
+            const missing = entry.volume.sides?.[side]?.unavailableExecutions ?? 0
+            return <div key={entry.asset}>{value == null ? `No amounts in ${entry.asset}` : native(value, entry.asset)}{value != null && missing > 0 && <small className="t3"> ({count(missing, 'trade')} without an amount)</small>}</div>
+          }), reportingColumn ? 'In the currencies used to trade' : undefined)}</Fragment>)}
+        {r.activity.distinctMarkets > 0 && row('Markets traded', () => r.activity.distinctMarkets, 'Across the selected portfolio or platform')}
+        {r.activity.distinctEvents > 0 && row('Events traded', () => r.activity.distinctEvents, 'Each platform’s events are counted separately')}
+        {row('Total trading volume', (c) => volume(c).replace('*', ' (recorded amounts only)'), partialVolume ? 'Some trades have no recorded amount' : undefined)}
+        {row('Trading fees', (c) => c.activity.length ? c.activity.map(({ fees, asset }) => <div key={asset}>
+          {fees.knownExecutionFees === null ? `No fees recorded in ${asset}` : native(fees.knownExecutionFees, asset)}
+          {fees.executionsWithUnknownFee > 0 && <small className="t3"> ({count(fees.executionsWithUnknownFee, 'trade')} with no fee recorded)</small>}
+          {fees.executionsWithCrossAssetFee > 0 && <small className="t3"> (excludes {count(fees.executionsWithCrossAssetFee, 'fee')} paid in another currency)</small>}
+        </div>) : '—')}
         {head('Closed positions')}
-        {row('Closed (eligible)', (c) => (c.s ? `${c.s.closed} (${c.s.eligible})` : '—'), excluded.length ? `Excluded: ${exclusionText(excluded)}` : undefined)}
-        {row('Profitable · losing · break-even', (c) => st(c, (s) => `${s.profitable} · ${s.losing} · ${s.breakeven}`))}
+        {row('Closed positions', (c) => c.s?.closed ?? '—')}
+        {row('Closed positions with results', (c) => c.s?.eligible ?? '—', excluded.length ? `Some results are missing: ${exclusionText(excluded)}` : undefined)}
+        {row('Position results', (c) => st(c, (s) => `${s.profitable} profitable, ${s.losing} losing, ${s.breakeven} break-even`))}
         {row('Gross realized (before fees)', (c) => st(c, (s) => (s.aligned.episodes ? signedMoney(c.money)(s.aligned.grossRealized) : '—')),
           narrowed ? 'Gross, fees and net cover the same positions: those with a known gross result and known fees' : 'Gross − fees = net realized')}
         {row('Fees of closed positions', (c) => st(c, (s) => (s.aligned.episodes ? c.money(s.aligned.fees) : '—')), 'Acquisition and exit fees, each counted once')}
         {narrowed && row('Net realized, same positions', (c) => st(c, (s) => (s.aligned.episodes ? signedMoney(c.money)(s.aligned.netRealized) : '—')))}
-        {row('Average gain · average loss', (c) => st(c, (s) => `${s.averageGain ? signedMoney(c.money)(s.averageGain) : '—'} · ${s.averageLoss ? signedMoney(c.money)(s.averageLoss) : '—'}`))}
-        {row('Largest gain · largest loss', (c) => st(c, (s) => `${s.largestGain ? signedMoney(c.money)(s.largestGain) : '—'} · ${s.largestLoss ? signedMoney(c.money)(s.largestLoss) : '—'}`))}
-        {row('Expectancy', (c) => st(c, (s) => signedMoney(c.money)(s.expectancy)), 'Net result per eligible closed position')}
-        {row('Return on cost', (c) => st(c, (s) => pct(s.returnOnCost.value)), 'Net results ÷ fee-inclusive acquisition cost')}
-        {head('Holding')}
-        {row('Median · mean holding period', (c) => (c.s && c.s.holding.measured ? `${duration(c.s.holding.medianMs)} · ${duration(c.s.holding.meanMs)}` : '—'),
-          columns.some((c) => c.s?.holding.unmeasured) ? 'Exact duration requires a qualified recorded entry' : 'First entry to final exit')}
-        {head('Days')}
-        {row('Active trading days', (c) => (c.activeDays == null ? '—' : c.days ? `${c.activeDays} of ${c.days.calendarDays}` : String(c.activeDays)), 'UTC dates with a posted buy or sell, including partial boundary days')}
-        {row('Trading frequency', (c) => (c.days?.tradingFrequency != null ? `${ratio(c.days.tradingFrequency)} of days` : '—'), 'Active trading days ÷ days in the period')}
-        {row('Profitable · losing · break-even days', (c) => (c.days?.realizedDays ? `${c.days.profitableDays} · ${c.days.losingDays} · ${c.days.breakevenDays}` : '—'),
-          columns.some((c) => c.days?.incompleteDays) ? `Financially complete results on observed dates; ${columns.map((c) => c.days?.incompleteDays ?? 0).reduce((a, b) => Math.max(a, b), 0)} incomplete excluded` : 'Financially complete results on observed dates')}
-        {row('Day win rate', (c) => (c.days?.dayWinRate != null ? <>{ratio(c.days.dayWinRate)}{c.days.realizedDays < 5 && <> <Chip>small sample</Chip></>}</> : '—'), 'Profitable ÷ dates with financially complete results, including break-even and partial boundary dates')}
-        {row('Average profitable · losing day', (c) => (c.days?.realizedDays ? `${c.days.averageProfitableDay ? signedMoney(c.money)(c.days.averageProfitableDay) : '—'} · ${c.days.averageLosingDay ? signedMoney(c.money)(c.days.averageLosingDay) : '—'}` : '—'))}
-        {row('Best · worst day', (c) => (c.days?.bestDay && c.days.worstDay ? <>{signedMoney(c.money)(c.days.bestDay.value)} <small className="t3">{day(c.days.bestDay.day, { month: 'short', day: 'numeric' })}</small> · {signedMoney(c.money)(c.days.worstDay.value)} <small className="t3">{day(c.days.worstDay.day, { month: 'short', day: 'numeric' })}</small></> : '—'))}
+        {row('Average gain', (c) => st(c, (s) => s.averageGain == null ? '—' : signedMoney(c.money)(s.averageGain)))}
+        {row('Average loss', (c) => st(c, (s) => s.averageLoss == null ? '—' : signedMoney(c.money)(s.averageLoss)))}
+        {row('Largest gain', (c) => st(c, (s) => s.largestGain == null ? '—' : signedMoney(c.money)(s.largestGain)))}
+        {row('Largest loss', (c) => st(c, (s) => s.largestLoss == null ? '—' : signedMoney(c.money)(s.largestLoss)))}
+        {row('Average net result', (c) => st(c, (s) => signedMoney(c.money)(s.expectancy)), 'Per closed position with a result')}
+        {row('Profit factor', (c) => st(c, (s) => s.profitFactor != null ? num(s.profitFactor)!.toFixed(2) : s.profitFactorReason === 'no_losing_episodes' ? 'No losing positions' : '—'))}
+        {row('Return on cost', (c) => st(c, (s) => pct(s.returnOnCost.value)), 'Net results as a share of what you paid, including fees')}
+        {head('Holding periods')}
+        {row('Median holding period', (c) => c.s?.holding.measured ? duration(c.s.holding.medianMs) : '—',
+          columns.some((c) => c.s?.holding.unmeasured) ? 'Only positions with a verified opening date are included' : 'From opening to close')}
+        {row('Average holding period', (c) => c.s?.holding.measured ? duration(c.s.holding.meanMs) : '—')}
+        {head('Trading days')}
+        {row('Active trading days', (c) => c.activeDays == null ? '—' : c.days ? `${c.activeDays} of ${c.days.calendarDays}` : String(c.activeDays), 'Days with at least one recorded buy or sell, in UTC')}
+        {row('Trading frequency', (c) => c.days?.tradingFrequency != null ? ratio(c.days.tradingFrequency) : '—', 'Share of days when you traded')}
+        {row('Daily results', (c) => c.days?.realizedDays ? `${c.days.profitableDays} profitable, ${c.days.losingDays} losing, ${c.days.breakevenDays} break-even` : '—', 'Includes days with a complete realized result')}
+        {columns.some((c) => c.days?.incompleteDays) && row('Days with missing amounts', (c) => c.days?.incompleteDays ?? '—', 'These days are excluded from the results below')}
+        {row('Day win rate', (c) => c.days?.dayWinRate != null ? <>{ratio(c.days.dayWinRate)}{c.days.realizedDays < 5 && <> <Chip>Fewer than 5 days</Chip></>}</> : '—', 'Share of realized days that were profitable. Break-even days count toward the total.')}
+        {row('Average on profitable days', (c) => c.days?.averageProfitableDay == null ? '—' : signedMoney(c.money)(c.days.averageProfitableDay))}
+        {row('Average on losing days', (c) => c.days?.averageLosingDay == null ? '—' : signedMoney(c.money)(c.days.averageLosingDay))}
+        {row('Best day', (c) => c.days?.bestDay ? <>{signedMoney(c.money)(c.days.bestDay.value)} <small className="t3">on {day(c.days.bestDay.day, { month: 'short', day: 'numeric' })}</small></> : '—')}
+        {row('Worst day', (c) => c.days?.worstDay ? <>{signedMoney(c.money)(c.days.worstDay.value)} <small className="t3">on {day(c.days.worstDay.day, { month: 'short', day: 'numeric' })}</small></> : '—')}
         {resolved?.eligibleCount ? <>{head('Settlement results')}
         <tr><th scope="row">Settlement win rate</th>
           <td className="r tnum" colSpan={columns.length}>{resolved ? `${resolved.wins} of ${count(resolved.eligibleCount, 'verified settlement')} in your favour${resolved.winRate != null ? ` (${Math.round(resolved.winRate * 100)}%)` : ''}${resolved.excludedCount ? `; ${resolved.excludedCount} more settled without a verified settlement rule aren’t counted` : ''}` : '—'}</td></tr></> : null}
       </tbody>
     </table></div>
-    <div className="foot"><span className="t3">{r.historyCoverage.notDeclared ? `${count(r.historyCoverage.notDeclared, 'closed position')} on accounts whose earlier history isn’t declared complete.` : 'Statistics use only eligible closed positions; nothing unknown is counted as zero.'}{r.openEpisodes ? ` ${count(r.openEpisodes, 'position')} still open.` : ''}</span>
+    <div className="foot"><span className="t3">{r.historyCoverage.notDeclared ? `${count(r.historyCoverage.notDeclared, 'closed position')} from accounts with gaps in their earlier trade history.` : 'Closed-position results include positions with enough trade and fee history.'}{r.openEpisodes ? ` ${count(r.openEpisodes, 'position')} still open.` : ''}</span>
       </div>
   </>
 }
@@ -249,7 +263,7 @@ export function ClosedPositions({ sc, title = true }: { sc: Scope; title?: boole
           <thead><tr><th scope="col">Market</th><th scope="col">{status === 'Open' ? 'Opened' : 'Held'}</th><th scope="col" className="r">Cost (with fees)</th><th scope="col" className="r">{status === 'Open' ? 'Realized so far' : 'Net result'}</th><th scope="col" className="r">Return on cost</th><th scope="col">Status</th></tr></thead>
           <tbody>{r.value.items.map((e) => <tr key={e.id}>
             <td className="mkt"><div className="mk"><PlatformBadge p={e.venue} /><div><button type="button" className="link" onClick={() => setSelected({ scope, episode: e })}>{e.title ?? 'Unnamed market'}</button>
-              <small className="t3" style={{ display: 'block' }}>{e.outcome ? `${e.outcome.toUpperCase()} · ` : ''}{venueName(e.venue)} · {e.asset}</small></div></div></td>
+              <small className="t3" style={{ display: 'block' }}>{e.outcome ? `${e.outcome.toUpperCase()} on ` : ''}{venueName(e.venue)} ({e.asset})</small></div></div></td>
             <td className="tnum">{e.status === 'open' ? day(e.openedAt) : `${day(e.openedAt, { month: 'short', day: 'numeric' })} – ${day(e.closedAt)}`}<small className="t3" style={{ display: 'block' }}>{e.status === 'open' ? `${e.quantity} contracts` : e.openingBoundary === 'first_observed' ? 'first observed entry' : e.opening === 'declared_opening' ? 'declared opening' : duration(e.durationMs)}</small></td>
             <td className="r tnum">{money(e)(e.feeInclusiveAcquisitionCost)}</td>
             <td className={cx('r tnum', tone(e.netRealized))}>{e.netRealized == null ? <span className="t3">{EXCLUSION[e.eligibility] ?? 'Unavailable'}</span> : signedMoney(money(e))(e.netRealized)}</td>
@@ -282,18 +296,19 @@ export function EpisodeDrawer({ portfolioId, episode: listed, asOf, onClose }: {
     { label: e.openingBoundary === 'first_observed' ? 'First observed entry' : 'Opened', value: instant(e.openedAt), foot: e.opening === 'declared_opening' ? 'declared opening, acquisition time not recorded' : e.opening === 'complete_set_conversion' ? 'from a complete-set split' : undefined },
     { label: 'Closed', value: e.closedAt ? instant(e.closedAt) : 'Still open' },
     ...(e.durationMs !== null ? [{ label: 'Holding period', value: duration(e.durationMs) }] : []),
-    { label: 'Net realized', value: signedMoney(m)(e.netRealized), tone: tone(e.netRealized), foot: e.openingBoundary === 'first_observed' ? 'Posted results · earlier inventory not established' : e.netRealized == null && e.status === 'closed' ? EXCLUSION[e.eligibility] : 'after fees' },
+    { label: 'Net realized', value: signedMoney(m)(e.netRealized), tone: tone(e.netRealized), foot: e.openingBoundary === 'first_observed' ? 'Results from recorded trades only' : e.netRealized == null && e.status === 'closed' ? EXCLUSION[e.eligibility] : 'after fees' },
     { label: 'Return on cost', value: pct(e.returnOnCost), foot: 'net result ÷ cost with fees' },
   ]
   const performance: Fact[] = [
     { label: 'Acquisition cost, before fees', value: m(e.grossAcquisitionCost) },
     { label: 'Acquisition cost, with fees', value: m(e.feeInclusiveAcquisitionCost) },
     { label: e.closing === 'settlement' ? 'Exit proceeds and payout' : 'Exit proceeds', value: m(e.exitProceeds) },
-    { label: 'Acquisition · exit fees', value: `${m(e.acquisitionFees)} · ${m(e.exitFees)}` },
+    { label: 'Fees to open', value: m(e.acquisitionFees) },
+    { label: 'Fees to close', value: m(e.exitFees) },
     { label: 'Gross realized', value: signedMoney(m)(e.grossRealized), tone: tone(e.grossRealized) },
     { label: 'Net realized', value: signedMoney(m)(e.netRealized), tone: tone(e.netRealized) },
-    { label: 'Entries · exits', value: `${e.entries} · ${e.exits}` },
-    { label: 'Contracts acquired · released', value: `${e.acquiredQuantity} · ${e.releasedQuantity}` },
+    { label: 'Entries and exits', value: `${count(e.entries, 'entry')}, ${count(e.exits, 'exit')}` },
+    { label: 'Contracts', value: `${e.acquiredQuantity} acquired, ${e.releasedQuantity} released` },
   ]
   const model: DeepDiveModel = {
     header: <><PlatformBadge p={e.venue} />{e.outcome && <Chip>{e.outcome.toUpperCase()}</Chip>}<Chip>{e.asset}</Chip>{e.amountEvidence.includes('hypothetical') && <Chip tone="info">Hypothetical</Chip>}
@@ -312,7 +327,7 @@ export function EpisodeDrawer({ portfolioId, episode: listed, asOf, onClose }: {
     ], body: <p className="t3 dd-note">The result is recognized when the position settles; the payout itself moves cash and adds no result.</p> },
   }
   return (
-    <Drawer title={episodeTitle(e)} sub={`${venueName(e.venue)} · ${e.status === 'open' ? 'Open position' : 'Closed position'}`} onClose={onClose} size="research">
+    <Drawer title={episodeTitle(e)} sub={`${e.status === 'open' ? 'Open position' : 'Closed position'} on ${venueName(e.venue)}`} onClose={onClose} size="research">
       <PositionDeepDive m={model} />
     </Drawer>
   )
@@ -417,7 +432,7 @@ export function RealizedCalendarCard({ sc, first }: { sc: Scope; first: string |
   const label = new Date(`${month}-01T00:00:00Z`).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' })
   return (
     <Card id="pnl-calendar" flush>
-      <CardHeader title="Daily realized P&L" sub={`Net of fees, UTC days${whole ? `, in ${sc.currency}` : `, in ${sc.asset}`}`} info="Realized results posted each UTC day: exits, settlements (recognized once, when the position settles; the later payout adds nothing), complete-set conversions and standalone fees. Unrealized changes aren’t included, so this isn’t total daily P&L." />
+      <CardHeader title="Daily realized P&L" sub={`After fees, in ${whole ? sc.currency : sc.asset}. Dates use UTC.`} info="Realized results posted each UTC day: exits, settlements (recognized once, when the position settles; the later payout adds nothing), complete-set conversions and standalone fees. Unrealized changes aren’t included, so this isn’t total daily P&L." />
       <div className="card-b res-tools cal-nav">
         <Button size="sm" variant="ghost" aria-label="Previous month" disabled={month <= earliest} onClick={() => { setMonth((m) => shift(m, -1)); setSel(null) }}>Previous</Button>
         <b className="cal-month">{label}</b>
@@ -485,7 +500,7 @@ function CalendarDay({ sc, d, unit, whole }: { sc: Scope; d: CalendarDate; unit:
       : d.reporting.knownSubtotal !== null ? signedMoney(unit)(d.reporting.knownSubtotal) + ' across dates with recorded amounts' : 'No realized amount established in ' + sc.currency}</p> : null}
     <dl className="conc-stats res-counts">{d.assets.map((a) => <div key={a.asset}><dt>{a.asset}{whole && a.reporting?.netRealized != null ? ` (${unit(a.reporting.netRealized)})` : ''}</dt>
       <dd className={tone(a.netRealized)}>{a.status === 'executions_without_realization' ? `${count(a.executions, 'execution')}, nothing realized` : a.netRealized != null ? signedMoney((x) => native(x, a.asset))(a.netRealized) : `Incomplete: ${count(a.unknownPostings, 'posting')} without a recorded result`}
-        <small className="t3" style={{ display: 'block' }}>{a.status === 'complete' ? `Trading ${native(a.trading, a.asset)} · settlement ${native(a.settlement, a.asset)} · fees and other ${native(a.other, a.asset)}` : ''}{a.executions && a.status !== 'executions_without_realization' ? `${a.status === 'complete' ? ' · ' : ''}${count(a.executions, 'execution')}` : ''}</small></dd></div>)}</dl>
+        <small className="t3" style={{ display: 'block' }}>{a.status === 'complete' ? `Trading ${native(a.trading, a.asset)}, settlement ${native(a.settlement, a.asset)}, fees and other ${native(a.other, a.asset)}` : ''}{a.executions && a.status !== 'executions_without_realization' ? `${a.status === 'complete' ? '. ' : ''}${count(a.executions, 'execution')}` : ''}</small></dd></div>)}</dl>
     {!r.value ? (r.loading ? <div className="skeleton" style={{ height: 60 }} aria-busy="true" aria-label="Loading the day’s postings" /> : <p className="unavailable">This day’s postings couldn’t be loaded. <button type="button" className="link" onClick={r.retry}>Try again</button></p>)
       : r.value.items.length === 0 ? <p className="t3">No postings on this day in the selected scope.</p>
         : <>
@@ -495,7 +510,7 @@ function CalendarDay({ sc, d, unit, whole }: { sc: Scope; d: CalendarDate; unit:
               return <tr key={p.eventId + p.kind + p.asset}>
                 <td className="tnum">{p.at.slice(11, 16)}</td>
                 <td>{p.episodes.length && p.instrument ? <button type="button" className="link" disabled={opening === p.eventId} onClick={() => openPosting(p)}>{p.title ?? 'Unnamed market'}</button> : (p.title ?? <span className="t3">{venueName(p.venue)} account</span>)}
-                  <small className="t3" style={{ display: 'block' }}>{p.outcome ? `${p.outcome.toUpperCase()} · ` : ''}{venueName(p.venue)} · {p.asset}</small></td>
+                  <small className="t3" style={{ display: 'block' }}>{p.outcome ? `${p.outcome.toUpperCase()} on ` : ''}{venueName(p.venue)} ({p.asset})</small></td>
                 <td>{POSTING_LABEL[p.type] ?? p.type.replaceAll('_', ' ')}{p.fee != null && p.feeAsset && p.feeAsset !== p.asset && <small className="t3" style={{ display: 'block' }}>{native(p.fee, p.feeAsset)} fee in a separate asset</small>}{p.kind === 'execution' && <small className="t3" style={{ display: 'block' }}>execution, no result</small>}</td>
                 <td className="r tnum">{q === 0 ? '—' : `${q > 0 ? '+' : '−'}${Math.abs(q)}`}</td>
                 <td className="r tnum">{p.price ?? '—'}</td>

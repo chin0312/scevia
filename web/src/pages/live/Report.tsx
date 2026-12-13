@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { BenchmarkView } from './Benchmarks'
 import { TimeChart, type TimeBar } from '../../components/TimeChart'
 import { InfoTip } from '../../components/overlays'
-import { Button, Chip, Tabs, cx } from '../../components/ui'
+import { Button, Card, CardHeader, Chip, Tabs, cx } from '../../components/ui'
 import { HELP } from '../../lib/help'
 import { alignByElapsed, type TimePoint } from '../../lib/timescale'
 import type { ReportingPerformance, ReportingPoint } from '../../data/live/research'
@@ -67,11 +67,11 @@ const spct = (v: number, d = 1) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${(Math.a
 const short = (t: string) => day(t, { month: 'short', day: 'numeric' })
 type View = 'Net P&L' | 'Value' | 'Return'
 
-export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smoney, capital, onRange, custom, onReset, onMonth, statistics, summaryFoot, benchmark }: {
+export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smoney, capital, onRange, custom, onReset, onMonth, months, statistics, summaryFoot, benchmark }: {
   rp: ReportingPerformance; pts: ReportPoint[]; priorPts: ReportPoint[] | null; compare: boolean
   money: (n: number) => string; smoney: (n: number) => string; capital: number | null
   custom: boolean; onRange: (from: string, to: string) => void; onReset: () => void
-  onMonth?: (m: string) => void; statistics: ReactNode; summaryFoot?: string
+  onMonth?: (m: string) => void; months: ReturnType<typeof monthsOf>; statistics: ReactNode; summaryFoot?: string
   /** Benchmark selection and comparison (whole portfolio only); its series join the Return view. */
   benchmark?: BenchmarkView | null
 }) {
@@ -99,7 +99,6 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
   const netPnl = change(pts, 'pnl'), realized = change(pts, 'realized'), priorNet = priorPts ? change(priorPts, 'pnl') : null
   const priorLine = compare && priorPts && priorPts.length > 1 && view === 'Net P&L'
     ? alignByElapsed(priorPts.map((p) => ({ t: p.t, v: p.pnl == null ? null : p.pnl - (priorPts.find((q) => q.pnl != null)?.pnl ?? 0) })), priorPts[0].t, pts[0].t) : null
-  const months = useMemo(() => monthsOf(pts, custom), [pts, custom])
   const episodes = useMemo(() => episodesOf(pts), [pts])
   const bars: TimeBar[] = view === 'Net P&L' ? months.filter((m) => m.realized != null && m.realized !== 0).map((m) => ({
     from: `${m.month}-01`, to: new Date(Date.UTC(+m.month.slice(0, 4), +m.month.slice(5, 7), 1)).toISOString().slice(0, 10), v: m.realized!,
@@ -169,13 +168,9 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
         {benchmark && view === 'Return' ? benchmark.details : null}
       </div>
 
-      {(months.some((month) => month.value !== null) || episodes.length > 0 || trailing.some((window) => window.value !== null)) && <details className="perf-sec perf-stats" id="return-history">
-        <summary className="perf-h">Return history and drawdown periods</summary>
-      <div className={cx('perf-sec perf-minor', episodes.length >= 2 && months.length > 0 ? 'perf-split' : 'perf-stack')}>
-        {months.some((month) => month.value !== null) && <div id="monthly">
-          <h4 className="perf-h">Monthly returns <small className="t3">time-weighted</small> <InfoTip text="Return of the backend’s time-weighted index from one month end to the next (from the period opening in the first month). A month the index doesn’t cover is unavailable." /></h4>
-          <MonthlyHeat months={months} onPick={(m) => onRange(`${m}-01` < start! ? start!.slice(0, 10) : `${m}-01`, (() => { const e = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).toISOString().slice(0, 10); return e > end!.slice(0, 10) ? end!.slice(0, 10) : e })())} />
-        </div>}
+      {(episodes.length > 0 || trailing.some((window) => window.value !== null)) && <details className="perf-sec perf-stats" id="return-history">
+        <summary className="perf-h">Drawdowns and trailing returns</summary>
+      <div className="perf-sec perf-minor perf-stack">
         {episodes.length > 0 && <div id="drawdowns">
           <h4 className="perf-h">Drawdown periods</h4>
           {episodes.length === 0 ? <p className="t3">{mdd == null ? 'The return index doesn’t cover this period.' : 'No fall below an earlier peak in this period.'}</p> : (
@@ -205,18 +200,22 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
   )
 }
 
-function MonthlyHeat({ months, onPick }: { months: ReturnType<typeof monthsOf>; onPick: (m: string) => void }) {
-  const maxAbs = Math.max(0.000001, ...months.map((m) => Math.abs(m.value ?? 0)))
-  const multiYear = new Set(months.map((m) => m.month.slice(0, 4))).size > 1
+export function MonthlyReturnsCard({ months, onPick }: { months: ReturnType<typeof monthsOf>; onPick: (m: string) => void }) {
+  const measured = months.filter((month) => month.value !== null)
+  const maxAbs = Math.max(0.000001, ...measured.map((m) => Math.abs(m.value!)))
+  const multiYear = new Set(measured.map((m) => m.month.slice(0, 4))).size > 1
   const label = (m: string) => day(`${m}-01T00:00:00Z`, multiYear ? { month: 'short', year: '2-digit' } : { month: 'short' })
-  if (!months.length) return <p className="unavailable">Choose a period with at least two recorded valuations.</p>
-  return (<>
-    <div className="heat" role="list" aria-label="Monthly returns">
-      {months.filter((month) => month.value !== null).map((m) => (
-        <button type="button" key={m.month} role="listitem" className={cx('heat-c', m.value == null ? 'na' : m.value >= 0 ? 'gain' : 'loss')} onClick={() => onPick(m.month)}
-          aria-label={`${day(`${m.month}-01T00:00:00Z`, { month: 'long', year: 'numeric' })}: ${m.value == null ? 'unavailable' : spct(m.value, 2)}${m.period ? `, ${m.period} through ${short(m.through)}` : ''}. Analyze this month`}>
-          {m.value != null && <i className="heat-fill" style={{ opacity: 0.35 + 0.65 * Math.min(1, Math.abs(m.value) / maxAbs) }} />}<span className="t3">{label(m.month)}{m.period ? ' · ' + m.period : ''}</span><b>{m.value == null ? '—' : spct(m.value, 2)}</b>
-        </button>))}
+  return <Card id="monthly">
+    <CardHeader title="Monthly returns" sub="Time-weighted return" info="Shows how the portfolio performed after accounting for deposits and withdrawals. Select a month to see its performance. Only months with enough valuation history appear." />
+    <div className="card-b">
+      <div className="heat" role="list" aria-label="Monthly returns">
+        {measured.map((m) => (
+          <button type="button" key={m.month} role="listitem" className={cx('heat-c', m.value! >= 0 ? 'gain' : 'loss')} onClick={() => onPick(m.month)}
+            aria-label={`${day(`${m.month}-01T00:00:00Z`, { month: 'long', year: 'numeric' })}: ${spct(m.value!, 2)}${m.period ? `, through ${short(m.through)}` : ''}. Analyze this month`}>
+            <i className="heat-fill" style={{ opacity: 0.35 + 0.65 * Math.min(1, Math.abs(m.value!) / maxAbs) }} />
+            <span className="t3">{label(m.month)}{m.period ? ` (${m.period === 'MTD' ? 'to date' : 'selected dates'})` : ''}</span><b>{spct(m.value!, 2)}</b>
+          </button>))}
+      </div>
     </div>
-  </>)
+  </Card>
 }

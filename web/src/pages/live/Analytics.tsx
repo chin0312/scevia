@@ -17,7 +17,7 @@ import { TradingStatisticsCard } from './Episodes'
 import { AllAssetsComposition } from './Composition'
 import { periodCovered, periodStart } from './Consolidated'
 import { LiveAttribution } from './Attribution'
-import { LivePerformanceReport, change, reportPoints, type ReportPoint } from './Report'
+import { LivePerformanceReport, MonthlyReturnsCard, change, monthsOf, reportPoints, type ReportPoint } from './Report'
 import { useBenchmarks } from './Benchmarks'
 import { ALL_ASSETS, LiveNotices, Unavailable, day, native, num, reporting, setScopeChoice, useLive, useRead, useScope } from './common'
 
@@ -70,6 +70,13 @@ export default function LiveAnalytics() {
   const ddAt = new Map((rThrough.value?.history ?? []).map((p) => [p.asOf, p.eligible && p.drawdown != null ? num(p.drawdown) : null]))
   const pts: ReportPoint[] = whole ? reportPoints(r.value).map((p) => (p.dd == null && ddAt.has(p.t) ? { ...p, dd: ddAt.get(p.t)! } : p))
     : (perf?.history ?? []).filter((p) => !range.from || (p.asOf >= range.from && p.asOf <= range.to)).map((p) => ({ t: p.asOf, value: num(p.value), pnl: null, realized: null, fees: null, ret: p.returnIndex != null ? num(p.returnIndex)! - 1 : null, dd: p.drawdown?.value ?? null }))
+  const months = monthsOf(pts, isCustom(period))
+  const hasMonthlyReturns = months.some((month) => month.value !== null)
+  const selectMonth = (month: string) => {
+    const start = `${month}-01`, end = new Date(Date.UTC(+month.slice(0, 4), +month.slice(5, 7), 0)).toISOString().slice(0, 10)
+    const opening = range.from?.slice(0, 10) ?? first, closing = range.to.slice(0, 10)
+    setPeriod({ start: start < opening ? opening : start, end: end > closing ? closing : end })
+  }
   const priorPts = compare && rPrior.value ? reportPoints(rPrior.value) : null
   const money = (n: number) => (whole ? reporting(n, currency) : native(String(n), asset!))
   const smoney = (n: number) => `${n > 0 ? '+' : ''}${money(n)}`
@@ -83,6 +90,11 @@ export default function LiveAnalytics() {
   const priorNet = priorPts ? change(priorPts, 'pnl') : null
   const label = isCustom(period) ? `${day(range.from, { month: 'short', day: 'numeric', year: 'numeric' })} – ${day(range.to, { month: 'short', day: 'numeric', year: 'numeric' })}` : `${day(range.from)} – ${day(range.to)}`
 
+  const hasPeriod = !!range.from && Date.parse(range.from) < Date.parse(range.to)
+  const sections = RAIL.filter((section) => hasPeriod || !['patterns', 'attribution', 'research'].includes(section.id)).map((section) =>
+    section.id === 'patterns' && hasMonthlyReturns
+      ? { ...section, children: section.children?.flatMap((child) => child.id === 'pnl-calendar' ? [child, { id: 'monthly', label: 'Monthly returns' }] : [child]) }
+      : section)
   const stat = (k: string, cur: string, pri: string | null, d: { text: string; good: boolean } | null) => <tr key={k}><td>{k}</td><td className="r">{cur}</td>{compare && <><td className="r t3">{pri ?? '—'}</td><td className="r">{d ? <Delta tone={d.good ? 'gain' : 'loss'}>{d.text}</Delta> : <span className="t3">—</span>}</td></>}</tr>
   const pctv = (v: number | null) => (v == null ? 'Unavailable' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${(Math.abs(v) * 100).toFixed(2)}%`)
   const twrOf = (x: typeof r.value) => (x?.twr != null ? num(x.twr) : null), mddOf = (x: typeof r.value) => (x?.maximumDrawdown != null ? num(x.maximumDrawdown) : null)
@@ -101,7 +113,7 @@ export default function LiveAnalytics() {
 
   return (
     <div className="shell">
-      <SectionRail title="Analytics" sections={RAIL.flatMap((section) => (!range.from || Date.parse(range.from) >= Date.parse(range.to)) && ['patterns', 'attribution', 'research'].includes(section.id) ? [] : [section])} />
+      <SectionRail title="Analytics" sections={sections} />
       <main>
         <PageHead caption={range.from ? label : undefined} title="Portfolio performance"
           actions={<>{control}<Button icon="compare" variant={compare ? undefined : 'ghost'} disabled={!prior || !whole} title={prior ? undefined : 'Your history doesn’t cover a full prior period'} onClick={() => setCompareOn((c) => !c)}>{!prior || !whole ? 'No prior period' : compare ? 'Comparing to prior' : 'Compare to prior'}</Button></>} />
@@ -121,10 +133,10 @@ export default function LiveAnalytics() {
                 pts={pts} priorPts={priorPts} compare={compare} money={money} smoney={smoney} capital={capital}
                 custom={isCustom(period)} onRange={(f, t) => setPeriod({ start: f < first ? first : f, end: t > today ? today : t })} onReset={() => setPeriod(lastPreset.current)}
                 onMonth={(m) => setPeriod({ start: `${m}-01` < first ? first : `${m}-01`, end: (() => { const e = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).toISOString().slice(0, 10); return e > today ? today : e })() })}
-                statistics={statistics} benchmark={benchmark} />}
+                months={months} statistics={statistics} benchmark={benchmark} />}
         </section>
 
-        {range.from && Date.parse(range.from) < Date.parse(range.to) && <TradingStatisticsCard first={start}
+        {range.from && Date.parse(range.from) < Date.parse(range.to) && <TradingStatisticsCard first={start} monthlyReturns={hasMonthlyReturns ? <MonthlyReturnsCard months={months} onPick={selectMonth} /> : undefined}
           sc={{ portfolioId: live.portfolioId, from: range.from, asOf: range.to, asset, currency, venue }} />}
 
         <section className="anchor" aria-label="Portfolio composition">

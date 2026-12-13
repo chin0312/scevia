@@ -158,7 +158,10 @@ test('Analytics: trading statistics and the daily realized calendar read the bac
   const details = page.locator('#trading-detail')
   await expect(details.getByRole('table', { name: 'Trading statistics' })).toHaveCount(0)
   await details.locator('summary').click()
-  await expect(details.getByRole('table', { name: 'Trading statistics' })).toContainText('10.00 USDC')
+  const statsTable = details.getByRole('table', { name: 'Trading statistics' })
+  await expect(statsTable.getByRole('row', { name: /^Buy volume/ })).toContainText('10.00 USDC')
+  await expect(statsTable.getByRole('row', { name: /^Sell volume/ })).toContainText('10.00 USDC')
+  await expect(statsTable).not.toContainText('·')
   expect(await card.evaluate((el) => Boolean(el.compareDocumentPosition(document.querySelector('#pnl-calendar')!) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true)
   const cal = page.locator('#pnl-calendar')
   // A day without a USD reference has no figure; a day before the Analytics period can't be opened.
@@ -283,6 +286,24 @@ test('Analytics: trade results grouped by the backend, exit fills paged on the s
   const attr = page.locator('#attribution')
   await expect(attr.getByRole('table')).toContainText('+$5.40')
   await expect(attr).toContainText('Change in unrealized')
+})
+
+test('Analytics: monthly returns sit alongside the daily calendar and open the selected month', async ({ page }) => {
+  await backend(page, (path) => {
+    if (!path.endsWith('/analytics/reporting-performance')) return
+    const report = reportingPerformance('USD')
+    return { body: { ...report, history: report.history.map((point, index) => ({ ...point, twr: ['0', '0.005', '-0.0078'][index] })) } }
+  })
+  await openDemo(page, '/analytics')
+  const calendar = page.locator('#pnl-calendar')
+  const monthly = page.locator('#monthly')
+  const december = monthly.getByRole('listitem', { name: /December 2026.*Analyze this month/ })
+  await expect(december).toContainText('−0.78%')
+  await expect(page.locator('#patterns .grid').filter({ has: calendar }).filter({ has: monthly })).toBeVisible()
+  await page.setViewportSize({ width: 390, height: 900 })
+  await expect.poll(async () => (await monthly.boundingBox())!.y > (await calendar.boundingBox())!.y).toBe(true)
+  await december.click()
+  await expect(page.getByRole('button', { name: 'Reset range' })).toBeVisible()
 })
 
 test('Analytics: an earlier valuation cannot stand in for missing period-end P&L', async ({ page }) => {

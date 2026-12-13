@@ -75,7 +75,7 @@ function TradeResearchViews({ q }: { q: Q }) {
   const unit = q.unit
   return (
     <>
-      <CardHeader title="Exit-fill research" sub={`Sales since ${day(q.from)} · ${q.unit}`} info="Exit win rate counts individual sales with a known net result. Position win rate counts completed position cycles." />
+      <CardHeader title="Exit-fill research" sub={`Sales since ${day(q.from)} in ${q.unit}`} info="Exit win rate counts individual sales with a known net result. Position win rate counts completed position cycles." />
       <div className="card-b res-tabs"><Tabs label="Trading research view" options={RESEARCH_VIEWS} value={view} onChange={setView} /></div>
       {view === 'Cohorts' && <>
         <div className="card-b res-tools res-presets"><span className="tool">Cohorts<Seg label="Cohort preset" options={PRESETS.filter((option) => option !== 'Maker/Taker' || roleSupported)} value={activePreset} onChange={setPreset} /></span></div>
@@ -267,7 +267,7 @@ function Calibration({ q }: { q: Q }) {
       {all.excludedCount > 0 && <p className="t3 comp-denom">{count(all.excludedCount, 'settlement')} without a verified outcome or posted record {all.excludedCount === 1 ? 'is' : 'are'} excluded, not counted as losses.</p>}
       {!cal || !shown?.n ? null : <>
         <div className="comp-bar"><Seg label="Calibration view" options={views} value={views.includes(view) ? view : 'All'} onChange={setView} />
-          {shown && <span className="t3">Brier score {shown.brier.map((b) => `${b.label === 'All' || b.label === 'Distinct' ? '' : b.label + ' '}${b.v == null ? 'unavailable' : b.v.toFixed(3)}`).join(' · ')}</span>}</div>
+          {shown && <span className="t3">Brier score {shown.brier.map((b) => `${b.label === 'All' || b.label === 'Distinct' ? '' : b.label + ' '}${b.v == null ? 'unavailable' : b.v.toFixed(3)}`).join(', ')}</span>}</div>
         {shown && shown.n === 0 ? <p className="unavailable">No settlement in this view has a known acquisition price, so there is nothing to band.</p>
           : shown && <ReliabilityChart bins={shown.bins} showSide={sided} label="Calibration by acquisition price" bandLabel="Acquisition price" nLabel="Settled" xLabel="Avg. price" yLabel="Occurred" unit="settlement" />}
         <p className="t3 comp-denom">

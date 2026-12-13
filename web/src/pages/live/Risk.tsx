@@ -154,7 +154,7 @@ export default function LiveRisk() {
   const openHeld = (h: Held) => setDeep({ key: `${h.i.venue}|${h.i.account}|${h.i.instrument}`, asset: h.asset })
   // An event with several holdings opens as a group of its positions (every market, outcome and account).
   const openEvent = (e: Ev) => (e.hs.length === 1 ? openHeld(e.hs[0])
-    : setGroup({ kind: 'group', title: e.name, sub: `${count(e.markets, 'market')} · ${count(e.hs.length, 'position')}${e.assets.length > 1 ? ` · ${e.assets.join(', ')}` : ''}`, ids: e.hs.map((h) => allocationPositionKey(h.i, h.asset)) }))
+    : setGroup({ kind: 'group', title: e.name, sub: `${count(e.markets, 'market')}, ${count(e.hs.length, 'position')}${e.assets.length > 1 ? `, in ${e.assets.join(', ')}` : ''}`, ids: e.hs.map((h) => allocationPositionKey(h.i, h.asset)) }))
   const deepExp = deep ? shown.find((s) => s.asset === deep.asset)?.exposure : undefined
   const groupScopes = shown.flatMap((s) => (s.exposure.ok ? [{ asset: s.asset, exp: s.exposure.value }] : []))
 
