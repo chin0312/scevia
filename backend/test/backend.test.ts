@@ -4684,6 +4684,21 @@ it('tracks catalog-backed manual records and derives exact posted exit-fill rese
   expect(tradingWeeks.json().items[0].reporting).toMatchObject({ netRealized: '0.0026625' })
   expect(tradingCalendar.json().reporting.netRealized).toBe('0.0026625')
   expect(tradingDay.json().items.find((row: { type: string }) => row.type === 'sell').reporting.realized).toBe('0.0026625')
+  await database.insert(sharedMarketObservations).values([
+    { price: '0.7', at: '2026-11-25T02:15:00Z' },
+    { price: '0.75', at: '2026-11-25T02:45:00Z' },
+  ].map(({ price, at }) => ({
+    price, instrumentId: instrument!.id, asset: 'USD', method: 'book_midpoint', source: 'kalshi_trade_api',
+    revision: 'manual-catalog-mark-' + at, effectiveAt: new Date(at), retrievedAt: new Date(at), observedAt: new Date(at),
+  })))
+  const markedPeriod = await read('/analytics/position-episodes', {
+    ...scope, from: '2026-11-25T02:30:00Z', currency: 'USD', translation: 'cutoff', view: 'summary',
+  })
+  expect(markedPeriod.statusCode, markedPeriod.body).toBe(200)
+  expect(markedPeriod.json().tradingRealized).toMatchObject({
+    amount: '0.005325', unrealized: '0', unrealizedChange: '-0.137202', net: '-0.131877',
+  })
+
   const group = await read('/analytics/trade-research', { ...scope, currency: 'EUR', groupBy: 'market', groupId: market!.id, order: 'net_ascending', limit: '1' })
   expect(group.statusCode, group.body).toBe(200)
   expect(group.json()).toMatchObject({ totalNetRealized: '0.00426', pagination: { total: 1 }, groups: [{ title: 'Catalog fixture', sampleCount: 1 }] })

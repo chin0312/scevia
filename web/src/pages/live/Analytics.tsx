@@ -10,7 +10,7 @@ import { readReportingPerformance } from '../../data/live/research'
 import { TradeResearchCard } from './TradeResearch'
 import { ReturnsCalendar, TradingStatisticsCard, useTradingSummary } from './Episodes'
 import { AllAssetsComposition } from './Composition'
-import { periodCovered, periodStart } from './Consolidated'
+import { periodStart } from './Consolidated'
 import { LiveAttribution } from './Attribution'
 import { LivePerformanceReport, PerformanceDetails, change, monthsOf, reportPoints, type ReportPoint } from './Report'
 import { useBenchmarks } from './Benchmarks'
@@ -37,18 +37,19 @@ export default function LiveAnalytics() {
   const start = snapshot.historyStart
   const today = asOf.slice(0, 10), first = start ? start.slice(0, 10) : today
 
-  // Period: a preset or a custom range (whole UTC days), always inside the portfolio's history and at most a year.
-  const [chosen, setPeriod] = useState<PeriodValue>(settings.defaultPeriod)
-  const available = (p: Period) => p === 'All' ? !!start && start < asOf : periodCovered(p, asOf, start)
-  const period: PeriodValue = typeof chosen === 'string' && !available(chosen) ? 'All' : chosen
+  const [period, setPeriod] = useState<PeriodValue>(settings.defaultPeriod)
+  const mode = snapshot.summary.mode
+  const knownInception = mode === 'demo' || mode === 'paper'
+  const available = (p: Period) => p !== 'All' || (!!start && start < asOf)
   const lastPreset = useRef<Period>('All')
   if (typeof period === 'string') lastPreset.current = period
   const range = useMemo(() => {
     if (isCustom(period)) { const from = iso(period.start) < (start ?? '') ? start! : iso(period.start); const to = period.end >= today ? asOf : iso(period.end, true); return { from, to } }
     const from = periodStart(period, asOf, start)
     const earliest = new Date(Date.parse(asOf) - 365 * 86_400_000).toISOString()
-    return { from: from && from < earliest ? earliest : from, to: asOf }
-  }, [period, asOf, start, today])
+    const bounded = from && from < earliest ? earliest : from
+    return { from: knownInception && start && bounded && bounded < start ? start : bounded, to: asOf }
+  }, [period, asOf, start, today, knownInception])
   const span = range.from ? Date.parse(range.to) - Date.parse(range.from) : 0
   const prior = range.from && start && Date.parse(range.from) - span >= Date.parse(start) ? { from: new Date(Date.parse(range.from) - span).toISOString(), to: range.from } : null
   const [compareOn, setCompareOn] = useState(true)
@@ -56,7 +57,9 @@ export default function LiveAnalytics() {
 
   const hasPeriod = !!range.from && range.from < range.to
   const sc = hasPeriod ? { portfolioId: live.portfolioId, from: range.from!, asOf: range.to, asset, currency, venue, revision, translation: 'cutoff' as const, fxAsOf: asOf } : null
-  const tradingScope = sc && period === 'All' && start ? { ...sc, from: new Date(Date.parse(start) - 1).toISOString() } : sc
+  const beginsAtInception = knownInception && !isCustom(period) && range.from === start
+  const tradingScope = sc && start && (period === 'All' || beginsAtInception)
+    ? { ...sc, from: new Date(Date.parse(start) - 1).toISOString() } : sc
   const summary = useTradingSummary(tradingScope)
   const params = (from: string, asOf: string) => ({ from, asOf, currency, ...(venue ? { venue } : {}) })
   const rpKey = (from: string, to: string) => JSON.stringify(['rp', live.portfolioId, params(from, to), revision])

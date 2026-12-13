@@ -102,7 +102,7 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
   const hasPnl = pts.some((p) => p.pnl != null)
   const [chosenView, setView] = useState<View>(benchmark?.selected ? 'Return' : 'Realized P&L')
   const hasReturn = pts.some((p) => p.ret != null), hasValue = pts.some((p) => p.value != null)
-  const views = ([valuationPnlView, 'Realized P&L', 'Value', 'Return'] as View[]).filter((option) => option === valuationPnlView ? hasPnl : option === 'Realized P&L' ? !!tradingRealized?.known : option === 'Value' ? hasValue : hasReturn)
+  const views = ([valuationPnlView, 'Realized P&L', 'Value', 'Return'] as View[]).filter((option) => option === valuationPnlView ? hasPnl : option === 'Realized P&L' ? tradingRealized?.amount != null : option === 'Value' ? hasValue : hasReturn)
   const view: View = views.includes(chosenView) ? chosenView : views[0] ?? 'Value'
   const [hover, setHover] = useState<string | null>(null)
   // Adding a benchmark opens the Return view, where the comparison is drawn on one normalized scale.

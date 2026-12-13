@@ -600,11 +600,11 @@ function DailyRealizedCalendar({ sc, month, onMonth }: { sc: Scope & { through: 
               const entry = byDay.get(d), outside = d > lastDay || d < periodStart
               const dv = entry ? dayValue(entry) : null
               const n = num(dv?.v)
-              const desc = outside ? 'outside the period' : !entry ? 'no recorded activity' : dv!.state === 'activity' ? 'traded, no realized gain or loss' : `${dv!.v == null ? 'result in the day breakdown' : signedMoney(unit)(dv!.v)}${dv!.state === 'incomplete' ? ', incomplete' : ''}`
+              const desc = outside ? 'outside the period' : !entry ? 'no recorded activity' : dv!.state === 'activity' ? dv!.v == null ? 'no realized result' : signedMoney(unit)(dv!.v) : `${dv!.v == null ? 'result in the day breakdown' : signedMoney(unit)(dv!.v)}${dv!.state === 'incomplete' ? ', incomplete' : ''}`
               return <button key={d} type="button" role="gridcell" className={cx('cal-cell', entry && 'has', n != null && n > 0 && 'gain', n != null && n < 0 && 'loss', sel === d && 'on', dv?.state === 'incomplete' && 'partial', outside && 'out')}
                 disabled={!entry || outside} aria-pressed={sel === d} aria-label={`${day(d)}: ${desc}`} onClick={() => setSel(sel === d ? null : d)}>
                 <span className="cal-d">{+d.slice(8)}</span>
-                {entry && <span className={cx('cal-v tnum', dv!.v == null && 'cal-v-words')}>{dv!.state === 'activity' ? <span className="cal-v-full">Traded</span> : dv!.v == null ? 'View' : <><span className="cal-v-full">{signedMoney(unit)(dv!.v)}</span><span className="cal-v-short" aria-hidden="true">{shortSigned(dv!.v)}</span></>}</span>}
+                {entry && <span className={cx('cal-v tnum', dv!.v == null && 'cal-v-words')}>{dv!.v == null ? '—' : <><span className="cal-v-full">{signedMoney(unit)(dv!.v)}</span><span className="cal-v-short" aria-hidden="true">{shortSigned(dv!.v)}</span></>}</span>}
 
               </button>
             })}
@@ -645,7 +645,7 @@ function CalendarDay({ sc, d, unit, whole }: { sc: Scope & { through: string }; 
   return <div className="cal-day" aria-live="polite">
     <h4 className="comp-h">{day(d.day, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}</h4>
     {d.partial && <p className="t3">Only part of this day falls within the selected dates.</p>}
-    {whole && d.reporting?.postings ? <p className="t3">{d.reporting.netRealized !== null ? signedMoney(unit)(d.reporting.netRealized)
+    {whole && d.reporting && (d.reporting.postings > 0 || d.reporting.netRealized !== null) ? <p className="t3">{d.reporting.netRealized !== null ? signedMoney(unit)(d.reporting.netRealized)
       : d.reporting.knownSubtotal !== null ? signedMoney(unit)(d.reporting.knownSubtotal) + ' (some amounts missing)' : 'No realized amount available in ' + sc.currency}</p> : null}
     {!sc.translation && <dl className="conc-stats res-counts">{d.assets.map((a) => <div key={a.asset}><dt>{a.asset}{whole && a.reporting?.netRealized != null ? ` (${unit(a.reporting.netRealized)})` : ''}</dt>
       <dd className={tone(a.netRealized)}>{a.status === 'executions_without_realization' ? `${count(a.executions, 'execution')}, nothing realized` : a.netRealized != null ? signedMoney((x) => native(x, a.asset))(a.netRealized) : `${count(a.unknownPostings, 'entry')} without a recorded result`}

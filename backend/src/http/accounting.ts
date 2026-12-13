@@ -1527,7 +1527,16 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const latestTranslation = query.translation ? translate : undefined
       const tradingAmounts = latestTranslation ? cumulativeTradingRealized(state, { from, asOf, asset: query.asset, translate: latestTranslation }) : null
       const unrealized = latestTranslation ? tradingUnrealized(state, query.asset, asOf, latestTranslation) : null
-      const openingUnrealized = latestTranslation ? tradingUnrealized(replayAccounting(analysis.selected.evidence, from), query.asset, asOf, latestTranslation) : null
+      let openingUnrealized: string | null = null
+      if (latestTranslation) {
+        // The closing snapshot only includes the latest shared marks. Load the opening
+        // cutoff independently so it can use historical marks actually known by then.
+        const opening = await loadEvidence(portfolioId, from, undefined, tx, undefined, query.accounts?.split(','))
+        if (!opening.truncated && !opening.tracking.truncated) {
+          const openingScope = analyticalContext(opening, analysis.selected.context.accounts, from, query.asset ?? '', query.venue)
+          openingUnrealized = tradingUnrealized(replayAccounting(openingScope.evidence, from), query.asset, asOf, latestTranslation)
+        }
+      }
       const unrealizedChange = unrealized !== null && openingUnrealized !== null ? new AnalyticalDecimal(unrealized).minus(openingUnrealized) : null
       const tradingRealized = tradingAmounts && {
         ...tradingAmounts, unrealized, unrealizedChange: unrealizedChange?.toFixed() ?? null,

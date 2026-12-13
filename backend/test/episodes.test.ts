@@ -479,6 +479,30 @@ describe('trade-derived results without a cash-account history', () => {
     expect(tradingUnrealized(missing.state, undefined, asOf, identity)).toBeNull()
   })
 
+  it('reports a flat zero only when the evidence covers the entire period without realization', () => {
+    const openedAt = at(1, 0)
+    const entry = ev(buy('only-entry', at(2, 1), 'A', '10', '0.4'))
+    const declared = [
+      ev({ id: 'opening-cash', timestamp: openedAt, type: 'opening_cash', amount: '100' }, 'manual'),
+      ev({ id: 'opening-inventory', timestamp: openedAt, type: 'opening_inventory' }, 'manual'),
+      ev({ id: 'history', timestamp: openedAt, type: 'history_complete', coveredThrough: asOf }, 'manual'),
+    ]
+    const options = { from: openedAt, asOf, translate: identity }
+    for (const trades of [[], [entry]]) {
+      const complete = replayAccounting([...declared, ...trades], asOf)
+      expect(cumulativeTradingRealized(complete, options)).toEqual({
+        amount: '0', known: 0, missing: 0, points: [{ at: openedAt, amount: '0' }, { at: asOf, amount: '0' }],
+      })
+      expect(cumulativeTradingRealized(complete, { ...options, from: '2026-10-31T00:00:00.000Z' }).amount).toBeNull()
+    }
+    const calendar = { from: openedAt, through: asOf, translate: identity, tradingOnly: true }
+    expect(dailyRealized(replayAccounting([...declared, entry], asOf), calendar)[0])
+      .toMatchObject({ assets: [{ asset: 'USD', netRealized: '0' }], reporting: { netRealized: '0', postings: 0 } })
+    const incomplete = replayAccounting([entry], asOf)
+    expect(dailyRealized(incomplete, calendar)[0]?.reporting?.netRealized).toBeNull()
+    expect(cumulativeTradingRealized(incomplete, options)).toMatchObject({ amount: null, points: [] })
+  })
+
   it('uses the same cutoff rate for all recognized postings', () => {
     const { state } = run(trades, asOf)
     const translate = (_asset: string, cutoff: string, value: string | null) => cutoff === asOf && value !== null

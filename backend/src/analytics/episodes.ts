@@ -378,6 +378,17 @@ export function directionalEpisodeStatistics(episodes: Episode[]) {
   }
 }
 
+function tradingHistoryCovers(state: State, from: string, through: string, asset?: string | null) {
+  const accounts = state.cash.filter((row) => !asset || row.asset === asset)
+  const unresolvedScope = state.discrepancies.some(({ reason, scope }) => scope.type !== 'mark'
+    && reason !== 'same_time_marks_conflict' && (!asset || scope.asset === asset
+      || scope.feeAsset === asset || scope.asset === 'UNKNOWN'))
+  return !unresolvedScope && accounts.length > 0 && accounts.every((row) =>
+    (row.historyCoverage === 'user_declared_complete' || row.historyCoverage === 'simulated_ledger_complete')
+    && row.historyFrom !== null && row.historyFrom <= from
+    && row.historyThrough !== null && row.historyThrough >= through)
+}
+
 /** Accumulate recognized trading postings in UTC order. Cash transfers and account-level rewards are excluded. */
 export function cumulativeTradingRealized(state: State, options: { from: string; asOf: string; asset?: string | undefined; translate: Translate }) {
   const daily = new Map<string, { amount: InstanceType<typeof D>; known: number; missing: number }>()
@@ -398,9 +409,11 @@ export function cumulativeTradingRealized(state: State, options: { from: string;
     const end = day + 'T23:59:59.999Z'
     points.push({ at: end < options.asOf ? end : options.asOf, amount: known ? total.toFixed() : null })
   }
-  const amount = known ? total.toFixed() : null
-  if (daily.size && points.at(-1)?.at !== options.asOf) points.push({ at: options.asOf, amount })
-  return { amount, known, missing, points: daily.size ? points : [] }
+  const verifiedNoRealization = daily.size === 0 && tradingHistoryCovers(state, options.from, options.asOf, options.asset)
+  const amount = known || verifiedNoRealization ? total.toFixed() : null
+  const hasSeries = daily.size > 0 || verifiedNoRealization
+  if (hasSeries && points.at(-1)?.at !== options.asOf) points.push({ at: options.asOf, amount })
+  return { amount, known, missing, points: hasSeries ? points : [] }
 }
 
 export function tradingUnrealized(state: State, asset: string | undefined, at: string, translate: Translate) {
@@ -585,6 +598,16 @@ export function dailyRealized(state: State, options: { from: string; through: st
         missingReference: value.missingReference,
       } : null }))
     const reporting = options.translate ? realizedTotal(entries.flatMap((entry) => entry.reporting ?? [])) : null
+    if (options.tradingOnly) {
+      const from = day === options.from.slice(0, 10) ? options.from : day + 'T00:00:00.000Z'
+      const through = day === options.through.slice(0, 10) ? options.through : day + 'T23:59:59.999Z'
+      for (const entry of entries) {
+        if (!entry.postings && tradingHistoryCovers(state, from, through, entry.asset)) entry.netRealized = '0'
+      }
+      if (reporting && !reporting.postings && tradingHistoryCovers(state, from, through, options.asset)) {
+        reporting.netRealized = '0'
+      }
+    }
     return { day, assets: entries, reporting,
       partial: (day === options.from.slice(0, 10) && !options.from.endsWith('T00:00:00.000Z'))
         || (day === options.through.slice(0, 10) && !options.through.endsWith('T23:59:59.999Z')) }
