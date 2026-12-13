@@ -2658,10 +2658,34 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           .from(users).where(eq(users.id, request.principalId!)).limit(1)
         const fx = await loadFx(tx, asOf, asOf, { assets, currency, mode: query.data.evidenceMode, cutoffs: fxAnchors([asOf]) })
         const parts = []
+        const eventPayoffs = new Map<string, { basis: Decimal; best: Decimal; worst: Decimal; missing: boolean; markets: Set<string> }>()
         for (const asset of assets) {
           const inputs = await loadExposureInputs(tx, portfolioId, asOf, asset, query.data, [], { input, state })
           const reference = selectRate(fx, asset, currency, asOf, { ...preference, mode: query.data.evidenceMode })
           const response = inputs.response as typeof inputs.response & { jointInputs: Parameters<typeof jointSettlement>[0][number]['jointInputs'] }
+          const risk = response.settlement.result
+          const model = risk.status === 'exact' ? risk : 'supportedSubset' in risk ? risk.supportedSubset : null
+          const marketBounds = new Map((model?.events ?? []).map((entry) => [entry.id, entry.outcomes.filter((outcome) => outcome.jointlyFeasible)]))
+          for (const row of response.exposure.instruments) {
+            const id = row.event ?? `market:${row.venue}|${row.market ?? row.instrument}`
+            const group = eventPayoffs.get(id) ?? { basis: new AnalyticalDecimal(0), best: new AnalyticalDecimal(0), worst: new AnalyticalDecimal(0), missing: false, markets: new Set<string>() }
+            eventPayoffs.set(id, group)
+            const outcomes = row.market ? marketBounds.get(row.market) : null
+            const basis = convertAmount(row.quantityStatus === 'partial' ? null : row.trackedPerformance.feeInclusiveBasis, reference.rate)
+            if (!row.market || !outcomes?.length || basis === null || !outcomes[0]!.contributions.some((leg) =>
+              leg.instrument === row.instrument && leg.account === row.account && leg.venue === row.venue)) {
+              group.missing = true
+              continue
+            }
+            group.basis = group.basis.plus(basis)
+            const market = keyOf([asset, row.market])
+            if (group.markets.has(market)) continue
+            group.markets.add(market)
+            const payouts = outcomes.map((outcome) => convertAmount(outcome.payout, reference.rate))
+            if (payouts.some((value) => value === null)) { group.missing = true; continue }
+            group.best = group.best.plus(AnalyticalDecimal.max(...payouts as string[]))
+            group.worst = group.worst.plus(AnalyticalDecimal.min(...payouts as string[]))
+          }
           const cashRows = state.cash.filter((row) => row.asset === asset && accounts.includes(row.account) && (!query.data.venue || row.venue === query.data.venue))
           const cash = cashRows.every((row) => row.balance !== null) ? cashRows.reduce((sum, row) => sum.plus(row.balance!), new Decimal(0)) : null
           parts.push({ asset, rate: reference.rate, reference: reference.availability, rules: response.settlement.rules as ReviewedRule[], jointInputs: response.jointInputs,
@@ -2672,6 +2696,9 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         return { currency, asOf, methodology: 'joint_reviewed_settlement_in_reporting_currency',
           fx: parts.map((part) => ({ asset: part.asset, rate: part.rate, availability: part.reference })),
           cash, result,
+          eventPayoffs: [...eventPayoffs].flatMap(([id, group]) => group.missing ? [] : [{
+            id, best: group.best.minus(group.basis).toFixed(), worst: group.worst.minus(group.basis).toFixed(),
+          }]),
           positions: parts.flatMap((part) => part.instruments.map((row) => ({ asset: part.asset, venue: row.venue, account: row.account, instrument: row.instrument,
             supported: !part.unsupported.some((u) => u.instrument === row.instrument && u.account === row.account) }))) }
       }, { isolationLevel: 'repeatable read', accessMode: 'read only' })

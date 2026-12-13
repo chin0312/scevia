@@ -15,6 +15,7 @@ export interface JointSettlement {
   status: 'exact' | 'unavailable'; reason: string | null; feasibleCount: string | null
   worst: JointPart[]; best: JointPart[]; worstPayout: Dec | null; bestPayout: Dec | null
   fx: { asset: string; rate: Dec | null }[]
+  eventPayoffs: { id: string; best: Dec; worst: Dec }[]
   positions: { asset: string; venue: string; account: string; instrument: string; supported: boolean }[]
 }
 
@@ -33,6 +34,9 @@ export function readJointSettlementResponse(raw: unknown): JointSettlement {
     worst: exact ? parts(r.worst) : [], best: exact ? parts(r.best) : [],
     worstPayout: exact ? dec((r.worst as Obj).payout) : null, bestPayout: exact ? dec((r.best as Obj).payout) : null,
     fx: (Array.isArray(raw.fx) ? raw.fx : []).flatMap((f) => (isObj(f) && typeof f.asset === 'string' ? [{ asset: f.asset, rate: dec(f.rate) }] : [])),
+    eventPayoffs: (Array.isArray(raw.eventPayoffs) ? raw.eventPayoffs : []).flatMap((row) =>
+      isObj(row) && typeof row.id === 'string' && dec(row.best) != null && dec(row.worst) != null
+        ? [{ id: row.id, best: row.best as Dec, worst: row.worst as Dec }] : []),
     positions: (Array.isArray(raw.positions) ? raw.positions : []).flatMap((p) => (isObj(p) && typeof p.instrument === 'string' && typeof p.asset === 'string'
       ? [{ asset: p.asset, venue: String(p.venue ?? ''), account: String(p.account ?? ''), instrument: p.instrument, supported: p.supported === true }] : [])),
   }

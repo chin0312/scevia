@@ -24,7 +24,7 @@ import { LiveOverlap, type ClosedRef, type ComparablePortfolio } from './Overlap
 import { readJointSettlement } from '../../data/live/settlement'
 import { marketsFromScopes } from '../../data/live/instruments'
 import { useActiveWorkspace } from '../../lib/workspaceContext'
-import { LiveNotices, Unavailable, contract, day, heldTitle, instant, marketTitle, native, num, pricePlaces, reporting, useBareEventNames, useLive, useRead, useReportingValuation, useScope, venueName } from './common'
+import { LiveNotices, Unavailable, contract, day, heldTitle, instant, marketTitle, num, pricePlaces, reporting, useBareEventNames, useLive, useRead, useReportingValuation, useScope, venueName } from './common'
 
 const RAIL: RailSection[] = [
   { id: 'summary', label: 'Exposure summary', icon: 'home' },
@@ -80,17 +80,16 @@ export default function LiveRisk() {
     const id = w.mode === 'demo' ? w.backendId : w.id
     return id ? [{ id, label: w.name, mode: w.mode }] : []
   }), [list])
-  const { all, whole, venue, sel, scope, scopes, control } = useScope(live, false)
-  const asset = whole ? null : scope!.asset
+  const { venue, sel, scopes, control } = useScope(live, false)
   const asOf = live.valuation.asOf
-  const shown = all ? scopes : scope ? [scope] : []
-  const money = (n: number | null | undefined) => (n == null ? 'Unavailable' : whole ? reporting(n, currency) : native(String(n), asset!))
+  const shown = scopes
+  const money = (n: number | null | undefined) => (n == null ? 'Unavailable' : reporting(n, currency))
   const smoney = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${money(Math.abs(n))}`
-  const kmoney = (n: number) => { const a = Math.abs(n); return `${n < 0 ? '−' : ''}${whole ? '$' : ''}${a >= 1000 ? `${(a / 1000).toFixed(a >= 10000 ? 0 : 1)}k` : a.toFixed(a < 10 ? 2 : 0)}` }
+  const kmoney = (n: number) => { const a = Math.abs(n); return `${n < 0 ? '−' : ''}${a >= 1000 ? `${(a / 1000).toFixed(a >= 10000 ? 0 : 1)}k` : a.toFixed(a < 10 ? 2 : 0)}` }
 
   // Allocation at the cutoff: fee-inclusive basis and marked value,
   // and per group on the chosen basis with the backend's concentration statistics.
-  const scopeQ = whole ? { asset: '', currency, ...sel } : { asset: asset!, ...sel }
+  const scopeQ = { asset: '', currency, ...sel }
   const recent = new Date(Date.parse(asOf) - 6 * DAY).toISOString()
   const q = (dimension: 'byInstrument' | (typeof DIM)[GroupBy], basis: 'fee_inclusive_basis' | 'marked_value') => ({ ...scopeQ, asOf, from: recent, dimension, basis, sampling: 'daily' as const, limit: 31 })
   const basisQ = q('byInstrument', 'fee_inclusive_basis'), markedQ = q('byInstrument', 'marked_value')
@@ -113,10 +112,10 @@ export default function LiveRisk() {
     num(positionCosts.get(allocationPositionKey(row, asset)))
 
   // Holdings and events.
-  const held: Held[] = useMemo(() => shown.flatMap((sc) => (sc.exposure.ok ? sc.exposure.value.instruments.map((i) => ({ i, asset: sc.asset, exp: (sc.exposure as { value: Exposure }).value, cost: null })) : [])), [shown])
+  const held: Held[] = useMemo(() => shown.flatMap((sc) => (sc.exposure.ok ? sc.exposure.value.instruments.filter((i) => !venue || i.venue === venue).map((i) => ({ i, asset: sc.asset, exp: (sc.exposure as { value: Exposure }).value, cost: null })) : [])), [shown, venue])
   const names = useBareEventNames(held.map((h) => ({ title: h.i.title, event: h.i.event, venue: h.i.venue })))
   const title = (i: InstrumentRow) => heldTitle(i.title, i.event ? names.get(i.event) : null) ?? 'Unnamed market'
-  const withCost = held.map((h) => ({ ...h, cost: whole ? basisOfPos(h.i, h.asset) : h.i.quantityStatus === 'partial' ? null : num(h.i.tracked ? h.i.tracked.feeInclusiveBasis : h.i.basis) }))
+  const withCost = held.map((h) => ({ ...h, cost: basisOfPos(h.i, h.asset) }))
   const daysTo = (t: string | null) => (t ? Math.max(0, Math.ceil((Date.parse(t) - Date.parse(asOf)) / DAY)) : null)
   // Canonical event names for every held event (the catalog's event, not one of its markets).
   const eventIds = [...new Set(held.flatMap((h) => (h.i.event ? [h.i.event] : [])))].sort()
@@ -136,14 +135,13 @@ export default function LiveRisk() {
     const eventName = rawName && !/^[A-Z0-9_.:-]+$/.test(rawName) ? rawName : null
     const name = eventName ? marketTitle(eventName) ?? eventName : markets === 1 ? title(hs[0].i) : `${title(hs[0].i)} and ${count(markets - 1, 'other market')}`
     // Amounts in different settlement assets are combined only in the reporting currency (whole portfolio).
-    const combinable = whole || assets.length === 1
-    return { id, mapped, name, assets, hs, markets, cost: !combinable || hs.some((h) => h.cost == null) ? null : hs.reduce((a, h) => a + h.cost!, 0), resolves, days: daysTo(resolves),
+    return { id, mapped, name, assets, hs, markets, cost: hs.some((h) => h.cost == null) ? null : hs.reduce((a, h) => a + h.cost!, 0), resolves, days: daysTo(resolves),
       venues: [...new Set(hs.map((h) => h.i.venue))], side: sides.length > 1 ? 'Mixed' : sides[0] }
   }).sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1)), [withCost.map((h) => h.cost).join(), held, names, eventNames.value]) // eslint-disable-line react-hooks/exhaustive-deps
   const limit = settings.guardrail
   const [editLimit, setEditLimit] = useState<number | null>(null)
   const shareOf = (c: number | null) => (c != null && committed && !basisGaps ? (c / committed) * 100 : null)
-  const totalValue = whole ? num(rep.valuation?.reporting.completeValue) : num(live.denominations.ok ? live.denominations.value.groups.find((g) => g.asset === asset)?.value : null)
+  const totalValue = venue ? null : num(rep.valuation?.reporting.completeValue)
   // Header and summary count verified events only; markets without a catalog event are named separately.
   const mappedEvents = events.filter((e) => e.mapped).length, standalone = events.length - mappedEvents
   const across = (n: number) => `${count(n, 'event')}${standalone ? ` and ${count(standalone, 'standalone market')}` : ''}`
@@ -188,9 +186,8 @@ export default function LiveRisk() {
   const jx = joint.value
   const [pathView, setPathView] = useState<'Worst case' | 'Best case'>('Worst case')
   const nfmt = (v: number) => reporting(v, currency)
-  const rateTo = (asset: string) => num(jx?.fx.find((f) => f.asset === asset)?.rate ?? null)
   const cashOf = num(jx?.cash ?? null)
-  const jointCovered = whole && jx?.status === 'exact' && jx.positions.length > 0 && jx.positions.every((p) => p.supported)
+  const jointCovered = jx?.status === 'exact' && jx.positions.length > 0 && jx.positions.every((p) => p.supported)
   const path = jointCovered ? (pathView === 'Worst case' ? jx.worst : jx.best) : null
   const heldOf = (c: { venue: string; account: string; asset: string; instrument: string }) => held.find((h) => allocationPositionKey(h.i, h.asset) === allocationPositionKey(c, c.asset)) ?? null
   const payoutOf = (p: typeof path) => (p ? p.reduce((a, c) => a + num(c.payout)!, 0) : null)
@@ -214,24 +211,8 @@ export default function LiveRisk() {
   // asset is shown only when no rate is available).
   const [filter, setFilter] = useState<'All events' | 'Next 30 days' | 'Above limit'>('All events')
   const rows = events.filter((e) => (filter === 'All events' ? true : filter === 'Next 30 days' ? e.days != null && e.days <= 30 : (shareOf(e.cost) ?? 0) > limit))
-  const payoffOf = (e: Ev) => {
-    const markets = new Map<string, { asset: string; bounds: Exposure['marketPayouts'][string] }>()
-    for (const h of e.hs) {
-      const market = h.i.market
-      const bounds = market ? h.exp.marketPayouts[market] : null
-      if (!market || !bounds || h.cost == null || !bounds.positions.some((row) =>
-        allocationPositionKey(row, h.asset) === allocationPositionKey(h.i, h.asset))) return null
-      markets.set(JSON.stringify([h.i.venue, h.asset, market]), { asset: h.asset, bounds })
-    }
-    const amounts = [...markets.values()]
-    const reportingRates = amounts.map((row) => whole ? rateTo(row.asset) : 1)
-    if (e.cost == null || reportingRates.some((rate) => rate == null)) return null
-    return {
-      best: amounts.reduce((sum, row, idx) => sum + num(row.bounds.best)! * reportingRates[idx]!, 0) - e.cost,
-      worst: amounts.reduce((sum, row, idx) => sum + num(row.bounds.worst)! * reportingRates[idx]!, 0) - e.cost,
-      converted: whole,
-    }
-  }
+  const payoffValues = new Map(jx?.eventPayoffs.map((row) => [row.id, { best: num(row.best)!, worst: num(row.worst)! }]))
+  const payoffOf = (e: Ev) => payoffValues.get(e.id) ?? null
   const poScale = Math.max(1e-9, ...rows.flatMap((e) => { const p = payoffOf(e); return p ? [Math.abs(p.best), Math.abs(p.worst)] : [] }))
 
   // Resolution calendar (scheduled dates are catalog hints, not verified resolution times).
@@ -265,9 +246,9 @@ export default function LiveRisk() {
         <PageHead anchor={false} caption={`${count(held.length, 'position')} across ${across(mappedEvents)}${venue ? `, ${venueName(venue)}` : ''}`} title="Portfolio risk"
           actions={<Link className="btn btn-primary" to="/scenario-lab">Stress-test in Lab</Link>} />
         <div className="row exp-tools">{control}<Pills label="Group exposure" options={GROUP_BY} value={groupBy} onChange={setGroupBy} /></div>
-        <LiveNotices live={live} scope={whole ? undefined : scope} />
+        <LiveNotices live={live} />
         {failed.map((s) => <Unavailable key={s.asset} r={s.exposure} what={`Exposure in ${s.asset}`} />)}
-        {whole && posBasis.error && <p className="t3" role="status">Couldn’t load cost by position. <button type="button" className="link" onClick={posBasis.retry}>Try again</button></p>}
+        {posBasis.error && <p className="t3" role="status">Couldn’t load cost by position. <button type="button" className="link" onClick={posBasis.retry}>Try again</button></p>}
         <p className="summary anchor" id="summary">
           {committed !== null ? <>You have <b>{money(committed)}</b>{basisGaps > 0 ? ' in recorded costs' : ' committed'} across {across(evRows.length || mappedEvents)}.{above.length > 0 && <> <b>{count(above.length, 'event')}</b> ({above.slice(0, 2).map((e) => e.name).join(', ')}{above.length > 2 ? ', …' : ''}) {above.length > 1 ? 'are' : 'is'} above your {limit}% limit.</>}
           {top3 != null && !basisGaps && <> Your three largest cost allocations total <b>{money(top3)}</b>{totalValue ? ` (${((top3 / totalValue) * 100).toFixed(top3 / totalValue < 0.01 ? 1 : 0)}% of portfolio value)` : ''}.</>}
@@ -350,7 +331,7 @@ export default function LiveRisk() {
 
         <section className="anchor section-stack" id="settlement-area" aria-label="Settlement analysis">
           {joint.error && <p className="t3" role="status">Couldn’t load settlement results. <button className="link" type="button" onClick={joint.retry}>Try again</button></p>}
-          {jx && !jointCovered && whole && held.length > 0 && <p className="t3">Portfolio settlement needs outcome rules and currency coverage for every position. Inspect a position or event for its own settlement information.</p>}
+          {jx && !jointCovered && held.length > 0 && <p className="t3">Portfolio settlement needs outcome rules and currency coverage for every position. Inspect a position or event for its own settlement information.</p>}
           {path && jx && <Card id="settlement" flush>
             <CardHeader title="Settlement outcomes" info={HELP.settlementPaths} sub={cashOf == null ? `Position payouts in ${currency}` : `Portfolio value at settlement in ${currency}`}
               right={<div className="row exp-tools"><Tabs label="Settlement path" options={['Worst case', 'Best case'] as const} value={pathView} onChange={setPathView} /></div>} />
@@ -411,7 +392,7 @@ export default function LiveRisk() {
             <div className="po-row h"><span>Event and side</span><span>Resolves</span><span>Better outcome</span><span>Worse outcome</span><span className="r">Share</span></div>
             {payoffRows.length === 0 && <div className="empty"><p>No events match “{filter}”.</p><button type="button" className="link" onClick={() => setFilter('All events')}>Show all events</button></div>}
             {payoffRows.map(({event: e, payoff: p}) => {
-              const f = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${p?.converted ? nfmt(Math.abs(v)) : native(String(Math.abs(v)), e.assets[0])}`
+              const f = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${nfmt(Math.abs(v))}`
               return (
                 <button type="button" key={e.id} className="po-row po-btn hoverable" onClick={() => openEvent(e)} aria-label={`${e.name}: view position`}>
                   <div className="mk">{e.venues.map((v) => <PlatformBadge key={v} p={v} />)}<div><b>{e.name}</b><span className="row" style={{ marginTop: 'var(--space-1)', gap: 'var(--space-1)' }}><Chip tone={e.side === 'YES' ? 'yes' : e.side === 'NO' ? 'no' : 'warn'}>{e.side === 'Mixed' ? 'YES + NO' : e.side}</Chip>{e.markets > 1 && <Chip tone="accent">{count(e.markets, 'market')}</Chip>}{e.hs.length > e.markets && <Chip>{count(e.hs.length, 'position')}</Chip>}{!e.mapped && <Chip>Market</Chip>}</span></div></div>
