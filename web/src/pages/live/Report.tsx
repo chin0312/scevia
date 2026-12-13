@@ -150,7 +150,7 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
   const start = pts[0]?.t, end = pts.at(-1)?.t
   return (
     <div className="card perf-report" id="performance-report">
-      <div className="perf-summary hl hl-4" id="highlights">
+      <div className="perf-summary perf-summary-live hl hl-4" id="highlights">
         <div className={cx('hl-tile', netPnl == null ? 'neutral' : netPnl >= 0 ? 'good' : 'bad')}>
           <div className="l">Net P&amp;L</div><div className={cx('v', netPnl == null ? 't3' : netPnl >= 0 ? 'gain' : 'loss')}>{netPnl == null ? '—' : smoney(netPnl)}</div>
           <div className="f">{netPnl == null ? 'Needs opening and closing results' : compare && priorNet != null ? `${smoney(netPnl - priorNet)} vs. prior` : 'After fees'}</div>
