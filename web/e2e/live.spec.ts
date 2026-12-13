@@ -212,7 +212,7 @@ test('Analytics: the performance report reads the backend; unavailable TWR stays
   await backend(page)
   await openDemo(page, '/analytics')
   const hl = page.locator('#highlights')
-  await expect(hl.locator('.hl-tile', { hasText: 'Time-weighted return' })).toHaveCount(0)
+  await expect(hl.locator('.hl-tile', { hasText: 'Time-weighted return' }).locator('.v')).toHaveText('—')
   await expect(hl.locator('.hl-tile', { hasText: 'Maximum drawdown' }).locator('.v')).toHaveText('−1.28%')
   await expect(page.locator('#returns svg').first()).toBeVisible()
   // Sections the backend can't support aren't shown as placeholders.
