@@ -10,6 +10,7 @@ import type { BenchmarkView } from './Benchmarks'
 import { TimeChart, type TimeBar } from '../../components/TimeChart'
 import { InfoTip } from '../../components/overlays'
 import { Button, Chip, Tabs, cx } from '../../components/ui'
+import { count } from '../../lib/text'
 import { HELP } from '../../lib/help'
 import { alignByElapsed, type TimePoint } from '../../lib/timescale'
 import type { DirectionalStatistics, EpisodeStatistics, TradingRealized } from '../../data/live/episodes'
@@ -197,15 +198,19 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
         </div>}
         {benchmark && view === 'Return' ? benchmark.details : null}
       </div>
-      {trading && <div className="perf-sec dt-wrap"><table className="dt compact" aria-label="Trading highlights">
-        <thead><tr><th>Closed positions</th><th>Win rate</th><th>Profit factor</th><th>Average win/loss</th><th>Longest win streak</th><th>Longest loss streak</th><th>Current streak</th>{tradingRealized && <th>Unrealized P&amp;L at cutoff</th>}</tr></thead>
-        <tbody><tr>
-          <td>{trading.closed}</td><td>{outcomes?.winRate == null ? '—' : new Intl.NumberFormat('en-US', { style: 'percent', maximumFractionDigits: 1 }).format(Number(outcomes.winRate))}</td>
-          <td>{num(trading.profitFactor)?.toFixed(2) ?? '—'}</td><td>{num(trading.averageWinLossRatio)?.toFixed(2) ?? '—'}</td>
-          <td>{streaks?.longestWin ?? '—'}</td><td>{streaks?.longestLoss ?? '—'}</td>
-          <td>{streaks?.current ? `${streaks.current.count} ${streaks.current.outcome === 'win' ? 'winning' : 'losing'}` : '—'}</td>{tradingRealized && <td>{num(tradingRealized.unrealized) == null ? '—' : smoney(num(tradingRealized.unrealized)!)}</td>}
-        </tr></tbody>
-      </table></div>}
+      {trading && <div className="perf-sec">
+        <dl className="conc-stats" aria-label="Trading highlights">
+          <div><dt>Closed positions</dt><dd>{trading.closed}</dd></div>
+          <div><dt>Position win rate</dt><dd>{outcomes?.winRate == null ? '—' : new Intl.NumberFormat('en-US', { style: 'percent', maximumFractionDigits: 1 }).format(Number(outcomes.winRate))}</dd></div>
+          <div><dt>Profit factor</dt><dd>{num(trading.profitFactor)?.toFixed(2) ?? '—'}</dd></div>
+          <div><dt>Average win/loss ratio</dt><dd>{num(trading.averageWinLossRatio)?.toFixed(2) ?? '—'}</dd></div>
+          <div><dt>Longest win streak</dt><dd>{streaks?.longestWin ?? '—'}</dd></div>
+          <div><dt>Longest loss streak</dt><dd>{streaks?.longestLoss ?? '—'}</dd></div>
+          <div><dt>Current streak</dt><dd>{!streaks?.current ? '—' : streaks.current.outcome === 'win'
+            ? count(streaks.current.count, 'win') : count(streaks.current.count, 'loss', 'losses')}</dd></div>
+          {tradingRealized && <div><dt>Unrealized P&amp;L at cutoff</dt><dd>{num(tradingRealized.unrealized) == null ? '—' : smoney(num(tradingRealized.unrealized)!)}</dd></div>}
+        </dl>
+      </div>}
 
     </div>
   )

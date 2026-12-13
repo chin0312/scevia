@@ -158,7 +158,7 @@ test('Analytics: trading statistics and the daily realized calendar read the bac
   const card = page.locator('#performance-report')
   await expect(card.locator('.hl-tile', { hasText: 'Realized P&L' })).toContainText('+$4.00')
   await expect(card.getByRole('tab', { name: 'Realized P&L' })).toHaveAttribute('aria-selected', 'true')
-  await expect(card.getByRole('table', { name: 'Trading highlights' })).toContainText('50%')
+  await expect(card.getByLabel('Trading highlights')).toContainText('50%')
   await expect(page.locator('#closed-positions')).not.toHaveAttribute('open', '')
   expect(calls.some((call) => call.includes('view=items'))).toBe(false)
   await expect(page.locator('#performance')).toContainText('Closed positions')
