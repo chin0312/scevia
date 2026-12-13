@@ -528,3 +528,12 @@ Portfolio settlement ranges require coverage for every open position. Concentrat
 The calendar uses the same UTC realized postings for days, months and years, including recognized fees and settlements. Opening cutoffs are exclusive and closing cutoffs inclusive. Monthly and yearly results aggregate exact amounts on the server. Each posting uses exchange-rate evidence available at its own timestamp. A missing amount keeps the consolidated result incomplete. Complete native amounts remain available in their own currencies, and a recorded zero remains a result.
 
 Return shows the time-weighted index change over measured month or year boundaries. It accounts for deposits and withdrawals. Days continue to show realized P&L. Custom and clipped periods carry their dates. Standard Analytics windows are limited to a year. With All selected, the annual calendar can look back up to five UTC calendar years, with each historical return window requested within the existing one-year limit.
+
+
+### Position streaks and weekly realized P&L
+
+Average win/loss ratio divides the unrounded average gain by the absolute unrounded average loss after fees. It uses the same closed positions as win rate, with break-even positions excluded from both averages. If either side is empty the ratio is unavailable.
+
+Streaks follow financial closure time across the selected position episodes. Break-even, unknown results and missing conversion interrupt a streak. Simultaneous known wins or losses of the same sign count together. A simultaneous batch containing mixed, break-even or unknown outcomes breaks the sequence. The metric is withheld without declared history, and an unknown final closure leaves no current streak.
+
+Weeks start on Monday at 00:00 UTC and end at Sunday close. Weekly totals sum the same daily postings as the other calendar views, even when a week crosses a month or year. Posting periods use an exclusive opening and inclusive closing timestamp. Calendar drill-down can narrow the displayed period while retaining the valuation cutoff for the ledger replay. Monthly and annual returns use qualified time-weighted boundaries. Historical return reads are cached by portfolio, platform, account, asset, currency, dates and evidence revision. With All selected, annual history is bounded to five calendar years. Weekly Return is unavailable.

@@ -45,7 +45,7 @@ import { reviewedEventsByMarket } from '../tracking/reviewed-classification.js'
 import { keyOf, markReusable, SingleFlight, snapshotClock } from './read-cache.js'
 import { BENCHMARK_LIMIT, BenchmarkUpstreamError, OBSERVATION_TOLERANCE_MS, benchmarkCurrency, benchmarkId, type BenchmarkData } from '../benchmarks/coingecko.js'
 import { compareBenchmarks } from '../benchmarks/compare.js'
-import { dailyRealized, episodeMembership, episodeStatistics, executionActivity, executionDates, positionEpisodes, postedExecutions, realizedDayStatistics, realizedPostings, realizedTotal, type Episode, type Translate, type UnitVerified } from '../analytics/episodes.js'
+import { dailyRealized, mondayUtc, episodeMembership, episodeStatistics, executionActivity, executionDates, positionEpisodes, postedExecutions, realizedDayStatistics, realizedPostings, realizedTotal, type Episode, type Translate, type UnitVerified } from '../analytics/episodes.js'
 
 const prepareHistoricalProjection = profiled('projection_prepare', prepareHistoricalProjectionRaw)
 const consolidatePerformance = profiled('fx_consolidate', consolidatePerformanceRaw)
@@ -1487,8 +1487,12 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         })),
       } : null
       const dates = executionDates(state, { from, asOf, asset: query.asset })
+      const completeHistory = (asset?: string) => {
+        const cash = state.cash.filter((row) => !asset || row.asset === asset)
+        return cash.length > 0 && cash.every((row) => ['user_declared_complete', 'simulated_ledger_complete'].includes(row.historyCoverage))
+      }
       const statistics = [...new Set(closed.map((row) => row.asset))].sort().map((asset) => ({ asset, ...episodeStatistics(closed.filter((row) => row.asset === asset)
-        .map((episode) => ({ episode, net: episode.netRealized, gross: episode.grossRealized, cost: episode.feeInclusiveAcquisitionCost, fees: episode.fees }))) }))
+        .map((episode) => ({ episode, net: episode.netRealized, gross: episode.grossRealized, cost: episode.feeInclusiveAcquisitionCost, fees: episode.fees })), completeHistory(asset)) }))
       const converted = translate ? closed.map((episode) => {
         const at = episode.closedAt!
         const net = translate(episode.asset, at, episode.netRealized)
@@ -1499,7 +1503,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const reporting = converted ? { currency: query.currency!,
         // Native episode results stated in the reporting currency at the close: not a reporting-currency return including FX moves.
         methodology: 'native_episode_results_translated_at_close', missingReference, completeness: missingReference ? 'known_subtotal' : 'complete',
-        statistics: episodeStatistics(converted.map((row) => row.missing ? { ...row, net: null, episode: { ...row.episode, eligibility: 'reporting_reference_missing' as const } } : row)) } : null
+        statistics: episodeStatistics(converted.map((row) => row.missing ? { ...row, net: null, episode: { ...row.episode, eligibility: 'reporting_reference_missing' as const } } : row), completeHistory(query.asset)) } : null
       // Day statistics over the same period and scope, from complete realized days.
       const days = dailyRealized(state, { from: new Date(Date.parse(from) + 1).toISOString(), through: asOf, asset: query.asset, translate })
       const dayStatistics = {
@@ -1578,21 +1582,22 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
   })
 
   const calendarQuery = analyticsQuery.extend({ asset: analyticsQuery.shape.asset.optional(), currency: reportingCurrency.optional(),
-    from: z.iso.datetime({ offset: true }).optional() })
+    from: z.iso.datetime({ offset: true }).optional(), through: z.iso.datetime({ offset: true }).optional() })
   app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/realized-periods', {
     schema: { ...auth, tags: ['analytics'], summary: 'Read bounded UTC monthly or annual realized results', params: portfolioParams },
     config: { rateLimit: { max: 30, timeWindow: '1 minute', hook: 'preHandler' } },
   }, async (request, reply) => {
     const { portfolioId } = request.params
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
-    const parsed = calendarQuery.extend({ from: z.iso.datetime({ offset: true }), group: z.enum(['month', 'year']) }).strict().safeParse(request.query)
+    const parsed = calendarQuery.extend({ from: z.iso.datetime({ offset: true }), group: z.enum(['week', 'month', 'year']) }).strict().safeParse(request.query)
     if (!parsed.success) return reply.code(422).send({ error: { code: 'invalid_calendar_scope' } })
     const query = parsed.data
     const asOf = new Date(query.asOf).toISOString()
+    const through = query.through ? new Date(query.through).toISOString() : asOf
     const from = new Date(query.from).toISOString()
     const start = new Date(Date.parse(from) + 1).toISOString()
-    const span = Date.parse(asOf) - Date.parse(from)
-    if (span <= 0 || span > (query.group === 'month' ? 366 : 5 * 366) * 86_400_000 || Date.parse(asOf) > Date.now()) {
+    const span = Date.parse(through) - Date.parse(from)
+    if (through > asOf || span <= 0 || span > (query.group === 'year' ? 5 * 366 : 366) * 86_400_000 || Date.parse(asOf) > Date.now()) {
       return reply.code(422).send({ error: { code: 'invalid_calendar_scope' } })
     }
     return database.transaction(async (tx) => {
@@ -1601,7 +1606,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const { state } = scoped.analysis
       const byMonth = new Map<string, typeof state.events>()
       for (const row of state.events) {
-        if (row.timestamp < start || row.timestamp > asOf) continue
+        if (row.timestamp < start || row.timestamp > through) continue
         const month = row.timestamp.slice(0, 7)
         const entries = byMonth.get(month)
         if (entries) entries.push(row)
@@ -1615,19 +1620,19 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         const floor = `${month}-01T00:00:00.000Z`
         const ceiling = new Date(Date.UTC(y, m, 1) - 1).toISOString()
         const convert = await translator(tx, request.principalId!, query.currency, floor < start ? start : floor,
-          ceiling > asOf ? asOf : ceiling, entries.map((row) => row.asset), entries.map((row) => row.timestamp))
+          ceiling > through ? through : ceiling, entries.map((row) => row.asset), entries.map((row) => row.timestamp))
         if (convert) translations.set(month, convert)
       }
       const translate: Translate | undefined = query.currency ? (asset, at, amount) =>
         translations.get(at.slice(0, 7))?.(asset, at, amount) ?? null : undefined
-      const days = dailyRealized(state, { from: start, through: asOf, asset: query.asset, translate })
+      const days = dailyRealized(state, { from: start, through, asset: query.asset, translate })
       type Total = ReturnType<typeof realizedTotal>
       type CalendarAmounts = { period: string; totals: ({ asset: string } & Pick<Total, 'postings' | 'missing' | 'knownSubtotal'>)[]; reporting: Total | null }
-      const group = (rows: readonly CalendarAmounts[], precision: number) => {
+      const group = (rows: readonly CalendarAmounts[], key: (period: string) => string) => {
         type Bucket = { totals: Map<string, CalendarAmounts['totals']>; reporting: Total[] }
         const periods = new Map<string, Bucket>()
         for (const row of rows) {
-          const period = row.period.slice(0, precision)
+          const period = key(row.period)
           const bucket: Bucket = periods.get(period) ?? { totals: new Map(), reporting: [] }
           periods.set(period, bucket)
           if (row.reporting) bucket.reporting.push(row.reporting)
@@ -1641,12 +1646,13 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           totals: [...bucket.totals].sort(([a], [b]) => a.localeCompare(b)).map(([asset, entries]) => ({ asset, ...realizedTotal(entries) })),
           reporting: translate ? realizedTotal(bucket.reporting) : null }))
       }
-      const months = group(days.map((row) => ({
+      const daily = days.map((row) => ({
         period: row.day, totals: row.assets.map((entry) => ({ ...entry, missing: entry.unknownPostings })), reporting: row.reporting,
-      })), 7)
-      // Annual totals add the amounts emitted for the same calendar months at the ledger's decimal precision.
-      const items = query.group === 'month' ? months : group(months, 4)
-      return { items, from, asOf }
+      }))
+      const months = query.group === 'week' ? [] : group(daily, (day) => day.slice(0, 7))
+      const items = query.group === 'week' ? group(daily, mondayUtc)
+        : query.group === 'month' ? months : group(months, (month) => month.slice(0, 4))
+      return { items, from, through, asOf }
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
   })
 
@@ -1660,14 +1666,15 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     if (!parsed.success || Date.parse(parsed.data.asOf) > Date.now()) return reply.code(422).send({ error: { code: 'invalid_calendar_scope' } })
     const query = parsed.data
     const asOf = new Date(query.asOf).toISOString()
+    const cutoff = query.through ? new Date(query.through).toISOString() : asOf
     const periodFrom = query.from ? new Date(query.from).toISOString() : null
     const [year, month] = query.month.split('-').map(Number) as [number, number]
     const monthStart = new Date(Date.UTC(year, month - 1, 1)).toISOString()
     const end = new Date(Date.UTC(year, month, 1) - 1).toISOString()
     // The analysis period bounds the calendar: (from, asOf], on UTC days.
     const start = periodFrom && periodFrom >= monthStart ? new Date(Date.parse(periodFrom) + 1).toISOString() : monthStart
-    if (start > asOf || (periodFrom && end <= periodFrom)) return reply.code(422).send({ error: { code: 'invalid_calendar_scope' } })
-    const through = end < asOf ? end : asOf
+    if (cutoff > asOf || start > cutoff || (periodFrom && end <= periodFrom)) return reply.code(422).send({ error: { code: 'invalid_calendar_scope' } })
+    const through = end < cutoff ? end : cutoff
     return database.transaction(async (tx) => {
       const scoped = await episodeScope(tx, portfolioId, asOf, query)
       if ('error' in scoped) return reply.code(422).send({ error: { code: scoped.error } })
@@ -1712,11 +1719,12 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     if (!parsed.success || Date.parse(parsed.data.asOf) > Date.now() || Number.isNaN(Date.parse(parsed.data.day + 'T00:00:00Z'))) return reply.code(422).send({ error: { code: 'invalid_calendar_scope' } })
     const query = parsed.data
     const asOf = new Date(query.asOf).toISOString()
+    const cutoff = query.through ? new Date(query.through).toISOString() : asOf
     const dayStart = query.day + 'T00:00:00.000Z', dayEnd = query.day + 'T23:59:59.999Z'
     const periodFrom = query.from ? new Date(query.from).toISOString() : null
     const start = periodFrom && periodFrom >= dayStart ? new Date(Date.parse(periodFrom) + 1).toISOString() : dayStart
-    const through = dayEnd < asOf ? dayEnd : asOf
-    if (start > through) return reply.code(422).send({ error: { code: 'invalid_calendar_scope' } })
+    const through = dayEnd < cutoff ? dayEnd : cutoff
+    if (cutoff > asOf || start > through) return reply.code(422).send({ error: { code: 'invalid_calendar_scope' } })
     return database.transaction(async (tx) => {
       const scoped = await episodeScope(tx, portfolioId, asOf, query)
       if ('error' in scoped) return reply.code(422).send({ error: { code: scoped.error } })
@@ -2056,16 +2064,23 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
    *  computation serves both: results are kept per owner, portfolio, period, currency, evidence mode and the database
    *  snapshot of the reading transaction, so a different snapshot (any commit in between) is computed afresh. */
   const reportingMemo = new Map<string, Promise<ReturnType<typeof consolidatePerformance>>>()
+  type ReportingScope = { venue?: string | undefined; accounts?: string | undefined; asset?: string | undefined }
   type ReportingPreference = { currency: string | null; fiatSource: string | null; stablecoinSource: string | null } | undefined
   async function evaluateReporting(tx: Parameters<Parameters<Database['transaction']>[0]>[0], portfolioId: string, from: string, asOf: string,
-    currency: string, evidenceMode: z.infer<typeof fxEvidenceMode>, preference: ReportingPreference) {
+    currency: string, evidenceMode: z.infer<typeof fxEvidenceMode>, preference: ReportingPreference, scope?: ReportingScope) {
     const clock = await snapshotClock(tx, true)
-    const key = clock ? JSON.stringify([portfolioId, from, asOf, currency, evidenceMode, preference, clock]) : null
+    const key = clock ? JSON.stringify([portfolioId, from, asOf, currency, evidenceMode, preference, scope, clock]) : null
     const memo = key ? reportingMemo.get(key) : undefined
     if (memo) { reportingMemo.delete(key!); reportingMemo.set(key!, memo); return memo }
     const run = (async () => {
-      const input = await loadEvidence(portfolioId, asOf, undefined, tx, undefined, undefined, from,
-        evidenceMode === 'retrospective')
+      const all = await loadEvidence(portfolioId, asOf, undefined, tx, undefined, scope?.accounts?.split(','), from, evidenceMode === 'retrospective')
+      const accounts = selectAccounts(all, scope?.accounts, scope?.venue)
+      if (scope && (!accounts || !accounts.length)) throw new Error('invalid_reporting_scope')
+      const inScope = (row: { venue: string; account: string; asset?: string | null }) =>
+        accounts!.includes(row.account) && (!scope?.venue || row.venue === scope.venue) && (!scope?.asset || row.asset === scope.asset)
+      const input = scope ? { ...all, accounts: all.accounts.filter((row) => accounts!.includes(row.account) && (!scope.venue || row.venue === scope.venue)),
+        evidence: all.evidence.filter(({ observation }) => inScope(observation)), rawEvidence: all.rawEvidence.filter(({ observation }) => inScope(observation)),
+        positions: all.positions.filter(inScope), balances: all.balances.filter(inScope) } : all
       if (input.truncated || input.tracking.truncated) throw new Error('analytics_replay_limit')
       const assetScope = (row: { venue: string; account: string; asset: string | null }) => JSON.stringify([row.venue, row.account, row.asset])
       const reconstructed = new Set(input.evidence.filter(({ observation }) =>
@@ -2099,7 +2114,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
       const query = z.object({ from: z.iso.datetime({ offset: true }), asOf: z.iso.datetime({ offset: true }),
         compareFrom: z.iso.datetime({ offset: true }).optional(), compareThrough: z.iso.datetime({ offset: true }).optional(),
-        currency: reportingCurrency.optional(), evidenceMode: fxEvidenceMode.default('retrospective') }).strict().safeParse(request.query)
+        currency: reportingCurrency.optional(), venue: analyticsQuery.shape.venue, accounts: analyticsQuery.shape.accounts, asset: analyticsQuery.shape.asset.optional(), evidenceMode: fxEvidenceMode.default('retrospective') }).strict().safeParse(request.query)
       if (!query.success) return reply.code(422).send({ error: { code: 'invalid_reporting_scope' } })
       const from = new Date(query.data.from).toISOString()
       const asOf = new Date(query.data.asOf).toISOString()
@@ -2118,7 +2133,8 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         const [preference] = await tx.select({ currency: users.reportingCurrency, fiatSource: users.fiatReferenceSource, stablecoinSource: users.stablecoinReferenceSource }).from(users)
           .where(eq(users.id, request.principalId!)).limit(1)
         const currency = query.data.currency ?? preference?.currency ?? 'USD'
-        const evaluate = (from: string, asOf: string) => evaluateReporting(tx, portfolioId, from, asOf, currency, query.data.evidenceMode, preference)
+        const evaluate = (from: string, asOf: string) => evaluateReporting(tx, portfolioId, from, asOf, currency, query.data.evidenceMode, preference,
+          query.data.venue || query.data.accounts || query.data.asset ? { venue: query.data.venue, accounts: query.data.accounts, asset: query.data.asset } : undefined)
         try {
           const current = await evaluate(from, asOf)
           if (!comparison) return current
@@ -2131,7 +2147,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
             comparable, twrDifference: comparable ? new AnalyticalDecimal(current.twr!).minus(previous.twr!).toFixed() : null,
             reason: comparable ? null : 'unequal_duration_or_return_unavailable' } }
         } catch (error) {
-          if (error instanceof Error && error.message === 'analytics_replay_limit') {
+          if (error instanceof Error && ['analytics_replay_limit', 'invalid_reporting_scope'].includes(error.message)) {
             return reply.code(422).send({ error: { code: error.message } })
           }
           throw error

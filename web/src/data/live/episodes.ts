@@ -24,6 +24,8 @@ export interface EpisodeStatistics {
   closed: number; eligible: number; excluded: { reason: string; count: number }[]
   profitable: number; losing: number; breakeven: number; winRate: string | null; netRealized: string | null
   sumOfGains: string; sumOfLosses: string; averageGain: string | null; averageLoss: string | null; largestGain: string | null; largestLoss: string | null
+  averageWinLossRatio: string | null
+  streaks: { longestWin: number | null; longestLoss: number | null; current: { outcome: 'win' | 'loss'; count: number } | null }
   profitFactor: string | null; profitFactorReason: string | null; expectancy: string | null
   returnOnCost: { episodes: number; value: string | null; averageEpisodeReturn: string | null }
   holding: { measured: number; unmeasured: number; meanMs: string | null; medianMs: string | null }
@@ -75,7 +77,12 @@ function readDays(r: Obj, field: string): DayStatistics {
 
 function readStats(r: Obj, field: string): EpisodeStatistics {
   const roc = obj(r.returnOnCost), hold = obj(r.holding), gross = obj(r.gross), fees = obj(r.fees), al = obj(r.aligned)
-  return { closed: cnt(r.closed, field + '.closed'), eligible: cnt(r.eligible, field + '.eligible'),
+  const streak = obj(r.streaks), current = obj(streak.current)
+  return { averageWinLossRatio: s(r.averageWinLossRatio), streaks: {
+      longestWin: streak.longestWin == null ? null : cnt(streak.longestWin, field + '.winningStreak'),
+      longestLoss: streak.longestLoss == null ? null : cnt(streak.longestLoss, field + '.losingStreak'),
+      current: current.outcome === 'win' || current.outcome === 'loss' ? { outcome: current.outcome, count: cnt(current.count, field + '.currentStreak') } : null },
+    closed: cnt(r.closed, field + '.closed'), eligible: cnt(r.eligible, field + '.eligible'),
     excluded: arr(r.excluded).map((x) => ({ reason: s(x.reason) ?? 'unknown', count: cnt(x.count, field + '.excluded') })),
     profitable: cnt(r.profitable, field + '.profitable'), losing: cnt(r.losing, field + '.losing'), breakeven: cnt(r.breakeven, field + '.breakeven'),
     winRate: s(r.winRate), netRealized: s(r.netRealized), sumOfGains: s(r.sumOfGains) ?? '0', sumOfLosses: s(r.sumOfLosses) ?? '0',
@@ -201,9 +208,9 @@ export function readCalendarResponse(raw: unknown): RealizedCalendar {
     period: { from: s(obj(raw.period).from), asOf: s(obj(raw.period).asOf) ?? s(raw.through) ?? '' },
     firstActivityAt: s(raw.firstActivityAt) }
 }
-interface DayScope { asOf: string; from?: string | null; asset?: string | null; currency?: string | null; venue?: string | null; accounts?: string | null }
+interface DayScope { asOf: string; through?: string; from?: string | null; asset?: string | null; currency?: string | null; venue?: string | null; accounts?: string | null }
 const scopeParams = (p: URLSearchParams, q: DayScope) => {
-  for (const k of ['from', 'asset', 'currency', 'venue', 'accounts'] as const) if (q[k]) p.set(k, q[k]!)
+  for (const k of ['from', 'through', 'asset', 'currency', 'venue', 'accounts'] as const) if (q[k]) p.set(k, q[k]!)
   return p
 }
 export function readRealizedCalendar(portfolioId: string, q: DayScope & { month: string }, t: typeof fetch = fetch) {
@@ -216,7 +223,7 @@ export interface RealizedPeriod {
   totals: (RealizedAmount & { asset: string })[]
   reporting: RealizedAmount | null
 }
-export function readRealizedPeriods(portfolioId: string, q: DayScope & { group: 'month' | 'year' }, t: typeof fetch = fetch) {
+export function readRealizedPeriods(portfolioId: string, q: DayScope & { group: 'week' | 'month' | 'year' }, t: typeof fetch = fetch) {
   const p = scopeParams(new URLSearchParams({ group: q.group, asOf: q.asOf }), q)
   return backendRequest(`portfolios/${encodeURIComponent(portfolioId)}/analytics/realized-periods?${p}`, undefined, t).then((raw): RealizedPeriod[] => {
     if (!isObj(raw) || !Array.isArray(raw.items)) throw new ContractError('realized_periods')

@@ -46,17 +46,30 @@ export function episodesOf(pts: ReportPoint[]): Episode[] {
   if (cur) { cur.days = Math.round((Date.parse(pts.at(-1)!.t) - Date.parse(cur.peak)) / 86_400_000); out.push(cur) }
   return out.sort((a, b) => a.depth - b.depth)
 }
+export function normalizedReturn(open: number | null, close: number | null) {
+  if (open === null || close === null || !Number.isFinite(open) || !Number.isFinite(close) || open <= -1 || close < -1) return null
+  const value = (1 + close) / (1 + open) - 1
+  return Number.isFinite(value) ? value : null
+}
+
 /** Calendar months of the period with the backend index's return from the previous month end (or the period opening). */
-export function monthsOf(pts: ReportPoint[], custom = false, grouping: 'month' | 'year' = 'month') {
+export function monthsOf(pts: ReportPoint[], custom = false, grouping: 'month' | 'year' = 'month', bounds?: { from: string; through: string }) {
   const keyOf = (point: ReportPoint) => point.t.slice(0, grouping === 'month' ? 7 : 4)
   const ms = [...new Set(pts.map(keyOf))]
   return ms.map((m, i) => {
     const inM = pts.filter((p) => keyOf(p) === m)
     const before = i === 0 ? inM[0] : pts.filter((p) => keyOf(p) === ms[i - 1]).at(-1)!
     const end = inM.at(-1)!
-    const value = end.ret != null && before.ret != null && end.t !== before.t ? (1 + end.ret!) / (1 + before.ret) - 1 : null
     const r0 = before.realized, r1 = end.realized
     const last = grouping === 'year' ? `${m}-12-31` : new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).toISOString().slice(0, 10)
+    const naturalOpen = `${m}${grouping === 'year' ? '-01' : ''}-01T00:00:00.000Z`
+    const previousClose = new Date(Date.parse(naturalOpen) - 1).toISOString()
+    const calendarEnd = last + 'T23:59:59.999Z'
+    const expectedOpen = bounds && bounds.from > previousClose ? bounds.from : previousClose
+    const expectedClose = bounds && bounds.through < calendarEnd ? bounds.through : calendarEnd
+    const startMatches = before.t === expectedOpen || (expectedOpen === previousClose && before.t === naturalOpen)
+    const value = end.t !== before.t && (!bounds || (startMatches && end.t === expectedClose))
+      ? normalizedReturn(before.ret, end.ret) : null
     const boundary = end.t.slice(0, 10) < last
     const openingIsClipped = i === 0 && before.t !== `${m}${grouping === 'year' ? '-01' : ''}-01T00:00:00.000Z`
     const period = openingIsClipped || (boundary && custom) ? 'Selected dates' : boundary ? 'MTD' : null

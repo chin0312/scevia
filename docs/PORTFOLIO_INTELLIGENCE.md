@@ -285,3 +285,10 @@ The unified calendar defaults to daily realized P&L and drills from years to mon
 
 
 Relationships uses positive portfolio holdings across market trading states. The approved Sample reconciles to 32 holdings and 23 catalog events. All 23 capture event aliases resolve, and none of those held event pairs has a confirmed relationship in the catalog. The Relationships tab shows the empty state for this Sample. A reviewed relationship test holds one closed market and verifies both the matrix and the affected-position list.
+
+
+Final trading statistics are collapsed by default and expand on their section link. The base summary is shared with the headline tiles. The Sample's unrounded average win/loss ratio is 2.4509400493 (displayed as **2.45**). In USD-qualified closure order the longest winning streak is **4**, the longest losing streak is **1**, and the current streak is **2 wins**. An unconverted closure splits the sequence.
+
+The fixed six-month audit starts June 8, 2026 at 18:52:12.112 UTC. It includes 184 UTC dates and 46 active dates. The 6M control uses a 182-day lookback and starts June 9 at the same time, yielding 183 dated buckets and the same 46 active dates. Both use exclusive-open, inclusive-close boundaries.
+
+The fixed Sample window's 26 weeks reconcile to 47 realized postings. Of the 21 weeks with realized postings, 14 have complete USD results; the remainder retain native amounts or activity details. The deterministic two-venue Actual ledger reconciles the Dec 29–Jan 4 week to +3 USD on December 31 and +2 USD on January 1, with 0 USD in the following week. Its 2025 TWR is +1.50% for both venues together, +2.00% for Kalshi and +1.00% for Hyperliquid. The approved Sample remains the read-only financial baseline.

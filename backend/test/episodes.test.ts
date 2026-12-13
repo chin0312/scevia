@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { Decimal } from 'decimal.js'
 import { replayAccounting } from '../src/accounting/ledger.js'
 import type { Evidence, FinancialObservation } from '../src/accounting/model.js'
-import { dailyRealized, episodeMembership, episodeStatistics, executionActivity, executionAmount, executionDates, positionEpisodes, realizedDayStatistics, realizedPostings, realizedTotal, sourceRecordKey } from '../src/analytics/episodes.js'
+import { dailyRealized, mondayUtc, episodeMembership, episodeStatistics, executionActivity, executionAmount, executionDates, positionEpisodes, realizedDayStatistics, realizedPostings, realizedTotal, sourceRecordKey } from '../src/analytics/episodes.js'
 
 const at = (day: number, hour: number) => `2026-11-${String(day).padStart(2, '0')}T${String(hour).padStart(2, '0')}:00:00.000Z`
 type Row = Partial<FinancialObservation> & { id: string; timestamp: string; type: FinancialObservation['type'] }
@@ -413,4 +413,39 @@ it('keeps empty, all-missing, partial and complete-zero realized results distinc
   ], reporting: { knownSubtotal: null, netRealized: null, completeness: 'no_known_amounts', missing: 2 } })
   const translated = dailyRealized(state, { from: at(3, 0), through: at(3, 23), translate: (_asset, _at, amount) => amount })
   expect(translated[0]?.reporting).toMatchObject({ knownSubtotal: '0', netRealized: null, completeness: 'known_subtotal' })
+})
+
+
+describe('closed episode ratios and streaks', () => {
+  const { episodes } = run([ev(buy('start', at(2, 1), 'A', '1', '0.4')), ev(sell('close', at(2, 2), 'A', '1', '0.6'))])
+  const episode = episodes.find((row) => row.status === 'closed')!
+  const series = (outcomes: (string | null)[], simultaneous: number[] = []) => outcomes.map((net, index) => ({
+    episode: { ...episode, id: 'episode-' + index, account: index % 2 ? 'acct-2' : 'acct-1',
+      closedAt: at(5, simultaneous.includes(index) ? 4 : index), history: 'declared_complete' as const,
+      eligibility: net === null ? 'reporting_reference_missing' as const : 'eligible' as const },
+    net, gross: null, cost: null, fees: null,
+  }))
+  it('uses unrounded positive and negative means and withholds the ratio without either side', () => {
+    expect(episodeStatistics(series(['12', '9', '-3', '0'])).averageWinLossRatio).toBe('3.5')
+    expect(episodeStatistics(series(['0', '-3'])).averageWinLossRatioReason).toBe('no_profitable_episodes')
+    expect(episodeStatistics(series(['3', '0'])).averageWinLossRatioReason).toBe('no_losing_episodes')
+  })
+  it('uses closure order across accounts and reused instruments, with breaks for zero and missing FX', () => {
+    const rows = series(['1', '2', null, '1', '0', '-2', '-1', '1', '-1'])
+    expect(episodeStatistics([...rows].reverse()).streaks).toMatchObject({ longestWin: 2, longestLoss: 2, current: { outcome: 'loss', count: 1 } })
+    expect(episodeStatistics(rows.slice(5, 7)).streaks).toMatchObject({ longestWin: 0, longestLoss: 2, current: { outcome: 'loss', count: 2 } })
+    expect(episodeStatistics(rows.slice(0, 3)).streaks.current).toBeNull()
+    expect(episodeStatistics(rows, false).streaks).toMatchObject({ current: null, longestWin: null, reason: 'history_incomplete' })
+  })
+  it('counts simultaneous same-sign closures as a batch and breaks at mixed outcomes', () => {
+    const mixed = series(['1', '1', '1', '1', '-1'], [3, 4])
+    expect(episodeStatistics(mixed).streaks).toMatchObject({ longestWin: 3, longestLoss: 0, current: null })
+    expect(episodeStatistics(series(['1', '1', '1', '1', '1'], [3, 4])).streaks.current).toEqual({ outcome: 'win', count: 5 })
+  })
+})
+
+
+it('assigns December and January postings to the same UTC week', () => {
+  expect(['2025-12-29', '2025-12-31', '2026-01-01', '2026-01-04'].map(mondayUtc)).toEqual(Array(4).fill('2025-12-29'))
+  expect(mondayUtc('2026-01-05')).toBe('2026-01-05')
 })

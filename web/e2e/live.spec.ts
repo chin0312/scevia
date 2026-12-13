@@ -156,6 +156,9 @@ test('Analytics: trading statistics and the daily realized calendar read the bac
   await expect(card.locator('.tile', { hasText: 'Profit factor' })).toContainText('1.64')
   await expect(card.locator('.tile', { hasText: 'Position win rate' })).toContainText('50%')
   const details = page.locator('#trading-detail')
+  await expect(details).not.toHaveAttribute('open', '')
+  await page.getByRole('link', { name: 'Trading statistics', exact: true }).click()
+  await expect(details).toHaveAttribute('open', '')
   const statsTable = details.getByRole('table', { name: 'Trading activity and daily results' })
   await expect(statsTable.getByRole('row', { name: /^Buy volume/ })).toContainText('10.00 USDC')
   await expect(statsTable.getByRole('row', { name: /^Sell volume/ })).toContainText('10.00 USDC')
@@ -163,9 +166,9 @@ test('Analytics: trading statistics and the daily realized calendar read the bac
   expect(await card.evaluate((el) => Boolean(el.compareDocumentPosition(document.querySelector('#pnl-calendar')!) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true)
   const cal = page.locator('#pnl-calendar')
   // A day without a USD reference has no figure; a day before the Analytics period can't be opened.
-  await expect(cal.getByRole('gridcell', { name: /^Dec 6, 2026: result in the day breakdown, incomplete/ })).toContainText('See day')
+  await expect(cal.getByRole('gridcell', { name: /^Dec 6, 2026: result in the day breakdown, incomplete/ })).toContainText('View')
   await expect(cal.getByRole('gridcell', { name: /^Dec 2, 2026: outside the period/ })).toBeDisabled()
-  await expect(cal).toContainText('No realized amount available in USD')
+  await expect(cal).toContainText('+1.00 USDC')
   await cal.getByRole('gridcell', { name: /^Dec 6, 2026/ }).click()
   await expect(cal).toContainText('+1.00 USDC')
   const postings = cal.getByRole('table', { name: /^Postings on Dec 6, 2026/ })
@@ -289,10 +292,10 @@ test('Analytics: one calendar drills from annual P&L to monthly returns and dail
   await backend(page, (path, q) => {
     if (path.endsWith('/analytics/reporting-performance')) {
       const report = reportingPerformance('USD')
-      return { body: { ...report, history: report.history.map((point, index) => ({ ...point, twr: ['0', '0.005', '-0.0078'][index] })) } }
+      return { body: { ...report, history: report.history.map((point, index) => ({ ...point, asOf: index === 0 ? q.get('from') : index === 2 ? q.get('asOf') : point.asOf, twr: ['0', '0.005', '-0.0078'][index] })) } }
     }
     if (path.endsWith('/analytics/realized-periods')) {
-      return { body: { items: [{ period: q.get('group') === 'year' ? '2026' : '2026-12', totals: [],
+      return { body: { items: [{ period: q.get('group') === 'year' ? '2026' : q.get('group') === 'week' ? '2026-11-30' : '2026-12', totals: [],
         reporting: { postings: 1, netRealized: '0', knownSubtotal: '0', completeness: 'complete' } }] } }
     }
     if (path.endsWith('/analytics/realized-calendar')) return { body: { days: [], totals: [] } }
@@ -300,6 +303,11 @@ test('Analytics: one calendar drills from annual P&L to monthly returns and dail
   await openDemo(page, '/analytics')
   const calendar = page.locator('#pnl-calendar')
   await expect(calendar.getByRole('radio', { name: 'Daily' })).toBeChecked()
+  await calendar.getByRole('radio', { name: 'Weekly' }).click()
+  const weekly = calendar.getByRole('list', { name: 'Weekly realized P&L' }).getByRole('listitem')
+  await expect(weekly).toContainText('Nov 30–Dec 6')
+  await weekly.click()
+  await expect(calendar.getByRole('grid', { name: /December 2026/ })).toBeVisible()
   await calendar.getByRole('radio', { name: 'Annually' }).click()
   const annual = calendar.getByRole('list', { name: 'Annual realized P&L' }).getByRole('listitem')
   await expect(annual).toContainText('0.00 USD')
@@ -336,7 +344,7 @@ test('Analytics: older history loads only through the annual calendar and drills
   await calendar.getByRole('radio', { name: 'Annually' }).click()
   await calendar.getByRole('listitem').filter({ hasText: '2025' }).click()
   await expect(calendar.getByRole('radio', { name: 'Monthly' })).toBeChecked()
-  await expect(calendar.getByRole('listitem').filter({ hasText: 'Mar 2025' })).toBeVisible()
+  await expect(calendar.getByRole('listitem', { name: /Mar 2025/ })).toBeVisible()
   expect(calls.some((call) => call.includes('/analytics/realized-periods') && call.includes('group=year') && call.includes('2024-01-01'))).toBe(true)
   expect(calls.some((call) => call.includes('/analytics/realized-periods') && call.includes('group=month') && call.includes('2025-12-31'))).toBe(true)
 })

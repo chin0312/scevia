@@ -118,8 +118,8 @@ export function readReportingResponse(r: unknown): ReportingPerformance {
 }
 const reportingCache = new Map<string, Promise<ReportingPerformance>>()
 /** Cached per portfolio, cutoff, range and currency (the page and Analytics read the same period). */
-export function readReportingPerformance(portfolioId: string, q: { from: string; asOf: string; currency: string }, transport: typeof fetch = fetch): Promise<ReportingPerformance> {
-  const key = portfolioId + '?' + new URLSearchParams(q)
+export function readReportingPerformance(portfolioId: string, q: { from: string; asOf: string; currency: string; venue?: string; accounts?: string; asset?: string }, transport: typeof fetch = fetch, revision?: string): Promise<ReportingPerformance> {
+  const key = JSON.stringify([portfolioId, new URLSearchParams(q).toString(), revision])
   let p = reportingCache.get(key)
   if (!p) {
     p = backendRequest(`portfolios/${encodeURIComponent(portfolioId)}/analytics/reporting-performance?${new URLSearchParams(q)}`, undefined, transport).then(readReportingResponse)

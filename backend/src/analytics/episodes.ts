@@ -362,13 +362,50 @@ const median = (values: Dec[]) => {
   return sorted.length % 2 ? sorted[middle]! : sorted[middle - 1]!.plus(sorted[middle]!).div(2)
 }
 
+type EpisodeResult = { episode: Episode; net: string | null; gross: string | null; cost: string | null; fees: string | null }
+
+function episodeStreaks(rows: EpisodeResult[], complete: boolean) {
+  const empty = { longestWin: null, longestLoss: null, current: null }
+  if (!complete || rows.some(({ episode }) => episode.history !== 'declared_complete')) return { ...empty, reason: 'history_incomplete' }
+  const ordered = rows.filter(({ episode }) => episode.closedAt !== null)
+    .sort((a, b) => a.episode.closedAt!.localeCompare(b.episode.closedAt!) || a.episode.id.localeCompare(b.episode.id))
+  let longestWin = 0, longestLoss = 0, measured = false
+  let current: { outcome: 'win' | 'loss'; count: number } | null = null
+  for (let first = 0; first < ordered.length;) {
+    const at = ordered[first]!.episode.closedAt
+    let last = first, wins = 0, losses = 0
+    while (last < ordered.length && ordered[last]!.episode.closedAt === at) {
+      const row = ordered[last++]!
+      if (row.net === null || row.episode.eligibility !== 'eligible') continue
+      measured = true
+      const net = new D(row.net)
+      if (net.gt(0)) wins++
+      if (net.lt(0)) losses++
+    }
+    const size = last - first
+    // A simultaneous batch contributes only when every outcome has the same nonzero sign.
+    if (wins !== size && losses !== size) current = null
+    else {
+      const outcome = wins === size ? 'win' : 'loss'
+      const length: number = (current?.outcome === outcome ? current.count : 0) + size
+      current = { outcome, count: length }
+      if (outcome === 'win') longestWin = Math.max(longestWin, length)
+      else longestLoss = Math.max(longestLoss, length)
+    }
+    first = last
+  }
+  return measured ? { longestWin, longestLoss, current, reason: null } : { ...empty, reason: 'no_eligible_episodes' }
+}
+
 /** Statistics of closed episodes on one denomination. `result` is the episode's net realized result in that
  *  denomination (null when unavailable); everything is computed over the eligible population only. */
-export function episodeStatistics(rows: Array<{ episode: Episode; net: string | null; gross: string | null; cost: string | null; fees: string | null }>) {
+export function episodeStatistics(rows: EpisodeResult[], historyComplete = true) {
   const eligible = rows.filter((row) => row.net !== null && row.episode.eligibility === 'eligible')
   const results = eligible.map((row) => new D(row.net!))
   const gains = results.filter((value) => value.gt(0)), losses = results.filter((value) => value.lt(0))
   const sumGains = sum(gains), sumLosses = sum(losses).abs()
+  const averageGain = gains.length ? sumGains.div(gains.length) : null
+  const averageLoss = losses.length ? sumLosses.div(losses.length) : null
   const withCost = eligible.filter((row) => row.cost !== null && new D(row.cost).gt(0))
   const costTotal = sum(withCost.map((row) => new D(row.cost!)))
   const durations = eligible.flatMap((row) => row.episode.durationMs === null ? [] : [new D(row.episode.durationMs)])
@@ -386,8 +423,11 @@ export function episodeStatistics(rows: Array<{ episode: Episode; net: string | 
     winRate: eligible.length ? new D(gains.length).div(eligible.length).toFixed() : null,
     netRealized: eligible.length ? sum(results).toFixed() : null,
     sumOfGains: sumGains.toFixed(), sumOfLosses: sumLosses.toFixed(),
-    averageGain: gains.length ? sumGains.div(gains.length).toFixed() : null,
-    averageLoss: losses.length ? sumLosses.div(losses.length).negated().toFixed() : null,
+    averageGain: text(averageGain),
+    averageLoss: text(averageLoss?.negated() ?? null),
+    averageWinLossRatio: averageGain && averageLoss ? averageGain.div(averageLoss).toFixed() : null,
+    averageWinLossRatioReason: !averageGain ? 'no_profitable_episodes' : !averageLoss ? 'no_losing_episodes' : null,
+    streaks: episodeStreaks(rows, historyComplete),
     largestGain: gains.length ? D.max(...gains).toFixed() : null,
     largestLoss: losses.length ? D.min(...losses).toFixed() : null,
     profitFactor: losses.length ? sumGains.div(sumLosses).toFixed() : null,
@@ -435,6 +475,12 @@ export function realizedPostings(state: State, options: { from: string; through:
     result.push({ day, kind, event, leg, realized: leg.realized, known: leg.realized !== null })
   }
   return result
+}
+
+export function mondayUtc(day: string) {
+  const date = new Date(day + 'T00:00:00Z')
+  date.setUTCDate(date.getUTCDate() - (date.getUTCDay() + 6) % 7)
+  return date.toISOString().slice(0, 10)
 }
 
 export function realizedTotal(rows: { postings: number; missing: number; knownSubtotal: string | null }[]) {

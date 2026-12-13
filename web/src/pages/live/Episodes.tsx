@@ -1,3 +1,4 @@
+import { readStored, scopedKey, writeStored } from '../../lib/storage'
 /* Position episodes for backend portfolios: trading statistics (Analytics), the daily realized P&L calendar
    (Analytics), closed positions (Overview) and the episode detail drawer. Every figure is the backend's
    (/analytics/position-episodes, /analytics/realized-calendar, /accounting/position-detail); nothing is recomputed from
@@ -42,8 +43,8 @@ const EVENT_LABEL: Record<string, string> = { buy: 'Buy', sell: 'Sell', opening_
 export const episodeTitle = (e: Pick<Episode, 'title' | 'outcome'>) => `${e.title ?? 'Unnamed market'}${e.outcome ? ` (${e.outcome.toUpperCase()})` : ''}`
 const exclusionText = (rows: { reason: string; count: number }[]) => rows.map((r) => `${r.count} with ${EXCLUSION[r.reason] ?? r.reason.replaceAll('_', ' ')}`).join(', ')
 
-interface Scope { portfolioId: string; from: string; asOf: string; asset: string | null; currency: string; venue?: string | null }
-const query = (sc: Scope, extra: Partial<EpisodeQuery> = {}): EpisodeQuery => ({ from: sc.from, asOf: sc.asOf, asset: sc.asset, currency: sc.asset ? null : sc.currency, venue: sc.venue ?? null, ...extra })
+interface Scope { portfolioId: string; from: string; asOf: string; asset: string | null; currency: string; venue?: string | null; accounts?: string; revision?: string }
+const query = (sc: Scope, extra: Partial<EpisodeQuery> = {}): EpisodeQuery => ({ from: sc.from, asOf: sc.asOf, asset: sc.asset, currency: sc.asset ? null : sc.currency, venue: sc.venue ?? null, accounts: sc.accounts, ...extra })
 
 function ReadState({ loading, error, retry, what, h = 120 }: { loading: boolean; error: string | null; retry: () => void; what: string; h?: number }) {
   if (loading) return <div className="card-b"><div className="skeleton" style={{ height: h }} aria-busy="true" aria-label={`Loading ${what}`} /></div>
@@ -58,9 +59,13 @@ function ReadState({ loading, error, retry, what, h = 120 }: { loading: boolean;
 export function TradingStatisticsCard({ sc, returns, historyFrom, performanceReady }: { sc: Scope; returns: CalendarReturns; historyFrom: string | null; performanceReady: boolean }) {
   const key = JSON.stringify(['episodes-stats', sc])
   const r = useRead(key, () => readPositionEpisodes(sc.portfolioId, query(sc, { view: 'summary' })))
-  const { ref: detailRef, ready: near } = useApproachingSection(performanceReady)
+  const preference = scopedKey('scevia-trading-statistics', sc.portfolioId)
+  const [expanded, setExpanded] = useState(() => location.hash === '#trading-detail' || readStored(preference, false, (value) => typeof value === 'boolean' ? value : null))
+  useEffect(() => {
+    setExpanded(location.hash === '#trading-detail' || readStored(preference, false, (value) => typeof value === 'boolean' ? value : null))
+  }, [preference])
   const { ref: closedRef, ready: closedNear } = useApproachingSection(performanceReady)
-  const resolved = useRead(near ? JSON.stringify(['resolved-stats', sc]) : null, () => readResolved(sc.portfolioId, { asset: sc.asset, ...(sc.venue ? { venue: sc.venue } : {}), asOf: sc.asOf, from: sc.from }))
+  const resolved = useRead(expanded ? JSON.stringify(['resolved-stats', sc]) : null, () => readResolved(sc.portfolioId, { asset: sc.asset, ...(sc.accounts ? { accounts: sc.accounts } : {}), ...(sc.venue ? { venue: sc.venue } : {}), asOf: sc.asOf, from: sc.from }))
   return (
     <section id="patterns" className="anchor section-stack" aria-label="Trading performance">
       <Card id="trading-stats" flush>
@@ -68,12 +73,14 @@ export function TradingStatisticsCard({ sc, returns, historyFrom, performanceRea
         {r.value ? <TradingSummary r={r.value} sc={sc} /> : <ReadState loading={r.loading} error={r.error} retry={r.retry} what="Trading performance" h={120} />}
       </Card>
       <ReturnsCalendar sc={sc} returns={returns} historyFrom={historyFrom} />
-      <section id="trading-detail" ref={detailRef} className="card anchor" aria-label="Trading statistics">
-        <CardHeader title="Trading statistics" />
-        {r.value ? <StatisticsBody r={r.value} resolved={resolved.value} sc={sc} />
-          : <ReadState loading={r.loading} error={r.error} retry={r.retry} what="Trading statistics" />}
-        {resolved.error && <ReadState loading={false} error={resolved.error} retry={resolved.retry} what="Settlement results" />}
-      </section>
+      <details id="trading-detail" className="card anchor perf-sec perf-stats" aria-label="Trading statistics" open={expanded}
+        onFocus={(event) => { if (event.target === event.currentTarget) setExpanded(true) }}
+        onToggle={(event) => { const open = event.currentTarget.open; setExpanded(open); writeStored(preference, open) }}>
+        <summary className="perf-h">Trading statistics</summary>
+        {expanded && (r.value ? <StatisticsBody r={r.value} resolved={resolved.value} sc={sc} />
+          : <ReadState loading={r.loading} error={r.error} retry={r.retry} what="Trading statistics" />)}
+        {expanded && resolved.error && <ReadState loading={false} error={resolved.error} retry={resolved.retry} what="Settlement results" />}
+      </details>
       <section id="closed-positions" ref={closedRef} className="card anchor">
         <CardHeader title="Closed positions" />
         {closedNear ? <ClosedPositions sc={sc} title={false} /> : <div className="card-b"><div className="skeleton" style={{ height: 120 }} aria-busy="true" /></div>}
@@ -142,8 +149,10 @@ function StatisticsBody({ r, resolved, sc }: { r: Awaited<ReturnType<typeof read
         {row('Gross realized P&L', (c) => st(c, (s) => s.aligned.episodes ? signedMoney(c.money)(s.aligned.grossRealized) : '—'), 'Gross, fees and net are compared over positions with recorded fees.')}
         {row('Fees', (c) => st(c, (s) => s.aligned.episodes ? c.money(s.aligned.fees) : '—'))}
         {narrowed && row('Net after recorded fees', (c) => st(c, (s) => s.aligned.episodes ? signedMoney(c.money)(s.aligned.netRealized) : '—'))}
-        {row('Position win rate', (c) => st(c, (s) => ratio(s.winRate) ?? '—'))}
         {row('Profit factor', (c) => st(c, (s) => s.profitFactor != null ? num(s.profitFactor)!.toFixed(2) : s.profitFactorReason === 'no_losing_episodes' ? 'No losing positions' : '—'))}
+        {columns.some((c) => c.s?.averageWinLossRatio != null) && row('Average win/loss ratio',
+          (c) => c.s?.averageWinLossRatio == null ? '—' : num(c.s.averageWinLossRatio)!.toFixed(2),
+          'Average winning position divided by the absolute average losing position, after fees.')}
         {row('Expectancy', (c) => st(c, (s) => signedMoney(c.money)(s.expectancy)), 'Average net result per closed position with a recorded result.')}
         {row('Average gain', (c) => st(c, (s) => s.averageGain == null ? '—' : signedMoney(c.money)(s.averageGain)))}
         {row('Average loss', (c) => st(c, (s) => s.averageLoss == null ? '—' : signedMoney(c.money)(s.averageLoss)))}
@@ -156,6 +165,15 @@ function StatisticsBody({ r, resolved, sc }: { r: Awaited<ReturnType<typeof read
         {row('Profitable positions', (c) => st(c, (s) => s.profitable))}
         {row('Losing positions', (c) => st(c, (s) => s.losing))}
         {row('Break-even positions', (c) => st(c, (s) => s.breakeven))}
+        {row('Position win rate', (c) => st(c, (s) => ratio(s.winRate) ?? '—'))}
+        {columns.some((c) => c.s?.streaks.longestWin != null) && <>
+          {row('Longest winning streak', (c) => c.s?.streaks.longestWin == null ? '—' : count(c.s.streaks.longestWin, 'position'), 'Consecutive profitable closures. Break-even, unknown results and mixed simultaneous outcomes break a streak.')}
+          {row('Longest losing streak', (c) => c.s?.streaks.longestLoss == null ? '—' : count(c.s.streaks.longestLoss, 'position'))}
+          {columns.some((c) => c.s?.streaks.current) && row('Current streak', (c) => {
+            const current = c.s?.streaks.current
+            return current ? count(current.count, current.outcome) : '—'
+          })}
+        </>}
         {resolved && <><tr><th scope="row">Verified settlements</th><td className="r tnum" colSpan={columns.length}>{resolved.eligibleCount}</td></tr>
         {resolved.winRate != null && <tr><th scope="row">Settlement win rate <InfoTip text={`${resolved.wins} wins from ${count(resolved.eligibleCount, 'verified settlement')}.`} /></th>
           <td className="r tnum" colSpan={columns.length}>{Math.round(resolved.winRate * 100)}%</td></tr>}</>}
@@ -408,18 +426,31 @@ const shift = (m: string, by: number) => { const d = new Date(Date.UTC(+m.slice(
  *  day with executions but nothing realized says so, and a day with an unknown result is marked incomplete. */
 type CalendarReturn = { period: string; value: number | null; from: string; through: string }
 interface CalendarReturns { month: CalendarReturn[]; year: CalendarReturn[] }
-type Granularity = 'Daily' | 'Monthly' | 'Annually'
+type Granularity = 'Daily' | 'Weekly' | 'Monthly' | 'Annually'
 type CalendarMetric = 'P&L' | 'Return'
-const GRANULARITIES: Granularity[] = ['Daily', 'Monthly', 'Annually']
+const GRANULARITIES: Granularity[] = ['Daily', 'Weekly', 'Monthly', 'Annually']
 const yearStart = (year: string) => `${year}-01-01T00:00:00.000Z`
-const periodLabel = (key: string) => key.length === 4 ? key : day(`${key}-01T00:00:00Z`, { month: 'short', year: 'numeric' })
+const addDays = (date: string, days: number) => new Date(Date.parse(date + 'T00:00:00Z') + days * 86_400_000).toISOString().slice(0, 10)
+const weekLabel = (start: string) => {
+  const end = addDays(start, 6)
+  return `${day(start, { month: 'short', day: 'numeric' })}–${start.slice(0, 7) === end.slice(0, 7) ? +end.slice(8) : day(end, { month: 'short', day: 'numeric' })}`
+}
+const conciseDates = (from: string, through: string) => `${day(from, { month: 'short', day: 'numeric' })}–${day(through, { month: 'short', day: 'numeric' })}`
+const periodLabel = (key: string, cutoff: string, opening: string) => {
+  if (key.length === 4) return key === cutoff.slice(0, 4) && opening <= yearStart(key) && cutoff.slice(5, 10) !== '12-31' ? `${key} YTD` : key
+  const lastDay = new Date(Date.UTC(+key.slice(0, 4), +key.slice(5), 0)).toISOString().slice(0, 10)
+  return day(key + '-01T00:00:00Z', { month: 'short' }) + (key === cutoff.slice(0, 7) && opening <= key + '-01T00:00:00.000Z' && cutoff.slice(0, 10) < lastDay ? ' MTD' : '')
+}
 
 function ReturnsCalendar({ sc, returns, historyFrom }: { sc: Scope; returns: CalendarReturns; historyFrom: string | null }) {
   const [granularity, setGranularity] = useState<Granularity>(location.hash === '#monthly' ? 'Monthly' : 'Daily')
   const [metric, setMetric] = useState<CalendarMetric>('P&L')
   const [year, setYear] = useState(sc.asOf.slice(0, 4))
   const [month, setMonth] = useState(sc.asOf.slice(0, 7))
-  useEffect(() => { setYear(sc.asOf.slice(0, 4)); setMonth(sc.asOf.slice(0, 7)) }, [sc.portfolioId, sc.from, sc.asOf])
+  const [week, setWeek] = useState<string | null>(null)
+  const [historical, setHistorical] = useState(false)
+  useEffect(() => { setYear(sc.asOf.slice(0, 4)); setMonth(sc.asOf.slice(0, 7)); setWeek(null); setHistorical(false) },
+    [sc.portfolioId, sc.from, sc.asOf, sc.venue, sc.asset, sc.accounts, sc.currency])
   useEffect(() => {
     const follow = () => { if (location.hash === '#monthly') setGranularity('Monthly') }
     window.addEventListener('hashchange', follow)
@@ -429,7 +460,7 @@ function ReturnsCalendar({ sc, returns, historyFrom }: { sc: Scope; returns: Cal
   const group = granularity === 'Annually' ? 'year' : 'month'
   const annualLimit = new Date(Date.UTC(+sc.asOf.slice(0, 4) - 4, 0, 1) - 1).toISOString()
   const calendarStart = historyFrom && historyFrom < sc.from ? (historyFrom > annualLimit ? historyFrom : annualLimit) : sc.from
-  const historyKey = JSON.stringify([sc.portfolioId, sc.asOf, sc.currency, calendarStart])
+  const historyKey = JSON.stringify([sc, calendarStart])
   const hasEarlierYears = calendarStart < sc.from
   const years = Array.from({ length: Math.min(5, +sc.asOf.slice(0, 4) - +calendarStart.slice(0, 4) + 1) },
     (_, index) => String(+sc.asOf.slice(0, 4) - index))
@@ -438,32 +469,53 @@ function ReturnsCalendar({ sc, returns, historyFrom }: { sc: Scope; returns: Cal
     const closing = new Date(Date.parse(yearStart(String(+year + 1))) - 1).toISOString()
     return { from: earliest > opening ? earliest : opening, through: sc.asOf < closing ? sc.asOf : closing }
   }
-  const history = useRead(historyRequestedFor === historyKey && !sc.asset && hasEarlierYears ? historyKey : null, async () => {
+  const history = useRead(historyRequestedFor === historyKey && hasEarlierYears ? historyKey : null, async () => {
     const results = await Promise.all(years.map(async (year) => {
       const { from, through } = bounds(year, calendarStart)
       if (from >= through) return null
-      const report = await readReportingPerformance(sc.portfolioId, { from: from < yearStart(year) ? yearStart(year) : from, asOf: through, currency: sc.currency })
-      return { annual: { period: year, value: num(report.twr), from, through },
-        months: monthsOf(reportPoints(report)).map((m) => ({ period: m.periodKey, value: m.value, from: m.from, through: m.through })) }
+      const start = from < yearStart(year) ? yearStart(year) : from
+      const report = await readReportingPerformance(sc.portfolioId, { from: start, asOf: through, currency: sc.currency, ...(sc.venue ? { venue: sc.venue } : {}), ...(sc.asset ? { asset: sc.asset } : {}), ...(sc.accounts ? { accounts: sc.accounts } : {}) }, fetch, sc.revision)
+      const annual = num(report.twr)
+      return { annual: { period: year, value: annual !== null && Number.isFinite(annual) && annual >= -1 ? annual : null, from: start, through },
+        months: monthsOf(reportPoints(report), false, 'month', { from: start, through }).map((m) => ({ period: m.periodKey, value: m.value, from: m.from, through: m.through })) }
     }))
     return { year: results.flatMap((row) => row?.annual ?? []), month: results.flatMap((row) => row?.months ?? []) }
   })
+  useEffect(() => {
+    if (granularity === 'Annually' && metric === 'Return' && hasEarlierYears) requestHistory(historyKey)
+  }, [granularity, metric, hasEarlierYears, historyKey])
   const options = (history.value ?? returns)[group].filter((r) => r.value !== null)
-  const canReturn = granularity !== 'Daily' && (options.length > 0 || (group === 'year' && hasEarlierYears && !sc.asset))
+  const canReturn = (granularity === 'Monthly' || granularity === 'Annually') && (options.length > 0 || (group === 'year' && hasEarlierYears))
   const selected = canReturn ? metric : 'P&L'
   const selectedYear = years.includes(year) ? year : years[0]
-  const annualScope = historyFrom && (group === 'year' || month.slice(0, 4) !== sc.asOf.slice(0, 4) || selectedYear !== sc.asOf.slice(0, 4))
-  const monthBounds = bounds(selectedYear, annualScope ? calendarStart : sc.from)
-  const from = group === 'year' ? calendarStart : monthBounds.from
-  const through = group === 'year' ? sc.asOf : monthBounds.through
-  const q = { ...sc, from, asOf: through, group, currency: sc.asset ? null : sc.currency } as const
-  const result = useRead(granularity !== 'Daily' && selected === 'P&L' ? JSON.stringify(['realized-periods', q]) : null, () => readRealizedPeriods(sc.portfolioId, q))
+  const monthBounds = bounds(selectedYear, historical ? calendarStart : sc.from)
+  const activeBounds = historical ? { from: calendarStart, through: sc.asOf } : { from: sc.from, through: sc.asOf }
+  const monday = (date: string) => addDays(date, -(new Date(date + 'T00:00:00Z').getUTCDay() + 6) % 7)
+  const weeklyStart = historical ? new Date(Date.parse(monday(addDays(month + '-01', -14)) + 'T00:00:00Z') - 1).toISOString() : activeBounds.from
+  const weeklyEnd = historical ? addDays(monday(addDays(shift(month, 1) + '-01', 14)), 6) + 'T23:59:59.999Z' : activeBounds.through
+  const from = group === 'year' ? calendarStart : granularity === 'Weekly' ? (weeklyStart > activeBounds.from ? weeklyStart : activeBounds.from) : monthBounds.from
+  const through = group === 'year' ? sc.asOf : granularity === 'Weekly' ? (weeklyEnd < activeBounds.through ? weeklyEnd : activeBounds.through) : monthBounds.through
+  const q = { ...sc, from, through, group: granularity === 'Weekly' ? 'week' : group, currency: sc.asset ? null : sc.currency } as const
+  const result = useRead(granularity !== 'Daily' && selected === 'P&L' && from < through ? JSON.stringify(['realized-periods', q]) : null, () => readRealizedPeriods(sc.portfolioId, q))
   const go = (key: string) => {
-    if (key.length === 4) { setYear(key); setGranularity('Monthly') }
-    else { setMonth(key); setGranularity('Daily'); setMetric('P&L') }
+    if (key.length === 4) {
+      setHistorical(hasEarlierYears); setYear(key); setMonth(`${key}-01`); setGranularity('Monthly')
+    } else {
+      const weekly = key.length === 10
+      setWeek(weekly ? key : null)
+      const start = weekly && key < activeBounds.from.slice(0, 10) ? activeBounds.from.slice(0, 10) : key
+      setMonth(start.slice(0, 7)); setGranularity('Daily'); setMetric('P&L')
+    }
   }
+  const weekFrom = week ? new Date(Date.parse(week + 'T00:00:00Z') - 1).toISOString() : null
+  const weekThrough = week ? addDays(week, 6) + 'T23:59:59.999Z' : null
+  const dailyScope = { ...sc,
+    from: weekFrom && weekFrom > activeBounds.from ? weekFrom : activeBounds.from,
+    through: weekThrough && weekThrough < activeBounds.through ? weekThrough : activeBounds.through }
+  const dailyMonth = [monthOf(new Date(Date.parse(dailyScope.from) + 1).toISOString()), month, monthOf(dailyScope.through)].sort()[1]
   const changeGranularity = (view: Granularity) => {
-    if (view === 'Daily') setMetric('P&L')
+    if (view === 'Daily' || view === 'Weekly') setMetric('P&L')
+    if (view !== 'Daily') setWeek(null)
     if (view === 'Annually' && metric === 'Return' && hasEarlierYears) requestHistory(historyKey)
     setGranularity(view)
   }
@@ -479,24 +531,35 @@ function ReturnsCalendar({ sc, returns, historyFrom }: { sc: Scope; returns: Cal
           if (value === 'Return' && group === 'year' && hasEarlierYears) requestHistory(historyKey)
         }} />}
       </div>} />
-    {granularity === 'Daily' ? <DailyRealizedCalendar key={JSON.stringify([sc, month])} sc={annualScope ? { ...sc, from: calendarStart } : sc} initialMonth={month} />
+    {granularity === 'Daily' ? <>
+      {week && <div className="card-b"><Button size="sm" variant="ghost" onClick={() => setWeek(null)}>Clear week filter</Button> <span className="t3">{weekLabel(week)}</span></div>}
+      <DailyRealizedCalendar key={JSON.stringify(dailyScope)} sc={dailyScope} month={dailyMonth}
+        onMonth={(next) => { setMonth(next); setYear(next.slice(0, 4)) }} />
+    </>
       : <div className="card-b">
         {selected === 'P&L' && <p className="t3 comp-denom">{day(new Date(Date.parse(from) + 1).toISOString(), { month: 'short', day: 'numeric', year: 'numeric' })} to {day(through, { month: 'short', day: 'numeric', year: 'numeric' })}{pnl?.some((r) => r.reporting && r.reporting.netRealized == null) ? '. Original currencies are shown where conversion is incomplete.' : ''}</p>}
-        {granularity === 'Monthly' && years.length > 1 && <Seg label="Calendar year" options={years} value={selectedYear} onChange={setYear} />}
+        {granularity === 'Weekly' && historical && <div className="row res-tools cal-nav">
+          <Button size="sm" variant="ghost" aria-label="Previous month" disabled={month <= monthOf(activeBounds.from)}
+            onClick={() => { const next = shift(month, -1); setMonth(next); setYear(next.slice(0, 4)) }}>Previous</Button>
+          <b>{day(month + '-01T00:00:00Z', { month: 'long', year: 'numeric' })}</b>
+          <Button size="sm" variant="ghost" aria-label="Next month" disabled={month >= monthOf(activeBounds.through)}
+            onClick={() => { const next = shift(month, 1); setMonth(next); setYear(next.slice(0, 4)) }}>Next</Button>
+        </div>}
+        {granularity === 'Monthly' && years.length > 1 && <Seg label="Calendar year" options={years} value={selectedYear} onChange={(year) => { setYear(year); if (month.slice(0, 4) !== year) setMonth(`${year}-01`); setHistorical(hasEarlierYears) }} />}
         {selected === 'Return' && (history.loading || history.error) ? <ReadState loading={history.loading} error={history.error} retry={history.retry} what="Portfolio returns" />
           : selected === 'P&L' && !result.value ? <ReadState loading={result.loading} error={result.error} retry={result.retry} what="Realized P&L" />
           : selected === 'Return' && !options.some((r) => group === 'year' || r.period.startsWith(selectedYear)) ? <p className="t3">There are no measured returns for this period.</p>
-          : selected === 'Return' ? <div className="heat" role="list" aria-label={group === 'year' ? 'Annual returns' : 'Monthly returns'}>
+          : selected === 'Return' ? <div className="heat calendar-periods" role="list" aria-label={group === 'year' ? 'Annual returns' : 'Monthly returns'}>
             {options.filter((r) => group === 'year' || r.period.startsWith(selectedYear)).map((r) => <button type="button" role="listitem" className={cx('heat-c', r.value! >= 0 ? 'gain' : 'loss')} key={r.period} onClick={() => go(r.period)}>
-              <span className="t3">{periodLabel(r.period)}</span><b>{pct(String(r.value), 2)}</b>
-              <small className="t3">{day(r.from, { month: 'short', day: 'numeric' })}–{day(r.through, { month: 'short', day: 'numeric' })}</small>
+              <span className="t3" title={`${day(r.from)} to ${day(r.through)}`}>{periodLabel(r.period, sc.asOf, r.from)}</span><b>{pct(String(r.value), 2)}</b>
+              {r.period.length === 4 && r.from > yearStart(r.period) && <small className="t3">{conciseDates(r.from, r.through)}</small>}
             </button>)}
           </div>
-          : pnl?.length ? <div className="heat" role="list" aria-label={group === 'year' ? 'Annual realized P&L' : 'Monthly realized P&L'}>
+          : pnl?.length ? <div className="heat calendar-periods" role="list" aria-label={group === 'year' ? 'Annual realized P&L' : granularity === 'Weekly' ? 'Weekly realized P&L' : 'Monthly realized P&L'}>
             {pnl.map((entry) => {
               const values = entry.reporting?.netRealized != null ? [{ asset: sc.currency, ...entry.reporting }] : entry.totals.filter((value) => value.postings)
-              return <button type="button" role="listitem" className={cx('heat-c', values.length === 1 && tone(values[0].netRealized))} key={entry.period} onClick={() => go(entry.period)}>
-                <span className="t3">{periodLabel(entry.period)}</span>
+              return <button type="button" role="listitem" className={cx('heat-c', values.length === 1 && tone(values[0].netRealized))} key={entry.period} aria-label={`${entry.period.length === 10 ? weekLabel(entry.period) : day(entry.period + (entry.period.length === 4 ? '-01-01' : '-01'), entry.period.length === 4 ? { year: 'numeric' } : { month: 'short', year: 'numeric' })}: ${values.map((value) => value.netRealized == null ? value.asset : native(value.netRealized, value.asset)).join(', ')}`} onClick={() => go(entry.period)}>
+                <span className="t3">{granularity === 'Weekly' ? weekLabel(entry.period) : periodLabel(entry.period, sc.asOf, from)}</span>
                 {values.map((value) => <b key={value.asset}>{value.netRealized == null ? `See ${value.asset} activity` : signedMoney((v) => native(v, value.asset))(value.netRealized)}</b>)}
               </button>
             })}
@@ -505,14 +568,13 @@ function ReturnsCalendar({ sc, returns, historyFrom }: { sc: Scope; returns: Cal
   </Card>
 }
 
-function DailyRealizedCalendar({ sc, initialMonth }: { sc: Scope; initialMonth: string }) {
+function DailyRealizedCalendar({ sc, month, onMonth }: { sc: Scope & { through: string }; month: string; onMonth: (month: string) => void }) {
   // The calendar is bounded by the Analytics period: (from, asOf], in UTC days.
-  const periodStart = new Date(Date.parse(sc.from) + 1).toISOString().slice(0, 10), lastDay = sc.asOf.slice(0, 10)
-  const last = monthOf(sc.asOf), earliest = monthOf(periodStart)
-  const [month, setMonth] = useState(initialMonth)
+  const periodStart = new Date(Date.parse(sc.from) + 1).toISOString().slice(0, 10), lastDay = sc.through.slice(0, 10)
+  const last = monthOf(sc.through), earliest = monthOf(periodStart)
   const [sel, setSel] = useState<string | null>(null)
   const whole = !sc.asset
-  const r = useRead(JSON.stringify(['calendar', sc.portfolioId, month, sc.from, sc.asOf, sc.asset, sc.currency, sc.venue]), () => readRealizedCalendar(sc.portfolioId, { month, from: sc.from, asOf: sc.asOf, asset: sc.asset, currency: whole ? sc.currency : null, venue: sc.venue ?? null }))
+  const r = useRead(JSON.stringify(['calendar', sc, month]), () => readRealizedCalendar(sc.portfolioId, { month, from: sc.from, asOf: sc.asOf, ...(sc.through === sc.asOf ? {} : { through: sc.through }), asset: sc.asset, currency: whole ? sc.currency : null, venue: sc.venue ?? null, accounts: sc.accounts }))
   const c = r.value
   // One unit per calendar: the reporting currency for the whole portfolio, the asset for one settlement asset.
   const unit: Money = whole ? (d) => (num(d) == null ? 'Unavailable' : reporting(num(d)!, sc.currency)) : (d) => native(d, sc.asset!)
@@ -531,13 +593,14 @@ function DailyRealizedCalendar({ sc, initialMonth }: { sc: Scope; initialMonth: 
   return (
     <>
       <div className="card-b res-tools cal-nav">
-        <Button size="sm" variant="ghost" aria-label="Previous month" disabled={month <= earliest} onClick={() => { setMonth((m) => shift(m, -1)); setSel(null) }}>Previous</Button>
+        <Button size="sm" variant="ghost" aria-label="Previous month" disabled={month <= earliest} onClick={() => { onMonth(shift(month, -1)); setSel(null) }}>Previous</Button>
         <b className="cal-month">{label}</b>
-        <Button size="sm" variant="ghost" aria-label="Next month" disabled={month >= last} onClick={() => { setMonth((m) => shift(m, 1)); setSel(null) }}>Next</Button>
+        <Button size="sm" variant="ghost" aria-label="Next month" disabled={month >= last} onClick={() => { onMonth(shift(month, 1)); setSel(null) }}>Next</Button>
         {c && <span className="t3">Month: {total != null ? <b className={tone(total)}>{signedMoney(unit)(total)}</b>
           : !monthResult?.postings ? <b>{c.days.length ? 'Nothing realized' : 'No activity'}</b>
-            : monthResult.knownSubtotal === null ? <b>No realized amount available in {whole ? sc.currency : sc.asset}</b>
-              : <b>{signedMoney(unit)(monthResult.knownSubtotal)} (some amounts missing)</b>}</span>}
+            : c.totals.some((value) => value.netRealized != null)
+              ? c.totals.filter((value) => value.netRealized != null).map((value) => <b key={value.asset}> {signedMoney((amount) => native(amount, value.asset))(value.netRealized)} </b>)
+              : <b>No realized amount available in {whole ? sc.currency : sc.asset}</b>}</span>}
       </div>
       {!c ? <ReadState loading={r.loading} error={r.error} retry={r.retry} what="The calendar" h={220} />
         : <div className="card-b">
@@ -552,12 +615,12 @@ function DailyRealizedCalendar({ sc, initialMonth }: { sc: Scope; initialMonth: 
               return <button key={d} type="button" role="gridcell" className={cx('cal-cell', entry && 'has', n != null && n > 0 && 'gain', n != null && n < 0 && 'loss', sel === d && 'on', dv?.state === 'incomplete' && 'partial', outside && 'out')}
                 disabled={!entry || outside} aria-pressed={sel === d} aria-label={`${day(d)}: ${desc}`} onClick={() => setSel(sel === d ? null : d)}>
                 <span className="cal-d">{+d.slice(8)}</span>
-                {entry && <span className={cx('cal-v tnum', dv!.v == null && 'cal-v-words')}>{dv!.state === 'activity' ? <span className="cal-v-full">Traded</span> : dv!.v == null ? 'See day' : <><span className="cal-v-full">{signedMoney(unit)(dv!.v)}</span><span className="cal-v-short" aria-hidden="true">{shortSigned(dv!.v)}</span></>}</span>}
+                {entry && <span className={cx('cal-v tnum', dv!.v == null && 'cal-v-words')}>{dv!.state === 'activity' ? <span className="cal-v-full">Traded</span> : dv!.v == null ? 'View' : <><span className="cal-v-full">{signedMoney(unit)(dv!.v)}</span><span className="cal-v-short" aria-hidden="true">{shortSigned(dv!.v)}</span></>}</span>}
 
               </button>
             })}
           </div>
-          {c.days.some((entry) => entry.partial) && <p className="t3 comp-denom">The first and last days may cover only part of the day.</p>}
+
           {c.days.length === 0 && <p className="t3 comp-denom">No executions or realized results in {label}.</p>}
           {whole && c.reporting && c.reporting.missingReference > 0 && <p className="t3 comp-denom">Some amounts have no exchange rate to {sc.currency}. Open a day to see them in the original currency.</p>}
           {c.historyCoverage.declaredComplete < c.historyCoverage.total && <p className="t3 comp-denom">Earlier trades may be missing from some accounts.</p>}
@@ -572,10 +635,10 @@ const DAY_PAGE = 25
 
 /** One UTC day: its per-asset result, then the actual postings (realized legs and executions), server-paged. The
  *  realized postings add up to the day's result; a partial exit shows its own leg, never the episode's total. */
-function CalendarDay({ sc, d, unit, whole }: { sc: Scope; d: CalendarDate; unit: Money; whole: boolean }) {
+function CalendarDay({ sc, d, unit, whole }: { sc: Scope & { through: string }; d: CalendarDate; unit: Money; whole: boolean }) {
   const [page, setPage] = useState(0)
   useEffect(() => setPage(0), [d.day])
-  const q = { day: d.day, from: sc.from, asOf: sc.asOf, asset: sc.asset, currency: whole ? sc.currency : null, venue: sc.venue ?? null, offset: page * DAY_PAGE, limit: DAY_PAGE }
+  const q = { day: d.day, from: sc.from, asOf: sc.asOf, ...(sc.through === sc.asOf ? {} : { through: sc.through }), asset: sc.asset, currency: whole ? sc.currency : null, venue: sc.venue ?? null, accounts: sc.accounts, offset: page * DAY_PAGE, limit: DAY_PAGE }
   const r = useRead(JSON.stringify(['realized-day', sc.portfolioId, q]), () => readRealizedDay(sc.portfolioId, q))
   const [open, setOpen] = useState<Episode | null>(null)
   const [opening, setOpening] = useState<string | null>(null)

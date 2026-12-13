@@ -4693,12 +4693,12 @@ it('tracks catalog-backed manual records and derives exact posted exit-fill rese
   expect(calendar.json()).toMatchObject({ timezone: 'UTC', from: '2026-11-01T00:00:00.000Z', through: '2026-11-25T06:00:00.000Z',
     days: [{ day: '2026-11-25', assets: [{ asset: 'USD', status: 'complete', netRealized: '0.005325', trading: '0.005325', executions: 1, reporting: { netRealized: '0.00426' } }] }],
     totals: [{ asset: 'USD', netRealized: '0.005325', completeness: 'complete' }], reporting: { netRealized: '0.00426' } })
-  for (const group of ['month', 'year']) {
+  for (const group of ['week', 'month', 'year']) {
     const result = await read('/analytics/realized-periods', { ...scope, currency: 'EUR', group,
       from: group === 'year' ? '2024-01-01T00:00:00Z' : scope.from })
     expect(result.statusCode, result.body).toBe(200)
     expect(result.json().items).toEqual([expect.objectContaining({
-      period: group === 'year' ? '2026' : '2026-11',
+      period: group === 'year' ? '2026' : group === 'week' ? '2026-11-23' : '2026-11',
       totals: [expect.objectContaining({ asset: 'USD', netRealized: calendar.json().totals[0].netRealized })],
       reporting: expect.objectContaining({ netRealized: calendar.json().reporting.netRealized }),
     })])
@@ -5810,4 +5810,46 @@ it('records reviewed event classifications and settlement constraints once, and 
   expect(stored.json()).toMatchObject({ leftMarketId: [a.market, b.market].sort()[0], kind: 'exclusive' })
   expect((await put('/v1/reviewed-settlement-constraints', { ...constraint, leftMarketId: a.market, rightMarketId: b.market })).statusCode).toBe(200)
   expect((await database.select().from(reviewedSettlementConstraints)).filter((row) => [a.market, b.market].includes(row.leftMarketId))).toHaveLength(1)
+})
+
+it('keeps annual returns, cache entries and cross-year realized weeks scoped to the selected venue', async () => {
+  const app = await buildApp({ database, config: testConfig() })
+  openApps.push(app)
+  const [portfolio] = await database.insert(portfolios).values({ ownerId: OWNER_ID, name: 'Scoped calendar fixture' }).returning()
+  for (const venue of ['kalshi', 'hyperliquid'] as const) {
+    const [account] = await database.insert(providerAccounts).values({ portfolioId: portfolio!.id, providerCode: venue, externalAccountId: 'calendar-scope-fixture', label: venue, kind: 'file_import' }).returning()
+    const [event] = await database.insert(events).values({ providerCode: venue, externalId: 'CALENDAR-SCOPE-E', name: 'Calendar scope fixture' }).returning()
+    const [market] = await database.insert(markets).values({ providerCode: venue, eventId: event!.id, externalId: 'CALENDAR-SCOPE-M', title: 'Calendar scope fixture', settlementAssetCode: 'USD' }).returning()
+    const [instrument] = await database.insert(instruments).values({ marketId: market!.id, externalId: 'CALENDAR-SCOPE-YES', outcomeName: 'Yes', outcomeType: 'yes', settlementAssetCode: 'USD' }).returning()
+    const row = { venue, account: account!.id, asset: 'USD' }
+    const orders = (day: string, exit: string) => [
+      { ...row, id: day + '-open', type: 'buy', timestamp: day + 'T11:00:00.000Z', instrument: instrument!.id, quantity: '10', price: '0.4', declaredNotional: '4', fee: '0' },
+      { ...row, id: day + '-close', type: 'sell', timestamp: day + 'T12:00:00.000Z', instrument: instrument!.id, quantity: '10', price: '0.' + exit, declaredNotional: exit, fee: '0' },
+    ]
+    await database.insert(financialImportBatches).values({ portfolioId: portfolio!.id, associatedAccountId: account!.id, contentHash: 'scope-' + venue, manual: true,
+      observations: [
+        { ...row, id: 'opening-cash', type: 'opening_cash', timestamp: '2024-12-20T00:00:00.000Z', amount: '100' },
+        { ...row, id: 'opening-inventory', type: 'opening_inventory', timestamp: '2024-12-20T00:00:00.000Z' },
+        { ...row, id: 'history', type: 'history_complete', timestamp: '2024-12-20T00:00:00.000Z', coveredThrough: '2026-02-01T00:00:00.000Z' },
+        ...orders('2025-12-31', venue === 'kalshi' ? '6' : '5'),
+        ...orders('2026-01-01', venue === 'kalshi' ? '7' : '3'),
+        ...orders('2026-01-07', '4'),
+      ], expiresAt: new Date(), confirmedAt: new Date() })
+  }
+  const headers = { authorization: `Bearer ${TOKEN}` }
+  const read = (path: string, query: Record<string, string>) => app.inject({ method: 'GET', url: '/v1/portfolios/' + portfolio!.id + '/analytics/' + path + '?' + new URLSearchParams(query), headers })
+  for (const [venue, expected] of [['', '0.015'], ['kalshi', '0.02'], ['hyperliquid', '0.01'], ['', '0.015']]) {
+    const response = await read('reporting-performance', { currency: 'USD', from: '2025-01-01T00:00:00Z', asOf: '2025-12-31T23:59:59.999Z', ...(venue ? { venue, asset: 'USD' } : {}) })
+    expect(response.statusCode, response.body).toBe(200)
+    expect(response.json().twr).toBe(expected)
+  }
+  const scope = { currency: 'USD', from: '2025-12-20T00:00:00Z', asOf: '2026-02-01T00:00:00Z', through: '2026-01-14T00:00:00Z' }
+  const weeks = await read('realized-periods', { ...scope, group: 'week' })
+  expect(weeks.statusCode, weeks.body).toBe(200)
+  expect(weeks.json().items.map((item: { period: string; reporting: { netRealized: string } }) => [item.period, item.reporting.netRealized]))
+    .toEqual([['2025-12-29', '5'], ['2026-01-05', '0']])
+  for (const [day, result] of [['2025-12-31', '3'], ['2026-01-01', '2'], ['2026-01-07', '0']]) {
+    const posting = await read('realized-day', { ...scope, day: day! })
+    expect(posting.json().summary.reporting.netRealized).toBe(result)
+  }
 })

@@ -72,10 +72,11 @@ export default function LiveAnalytics() {
   const ddAt = new Map((rThrough.value?.history ?? []).map((p) => [p.asOf, p.eligible && p.drawdown != null ? num(p.drawdown) : null]))
   const pts: ReportPoint[] = whole ? reportPoints(r.value).map((p) => (p.dd == null && ddAt.has(p.t) ? { ...p, dd: ddAt.get(p.t)! } : p))
     : (perf?.history ?? []).filter((p) => !range.from || (p.asOf >= range.from && p.asOf <= range.to)).map((p) => ({ t: p.asOf, value: num(p.value), pnl: null, realized: null, fees: null, ret: p.returnIndex != null ? num(p.returnIndex)! - 1 : null, dd: p.drawdown?.value ?? null }))
-  const months = monthsOf(pts, isCustom(period))
+  const calendarBounds = range.from ? { from: range.from, through: range.to } : undefined
+  const months = monthsOf(pts, isCustom(period), 'month', calendarBounds)
   const calendarReturns = {
     month: months.map(({ periodKey, value, from, through }) => ({ period: periodKey, value, from, through })),
-    year: monthsOf(pts, isCustom(period), 'year').map(({ periodKey, value, from, through }) => ({ period: periodKey, value, from, through })),
+    year: monthsOf(pts, isCustom(period), 'year', calendarBounds).map(({ periodKey, value, from, through }) => ({ period: periodKey, value, from, through })),
   }
   const priorPts = compare && rPrior.value ? reportPoints(rPrior.value) : null
   const money = (n: number) => (whole ? reporting(n, currency) : native(String(n), asset!))
@@ -139,7 +140,7 @@ export default function LiveAnalytics() {
         </section>
 
         {range.from && Date.parse(range.from) < Date.parse(range.to) && <TradingStatisticsCard returns={calendarReturns} performanceReady={whole ? !r.loading : !!scope} historyFrom={period === 'All' ? start : null}
-          sc={{ portfolioId: live.portfolioId, from: range.from, asOf: range.to, asset, currency, venue }} />}
+          sc={{ portfolioId: live.portfolioId, from: range.from, asOf: range.to, asset, currency, venue, revision: JSON.stringify([snapshot.financialRevision, snapshot.marketRevision]) }} />}
 
         <section className="anchor" aria-label="Portfolio composition">
           <AllAssetsComposition scopes={live.scopes.flatMap((sc) => (sc.exposure.ok ? [{ asset: sc.asset, exp: sc.exposure.value }] : []))} portfolioId={live.portfolioId} asOf={asOf} from={start} currency={currency} venue={venue} />
