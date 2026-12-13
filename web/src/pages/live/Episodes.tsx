@@ -432,15 +432,15 @@ export function RealizedCalendarCard({ sc, first }: { sc: Scope; first: string |
   const label = new Date(`${month}-01T00:00:00Z`).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' })
   return (
     <Card id="pnl-calendar" flush>
-      <CardHeader title="Daily realized P&L" sub={`After fees, in ${whole ? sc.currency : sc.asset}. Dates use UTC.`} info="Realized results posted each UTC day: exits, settlements (recognized once, when the position settles; the later payout adds nothing), complete-set conversions and standalone fees. Unrealized changes aren’t included, so this isn’t total daily P&L." />
+      <CardHeader title="Daily realized P&L" sub={`After fees, in ${whole ? sc.currency : sc.asset}. Dates use UTC.`} info="Shows gains and losses from exits, settlements and complete-set conversions, including fees. A settlement counts on the day it happens. Changes in the value of open positions are excluded." />
       <div className="card-b res-tools cal-nav">
         <Button size="sm" variant="ghost" aria-label="Previous month" disabled={month <= earliest} onClick={() => { setMonth((m) => shift(m, -1)); setSel(null) }}>Previous</Button>
         <b className="cal-month">{label}</b>
         <Button size="sm" variant="ghost" aria-label="Next month" disabled={month >= last} onClick={() => { setMonth((m) => shift(m, 1)); setSel(null) }}>Next</Button>
         {c && <span className="t3">Month: {total != null ? <b className={tone(total)}>{signedMoney(unit)(total)}</b>
           : !monthResult?.postings ? <b>{c.days.length ? 'Nothing realized' : 'No activity'}</b>
-            : monthResult.knownSubtotal === null ? <b>No realized amount established in {whole ? sc.currency : sc.asset}</b>
-              : <b>{signedMoney(unit)(monthResult.knownSubtotal)} across dates with recorded amounts</b>}</span>}
+            : monthResult.knownSubtotal === null ? <b>No realized amount available in {whole ? sc.currency : sc.asset}</b>
+              : <b>{signedMoney(unit)(monthResult.knownSubtotal)} (some amounts missing)</b>}</span>}
       </div>
       {!c ? <ReadState loading={r.loading} error={r.error} retry={r.retry} what="The calendar" h={220} />
         : <div className="card-b">
@@ -451,19 +451,19 @@ export function RealizedCalendarCard({ sc, first }: { sc: Scope; first: string |
               const entry = byDay.get(d), outside = d > lastDay || d < periodStart
               const dv = entry ? dayValue(entry) : null
               const n = num(dv?.v)
-              const desc = outside ? 'outside the period' : !entry ? 'no recorded activity' : dv!.state === 'activity' ? 'executions, nothing realized' : `${dv!.v == null ? 'result in the day breakdown' : signedMoney(unit)(dv!.v)}${dv!.state === 'incomplete' ? ', incomplete' : ''}`
+              const desc = outside ? 'outside the period' : !entry ? 'no recorded activity' : dv!.state === 'activity' ? 'traded, no realized gain or loss' : `${dv!.v == null ? 'result in the day breakdown' : signedMoney(unit)(dv!.v)}${dv!.state === 'incomplete' ? ', incomplete' : ''}`
               return <button key={d} type="button" role="gridcell" className={cx('cal-cell', entry && 'has', n != null && n > 0 && 'gain', n != null && n < 0 && 'loss', sel === d && 'on', dv?.state === 'incomplete' && 'partial', outside && 'out')}
                 disabled={!entry || outside} aria-pressed={sel === d} aria-label={`${day(d)}: ${desc}`} onClick={() => setSel(sel === d ? null : d)}>
                 <span className="cal-d">{+d.slice(8)}</span>
-                {entry && <span className={cx('cal-v tnum', dv!.state !== 'activity' && dv!.v == null && 'cal-v-words')}>{dv!.state === 'activity' ? '·' : dv!.v == null ? 'See day' : <><span className="cal-v-full">{signedMoney(unit)(dv!.v)}</span><span className="cal-v-short" aria-hidden="true">{shortSigned(dv!.v)}</span></>}</span>}
+                {entry && <span className={cx('cal-v tnum', dv!.v == null && 'cal-v-words')}>{dv!.state === 'activity' ? 'Traded' : dv!.v == null ? 'See day' : <><span className="cal-v-full">{signedMoney(unit)(dv!.v)}</span><span className="cal-v-short" aria-hidden="true">{shortSigned(dv!.v)}</span></>}</span>}
 
               </button>
             })}
           </div>
-          {c.days.some((entry) => entry.partial) && <p className="t3 comp-denom">Dates at the edge of the period cover only the selected hours.</p>}
+          {c.days.some((entry) => entry.partial) && <p className="t3 comp-denom">The first and last days may cover only part of the day.</p>}
           {c.days.length === 0 && <p className="t3 comp-denom">No executions or realized results in {label}.</p>}
-          {whole && c.reporting && c.reporting.missingReference > 0 && <p className="t3 comp-denom">Some postings lack a {sc.currency} reference. Open a day for amounts in each settlement asset.</p>}
-          {c.historyCoverage.declaredComplete < c.historyCoverage.total && <p className="t3 comp-denom">Some accounts’ earlier history isn’t declared complete, so days before their first record may be missing.</p>}
+          {whole && c.reporting && c.reporting.missingReference > 0 && <p className="t3 comp-denom">Some amounts have no exchange rate to {sc.currency}. Open a day to see them in the original currency.</p>}
+          {c.historyCoverage.declaredComplete < c.historyCoverage.total && <p className="t3 comp-denom">Earlier trades may be missing from some accounts.</p>}
           {selected && <CalendarDay key={JSON.stringify([sc.portfolioId, sc.asOf, sc.from, sc.asset, sc.currency, sc.venue, selected.day])} sc={sc} d={selected} unit={unit} whole={whole} />}
         </div>}
     </Card>
@@ -495,29 +495,29 @@ function CalendarDay({ sc, d, unit, whole }: { sc: Scope; d: CalendarDate; unit:
   const complete = whole ? d.reporting?.netRealized != null : d.assets.every((a) => a.status !== 'incomplete')
   return <div className="cal-day" aria-live="polite">
     <h4 className="comp-h">{day(d.day, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}</h4>
-    {d.partial && <p className="t3">Partial UTC day within the selected period.</p>}
+    {d.partial && <p className="t3">Only part of this day falls within the selected dates.</p>}
     {whole && d.reporting?.postings ? <p className="t3">{d.reporting.netRealized !== null ? signedMoney(unit)(d.reporting.netRealized)
-      : d.reporting.knownSubtotal !== null ? signedMoney(unit)(d.reporting.knownSubtotal) + ' across dates with recorded amounts' : 'No realized amount established in ' + sc.currency}</p> : null}
+      : d.reporting.knownSubtotal !== null ? signedMoney(unit)(d.reporting.knownSubtotal) + ' (some amounts missing)' : 'No realized amount available in ' + sc.currency}</p> : null}
     <dl className="conc-stats res-counts">{d.assets.map((a) => <div key={a.asset}><dt>{a.asset}{whole && a.reporting?.netRealized != null ? ` (${unit(a.reporting.netRealized)})` : ''}</dt>
-      <dd className={tone(a.netRealized)}>{a.status === 'executions_without_realization' ? `${count(a.executions, 'execution')}, nothing realized` : a.netRealized != null ? signedMoney((x) => native(x, a.asset))(a.netRealized) : `Incomplete: ${count(a.unknownPostings, 'posting')} without a recorded result`}
+      <dd className={tone(a.netRealized)}>{a.status === 'executions_without_realization' ? `${count(a.executions, 'execution')}, nothing realized` : a.netRealized != null ? signedMoney((x) => native(x, a.asset))(a.netRealized) : `${count(a.unknownPostings, 'entry')} without a recorded result`}
         <small className="t3" style={{ display: 'block' }}>{a.status === 'complete' ? `Trading ${native(a.trading, a.asset)}, settlement ${native(a.settlement, a.asset)}, fees and other ${native(a.other, a.asset)}` : ''}{a.executions && a.status !== 'executions_without_realization' ? `${a.status === 'complete' ? '. ' : ''}${count(a.executions, 'execution')}` : ''}</small></dd></div>)}</dl>
-    {!r.value ? (r.loading ? <div className="skeleton" style={{ height: 60 }} aria-busy="true" aria-label="Loading the day’s postings" /> : <p className="unavailable">This day’s postings couldn’t be loaded. <button type="button" className="link" onClick={r.retry}>Try again</button></p>)
-      : r.value.items.length === 0 ? <p className="t3">No postings on this day in the selected scope.</p>
+    {!r.value ? (r.loading ? <div className="skeleton" style={{ height: 60 }} aria-busy="true" aria-label="Loading the day’s activity" /> : <p className="unavailable">Couldn’t load this day’s activity. <button type="button" className="link" onClick={r.retry}>Try again</button></p>)
+      : r.value.items.length === 0 ? <p className="t3">No activity for this day in the current view.</p>
         : <>
           <div className="dt-wrap"><table className="dt compact day-postings" aria-label={`Postings on ${day(d.day)}`}>
-            <thead><tr><th scope="col">Time (UTC)</th><th scope="col">Market</th><th scope="col">Posting</th><th scope="col" className="r">Contracts</th><th scope="col" className="r">Price</th><th scope="col" className="r">Realized</th></tr></thead>
+            <thead><tr><th scope="col">Time (UTC)</th><th scope="col">Market</th><th scope="col">Activity</th><th scope="col" className="r">Contracts</th><th scope="col" className="r">Price</th><th scope="col" className="r">Realized</th></tr></thead>
             <tbody>{r.value.items.map((p) => { const q = num(p.quantityDelta) ?? 0
               return <tr key={p.eventId + p.kind + p.asset}>
                 <td className="tnum">{p.at.slice(11, 16)}</td>
                 <td>{p.episodes.length && p.instrument ? <button type="button" className="link" disabled={opening === p.eventId} onClick={() => openPosting(p)}>{p.title ?? 'Unnamed market'}</button> : (p.title ?? <span className="t3">{venueName(p.venue)} account</span>)}
                   <small className="t3" style={{ display: 'block' }}>{p.outcome ? `${p.outcome.toUpperCase()} on ` : ''}{venueName(p.venue)} ({p.asset})</small></td>
-                <td>{POSTING_LABEL[p.type] ?? p.type.replaceAll('_', ' ')}{p.fee != null && p.feeAsset && p.feeAsset !== p.asset && <small className="t3" style={{ display: 'block' }}>{native(p.fee, p.feeAsset)} fee in a separate asset</small>}{p.kind === 'execution' && <small className="t3" style={{ display: 'block' }}>execution, no result</small>}</td>
+                <td>{POSTING_LABEL[p.type] ?? p.type.replaceAll('_', ' ')}{p.fee != null && p.feeAsset && p.feeAsset !== p.asset && <small className="t3" style={{ display: 'block' }}>{native(p.fee, p.feeAsset)} fee paid in another currency</small>}{p.kind === 'execution' && <small className="t3" style={{ display: 'block' }}>Trade with no realized gain or loss</small>}</td>
                 <td className="r tnum">{q === 0 ? '—' : `${q > 0 ? '+' : '−'}${Math.abs(q)}`}</td>
                 <td className="r tnum">{p.price ?? '—'}</td>
                 <td className={cx('r tnum', tone(p.realized))}>{p.kind === 'execution' ? '' : p.resultKnown === false ? <span className="t3">result not recorded</span> : signedMoney((x) => native(x, p.asset))(p.realized)}</td>
               </tr> })}</tbody>
           </table></div>
-          <div className="foot"><span className="t3">{count(r.value.total, 'posting')}{complete ? '. The realized postings add up to the day’s result.' : '. Postings without a recorded result keep the day incomplete.'}</span>
+          <div className="foot"><span className="t3">{count(r.value.total, 'posting')}{complete ? '. The realized amounts add up to the day’s result.' : '. Some entries have no realized amount in this view.'}</span>
             {pages > 1 && <span className="row"><Button size="sm" variant="ghost" disabled={page === 0} onClick={() => setPage((x) => x - 1)}>Previous</Button><span className="t3 tnum">{page + 1} / {pages}</span><Button size="sm" variant="ghost" disabled={page >= pages - 1} onClick={() => setPage((x) => x + 1)}>Next</Button></span>}</div>
           {openError && <Callout tone="warn" icon="alert">That position couldn’t be opened. Try again.</Callout>}
         </>}

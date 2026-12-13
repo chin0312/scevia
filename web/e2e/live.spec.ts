@@ -167,7 +167,7 @@ test('Analytics: trading statistics and the daily realized calendar read the bac
   // A day without a USD reference has no figure; a day before the Analytics period can't be opened.
   await expect(cal.getByRole('gridcell', { name: /^Dec 6, 2026: result in the day breakdown, incomplete/ })).toContainText('See day')
   await expect(cal.getByRole('gridcell', { name: /^Dec 2, 2026: outside the period/ })).toBeDisabled()
-  await expect(cal).toContainText('No realized amount established in USD')
+  await expect(cal).toContainText('No realized amount available in USD')
   await cal.getByRole('gridcell', { name: /^Dec 6, 2026/ }).click()
   await expect(cal).toContainText('+1.00 USDC')
   const postings = cal.getByRole('table', { name: /^Postings on Dec 6, 2026/ })
