@@ -203,6 +203,7 @@ export function DataStatus() {
   const now = useNow()
   const state = s.status === 'loading' ? 'refreshing' : s.status === 'refreshing' ? 'refreshing' : s.status === 'unavailable' || s.status === 'error' ? 'disconnected' : summaryState(s.streams)
   const busy = s.status === 'loading' || s.status === 'refreshing'
+  const statusLabel = state === 'partial' ? 'Data coverage' : STATE_LABEL[state]
   const failed = s.reason === 'refresh_failed' && !busy
   // With no portfolio data (none connected, or the Sample isn't provisioned) there is nothing to report: the status
   // pill is omitted rather than labelled as unavailable. Portfolio pages carry their own recovery.
@@ -214,8 +215,8 @@ export function DataStatus() {
   }
   return (
     <Menu label="Data status" width={380} trigger={(t) => (
-      <button type="button" className={cx('ds-pill', `tone-${failed ? 'warn' : STATE_TONE[state]}`)} aria-label={`Data status: ${failed ? 'Refresh failed' : STATE_LABEL[state]}`} {...t}>
-        <span className={cx('ds-dot', busy && 'spin')} aria-hidden="true" /><span className="ds-text">{failed ? 'Refresh failed' : STATE_LABEL[state]}</span>
+      <button type="button" className={cx('ds-pill', `tone-${failed ? 'warn' : state === 'partial' ? 'muted' : STATE_TONE[state]}`)} aria-label={`Data status: ${failed ? 'Refresh failed' : statusLabel}`} {...t}>
+        <span className={cx('ds-dot', busy && 'spin')} aria-hidden="true" /><span className="ds-text">{failed ? 'Refresh failed' : statusLabel}</span>
       </button>)}>
       {(close) => (<>
         <div className="menu-h"><span>Data status<small>{s.summary.name}{s.valuationAsOf ? `, valued as of ${fmtDate(s.valuationAsOf.slice(0, 10), { month: 'short', day: 'numeric', year: 'numeric' })}` : ''}</small></span></div>

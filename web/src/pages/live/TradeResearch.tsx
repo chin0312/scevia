@@ -9,7 +9,7 @@ import { Heatmap } from '../../components/research/charts'
 import { count } from '../../lib/text'
 import { FAILURE_TEXT, failureKind } from '../../data/liveWorkspace'
 import { RESEARCH_GROUPS, readResolved, readTradeResearch, type CalibrationBand, type CalibrationSet, type ResolvedSummary, type ExitFill, type ResearchGroup, type TradeResearch } from '../../data/live/research'
-import { day, native, num, venueName } from './common'
+import { day, native, num, useApproachingSection, venueName } from './common'
 import { COHORT_PRESETS, type CohortPreset } from '../analytics/researchViews'
 // Maker/Taker groups exits by the fill role the venue reported. With no reported role in the period it shows that the
 // evidence is missing, never a guessed split.
@@ -57,31 +57,31 @@ function Loading({ cur, retry, children }: { cur: { v: TradeResearch | null; err
 }
 
 export function TradeResearchCard({ portfolioId, asset, venue, currency, asOf, from }: { portfolioId: string; asset: string | null; venue?: string | null; currency: string; asOf: string; from: string | null }) {
-  const [open, setOpen] = useState(false)
+  const { ref, ready } = useApproachingSection()
   if (!from) return null
-  return <details className="card perf-sec perf-stats anchor" id="research" onToggle={(event) => setOpen(event.currentTarget.open)}>
-    <summary className="perf-h">Trading research</summary>
-    {open && <TradeResearchViews q={{ portfolioId, asset, currency: asset ? null : currency, venue, unit: asset ?? currency, asOf, from }} />}
-  </details>
+  return <section id="research" ref={ref} className="card anchor">
+    <TradeResearchViews ready={ready} q={{ portfolioId, asset, currency: asset ? null : currency, venue, unit: asset ?? currency, asOf, from }} />
+  </section>
 }
 
-function TradeResearchViews({ q }: { q: Q }) {
+function TradeResearchViews({ q, ready }: { q: Q; ready: boolean }) {
   const [view, setView] = useState<ResearchView>('Trade results')
   const [preset, setPreset] = useState<CohortPreset>('Entry price')
-  const firstPage = useResearch(q, 'venue', '')
+  const firstPage = useResearch(q, 'venue', '', 0, PAGE, ready && (view === 'Trade results' || (view === 'Cohorts' && preset === 'Maker/Taker')))
   const roles = firstPage.cur?.v?.liquidityRoleCoverage
   const roleSupported = !!roles && roles.maker + roles.taker > 0
-  const activePreset = preset === 'Maker/Taker' && !roleSupported ? 'Entry price' : preset
+  const activePreset = preset
   const unit = q.unit
   return (
     <>
-      <CardHeader title="Exit-fill research" sub={`Sales since ${day(q.from)} in ${q.unit}`} info="Exit win rate counts individual sales with a known net result. Position win rate counts completed position cycles." />
+      <CardHeader title="Trading research" info="Exit win rate counts individual sales with a known net result. Position win rate counts completed position cycles." />
       <div className="card-b res-tabs"><Tabs label="Trading research view" options={RESEARCH_VIEWS} value={view} onChange={setView} /></div>
       {view === 'Cohorts' && <>
-        <div className="card-b res-tools res-presets"><span className="tool">Cohorts<Seg label="Cohort preset" options={PRESETS.filter((option) => option !== 'Maker/Taker' || roleSupported)} value={activePreset} onChange={setPreset} /></span></div>
+        <div className="card-b res-tools res-presets"><span className="tool">Cohorts<Seg label="Cohort preset" options={PRESETS} value={preset} onChange={setPreset} /></span></div>
         {activePreset === 'Custom' && <Cohorts key="custom" q={q} />}
         {activePreset === 'Entry price' && <Cohorts key="entry" q={q} fixed={['entryExecutionPriceBand', 'entryBasisBand']} note="Four bands of the average price paid per contract, lower bound included. Entry price excludes fees; entry basis includes them." />}
-        {activePreset === 'Maker/Taker' && <Cohorts key="role" q={q} fixed={['liquidityRole']} needsRole note="Exit fills grouped by the fill role the venue reported: maker (a resting order was filled) or taker (the order filled against a resting one). Exits without a reported role are their own group." />}
+        {activePreset === 'Maker/Taker' && firstPage.cur?.v && !roleSupported && <div className="card-b"><p className="t3">No trades in this period have a recorded maker or taker role.</p></div>}
+        {activePreset === 'Maker/Taker' && (!firstPage.cur?.v || roleSupported) && <Cohorts key="role" q={q} fixed={['liquidityRole']} needsRole note="Exit fills grouped by the fill role the venue reported: maker (a resting order was filled) or taker (the order filled against a resting one). Exits without a reported role are their own group." />}
         {activePreset === 'YES/NO' && <><Cohorts key="side" q={q} fixed={['outcome']} note="YES and NO exit fills compared directly; each outcome is its own population." /><h4 className="card-b comp-h">Matched entry-price bands</h4><Matrix q={q} asset={unit} fixed={['outcome', 'entryExecutionPriceBand']} /></>}
       </>}
       {view === 'Scatter' && <Scatter q={q} asset={unit} />}

@@ -39,7 +39,7 @@ interface Held { i: InstrumentRow; asset: string; exp: Exposure }
  *  the backend's allocation at the cutoff in the reporting currency (its own FX references); nothing is converted here. */
 export function LiveOverlap({ scopes, portfolioId, asOf, currency, venue, portfolios, closed = [] }: { scopes: { asset: string; exp: Exposure }[]; portfolioId: string; asOf: string; currency: string; venue?: string | null; portfolios?: ComparablePortfolio[]; closed?: ClosedRef[] }) {
   const [deep, setDeep] = useState<LiveOpen | null>(null)
-  const held = useMemo(() => scopes.flatMap(({ asset, exp }) => exp.instruments.filter((i) => i.lifecycle === 'open' && (!venue || i.venue === venue)).map((i) => ({ i, asset, exp }))), [scopes, venue])
+  const held = useMemo(() => scopes.flatMap(({ asset, exp }) => exp.instruments.filter((i) => Number(i.quantity) > 0 && (!venue || i.venue === venue)).map((i) => ({ i, asset, exp }))), [scopes, venue])
   // Event groups are named by their event (the backend's event detail), not by one of their markets.
   const eventIds = [...new Set(held.flatMap((h) => (h.i.event ? [h.i.event] : [])))].sort()
   const details = useRead(eventIds.length ? JSON.stringify(['evdetails', eventIds]) : null, () => Promise.all(eventIds.map((id) => readLiveEvent(id).then((e) => e, () => null))))
@@ -51,7 +51,7 @@ export function LiveOverlap({ scopes, portfolioId, asOf, currency, venue, portfo
     return e && label ? [[e.id, label] as const, ...(e.canonicalEventId ? [[e.canonicalEventId, label] as const] : [])] : []
   })), [details.value]) // eslint-disable-line react-hooks/exhaustive-deps
   // Reviewed relationships are recorded between catalog (canonical) events; a Sample capture stands for one.
-  const rels = useMemo(() => heldRelationships(eventIds, details.value ?? null), [details.value]) // eslint-disable-line react-hooks/exhaustive-deps
+  const rels = useMemo(() => heldRelationships(eventIds, eventIds.length ? details.value ?? null : []), [details.value]) // eslint-disable-line react-hooks/exhaustive-deps
   const relatedEvents = useMemo(() => new Set((rels?.rels ?? []).flatMap((r) => [r.a, r.b])), [rels])
   // The same real-world event on several platforms: events a maintainer confirmed equivalent form one group.
   const eventGroups = useMemo(() => {
@@ -60,18 +60,21 @@ export function LiveOverlap({ scopes, portfolioId, asOf, currency, venue, portfo
     for (const r of rels?.rels ?? []) if (r.cls === 'equivalent') { const a = root(r.a), b = root(r.b); if (a !== b) parent.set(b < a ? a : b, b < a ? b : a) }
     return new Map(eventIds.map((id) => [id, root(id)]))
   }, [rels]) // eslint-disable-line react-hooks/exhaustive-deps
-  const sub = `Open positions${venue ? `, ${venueName(venue)}` : ''}, every settlement asset in ${currency}, by the backend’s known marked value`
-  if (!scopes.length) return <OverlapExplorer sub={sub} render={() => <p className="unavailable">No open positions.</p>} />
-  const onPosition = (id: string) => setDeep({ kind: 'position', id })
+  const sub = `Held positions${venue ? `, ${venueName(venue)}` : ''}`
+  const onPositions = (rows: Held[], title: string) => {
+    const ids = rows.map(({ i, asset }) => allocationPositionKey(i, asset))
+    if (ids.length === 1) setDeep({ kind: 'position', id: ids[0] })
+    if (ids.length > 1) setDeep({ kind: 'group', title, sub: count(ids.length, 'position'), ids })
+  }
   const ctx = { held, portfolioId, asOf, currency, venue: venue ?? null, events: eventNames, eventGroups }
   return <>
-    <OverlapExplorer sub={sub} render={(v) =>
+    <OverlapExplorer sub={sub} relationshipAnchor render={(v) =>
       v === 'Within portfolio' ? <Within {...ctx} onOpen={setDeep} />
       : v === 'Compare events and markets' ? <CompareLive {...ctx} />
       : v === 'Compare portfolios' ? <ComparePortfolios {...ctx} revision={scopes.map((x) => x.exp.evidenceRevision).join('|')} portfolios={portfolios ?? []} />
-      : v === 'Relationships' ? <LiveRelationships held={held} names={eventNames} state={rels} unsupported={scopes.reduce((a, x) => a + (x.exp.settlement.status === 'exact' ? 0 : x.exp.settlement.unsupported), 0)} onPosition={onPosition} />
+      : v === 'Relationships' ? <LiveRelationships held={held} names={eventNames} state={rels} unsupported={scopes.reduce((a, x) => a + (x.exp.settlement.status === 'exact' ? 0 : x.exp.settlement.unsupported), 0)} onPositions={onPositions} onRetry={details.retry} />
       : <LiveCorrelation held={held} asOf={asOf} closed={closed} related={relatedEvents} />} />
-    {deep && <LiveDetail open={deep} exp={scopes[0].exp} asset={scopes[0].asset} scopes={scopes} onClose={() => setDeep(null)} />}
+    {deep && scopes.length > 0 && <LiveDetail open={deep} exp={scopes[0].exp} asset={scopes[0].asset} scopes={scopes} onClose={() => setDeep(null)} />}
   </>
 }
 
@@ -318,20 +321,19 @@ function heldRelationships(eventIds: string[], details: (EventDetail | null)[] |
   for (const ids of heldOf.values()) for (let x = 0; x < ids.length; x++) for (let y = x + 1; y < ids.length; y++) pairs.set([ids[x], ids[y]].sort().join('|'), { a: ids[x], b: ids[y], cls: 'equivalent' })
   return { rels: [...pairs.values()], failed: details.filter((d) => !d).length }
 }
-function LiveRelationships({ held, names, state, unsupported, onPosition }: { held: Held[]; names: Map<string, string>; state: ReturnType<typeof heldRelationships>; unsupported: number; onPosition: (id: string) => void }) {
+function LiveRelationships({ held, names, state, unsupported, onPositions, onRetry }: { held: Held[]; names: Map<string, string>; state: ReturnType<typeof heldRelationships>; unsupported: number; onPositions: (rows: Held[], title: string) => void; onRetry: () => void }) {
   const events = useMemo(() => [...new Map(held.filter((h) => h.i.event).map((h) => [h.i.event!, { id: h.i.event!, label: names.get(h.i.event!) ?? marketTitle(h.i.title) ?? 'Event' }])).values()], [held, names])
   if (!state) return <div className="skeleton" style={{ height: 160 }} aria-busy="true" />
   const heldEvents = new Set(events.map((e) => e.id))
   const name = (id: string) => events.find((e) => e.id === id)?.label ?? 'Event'
   const rels: RelRow[] = state.rels.filter((r) => heldEvents.has(r.a) && heldEvents.has(r.b) && BACKEND_REL[r.cls]).map((r) => {
-    const ids = held.map((h) => h.i).filter((i) => i.event === r.a || i.event === r.b)
-    return { a: r.a, b: r.b, aLabel: name(r.a), bLabel: name(r.b), cls: BACKEND_REL[r.cls], provenance: 'verified' as const, note: 'Maintainer-reviewed by the backend.',
-      onOpen: ids.length ? () => onPosition(positionKey(ids[0])) : undefined }
+    const positions = held.filter(({ i }) => i.event === r.a || i.event === r.b)
+    return { a: r.a, b: r.b, aLabel: name(r.a), bLabel: name(r.b), cls: BACKEND_REL[r.cls], provenance: 'verified' as const, onOpen: positions.length ? () => onPositions(positions, 'Affected positions') : undefined }
   })
   const pairs = (events.length * (events.length - 1)) / 2
   return <>
-    {state.failed > 0 && <p className="stale comp-denom">{count(state.failed, 'event')} couldn’t be checked for reviewed relationships, so they’re unknown here.</p>}
-    <RelationshipsView rels={rels} events={events} unclassifiedPairs={Math.max(0, pairs - rels.length)} />
+    {state.failed > 0 && <p className="stale comp-denom">{count(state.failed, 'event')} couldn’t be checked. <button type="button" className="link" onClick={onRetry}>Try again</button></p>}
+    <RelationshipsView rels={rels} events={events} onEvent={(id) => onPositions(held.filter((h) => h.i.event === id), name(id))} unclassifiedPairs={Math.max(0, pairs - rels.length)} />
     {unsupported > 0 && <p className="t3 comp-denom">No verified settlement rule covers {count(unsupported, 'market')}; Risk treats their combinations as unconstrained.</p>}
   </>
 }

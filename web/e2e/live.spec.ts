@@ -156,9 +156,7 @@ test('Analytics: trading statistics and the daily realized calendar read the bac
   await expect(card.locator('.tile', { hasText: 'Profit factor' })).toContainText('1.64')
   await expect(card.locator('.tile', { hasText: 'Position win rate' })).toContainText('50%')
   const details = page.locator('#trading-detail')
-  await expect(details.getByRole('table', { name: 'Trading statistics' })).toHaveCount(0)
-  await details.locator('summary').click()
-  const statsTable = details.getByRole('table', { name: 'Trading statistics' })
+  const statsTable = details.getByRole('table', { name: 'Trading activity and daily results' })
   await expect(statsTable.getByRole('row', { name: /^Buy volume/ })).toContainText('10.00 USDC')
   await expect(statsTable.getByRole('row', { name: /^Sell volume/ })).toContainText('10.00 USDC')
   await expect(statsTable).not.toContainText('·')
@@ -242,8 +240,6 @@ test('Analytics: trade results grouped by the backend, exit fills paged on the s
   })
   await openDemo(page, '/analytics')
   const research = page.locator('#research')
-  await expect(research.getByRole('tab')).toHaveCount(0)
-  await research.locator('summary').click()
   await expect(research.getByRole('tab')).toHaveText(['Trade results', 'Cohorts', 'Scatter', 'Matrix', 'Calibration'])
   await expect(research.getByRole('tab', { name: 'Trade results' })).toHaveAttribute('aria-selected', 'true')
   await research.getByRole('tab', { name: 'Cohorts' }).click()
@@ -272,7 +268,8 @@ test('Analytics: trade results grouped by the backend, exit fills paged on the s
   expect(calls.some((c) => c.includes('resolved-positions?') && c.includes('side=no'))).toBe(true)
   // Maker/Taker uses the fill role the venue reported; with no reported role it says so instead of guessing a split.
   await research.getByRole('tab', { name: 'Cohorts' }).click()
-  await expect(preset.getByRole('radio', { name: 'Maker/Taker' })).toHaveCount(0)
+  await preset.getByRole('radio', { name: 'Maker/Taker' }).click()
+  await expect(research).toContainText('No trades in this period have a recorded maker or taker role.')
   await preset.getByRole('radio', { name: 'Entry price' }).click()
   // Trade results: the fills themselves, paged on the server.
   await research.getByRole('tab', { name: 'Trade results' }).click()
@@ -288,22 +285,60 @@ test('Analytics: trade results grouped by the backend, exit fills paged on the s
   await expect(attr).toContainText('Change in unrealized')
 })
 
-test('Analytics: monthly returns sit alongside the daily calendar and open the selected month', async ({ page }) => {
-  await backend(page, (path) => {
-    if (!path.endsWith('/analytics/reporting-performance')) return
-    const report = reportingPerformance('USD')
-    return { body: { ...report, history: report.history.map((point, index) => ({ ...point, twr: ['0', '0.005', '-0.0078'][index] })) } }
+test('Analytics: one calendar drills from annual P&L to monthly returns and daily activity', async ({ page }) => {
+  await backend(page, (path, q) => {
+    if (path.endsWith('/analytics/reporting-performance')) {
+      const report = reportingPerformance('USD')
+      return { body: { ...report, history: report.history.map((point, index) => ({ ...point, twr: ['0', '0.005', '-0.0078'][index] })) } }
+    }
+    if (path.endsWith('/analytics/realized-periods')) {
+      return { body: { items: [{ period: q.get('group') === 'year' ? '2026' : '2026-12', totals: [],
+        reporting: { postings: 1, netRealized: '0', knownSubtotal: '0', completeness: 'complete' } }] } }
+    }
+    if (path.endsWith('/analytics/realized-calendar')) return { body: { days: [], totals: [] } }
   })
   await openDemo(page, '/analytics')
   const calendar = page.locator('#pnl-calendar')
-  const monthly = page.locator('#monthly')
-  const december = monthly.getByRole('listitem', { name: /December 2026.*Analyze this month/ })
+  await expect(calendar.getByRole('radio', { name: 'Daily' })).toBeChecked()
+  await calendar.getByRole('radio', { name: 'Annually' }).click()
+  const annual = calendar.getByRole('list', { name: 'Annual realized P&L' }).getByRole('listitem')
+  await expect(annual).toContainText('0.00 USD')
+  await annual.click()
+  await expect(calendar.getByRole('radio', { name: 'Monthly' })).toBeChecked()
+  await calendar.getByRole('radio', { name: 'Return' }).click()
+  const december = calendar.getByRole('list', { name: 'Monthly returns' }).getByRole('listitem')
   await expect(december).toContainText('−0.78%')
-  await expect(page.locator('#patterns .grid').filter({ has: calendar }).filter({ has: monthly })).toBeVisible()
   await page.setViewportSize({ width: 390, height: 900 })
-  await expect.poll(async () => (await monthly.boundingBox())!.y > (await calendar.boundingBox())!.y).toBe(true)
   await december.click()
-  await expect(page.getByRole('button', { name: 'Reset range' })).toBeVisible()
+  await expect(calendar.getByRole('radio', { name: 'Daily' })).toBeChecked()
+  await expect(calendar.getByRole('grid', { name: /December 2026/ })).toBeVisible()
+  await page.goto('/analytics#monthly')
+  await expect(calendar.getByRole('radio', { name: 'Monthly' })).toBeChecked()
+})
+
+test('Analytics: older history loads only through the annual calendar and drills to its year', async ({ page }) => {
+  const calls = await backend(page, (path, q) => {
+    if (path.endsWith('/tracking/valuation')) {
+      const valuation = fx.valuation(q.get('currency') ?? 'USD')
+      return { body: { ...valuation, cash: valuation.cash.map((row) => ({ ...row, openingInventoryAt: '2024-01-01T00:00:00Z' })) } }
+    }
+    if (path.endsWith('/analytics/realized-periods')) {
+      const year = q.get('group') === 'year'
+      return { body: { items: (year ? ['2024', '2025', '2026'] : ['2025-03']).map((period) => ({ period, totals: [],
+        reporting: { postings: 1, netRealized: '2', knownSubtotal: '2', completeness: 'complete' } })) } }
+    }
+  })
+  await openDemo(page, '/analytics')
+  await page.getByRole('radio', { name: 'All', exact: true }).click()
+  const calendar = page.locator('#pnl-calendar')
+  await expect(calendar.getByRole('radio', { name: 'Daily' })).toBeChecked()
+  expect(calls.some((call) => call.includes('/analytics/realized-periods'))).toBe(false)
+  await calendar.getByRole('radio', { name: 'Annually' }).click()
+  await calendar.getByRole('listitem').filter({ hasText: '2025' }).click()
+  await expect(calendar.getByRole('radio', { name: 'Monthly' })).toBeChecked()
+  await expect(calendar.getByRole('listitem').filter({ hasText: 'Mar 2025' })).toBeVisible()
+  expect(calls.some((call) => call.includes('/analytics/realized-periods') && call.includes('group=year') && call.includes('2024-01-01'))).toBe(true)
+  expect(calls.some((call) => call.includes('/analytics/realized-periods') && call.includes('group=month') && call.includes('2025-12-31'))).toBe(true)
 })
 
 test('Analytics: an earlier valuation cannot stand in for missing period-end P&L', async ({ page }) => {
@@ -367,7 +402,10 @@ test('Overlap: compare portfolios reads the backend weighted overlap; relationsh
   const btcEvent = { event: { id: fx.BTC.event, providerCode: 'hyperliquid', name: fx.BTC.title }, identity: { kind: 'canonical', nativeId: 'btc' }, navigation: { kind: 'venue', url: 'https://app.hyperliquid.xyz/' }, markets: [],
     relationships: [{ eventAId: fx.BTC.event, eventBId: fx.HYPE.event, relationshipClass: 'mutually_exclusive', review: 'confirmed' }] }
   // Held events' details are read together (one batch); only the BTC event is readable.
-  const calls = await backend(page, (path, q, method) => path === `market-events/${fx.BTC.event}` ? { body: btcEvent }
+  const calls = await backend(page, (path, q, method) => path.endsWith('/analytics/exposure') ? { body: {
+    ...fx.exposure, exposure: { ...fx.exposure.exposure, instruments: fx.exposure.exposure.instruments.map((row) =>
+      row.instrument === fx.BTC.instrument ? { ...row, lifecycle: 'closed' } : row) },
+  } } : path === `market-events/${fx.BTC.event}` ? { body: btcEvent }
     : path === 'market-events/details' ? { body: { items: (q.get('ids') ?? '').split(',').map((id) => (id === fx.BTC.event ? { id, status: 'available', detail: btcEvent } : { id, status: 'not_found' })) } }
     : (method === 'POST' && path.endsWith('/analytics/overlap')
     ? { body: { asOf: '2026-12-01T00:00:00Z', asset: 'USDC', dimension: 'byEvent', basis: 'selected_tracked_open_positions_native_marked_value_excluding_cash', ratio: '0.42', methodology: 'sum_minimum_weights_on_selected_marked_positions', coverage: 'comparable_known_subset',
@@ -385,12 +423,15 @@ test('Overlap: compare portfolios reads the backend weighted overlap; relationsh
   await expect(card).toContainText('Known subset')
   expect(calls.some((c) => c.startsWith('POST ') && c.includes('/analytics/overlap'))).toBe(true)
   await card.getByRole('tab', { name: 'Relationships' }).click()
-  await expect(card).toContainText('isn’t independence')
+  await expect(card).toContainText('Blank cells have no recorded relationship.')
   // One event's detail was answered with a reviewed relationship; the other couldn't be read and stays unknown.
   expect(calls.some((c) => c === `GET market-events/${fx.BTC.event}` || (c.startsWith('GET market-events/details') && c.includes(fx.BTC.event)))).toBe(true)
-  await expect(card).toContainText('couldn’t be checked for reviewed relationships')
+  await expect(card).toContainText('couldn’t be checked.')
   await card.getByRole('button', { name: /Mutually exclusive|exclusive/i }).first().click()
-  await expect(card).toContainText('Maintainer-reviewed by the backend')
+  await expect(card.getByRole('region', { name: 'Relationship evidence' })).toBeVisible()
+  await card.getByRole('button', { name: 'Show affected positions' }).click()
+  await expect(page.getByRole('dialog')).toContainText('Affected positions')
+  await page.keyboard.press('Escape')
   await card.getByRole('tab', { name: 'Correlation' }).click()
   // The fixture's markets aren't catalog UUIDs, so no canonical instrument is known: nothing is compared or estimated.
   await expect(card).toContainText('nothing is carried forward or interpolated')

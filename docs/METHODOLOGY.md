@@ -521,3 +521,10 @@ Trade Results still groups posted exit fills. These are a third population and a
 Position win rate counts completed cycles with a financial result. Exit win rate counts recorded sales with a net result in the selected denomination. Settlement win rate counts positions held through a verified outcome. Day win rate counts UTC days with a fully stated realized result within the selected interval. These populations have separate denominators.
 
 Portfolio settlement ranges require coverage for every open position. Concentration percentages require a qualified cost or marked-value denominator. Composition names its observed denominator and keeps missing classifications visible as a separate group. Monthly return requires eligible boundaries, with MTD used for a month still in progress. The historical FX cutoff remains the time the source evidence could be known.
+
+
+### Realized P&L and returns calendar
+
+The calendar uses the same UTC realized postings for days, months and years, including recognized fees and settlements. Opening cutoffs are exclusive and closing cutoffs inclusive. Monthly and yearly results aggregate exact amounts on the server. Each posting uses exchange-rate evidence available at its own timestamp. A missing amount keeps the consolidated result incomplete. Complete native amounts remain available in their own currencies, and a recorded zero remains a result.
+
+Return shows the time-weighted index change over measured month or year boundaries. It accounts for deposits and withdrawals. Days continue to show realized P&L. Custom and clipped periods carry their dates. Standard Analytics windows are limited to a year. With All selected, the annual calendar can look back up to five UTC calendar years, with each historical return window requested within the existing one-year limit.

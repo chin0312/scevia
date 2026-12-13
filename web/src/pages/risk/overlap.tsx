@@ -7,7 +7,7 @@
    Overlap levels are separate facts about the same holdings, so their amounts are never added together. The shell and
    presentational parts are shared with the backend portfolio, which supplies its own figures; `SampleOverlap` reads
    every figure from finance.ts. */
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Card, CardHeader, Chip, Seg, Tabs, Tile, cx } from '../../components/ui'
 import { InfoTip } from '../../components/overlays'
 import { DonutLegend, Heatmap, PairedBars, Venn, stableColors, type LegendSlice, type VennRegion } from '../../components/research/charts'
@@ -28,10 +28,17 @@ export type OverlapView = (typeof OVERLAP_VIEWS)[number]
 export interface OverlapLevel { id: string; title: string; help: string; empty: string; rows: { key: string; label: ReactNode; detail: ReactNode; amount?: ReactNode; onOpen?: () => void }[]; unavailable?: string | null }
 
 /** Card shell with the views as tabs. Each view's content is supplied by the page. */
-export function OverlapExplorer({ sub, render, right }: { sub?: string; render: (v: OverlapView) => ReactNode; right?: ReactNode }) {
-  const [view, setView] = useState<OverlapView>('Within portfolio')
+export function OverlapExplorer({ sub, render, right, relationshipAnchor }: { sub?: string; render: (v: OverlapView) => ReactNode; right?: ReactNode; relationshipAnchor?: boolean }) {
+  const [view, setView] = useState<OverlapView>(relationshipAnchor && location.hash === '#rel' ? 'Relationships' : 'Within portfolio')
+  useEffect(() => {
+    if (!relationshipAnchor) return
+    const follow = () => { if (location.hash === '#rel') setView('Relationships') }
+    window.addEventListener('hashchange', follow)
+    return () => window.removeEventListener('hashchange', follow)
+  }, [relationshipAnchor])
   return (
     <Card id="overlap">
+      {relationshipAnchor && <span id="rel" className="anchor" onFocus={() => setView('Relationships')} />}
       <CardHeader title="Overlap and relationships" sub={sub} right={right} info="Each view answers a different question. A position can appear in several overlap levels, so their amounts are never added together." />
       <div className="card-b overlap">
         <Tabs label="Overlap views" options={OVERLAP_VIEWS} value={view} onChange={setView} />
@@ -228,7 +235,7 @@ export function RelationshipsView({ rels, events, onEvent, unclassifiedPairs }: 
       <div className="rel-sum">{RELATION_ORDER.filter(by).map((c) => <Chip key={c} tone={REL_TEXT[c].tone}>{by(c)} {REL_TEXT[c].short.toLowerCase()}</Chip>)}<Chip>{count(unclassifiedPairs, 'other pair')} with no recorded relationship</Chip></div>
       {rels.length > 0 && <Seg label="Relationship view" options={['Matrix', 'List'] as const} value={view} onChange={setView} />}
     </div>
-    <p className="t3 comp-denom">Settlement logic between held events. Only verified relationships constrain outcomes in Risk. An empty cell or a pair with no recorded relationship isn’t independence, and a shared category isn’t a relationship.</p>
+    <p className="t3 comp-denom">Only reviewed settlement relationships can constrain outcomes. Blank cells have no recorded relationship.</p>
     {rels.length === 0 ? <p className="t3">No relationship is recorded between held events.</p> : <div className="rel-layout"><div className="rel-main">{
       view === 'List' ? <div role="list" className="rel-rows">{rels.map((r) => (
         <div role="listitem" key={keyOf(r)}><button type="button" className={cx('list-btn list-row', pick === keyOf(r) && 'on')} aria-pressed={pick === keyOf(r)} onClick={() => setPick((x) => (x === keyOf(r) ? null : keyOf(r)))}>

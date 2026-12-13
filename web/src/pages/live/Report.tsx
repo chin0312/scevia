@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { BenchmarkView } from './Benchmarks'
 import { TimeChart, type TimeBar } from '../../components/TimeChart'
 import { InfoTip } from '../../components/overlays'
-import { Button, Card, CardHeader, Chip, Tabs, cx } from '../../components/ui'
+import { Button, Chip, Tabs, cx } from '../../components/ui'
 import { HELP } from '../../lib/help'
 import { alignByElapsed, type TimePoint } from '../../lib/timescale'
 import type { ReportingPerformance, ReportingPoint } from '../../data/live/research'
@@ -47,19 +47,20 @@ export function episodesOf(pts: ReportPoint[]): Episode[] {
   return out.sort((a, b) => a.depth - b.depth)
 }
 /** Calendar months of the period with the backend index's return from the previous month end (or the period opening). */
-export function monthsOf(pts: ReportPoint[], custom = false) {
-  const ms = [...new Set(pts.map((p) => p.t.slice(0, 7)))]
+export function monthsOf(pts: ReportPoint[], custom = false, grouping: 'month' | 'year' = 'month') {
+  const keyOf = (point: ReportPoint) => point.t.slice(0, grouping === 'month' ? 7 : 4)
+  const ms = [...new Set(pts.map(keyOf))]
   return ms.map((m, i) => {
-    const inM = pts.filter((p) => p.t.slice(0, 7) === m)
-    const before = i === 0 ? inM[0] : pts.filter((p) => p.t.slice(0, 7) === ms[i - 1]).at(-1)!
+    const inM = pts.filter((p) => keyOf(p) === m)
+    const before = i === 0 ? inM[0] : pts.filter((p) => keyOf(p) === ms[i - 1]).at(-1)!
     const end = inM.at(-1)!
     const value = end.ret != null && before.ret != null && end.t !== before.t ? (1 + end.ret!) / (1 + before.ret) - 1 : null
     const r0 = before.realized, r1 = end.realized
-    const last = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).toISOString().slice(0, 10)
+    const last = grouping === 'year' ? `${m}-12-31` : new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).toISOString().slice(0, 10)
     const boundary = end.t.slice(0, 10) < last
-    const openingIsClipped = i === 0 && before.t !== `${m}-01T00:00:00.000Z`
+    const openingIsClipped = i === 0 && before.t !== `${m}${grouping === 'year' ? '-01' : ''}-01T00:00:00.000Z`
     const period = openingIsClipped || (boundary && custom) ? 'Selected dates' : boundary ? 'MTD' : null
-    return { month: m, value, realized: r0 == null || r1 == null ? null : r1 - r0, period, through: end.t }
+    return { month: m, periodKey: m, from: before.t, value, realized: r0 == null || r1 == null ? null : r1 - r0, period, through: end.t }
   })
 }
 
@@ -168,8 +169,7 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
         {benchmark && view === 'Return' ? benchmark.details : null}
       </div>
 
-      {(episodes.length > 0 || trailing.some((window) => window.value !== null)) && <details className="perf-sec perf-stats" id="return-history">
-        <summary className="perf-h">Drawdowns and trailing returns</summary>
+      {(episodes.length > 0 || trailing.some((window) => window.value !== null)) && <section className="perf-sec perf-stats" id="return-history">
       <div className="perf-sec perf-minor perf-stack">
         {episodes.length > 0 && <div id="drawdowns">
           <h4 className="perf-h">Drawdown periods</h4>
@@ -190,32 +190,12 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
           : <p className="t3">No trailing window has an eligible starting point yet.</p>}
 
       </div>}
-      </details>}
+      </section>}
 
-      <details className="perf-sec perf-stats" id="metrics">
-        <summary className="perf-h">Statistics{compare ? <small className="t3"> this period and the prior period</small> : null}</summary>
+      <section className="perf-sec perf-stats anchor" id="metrics">
+        <h4 className="perf-h">Performance statistics</h4>
         {statistics}
-      </details>
+      </section>
     </div>
   )
-}
-
-export function MonthlyReturnsCard({ months, onPick }: { months: ReturnType<typeof monthsOf>; onPick: (m: string) => void }) {
-  const measured = months.filter((month) => month.value !== null)
-  const maxAbs = Math.max(0.000001, ...measured.map((m) => Math.abs(m.value!)))
-  const multiYear = new Set(measured.map((m) => m.month.slice(0, 4))).size > 1
-  const label = (m: string) => day(`${m}-01T00:00:00Z`, multiYear ? { month: 'short', year: '2-digit' } : { month: 'short' })
-  return <Card id="monthly">
-    <CardHeader title="Monthly returns" sub="Time-weighted return" info="Shows how the portfolio performed after accounting for deposits and withdrawals. Select a month to see its performance. Only months with enough valuation history appear." />
-    <div className="card-b">
-      <div className="heat" role="list" aria-label="Monthly returns">
-        {measured.map((m) => (
-          <button type="button" key={m.month} role="listitem" className={cx('heat-c', m.value! >= 0 ? 'gain' : 'loss')} onClick={() => onPick(m.month)}
-            aria-label={`${day(`${m.month}-01T00:00:00Z`, { month: 'long', year: 'numeric' })}: ${spct(m.value!, 2)}${m.period ? `, through ${short(m.through)}` : ''}. Analyze this month`}>
-            <i className="heat-fill" style={{ opacity: 0.35 + 0.65 * Math.min(1, Math.abs(m.value!) / maxAbs) }} />
-            <span className="t3">{label(m.month)}{m.period ? ` (${m.period === 'MTD' ? 'to date' : 'selected dates'})` : ''}</span><b>{spct(m.value!, 2)}</b>
-          </button>))}
-      </div>
-    </div>
-  </Card>
 }

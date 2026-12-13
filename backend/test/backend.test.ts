@@ -4693,6 +4693,19 @@ it('tracks catalog-backed manual records and derives exact posted exit-fill rese
   expect(calendar.json()).toMatchObject({ timezone: 'UTC', from: '2026-11-01T00:00:00.000Z', through: '2026-11-25T06:00:00.000Z',
     days: [{ day: '2026-11-25', assets: [{ asset: 'USD', status: 'complete', netRealized: '0.005325', trading: '0.005325', executions: 1, reporting: { netRealized: '0.00426' } }] }],
     totals: [{ asset: 'USD', netRealized: '0.005325', completeness: 'complete' }], reporting: { netRealized: '0.00426' } })
+  for (const group of ['month', 'year']) {
+    const result = await read('/analytics/realized-periods', { ...scope, currency: 'EUR', group,
+      from: group === 'year' ? '2024-01-01T00:00:00Z' : scope.from })
+    expect(result.statusCode, result.body).toBe(200)
+    expect(result.json().items).toEqual([expect.objectContaining({
+      period: group === 'year' ? '2026' : '2026-11',
+      totals: [expect.objectContaining({ asset: 'USD', netRealized: calendar.json().totals[0].netRealized })],
+      reporting: expect.objectContaining({ netRealized: calendar.json().reporting.netRealized }),
+    })])
+  }
+  expect((await read('/analytics/realized-periods', { ...scope, group: 'month', from: '2024-01-01T00:00:00Z' })).statusCode).toBe(422)
+  const missing = await read('/analytics/realized-periods', { ...scope, group: 'year', currency: 'GBP' })
+  expect(missing.json().items[0]).toMatchObject({ totals: [{ netRealized: '0.005325' }], reporting: { netRealized: null, knownSubtotal: null } })
   expect((await read('/analytics/realized-calendar', { accounts: accountId, asOf: '2026-11-25T06:00:00Z', month: '2026-12' })).statusCode).toBe(422)
   const detail = await read('/accounting/position-detail', { instrumentId: instrument!.id, account: accountId, asOf: '2026-11-25T06:00:00Z', episode: episodeId })
   expect(detail.statusCode, detail.body).toBe(200)

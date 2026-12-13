@@ -56,7 +56,7 @@ export interface Episode {
 }
 export interface EpisodesResponse {
   from: string; asOf: string; reportingCurrency: string | null
-  activity: { executions: ExecutionActivity[]; reportingVolume: { total: string | null; complete: boolean } | null; activeTradingDays: number | null; distinctMarkets: number; distinctEvents: number }
+  activity: { executions: ExecutionActivity[]; reportingVolume: { total: string | null; complete: boolean; sides?: Record<'buy' | 'sell', { amount: string | null; complete: boolean }> } | null; activeTradingDays: number | null; distinctMarkets: number; distinctEvents: number }
   days: { byAsset: (DayStatistics & { asset: string })[]; reporting: (DayStatistics & { currency: string }) | null } | null
   statistics: (EpisodeStatistics & { asset: string })[]
   reporting: { currency: string; missingReference: number; completeness: string; statistics: EpisodeStatistics | null } | null
@@ -117,7 +117,11 @@ export function readEpisodesResponse(raw: unknown): EpisodesResponse {
     days: dy ? { byAsset: arr(dy.byAsset).map((x) => ({ asset: s(x.asset) ?? '', ...readDays(x, 'days') })),
       reporting: isObj(dy.reporting) ? { currency: s(dy.reporting.currency) ?? '', ...readDays(dy.reporting, 'days.reporting') } : null } : null,
     activity: { activeTradingDays: a.activeTradingDays == null ? null : cnt(a.activeTradingDays, 'activeTradingDays'), distinctMarkets: listOnly ? 0 : cnt(a.distinctMarkets, 'distinctMarkets'), distinctEvents: listOnly ? 0 : cnt(a.distinctEvents, 'distinctEvents'),
-      reportingVolume: isObj(a.reportingVolume) ? { total: s(a.reportingVolume.total), complete: a.reportingVolume.complete === true } : null,
+      reportingVolume: isObj(a.reportingVolume) ? { total: s(a.reportingVolume.total), complete: a.reportingVolume.complete === true,
+        sides: isObj(a.reportingVolume.sides) ? {
+          buy: { amount: s(obj(a.reportingVolume.sides.buy).amount), complete: obj(a.reportingVolume.sides.buy).complete === true },
+          sell: { amount: s(obj(a.reportingVolume.sides.sell).amount), complete: obj(a.reportingVolume.sides.sell).complete === true },
+        } : undefined } : null,
       executions: arr(a.executions).map((x) => {
         const v = obj(x.volume), f = obj(x.fees), asset = s(x.asset)
         if (!asset) throw new ContractError('episodes.activity')
@@ -205,6 +209,21 @@ const scopeParams = (p: URLSearchParams, q: DayScope) => {
 export function readRealizedCalendar(portfolioId: string, q: DayScope & { month: string }, t: typeof fetch = fetch) {
   const p = scopeParams(new URLSearchParams({ month: q.month, asOf: q.asOf }), q)
   return backendRequest(`portfolios/${encodeURIComponent(portfolioId)}/analytics/realized-calendar?${p}`, undefined, t).then(readCalendarResponse)
+}
+
+export interface RealizedPeriod {
+  period: string
+  totals: (RealizedAmount & { asset: string })[]
+  reporting: RealizedAmount | null
+}
+export function readRealizedPeriods(portfolioId: string, q: DayScope & { group: 'month' | 'year' }, t: typeof fetch = fetch) {
+  const p = scopeParams(new URLSearchParams({ group: q.group, asOf: q.asOf }), q)
+  return backendRequest(`portfolios/${encodeURIComponent(portfolioId)}/analytics/realized-periods?${p}`, undefined, t).then((raw): RealizedPeriod[] => {
+    if (!isObj(raw) || !Array.isArray(raw.items)) throw new ContractError('realized_periods')
+    return arr(raw.items).map((row) => ({ period: s(row.period) ?? '',
+      totals: arr(row.totals).map((value) => ({ asset: s(value.asset) ?? '', ...readRealizedAmount(value) })),
+      reporting: isObj(row.reporting) ? readRealizedAmount(row.reporting) : null }))
+  })
 }
 
 /** One posting of a UTC day: an execution (no result) or a realized leg (trading, settlement, other). */

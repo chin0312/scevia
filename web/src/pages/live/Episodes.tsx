@@ -3,13 +3,14 @@
    (/analytics/position-episodes, /analytics/realized-calendar, /accounting/position-detail); nothing is recomputed from
    a loaded page. Three populations stay apart: executions, closed position episodes and verified settlements. */
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Drawer } from '../../components/overlays'
+import { Drawer, InfoTip } from '../../components/overlays'
 import { Button, Callout, Card, CardHeader, Chip, PlatformBadge, Seg, Tile, cx } from '../../components/ui'
 import { count } from '../../lib/text'
-import { readResolved, type ResolvedSummary } from '../../data/live/research'
-import { exportEpisodes, readPositionEpisodes, readRealizedCalendar, readRealizedDay, type AmountEvidence, type CalendarDate, type DayPosting, type DayStatistics, type Episode, type EpisodeEvent, type EpisodeStatistics, type EpisodeQuery, type ExecutionActivity, readStoredReferenceHistory } from '../../data/live/episodes'
+import { readReportingPerformance, readResolved, type ResolvedSummary } from '../../data/live/research'
+import { exportEpisodes, readPositionEpisodes, readRealizedCalendar, readRealizedDay, readRealizedPeriods, type AmountEvidence, type CalendarDate, type DayPosting, type DayStatistics, type Episode, type EpisodeEvent, type EpisodeStatistics, type EpisodeQuery, type ExecutionActivity, readStoredReferenceHistory } from '../../data/live/episodes'
 import { BackendError } from '../../data/liveWorkspace'
-import { day, instant, native, num, reporting, useRead, venueName } from './common'
+import { day, instant, native, num, reporting, useApproachingSection, useRead, venueName } from './common'
+import { monthsOf, reportPoints } from './Report'
 import { PositionLedger } from './PositionDetail'
 import { readLivePositionTransactions } from '../../data/live/positionDetail'
 import { PositionDeepDive, type DeepDiveModel, type Fact } from '../../components/PositionDeepDive'
@@ -39,7 +40,6 @@ const CLOSING: Record<string, string> = { exit: 'Sold', settlement: 'Held to set
 const PAYOUT: Record<string, string> = { pending_payout: 'Payout pending', paid: 'Paid out', no_payout: 'No payout due', not_held_to_settlement: '' }
 const EVENT_LABEL: Record<string, string> = { buy: 'Buy', sell: 'Sell', opening_position: 'Declared opening', settlement: 'Settlement', redemption: 'Payout', split: 'Split', merge: 'Merge', paper_resolution_review: 'Settlement correction' }
 export const episodeTitle = (e: Pick<Episode, 'title' | 'outcome'>) => `${e.title ?? 'Unnamed market'}${e.outcome ? ` (${e.outcome.toUpperCase()})` : ''}`
-const NO_AMOUNTS = 'No recorded amounts'
 const exclusionText = (rows: { reason: string; count: number }[]) => rows.map((r) => `${r.count} with ${EXCLUSION[r.reason] ?? r.reason.replaceAll('_', ' ')}`).join(', ')
 
 interface Scope { portfolioId: string; from: string; asOf: string; asset: string | null; currency: string; venue?: string | null }
@@ -55,32 +55,29 @@ function ReadState({ loading, error, retry, what, h = 120 }: { loading: boolean;
 /** Execution activity, closed-position statistics and verified settlement outcomes for the period, kept as three
  *  populations. Whole portfolio: one reporting-currency column when every result translates, otherwise one column per
  *  settlement asset (never summed across assets). */
-export function TradingStatisticsCard({ sc, first, monthlyReturns }: { sc: Scope; first: string | null; monthlyReturns?: ReactNode }) {
+export function TradingStatisticsCard({ sc, returns, historyFrom, performanceReady }: { sc: Scope; returns: CalendarReturns; historyFrom: string | null; performanceReady: boolean }) {
   const key = JSON.stringify(['episodes-stats', sc])
   const r = useRead(key, () => readPositionEpisodes(sc.portfolioId, query(sc, { view: 'summary' })))
-  const [details, setDetails] = useState(false)
-  const [positions, setPositions] = useState(false)
-  const resolved = useRead(details ? JSON.stringify(['resolved-stats', sc]) : null, () => readResolved(sc.portfolioId, { asset: sc.asset, ...(sc.venue ? { venue: sc.venue } : {}), asOf: sc.asOf, from: sc.from }))
+  const { ref: detailRef, ready: near } = useApproachingSection(performanceReady)
+  const { ref: closedRef, ready: closedNear } = useApproachingSection(performanceReady)
+  const resolved = useRead(near ? JSON.stringify(['resolved-stats', sc]) : null, () => readResolved(sc.portfolioId, { asset: sc.asset, ...(sc.venue ? { venue: sc.venue } : {}), asOf: sc.asOf, from: sc.from }))
   return (
     <section id="patterns" className="anchor section-stack" aria-label="Trading performance">
       <Card id="trading-stats" flush>
-        <CardHeader title="Trading performance" sub={`${day(sc.from)} – ${day(sc.asOf)}`} info="Closed positions include completed position cycles. Position win rate uses closed positions with a recorded gain, loss or break-even result." />
+        <CardHeader title="Trading performance" sub={`${day(sc.from)} – ${day(sc.asOf)}`} info="Position win rate uses closed positions with a recorded gain, loss or break-even result." />
         {r.value ? <TradingSummary r={r.value} sc={sc} /> : <ReadState loading={r.loading} error={r.error} retry={r.retry} what="Trading performance" h={120} />}
       </Card>
-      {monthlyReturns ? <div className="grid g-21 top">
-        <RealizedCalendarCard sc={sc} first={first} />
-        {monthlyReturns}
-      </div> : <RealizedCalendarCard sc={sc} first={first} />}
-      <details id="trading-detail" className="card perf-sec perf-stats anchor" onToggle={(event) => setDetails(event.currentTarget.open)}>
-        <summary className="perf-h">Detailed trading statistics</summary>
-        {details && (r.value ? <StatisticsBody r={r.value} resolved={resolved.value} sc={sc} />
-          : <ReadState loading={r.loading} error={r.error} retry={r.retry} what="Trading statistics" />)}
-        {details && resolved.error && <ReadState loading={false} error={resolved.error} retry={resolved.retry} what="Settlement results" />}
-      </details>
-      <details id="closed-positions" className="card perf-sec perf-stats anchor" onToggle={(event) => setPositions(event.currentTarget.open)}>
-        <summary className="perf-h">Closed positions</summary>
-        {positions && <ClosedPositions sc={sc} />}
-      </details>
+      <ReturnsCalendar sc={sc} returns={returns} historyFrom={historyFrom} />
+      <section id="trading-detail" ref={detailRef} className="card anchor" aria-label="Trading statistics">
+        <CardHeader title="Trading statistics" />
+        {r.value ? <StatisticsBody r={r.value} resolved={resolved.value} sc={sc} />
+          : <ReadState loading={r.loading} error={r.error} retry={r.retry} what="Trading statistics" />}
+        {resolved.error && <ReadState loading={false} error={resolved.error} retry={resolved.retry} what="Settlement results" />}
+      </section>
+      <section id="closed-positions" ref={closedRef} className="card anchor">
+        <CardHeader title="Closed positions" />
+        {closedNear ? <ClosedPositions sc={sc} title={false} /> : <div className="card-b"><div className="skeleton" style={{ height: 120 }} aria-busy="true" /></div>}
+      </section>
     </section>
   )
 }
@@ -119,84 +116,87 @@ function StatisticsBody({ r, resolved, sc }: { r: Awaited<ReturnType<typeof read
       return { label: asset, s: r.statistics.find((x) => x.asset === asset) ?? null, money: moneyIn({ asset }), activity, days, activeDays: days?.activeTradingDays ?? activity[0]?.activeDays ?? null }
     })
   const reportingColumn = !!(r.reporting?.statistics && !sc.asset)
-  /** Volume in the column's unit. In the reporting currency, translated at each execution; an execution without a
-   *  reference makes the figure a labelled known subtotal. */
   const volume = (c: typeof columns[number]) => {
     const executed = c.activity.filter((x) => x.executions > 0)
     if (!executed.length) return '—'
-    // When no execution has a measured amount the volume is not zero: it has no recorded amounts.
-    if (executed.every((x) => x.volume.total == null)) return NO_AMOUNTS
-    if (reportingColumn) {
-      const rep = r.activity.reportingVolume
-      if (rep?.total == null) return NO_AMOUNTS
-      return c.money(rep.total) + (rep.complete ? '' : '*')
-    }
-    const v = executed[0].volume
-    return v.total == null ? NO_AMOUNTS : `${c.money(v.total)}${v.completeness === 'complete' ? '' : '*'}`
+    const result = r.activity.reportingVolume
+    if (reportingColumn && result?.complete && result.total != null) return c.money(result.total)
+    return executed.map(({ asset, volume }) => <div key={asset}>{volume.total == null ? `No amounts in ${asset}`
+      : <>{native(volume.total, asset)}{volume.completeness !== 'complete' && <small className="t3"> (recorded amounts)</small>}</>}</div>)
   }
-  const partialVolume = r.activity.executions.some((x) => x.volume.completeness === 'known_subtotal' || x.volume.completeness === 'no_measured_amounts')
   const narrowed = columns.some((c) => c.s && c.s.aligned.excluded > 0)
   const excluded = r.statistics.flatMap((x) => x.excluded)
   const row = (label: ReactNode, cell: (c: typeof columns[number]) => ReactNode, info?: string) =>
-    <tr><th scope="row">{label}{info && <small className="t3" style={{ display: 'block' }}>{info}</small>}</th>{columns.map((c) => <td key={c.label} className="r tnum">{cell(c)}</td>)}</tr>
+    <tr><th scope="row">{label}{info && <> <InfoTip label={typeof label === 'string' ? `About ${label}` : undefined} text={info} /></>}</th>{columns.map((c) => <td key={c.label} className="r tnum">{cell(c)}</td>)}</tr>
   const head = (t: string) => <tr className="dt-group"><th scope="rowgroup" colSpan={columns.length + 1}>{t}</th></tr>
   const st = (c: typeof columns[number], f: (s: EpisodeStatistics) => ReactNode) => (c.s && c.s.eligible ? f(c.s) : '—')
+  const table = (label: string, rows: ReactNode) => <div className="dt-wrap"><table className="dt compact stats-table" aria-label={label}>
+    <thead><tr><th scope="col">Statistic</th>{columns.map((c) => <th key={c.label} scope="col" className="r">{reportingColumn ? 'Result' : c.label}</th>)}</tr></thead>
+    <tbody>{rows}</tbody>
+  </table></div>
   return <>
-    <div className="dt-wrap"><table className="dt stats-table" aria-label="Trading statistics">
-      <thead><tr><th scope="col">Statistic</th>{columns.map((c) => <th key={c.label} scope="col" className="r">{c.label}</th>)}</tr></thead>
-      <tbody>
-        {head('Activity')}
+    <div className="card-b grid g-2 top">
+      {table('Position performance', <>
+        {head('Profitability')}
+        {row('Net realized P&L', (c) => st(c, (s) => signedMoney(c.money)(s.netRealized)))}
+        {row('Gross realized P&L', (c) => st(c, (s) => s.aligned.episodes ? signedMoney(c.money)(s.aligned.grossRealized) : '—'), 'Gross, fees and net are compared over positions with recorded fees.')}
+        {row('Fees', (c) => st(c, (s) => s.aligned.episodes ? c.money(s.aligned.fees) : '—'))}
+        {narrowed && row('Net after recorded fees', (c) => st(c, (s) => s.aligned.episodes ? signedMoney(c.money)(s.aligned.netRealized) : '—'))}
+        {row('Position win rate', (c) => st(c, (s) => ratio(s.winRate) ?? '—'))}
+        {row('Profit factor', (c) => st(c, (s) => s.profitFactor != null ? num(s.profitFactor)!.toFixed(2) : s.profitFactorReason === 'no_losing_episodes' ? 'No losing positions' : '—'))}
+        {row('Expectancy', (c) => st(c, (s) => signedMoney(c.money)(s.expectancy)), 'Average net result per closed position with a recorded result.')}
+        {row('Average gain', (c) => st(c, (s) => s.averageGain == null ? '—' : signedMoney(c.money)(s.averageGain)))}
+        {row('Average loss', (c) => st(c, (s) => s.averageLoss == null ? '—' : signedMoney(c.money)(s.averageLoss)))}
+        {row('Largest gain', (c) => st(c, (s) => s.largestGain == null ? '—' : signedMoney(c.money)(s.largestGain)))}
+        {row('Largest loss', (c) => st(c, (s) => s.largestLoss == null ? '—' : signedMoney(c.money)(s.largestLoss)))}
+        {row('Return on cost', (c) => st(c, (s) => pct(s.returnOnCost.value)), 'Net results as a share of what you paid, including fees.')}
+        {head('Closed positions')}
+        {row('Closed positions', (c) => c.s?.closed ?? '—')}
+        {row('Closed positions with results', (c) => c.s?.eligible ?? '—', excluded.length ? `Some results are missing: ${exclusionText(excluded)}` : undefined)}
+        {row('Profitable positions', (c) => st(c, (s) => s.profitable))}
+        {row('Losing positions', (c) => st(c, (s) => s.losing))}
+        {row('Break-even positions', (c) => st(c, (s) => s.breakeven))}
+        {resolved && <><tr><th scope="row">Verified settlements</th><td className="r tnum" colSpan={columns.length}>{resolved.eligibleCount}</td></tr>
+        {resolved.winRate != null && <tr><th scope="row">Settlement win rate <InfoTip text={`${resolved.wins} wins from ${count(resolved.eligibleCount, 'verified settlement')}.`} /></th>
+          <td className="r tnum" colSpan={columns.length}>{Math.round(resolved.winRate * 100)}%</td></tr>}</>}
+        {head('Holding periods')}
+        {row('Median holding period', (c) => c.s?.holding.measured ? duration(c.s.holding.medianMs) : '—',
+          columns.some((c) => c.s?.holding.unmeasured) ? 'Only positions with a verified opening date are included' : 'From opening to close')}
+        {row('Average holding period', (c) => c.s?.holding.measured ? duration(c.s.holding.meanMs) : '—')}
+      </>)}
+      {table('Trading activity and daily results', <>
+        {head('Trading activity')}
         {row('Executions', (c) => c.activity.length ? c.activity.reduce((sum, x) => sum + x.executions, 0) : '—')}
         {row('Buys', (c) => c.activity.length ? c.activity.reduce((sum, x) => sum + x.buys, 0) : '—')}
         {row('Sells', (c) => c.activity.length ? c.activity.reduce((sum, x) => sum + x.sells, 0) : '—')}
         {(['buy', 'sell'] as const).map((side) => r.activity.executions.some((entry) => entry[side === 'buy' ? 'buys' : 'sells'] > 0) &&
-          <Fragment key={side}>{row(side === 'buy' ? 'Buy volume' : 'Sell volume', (column) => column.activity.filter((entry) => entry.executions > 0).map((entry) => {
+          <Fragment key={side}>{row(side === 'buy' ? 'Buy volume' : 'Sell volume', (column) => { const translated = r.activity.reportingVolume?.sides?.[side]; return reportingColumn && translated?.complete && translated.amount != null ? column.money(translated.amount) : column.activity.filter((entry) => entry.executions > 0).map((entry) => {
             const value = entry.volume[side]
             const missing = entry.volume.sides?.[side]?.unavailableExecutions ?? 0
             return <div key={entry.asset}>{value == null ? `No amounts in ${entry.asset}` : native(value, entry.asset)}{value != null && missing > 0 && <small className="t3"> ({count(missing, 'trade')} without an amount)</small>}</div>
-          }), reportingColumn ? 'In the currencies used to trade' : undefined)}</Fragment>)}
+          }) }, 'Shown in the reporting currency when all amounts can be converted.')}</Fragment>)}
         {r.activity.distinctMarkets > 0 && row('Markets traded', () => r.activity.distinctMarkets, 'Across the selected portfolio or platform')}
         {r.activity.distinctEvents > 0 && row('Events traded', () => r.activity.distinctEvents, 'Each platform’s events are counted separately')}
-        {row('Total trading volume', (c) => volume(c).replace('*', ' (recorded amounts only)'), partialVolume ? 'Some trades have no recorded amount' : undefined)}
+        {row('Trading volume', volume, 'Uses the reporting currency when all trade amounts can be converted.')}
         {row('Trading fees', (c) => c.activity.length ? c.activity.map(({ fees, asset }) => <div key={asset}>
           {fees.knownExecutionFees === null ? `No fees recorded in ${asset}` : native(fees.knownExecutionFees, asset)}
           {fees.executionsWithUnknownFee > 0 && <small className="t3"> ({count(fees.executionsWithUnknownFee, 'trade')} with no fee recorded)</small>}
           {fees.executionsWithCrossAssetFee > 0 && <small className="t3"> (excludes {count(fees.executionsWithCrossAssetFee, 'fee')} paid in another currency)</small>}
         </div>) : '—')}
-        {head('Closed positions')}
-        {row('Closed positions', (c) => c.s?.closed ?? '—')}
-        {row('Closed positions with results', (c) => c.s?.eligible ?? '—', excluded.length ? `Some results are missing: ${exclusionText(excluded)}` : undefined)}
-        {row('Position results', (c) => st(c, (s) => `${s.profitable} profitable, ${s.losing} losing, ${s.breakeven} break-even`))}
-        {row('Gross realized (before fees)', (c) => st(c, (s) => (s.aligned.episodes ? signedMoney(c.money)(s.aligned.grossRealized) : '—')),
-          narrowed ? 'Gross, fees and net cover the same positions: those with a known gross result and known fees' : 'Gross − fees = net realized')}
-        {row('Fees of closed positions', (c) => st(c, (s) => (s.aligned.episodes ? c.money(s.aligned.fees) : '—')), 'Acquisition and exit fees, each counted once')}
-        {narrowed && row('Net realized, same positions', (c) => st(c, (s) => (s.aligned.episodes ? signedMoney(c.money)(s.aligned.netRealized) : '—')))}
-        {row('Average gain', (c) => st(c, (s) => s.averageGain == null ? '—' : signedMoney(c.money)(s.averageGain)))}
-        {row('Average loss', (c) => st(c, (s) => s.averageLoss == null ? '—' : signedMoney(c.money)(s.averageLoss)))}
-        {row('Largest gain', (c) => st(c, (s) => s.largestGain == null ? '—' : signedMoney(c.money)(s.largestGain)))}
-        {row('Largest loss', (c) => st(c, (s) => s.largestLoss == null ? '—' : signedMoney(c.money)(s.largestLoss)))}
-        {row('Average net result', (c) => st(c, (s) => signedMoney(c.money)(s.expectancy)), 'Per closed position with a result')}
-        {row('Profit factor', (c) => st(c, (s) => s.profitFactor != null ? num(s.profitFactor)!.toFixed(2) : s.profitFactorReason === 'no_losing_episodes' ? 'No losing positions' : '—'))}
-        {row('Return on cost', (c) => st(c, (s) => pct(s.returnOnCost.value)), 'Net results as a share of what you paid, including fees')}
-        {head('Holding periods')}
-        {row('Median holding period', (c) => c.s?.holding.measured ? duration(c.s.holding.medianMs) : '—',
-          columns.some((c) => c.s?.holding.unmeasured) ? 'Only positions with a verified opening date are included' : 'From opening to close')}
-        {row('Average holding period', (c) => c.s?.holding.measured ? duration(c.s.holding.meanMs) : '—')}
         {head('Trading days')}
         {row('Active trading days', (c) => c.activeDays == null ? '—' : c.days ? `${c.activeDays} of ${c.days.calendarDays}` : String(c.activeDays), 'Days with at least one recorded buy or sell, in UTC')}
         {row('Trading frequency', (c) => c.days?.tradingFrequency != null ? ratio(c.days.tradingFrequency) : '—', 'Share of days when you traded')}
-        {row('Daily results', (c) => c.days?.realizedDays ? `${c.days.profitableDays} profitable, ${c.days.losingDays} losing, ${c.days.breakevenDays} break-even` : '—', 'Includes days with a complete realized result')}
+        {row('Profitable days', (c) => c.days?.realizedDays ? c.days.profitableDays : '—')}
+        {row('Losing days', (c) => c.days?.realizedDays ? c.days.losingDays : '—')}
+        {row('Break-even days', (c) => c.days?.realizedDays ? c.days.breakevenDays : '—')}
         {columns.some((c) => c.days?.incompleteDays) && row('Days with missing amounts', (c) => c.days?.incompleteDays ?? '—', 'These days are excluded from the results below')}
         {row('Day win rate', (c) => c.days?.dayWinRate != null ? <>{ratio(c.days.dayWinRate)}{c.days.realizedDays < 5 && <> <Chip>Fewer than 5 days</Chip></>}</> : '—', 'Share of realized days that were profitable. Break-even days count toward the total.')}
         {row('Average on profitable days', (c) => c.days?.averageProfitableDay == null ? '—' : signedMoney(c.money)(c.days.averageProfitableDay))}
         {row('Average on losing days', (c) => c.days?.averageLosingDay == null ? '—' : signedMoney(c.money)(c.days.averageLosingDay))}
         {row('Best day', (c) => c.days?.bestDay ? <>{signedMoney(c.money)(c.days.bestDay.value)} <small className="t3">on {day(c.days.bestDay.day, { month: 'short', day: 'numeric' })}</small></> : '—')}
         {row('Worst day', (c) => c.days?.worstDay ? <>{signedMoney(c.money)(c.days.worstDay.value)} <small className="t3">on {day(c.days.worstDay.day, { month: 'short', day: 'numeric' })}</small></> : '—')}
-        {resolved?.eligibleCount ? <>{head('Settlement results')}
-        <tr><th scope="row">Settlement win rate</th>
-          <td className="r tnum" colSpan={columns.length}>{resolved ? `${resolved.wins} of ${count(resolved.eligibleCount, 'verified settlement')} in your favour${resolved.winRate != null ? ` (${Math.round(resolved.winRate * 100)}%)` : ''}${resolved.excludedCount ? `; ${resolved.excludedCount} more settled without a verified settlement rule aren’t counted` : ''}` : '—'}</td></tr></> : null}
-      </tbody>
-    </table></div>
+      </>)}
+    </div>
     <div className="foot"><span className="t3">{r.historyCoverage.notDeclared ? `${count(r.historyCoverage.notDeclared, 'closed position')} from accounts with gaps in their earlier trade history.` : 'Closed-position results include positions with enough trade and fee history.'}{r.openEpisodes ? ` ${count(r.openEpisodes, 'position')} still open.` : ''}</span>
       </div>
   </>
@@ -406,13 +406,111 @@ const shift = (m: string, by: number) => { const d = new Date(Date.UTC(+m.slice(
 
 /** Daily net realized P&L (after fees) for one UTC month. Realized results only: a day without postings is empty, a
  *  day with executions but nothing realized says so, and a day with an unknown result is marked incomplete. */
-export function RealizedCalendarCard({ sc, first }: { sc: Scope; first: string | null }) {
+type CalendarReturn = { period: string; value: number | null; from: string; through: string }
+interface CalendarReturns { month: CalendarReturn[]; year: CalendarReturn[] }
+type Granularity = 'Daily' | 'Monthly' | 'Annually'
+type CalendarMetric = 'P&L' | 'Return'
+const GRANULARITIES: Granularity[] = ['Daily', 'Monthly', 'Annually']
+const yearStart = (year: string) => `${year}-01-01T00:00:00.000Z`
+const periodLabel = (key: string) => key.length === 4 ? key : day(`${key}-01T00:00:00Z`, { month: 'short', year: 'numeric' })
+
+function ReturnsCalendar({ sc, returns, historyFrom }: { sc: Scope; returns: CalendarReturns; historyFrom: string | null }) {
+  const [granularity, setGranularity] = useState<Granularity>(location.hash === '#monthly' ? 'Monthly' : 'Daily')
+  const [metric, setMetric] = useState<CalendarMetric>('P&L')
+  const [year, setYear] = useState(sc.asOf.slice(0, 4))
+  const [month, setMonth] = useState(sc.asOf.slice(0, 7))
+  useEffect(() => { setYear(sc.asOf.slice(0, 4)); setMonth(sc.asOf.slice(0, 7)) }, [sc.portfolioId, sc.from, sc.asOf])
+  useEffect(() => {
+    const follow = () => { if (location.hash === '#monthly') setGranularity('Monthly') }
+    window.addEventListener('hashchange', follow)
+    return () => window.removeEventListener('hashchange', follow)
+  }, [])
+  const [historyRequestedFor, requestHistory] = useState<string | null>(null)
+  const group = granularity === 'Annually' ? 'year' : 'month'
+  const annualLimit = new Date(Date.UTC(+sc.asOf.slice(0, 4) - 4, 0, 1) - 1).toISOString()
+  const calendarStart = historyFrom && historyFrom < sc.from ? (historyFrom > annualLimit ? historyFrom : annualLimit) : sc.from
+  const historyKey = JSON.stringify([sc.portfolioId, sc.asOf, sc.currency, calendarStart])
+  const hasEarlierYears = calendarStart < sc.from
+  const years = Array.from({ length: Math.min(5, +sc.asOf.slice(0, 4) - +calendarStart.slice(0, 4) + 1) },
+    (_, index) => String(+sc.asOf.slice(0, 4) - index))
+  const bounds = (year: string, earliest: string) => {
+    const opening = new Date(Date.parse(yearStart(year)) - 1).toISOString()
+    const closing = new Date(Date.parse(yearStart(String(+year + 1))) - 1).toISOString()
+    return { from: earliest > opening ? earliest : opening, through: sc.asOf < closing ? sc.asOf : closing }
+  }
+  const history = useRead(historyRequestedFor === historyKey && !sc.asset && hasEarlierYears ? historyKey : null, async () => {
+    const results = await Promise.all(years.map(async (year) => {
+      const { from, through } = bounds(year, calendarStart)
+      if (from >= through) return null
+      const report = await readReportingPerformance(sc.portfolioId, { from: from < yearStart(year) ? yearStart(year) : from, asOf: through, currency: sc.currency })
+      return { annual: { period: year, value: num(report.twr), from, through },
+        months: monthsOf(reportPoints(report)).map((m) => ({ period: m.periodKey, value: m.value, from: m.from, through: m.through })) }
+    }))
+    return { year: results.flatMap((row) => row?.annual ?? []), month: results.flatMap((row) => row?.months ?? []) }
+  })
+  const options = (history.value ?? returns)[group].filter((r) => r.value !== null)
+  const canReturn = granularity !== 'Daily' && (options.length > 0 || (group === 'year' && hasEarlierYears && !sc.asset))
+  const selected = canReturn ? metric : 'P&L'
+  const selectedYear = years.includes(year) ? year : years[0]
+  const annualScope = historyFrom && (group === 'year' || month.slice(0, 4) !== sc.asOf.slice(0, 4) || selectedYear !== sc.asOf.slice(0, 4))
+  const monthBounds = bounds(selectedYear, annualScope ? calendarStart : sc.from)
+  const from = group === 'year' ? calendarStart : monthBounds.from
+  const through = group === 'year' ? sc.asOf : monthBounds.through
+  const q = { ...sc, from, asOf: through, group, currency: sc.asset ? null : sc.currency } as const
+  const result = useRead(granularity !== 'Daily' && selected === 'P&L' ? JSON.stringify(['realized-periods', q]) : null, () => readRealizedPeriods(sc.portfolioId, q))
+  const go = (key: string) => {
+    if (key.length === 4) { setYear(key); setGranularity('Monthly') }
+    else { setMonth(key); setGranularity('Daily'); setMetric('P&L') }
+  }
+  const changeGranularity = (view: Granularity) => {
+    if (view === 'Daily') setMetric('P&L')
+    if (view === 'Annually' && metric === 'Return' && hasEarlierYears) requestHistory(historyKey)
+    setGranularity(view)
+  }
+  const pnl = result.value?.filter((entry) => entry.reporting?.postings || entry.totals.some((value) => value.postings))
+  return <Card id="pnl-calendar" flush>
+    <span id="monthly" className="anchor" onFocus={() => setGranularity('Monthly')} />
+    <CardHeader title={selected === 'Return' ? 'Portfolio returns' : 'Realized P&L'}
+      info={selected === 'Return' ? 'Time-weighted returns account for deposits and withdrawals. Each figure uses the return index at the start and end of the displayed period.' : 'Realized amounts after fees. Trades and settlements appear on the UTC date when the result was recorded.'}
+      right={<div className="row exp-tools">
+        <Seg label="Calendar period" options={GRANULARITIES} value={granularity} onChange={changeGranularity} />
+        {canReturn && <Seg label="Calendar metric" options={['P&L', 'Return'] as const} value={selected} onChange={(value) => {
+          setMetric(value)
+          if (value === 'Return' && group === 'year' && hasEarlierYears) requestHistory(historyKey)
+        }} />}
+      </div>} />
+    {granularity === 'Daily' ? <DailyRealizedCalendar key={JSON.stringify([sc, month])} sc={annualScope ? { ...sc, from: calendarStart } : sc} initialMonth={month} />
+      : <div className="card-b">
+        {selected === 'P&L' && <p className="t3 comp-denom">{day(new Date(Date.parse(from) + 1).toISOString(), { month: 'short', day: 'numeric', year: 'numeric' })} to {day(through, { month: 'short', day: 'numeric', year: 'numeric' })}{pnl?.some((r) => r.reporting && r.reporting.netRealized == null) ? '. Original currencies are shown where conversion is incomplete.' : ''}</p>}
+        {granularity === 'Monthly' && years.length > 1 && <Seg label="Calendar year" options={years} value={selectedYear} onChange={setYear} />}
+        {selected === 'Return' && (history.loading || history.error) ? <ReadState loading={history.loading} error={history.error} retry={history.retry} what="Portfolio returns" />
+          : selected === 'P&L' && !result.value ? <ReadState loading={result.loading} error={result.error} retry={result.retry} what="Realized P&L" />
+          : selected === 'Return' && !options.some((r) => group === 'year' || r.period.startsWith(selectedYear)) ? <p className="t3">There are no measured returns for this period.</p>
+          : selected === 'Return' ? <div className="heat" role="list" aria-label={group === 'year' ? 'Annual returns' : 'Monthly returns'}>
+            {options.filter((r) => group === 'year' || r.period.startsWith(selectedYear)).map((r) => <button type="button" role="listitem" className={cx('heat-c', r.value! >= 0 ? 'gain' : 'loss')} key={r.period} onClick={() => go(r.period)}>
+              <span className="t3">{periodLabel(r.period)}</span><b>{pct(String(r.value), 2)}</b>
+              <small className="t3">{day(r.from, { month: 'short', day: 'numeric' })}–{day(r.through, { month: 'short', day: 'numeric' })}</small>
+            </button>)}
+          </div>
+          : pnl?.length ? <div className="heat" role="list" aria-label={group === 'year' ? 'Annual realized P&L' : 'Monthly realized P&L'}>
+            {pnl.map((entry) => {
+              const values = entry.reporting?.netRealized != null ? [{ asset: sc.currency, ...entry.reporting }] : entry.totals.filter((value) => value.postings)
+              return <button type="button" role="listitem" className={cx('heat-c', values.length === 1 && tone(values[0].netRealized))} key={entry.period} onClick={() => go(entry.period)}>
+                <span className="t3">{periodLabel(entry.period)}</span>
+                {values.map((value) => <b key={value.asset}>{value.netRealized == null ? `See ${value.asset} activity` : signedMoney((v) => native(v, value.asset))(value.netRealized)}</b>)}
+              </button>
+            })}
+          </div> : <p className="t3">No realized gains or losses in this period.</p>}
+      </div>}
+  </Card>
+}
+
+function DailyRealizedCalendar({ sc, initialMonth }: { sc: Scope; initialMonth: string }) {
   // The calendar is bounded by the Analytics period: (from, asOf], in UTC days.
   const periodStart = new Date(Date.parse(sc.from) + 1).toISOString().slice(0, 10), lastDay = sc.asOf.slice(0, 10)
-  const last = monthOf(sc.asOf), earliest = [monthOf(periodStart), first ? monthOf(first) : last].sort()[1]
-  const [month, setMonth] = useState(last)
+  const last = monthOf(sc.asOf), earliest = monthOf(periodStart)
+  const [month, setMonth] = useState(initialMonth)
   const [sel, setSel] = useState<string | null>(null)
-  useEffect(() => { setMonth(last); setSel(null) }, [last, sc.portfolioId, sc.from])
   const whole = !sc.asset
   const r = useRead(JSON.stringify(['calendar', sc.portfolioId, month, sc.from, sc.asOf, sc.asset, sc.currency, sc.venue]), () => readRealizedCalendar(sc.portfolioId, { month, from: sc.from, asOf: sc.asOf, asset: sc.asset, currency: whole ? sc.currency : null, venue: sc.venue ?? null }))
   const c = r.value
@@ -431,8 +529,7 @@ export function RealizedCalendarCard({ sc, first }: { sc: Scope; first: string |
   const selected = sel ? byDay.get(sel) : undefined
   const label = new Date(`${month}-01T00:00:00Z`).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' })
   return (
-    <Card id="pnl-calendar" flush>
-      <CardHeader title="Daily realized P&L" sub={`After fees, in ${whole ? sc.currency : sc.asset}. Dates use UTC.`} info="Shows gains and losses from exits, settlements and complete-set conversions, including fees. A settlement counts on the day it happens. Changes in the value of open positions are excluded." />
+    <>
       <div className="card-b res-tools cal-nav">
         <Button size="sm" variant="ghost" aria-label="Previous month" disabled={month <= earliest} onClick={() => { setMonth((m) => shift(m, -1)); setSel(null) }}>Previous</Button>
         <b className="cal-month">{label}</b>
@@ -455,7 +552,7 @@ export function RealizedCalendarCard({ sc, first }: { sc: Scope; first: string |
               return <button key={d} type="button" role="gridcell" className={cx('cal-cell', entry && 'has', n != null && n > 0 && 'gain', n != null && n < 0 && 'loss', sel === d && 'on', dv?.state === 'incomplete' && 'partial', outside && 'out')}
                 disabled={!entry || outside} aria-pressed={sel === d} aria-label={`${day(d)}: ${desc}`} onClick={() => setSel(sel === d ? null : d)}>
                 <span className="cal-d">{+d.slice(8)}</span>
-                {entry && <span className={cx('cal-v tnum', dv!.v == null && 'cal-v-words')}>{dv!.state === 'activity' ? 'Traded' : dv!.v == null ? 'See day' : <><span className="cal-v-full">{signedMoney(unit)(dv!.v)}</span><span className="cal-v-short" aria-hidden="true">{shortSigned(dv!.v)}</span></>}</span>}
+                {entry && <span className={cx('cal-v tnum', dv!.v == null && 'cal-v-words')}>{dv!.state === 'activity' ? <span className="cal-v-full">Traded</span> : dv!.v == null ? 'See day' : <><span className="cal-v-full">{signedMoney(unit)(dv!.v)}</span><span className="cal-v-short" aria-hidden="true">{shortSigned(dv!.v)}</span></>}</span>}
 
               </button>
             })}
@@ -466,7 +563,7 @@ export function RealizedCalendarCard({ sc, first }: { sc: Scope; first: string |
           {c.historyCoverage.declaredComplete < c.historyCoverage.total && <p className="t3 comp-denom">Earlier trades may be missing from some accounts.</p>}
           {selected && <CalendarDay key={JSON.stringify([sc.portfolioId, sc.asOf, sc.from, sc.asset, sc.currency, sc.venue, selected.day])} sc={sc} d={selected} unit={unit} whole={whole} />}
         </div>}
-    </Card>
+    </>
   )
 }
 

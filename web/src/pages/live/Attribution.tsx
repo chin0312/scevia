@@ -40,7 +40,7 @@ export function LiveAttribution({ portfolioId, pts, asOf, from, currency, asset,
   const groups = (res?.groups ?? []).map((g) => { const items = (res?.items ?? []).filter((f) => keyOf(by, f) === g.id); return { ...g, items, label: label(g.id, items), sub: by === 'Market' ? venueName(items[0]?.venue ?? '') : null, net: net(g) } })
     .sort((a, b) => (by === 'Market' ? Math.abs(b.net ?? 0) - Math.abs(a.net ?? 0) : (b.net ?? -Infinity) - (a.net ?? -Infinity)))
   const measured = groups.filter((group) => group.net !== null)
-  const shown = by === 'Market' && !all ? measured.slice(0, 12) : measured
+  const shown = by === 'Market' && !all ? groups.slice(0, 12) : groups
   const maxAbs = Math.max(1e-9, ...shown.map((g) => Math.abs(g.net ?? 0)))
   const realized = change(pts, 'realized'), fees = change(pts, 'fees'), netPnl = change(pts, 'pnl')
   const unrealized = netPnl != null && realized != null ? netPnl - realized : null
@@ -63,7 +63,7 @@ export function LiveAttribution({ portfolioId, pts, asOf, from, currency, asset,
       <div className="attr-tools"><span className="t3">Exit results by</span><Seg label="Group by" options={BY} value={by} onChange={(b) => { setBy(b); setAll(false) }} /></div>
       {r.loading ? <div className="card-b"><div className="skeleton" style={{ height: 'var(--space-12)' }} aria-busy="true" aria-label="Loading attribution" /></div>
         : r.error ? <div className="card-b"><p className="unavailable" role="status">Attribution unavailable. {r.error} <button type="button" className="link" onClick={r.retry}>Try again</button></p></div>
-        : measured.length === 0 ? <div className="card-b"><p className="t3">{groups.length ? 'Review the exit records in Trading research for results in their settlement assets.' : 'No positions were closed or reduced in this period.'}</p></div> : (
+        : groups.length === 0 ? <div className="card-b"><p className="t3">{'No positions were closed or reduced in this period.'}</p></div> : (
         <div className="dt-wrap"><table className="dt attr-t">
           <thead><tr><th scope="col">{by}</th><th scope="col" className="r">Exits</th><th scope="col" className="r">Realized</th><th scope="col" aria-label="Share" /></tr></thead>
           <tbody>
@@ -71,10 +71,10 @@ export function LiveAttribution({ portfolioId, pts, asOf, from, currency, asset,
               <tr key={g.id ?? 'none'} className={cx(g.items.length > 0 && 'clickable')} tabIndex={g.items.length ? 0 : undefined} aria-label={`${g.label}: ${g.net == null ? 'unavailable' : smoney(g.net)} realized across ${count(g.sampleCount, 'exit')}. View exits`}
                 onClick={() => openGroup(g)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); openGroup(g) } }}>
                 <td className="mkt">{g.label}{g.sub && <small className="t3 cell-sub">{g.sub}</small>}</td><td className="r t2">{g.sampleCount}</td>
-                <td className={cx('r', (g.net ?? 0) >= 0 ? 'gain' : 'loss')}>{g.net == null ? <span className="t3">Unavailable</span> : smoney(g.net)}</td>
-                <td className="attr-bar"><i className={(g.net ?? 0) >= 0 ? 'pos' : 'neg'} style={{ width: `${(Math.abs(g.net ?? 0) / maxAbs) * 100}%` }} /></td>
+                <td className={cx('r', (g.net ?? 0) >= 0 ? 'gain' : 'loss')}>{g.net == null ? <span className="t3">—</span> : smoney(g.net)}</td>
+                <td className="attr-bar">{g.net != null && <i className={(g.net ?? 0) >= 0 ? 'pos' : 'neg'} style={{ width: `${(Math.abs(g.net ?? 0) / maxAbs) * 100}%` }} />}</td>
               </tr>))}
-            {by === 'Market' && measured.length > 12 && <tr><td colSpan={4}><button type="button" className="link" onClick={() => setAll((x) => !x)}>{all ? 'Show top 12' : `Show all ${measured.length} markets`}</button></td></tr>}
+            {by === 'Market' && groups.length > 12 && <tr><td colSpan={4}><button type="button" className="link" onClick={() => setAll((x) => !x)}>{all ? 'Show top 12' : `Show all ${groups.length} markets`}</button></td></tr>}
           </tbody>
           <tfoot>
             {total != null && <tr><th scope="row">Realized at exits</th><td className="r t2">{res?.sampleCount}</td><td className={cx('r', (total ?? 0) >= 0 ? 'gain' : 'loss')}>{total == null ? '—' : smoney(total)}</td><td /></tr>}

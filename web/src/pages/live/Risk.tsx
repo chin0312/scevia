@@ -29,7 +29,7 @@ import { LiveNotices, Unavailable, contract, day, heldTitle, instant, marketTitl
 const RAIL: RailSection[] = [
   { id: 'summary', label: 'Exposure summary', icon: 'home' },
   { id: 'exposure', label: 'Concentration', icon: 'bars', children: [{ id: 'conc', label: 'Breakdown' }, { id: 'curve', label: 'Concentration profile' }] },
-  { id: 'overlap', label: 'Overlap and relationships', icon: 'compare' },
+  { id: 'overlap', label: 'Overlap and relationships', icon: 'compare', children: [{ id: 'rel', label: 'Relationships' }] },
   { id: 'calendar', label: 'Resolution calendar', icon: 'cal' },
   { id: 'settlement-area', label: 'Settlement analysis', icon: 'table' },
 ]
@@ -263,7 +263,8 @@ export default function LiveRisk() {
       <SectionRail title="Risk" sections={rail} />
       <main>
         <PageHead anchor={false} caption={`${count(held.length, 'position')} across ${across(mappedEvents)}${venue ? `, ${venueName(venue)}` : ''}`} title="Portfolio risk"
-          actions={<>{control}<Pills label="Group exposure" options={GROUP_BY} value={groupBy} onChange={setGroupBy} /><Link className="btn btn-primary" to="/scenario-lab">Stress-test in Lab</Link></>} />
+          actions={<Link className="btn btn-primary" to="/scenario-lab">Stress-test in Lab</Link>} />
+        <div className="row exp-tools">{control}<Pills label="Group exposure" options={GROUP_BY} value={groupBy} onChange={setGroupBy} /></div>
         <LiveNotices live={live} scope={whole ? undefined : scope} />
         {failed.map((s) => <Unavailable key={s.asset} r={s.exposure} what={`Exposure in ${s.asset}`} />)}
         {whole && posBasis.error && <p className="t3" role="status">Couldn’t load cost by position. <button type="button" className="link" onClick={posBasis.retry}>Try again</button></p>}

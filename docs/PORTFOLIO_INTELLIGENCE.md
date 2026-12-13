@@ -281,4 +281,7 @@ The unresolved USD episode is **Will China invade Taiwan by September 30, 2026?*
 
 The broader review used existing valuation, composition, attribution, calendar, exit-fixture and settlement responses. Recorded native results remain inspectable where the USD conversion is missing. Risk shows reviewed outcomes at the scope they support, and stored market history stays retrospective. See the PR acceptance evidence for counts and reconciled financial results.
 
-Monthly time-weighted returns appear beside Daily realized P&L when there is enough valuation history. The calendar shows realized amounts after fees. Selecting a monthly return opens that period in Analytics.
+The unified calendar defaults to daily realized P&L and drills from years to months to dates. Monthly and annual time-weighted returns use the performance index where the required boundaries exist. Trading statistics, closed positions, drawdowns, trailing returns and Trading Research remain directly visible. Their selectors load the requested views.
+
+
+Relationships uses positive portfolio holdings across market trading states. The approved Sample reconciles to 32 holdings and 23 catalog events. All 23 capture event aliases resolve, and none of those held event pairs has a confirmed relationship in the catalog. The Relationships tab shows the empty state for this Sample. A reviewed relationship test holds one closed market and verifies both the matrix and the affected-position list.

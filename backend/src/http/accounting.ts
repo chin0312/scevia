@@ -1472,10 +1472,19 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       if (query.view === 'items') return { ...base, ...items }
       const { closed, open } = list
       const activity = executionActivity(state, analysis.selected.evidence, { from, asOf, asset: query.asset, translate, unit: analysis.unit })
-      const reportingVolumes = activity.flatMap((row) => row.reporting?.total ?? [])
+      const reportingAmount = (key: 'total' | 'buy' | 'sell') => {
+        const measured = activity.flatMap((row) => row.reporting?.[key] ?? [])
+        return measured.length ? measured.reduce((sum, amount) => sum.plus(amount), new AnalyticalDecimal(0)).toFixed() : null
+      }
       const reportingVolume = translate ? {
-        total: reportingVolumes.length ? reportingVolumes.reduce((sum, amount) => sum.plus(amount), new AnalyticalDecimal(0)).toFixed() : null,
+        total: reportingAmount('total'),
         complete: activity.every((row) => !row.executions || row.reporting?.completeness === 'complete'),
+        sides: Object.fromEntries((['buy', 'sell'] as const).map((key) => {
+          const counts = activity.flatMap((row) => row.reporting?.sides[key] ?? [])
+          const measured = counts.reduce((sum, row) => sum + row.measuredExecutions, 0)
+          const missing = counts.reduce((sum, row) => sum + row.unavailableExecutions, 0)
+          return [key, { amount: !measured && missing ? null : reportingAmount(key), complete: missing === 0 }]
+        })),
       } : null
       const dates = executionDates(state, { from, asOf, asset: query.asset })
       const statistics = [...new Set(closed.map((row) => row.asset))].sort().map((asset) => ({ asset, ...episodeStatistics(closed.filter((row) => row.asset === asset)
@@ -1570,6 +1579,77 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
 
   const calendarQuery = analyticsQuery.extend({ asset: analyticsQuery.shape.asset.optional(), currency: reportingCurrency.optional(),
     from: z.iso.datetime({ offset: true }).optional() })
+  app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/realized-periods', {
+    schema: { ...auth, tags: ['analytics'], summary: 'Read bounded UTC monthly or annual realized results', params: portfolioParams },
+    config: { rateLimit: { max: 30, timeWindow: '1 minute', hook: 'preHandler' } },
+  }, async (request, reply) => {
+    const { portfolioId } = request.params
+    if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
+    const parsed = calendarQuery.extend({ from: z.iso.datetime({ offset: true }), group: z.enum(['month', 'year']) }).strict().safeParse(request.query)
+    if (!parsed.success) return reply.code(422).send({ error: { code: 'invalid_calendar_scope' } })
+    const query = parsed.data
+    const asOf = new Date(query.asOf).toISOString()
+    const from = new Date(query.from).toISOString()
+    const start = new Date(Date.parse(from) + 1).toISOString()
+    const span = Date.parse(asOf) - Date.parse(from)
+    if (span <= 0 || span > (query.group === 'month' ? 366 : 5 * 366) * 86_400_000 || Date.parse(asOf) > Date.now()) {
+      return reply.code(422).send({ error: { code: 'invalid_calendar_scope' } })
+    }
+    return database.transaction(async (tx) => {
+      const scoped = await episodeScope(tx, portfolioId, asOf, query)
+      if ('error' in scoped) return reply.code(422).send({ error: { code: scoped.error } })
+      const { state } = scoped.analysis
+      const byMonth = new Map<string, typeof state.events>()
+      for (const row of state.events) {
+        if (row.timestamp < start || row.timestamp > asOf) continue
+        const month = row.timestamp.slice(0, 7)
+        const entries = byMonth.get(month)
+        if (entries) entries.push(row)
+        else byMonth.set(month, [row])
+      }
+      const translations = new Map<string, Translate>()
+      // The FX read itself is bounded to a year. Use the same month-sized windows as the calendar,
+      // while sharing a single ledger replay and evidence snapshot across the response.
+      if (query.currency) for (const [month, entries] of byMonth) {
+        const [y, m] = month.split('-').map(Number) as [number, number]
+        const floor = `${month}-01T00:00:00.000Z`
+        const ceiling = new Date(Date.UTC(y, m, 1) - 1).toISOString()
+        const convert = await translator(tx, request.principalId!, query.currency, floor < start ? start : floor,
+          ceiling > asOf ? asOf : ceiling, entries.map((row) => row.asset), entries.map((row) => row.timestamp))
+        if (convert) translations.set(month, convert)
+      }
+      const translate: Translate | undefined = query.currency ? (asset, at, amount) =>
+        translations.get(at.slice(0, 7))?.(asset, at, amount) ?? null : undefined
+      const days = dailyRealized(state, { from: start, through: asOf, asset: query.asset, translate })
+      type Total = ReturnType<typeof realizedTotal>
+      type CalendarAmounts = { period: string; totals: ({ asset: string } & Pick<Total, 'postings' | 'missing' | 'knownSubtotal'>)[]; reporting: Total | null }
+      const group = (rows: readonly CalendarAmounts[], precision: number) => {
+        type Bucket = { totals: Map<string, CalendarAmounts['totals']>; reporting: Total[] }
+        const periods = new Map<string, Bucket>()
+        for (const row of rows) {
+          const period = row.period.slice(0, precision)
+          const bucket: Bucket = periods.get(period) ?? { totals: new Map(), reporting: [] }
+          periods.set(period, bucket)
+          if (row.reporting) bucket.reporting.push(row.reporting)
+          for (const total of row.totals) {
+            const entries = bucket.totals.get(total.asset)
+            if (entries) entries.push(total)
+            else bucket.totals.set(total.asset, [total])
+          }
+        }
+        return [...periods].map(([period, bucket]) => ({ period,
+          totals: [...bucket.totals].sort(([a], [b]) => a.localeCompare(b)).map(([asset, entries]) => ({ asset, ...realizedTotal(entries) })),
+          reporting: translate ? realizedTotal(bucket.reporting) : null }))
+      }
+      const months = group(days.map((row) => ({
+        period: row.day, totals: row.assets.map((entry) => ({ ...entry, missing: entry.unknownPostings })), reporting: row.reporting,
+      })), 7)
+      // Annual totals add the amounts emitted for the same calendar months at the ledger's decimal precision.
+      const items = query.group === 'month' ? months : group(months, 4)
+      return { items, from, asOf }
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+  })
+
   app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/realized-calendar', {
     schema: { ...auth, tags: ['analytics'], summary: 'Read daily realized results for one UTC month within the analysis period', params: portfolioParams },
     config: { rateLimit: { max: 30, timeWindow: '1 minute', hook: 'preHandler' } },

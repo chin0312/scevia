@@ -2,7 +2,7 @@
    qualifiers (estimate, stale, unavailable with reason), per-request failure notes and the reporting-currency view.
    Nothing here calculates a financial result; amounts are the backend's, and a missing one is unavailable. */
 import { count } from '../../lib/text'
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { readDecimal } from '../../data/workspace'
 import { FAILURE_TEXT, failureKind, reportingValuation, type LivePortfolio, type LiveScope, type Outcome, type TrackingState } from '../../data/liveWorkspace'
 import type { Exposure, Quality, Valuation } from '../../data/live/contracts'
@@ -77,6 +77,18 @@ export function useRead<T>(key: string | null, read: () => Promise<T>) {
   }, [key, tick]) // eslint-disable-line react-hooks/exhaustive-deps
   const cur = key != null && st && st.key === key + '#' + tick ? st : null
   return { value: cur?.v ?? null, error: cur?.error ?? null, loading: key != null && !cur, retry: () => setTick((t) => t + 1) }
+}
+
+export function useApproachingSection(enabled = true) {
+  const ref = useRef<HTMLElement>(null)
+  const [ready, setReady] = useState(false)
+  useEffect(() => {
+    if (!enabled || ready || !ref.current) return
+    const observer = new IntersectionObserver(([entry]) => { if (entry.isIntersecting) setReady(true) }, { rootMargin: '100px' })
+    observer.observe(ref.current)
+    return () => observer.disconnect()
+  }, [enabled, ready])
+  return { ref, ready }
 }
 
 export function useLive(): LivePortfolio {
