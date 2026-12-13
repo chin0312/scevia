@@ -131,6 +131,10 @@ test('Analytics: trading statistics and the daily realized calendar read the bac
   const asset = (a: string, status: string, net: string | null, rep: string | null) => ({ asset: a, status, netRealized: net, trading: net ?? '0', settlement: '0', other: '0',
     postings: status === 'executions_without_realization' ? 0 : 1, unknownPostings: 0, executions: 1, reporting: { netRealized: rep, missingReference: rep == null ? 1 : 0 } })
   const calls = await backend(page, (path, q) => {
+    if (path.endsWith('/tracking/valuation')) {
+      const report = fx.valuation(q.get('currency') ?? 'USD')
+      return { body: { ...report, cash: report.cash.map((row) => ({ ...row, openingInventoryAt: '2026-12-04T10:40:00.000Z' })) } }
+    }
     if (path.endsWith('/analytics/reporting-performance')) return { status: 503, body: { error: { code: 'unavailable' } } }
     if (path.endsWith('/analytics/position-episodes')) return { body: { from: q.get('from'), asOf: q.get('asOf'), reportingCurrency: 'USD',
       tradingRealized: { amount: '4', known: 1, missing: 0, net: null, unrealized: null, unrealizedChange: null,
