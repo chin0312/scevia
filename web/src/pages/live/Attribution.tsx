@@ -11,7 +11,7 @@ import { HELP } from '../../lib/help'
 import { count } from '../../lib/text'
 import { readTradeResearch, type ExitFill, type ResearchGroup } from '../../data/live/research'
 import { change, type ReportPoint } from './Report'
-import { day, marketTitle, native, num, useRead, venueName } from './common'
+import { day, marketTitle, num, useRead, venueName } from './common'
 
 const BY = ['Category', 'Platform', 'Market', 'Side', 'Account'] as const
 type By = (typeof BY)[number]
@@ -25,7 +25,7 @@ export function LiveAttribution({ portfolioId, pts, asOf, from, currency, asset,
   const [by, setBy] = useState<By>(initial)
   const [all, setAll] = useState(false)
   const [selection, setOpen] = useState<{ key: string; id: string | null; title: string; page: number } | null>(null)
-  const q = { asset, currency: asset ? null : currency, ...(venue ? { venue } : {}), asOf, from, groupBy: GROUP[by], offset: 0, limit: 1 }
+  const q = { asset, currency: asset ? null : currency, translation: 'cutoff' as const, ...(venue ? { venue } : {}), asOf, from, groupBy: GROUP[by], offset: 0, limit: 1 }
   const key = JSON.stringify(['attr', portfolioId, q, revision])
   const open = selection?.key === key ? selection : null
   useEffect(() => { setOpen(null) }, [key])
@@ -94,15 +94,14 @@ export function LiveAttribution({ portfolioId, pts, asOf, from, currency, asset,
           {exits.error && <p role="status">Exits couldn’t be loaded. <button type="button" className="link" onClick={exits.retry}>Try again</button></p>}
           {exits.value?.items.map((f) => {
             const n = num(asset ? f.realized : f.reportingNet)
-            const fallback = n === null && f.asset && f.realized !== null ? native(f.realized, f.asset) : null
-            return <div className="list-row" key={f.id}><span>{marketTitle(f.title) ?? 'Unnamed market'}{f.outcome ? ` ${f.outcome}` : ''}<small className="t3 cell-sub">{venueName(f.venue)}, {day(f.at)}{f.quantity ? `, ${f.quantity} contracts` : ''}</small></span><span className={cx('r', n != null && (n >= 0 ? 'gain' : 'loss'))}>{n == null ? fallback ?? '—' : smoney(n)}</span></div>
+            return <div className="list-row" key={f.id}><span>{marketTitle(f.title) ?? 'Unnamed market'}{f.outcome ? ` ${f.outcome}` : ''}<small className="t3 cell-sub">{venueName(f.venue)}, {day(f.at)}{f.quantity ? `, ${f.quantity} contracts` : ''}</small></span><span className={cx('r', n != null && (n >= 0 ? 'gain' : 'loss'))}>{n == null ? '—' : smoney(n)}</span></div>
           })}
           {exits.value && exits.value.total > pageSize && <div className="attr-tools">
             <Button size="sm" disabled={open.page === 0} onClick={() => setOpen({ ...open, page: open.page - 1 })}>Previous</Button>
             <span>Page {open.page + 1} of {Math.ceil(exits.value.total / pageSize)}</span>
             <Button size="sm" disabled={(open.page + 1) * pageSize >= exits.value.total || (open.page + 1) * pageSize > 5000} onClick={() => setOpen({ ...open, page: open.page + 1 })}>Next</Button>
           </div>}
-          <p className="t3">Results are after fees. Where no {currency} conversion is available, the amount is shown in its settlement asset.</p>
+          <p className="t3">Results are after fees. Amounts use qualified exchange rates at the reporting cutoff.</p>
         </Drawer>
       )}
     </Card>

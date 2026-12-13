@@ -38,7 +38,7 @@ interface Q { revision?: string; portfolioId: string; asset: string | null; curr
 /** One backend read for a grouping; keyed by everything that scopes the result. */
 function useResearch(q: Q, group: ResearchGroup, second: ResearchGroup | '', page = 0, limit = PAGE, enabled = true) {
   const key = JSON.stringify([q.portfolioId, q.revision, q.asset, q.currency, q.venue, q.asOf, q.from, group, second, page, limit])
-  return useRead<TradeResearch>(key, () => readTradeResearch(q.portfolioId, { asset: q.asset, currency: q.currency, ...(q.venue ? { venue: q.venue } : {}), asOf: q.asOf, from: q.from, groupBy: group, ...(second ? { secondaryGroupBy: second } : {}), offset: page * limit, limit }), enabled)
+  return useRead<TradeResearch>(key, () => readTradeResearch(q.portfolioId, { asset: q.asset, currency: q.currency, translation: 'cutoff', ...(q.venue ? { venue: q.venue } : {}), asOf: q.asOf, from: q.from, groupBy: group, ...(second ? { secondaryGroupBy: second } : {}), offset: page * limit, limit }), enabled)
 }
 
 function labeler(r: TradeResearch | null | undefined) {
@@ -163,15 +163,15 @@ function Scatter({ q, asset }: { q: Q; asset: string }) {
   return <>
     <div className="card-b res-tools"><Seg label="Scatter axis" options={['Entry price', 'Holding period'] as const} value={x} onChange={setX} /></div>
     <Loading cur={cur} retry={retry}>{(r) => {
-      const pts = r.items.map((i) => ({ i, x: x === 'Entry price' ? num(i.averageEntryExecutionPrice) : (num(i.meanAcquisitionAgeMs) ?? NaN) / 86_400_000, y: num(i.realizedReturn) }))
+      const pts = r.items.map((i) => ({ i, x: x === 'Entry price' ? num(q.currency ? i.reportingAmounts?.entry : i.averageEntryExecutionPrice) : (num(i.meanAcquisitionAgeMs) ?? NaN) / 86_400_000, y: num(i.realizedReturn) }))
       const ok = pts.filter((p): p is { i: ExitFill; x: number; y: number } => p.x != null && Number.isFinite(p.x) && p.y != null)
-      return <div className="card-b"><ScatterPlot pts={ok} xLabel={x === 'Entry price' ? 'Average entry price per contract' : 'Holding period, days'} asset={asset} />
+      return <div className="card-b"><ScatterPlot pts={ok} xLabel={x === 'Entry price' ? 'Average entry price per contract' : 'Holding period, days'} asset={asset} consolidated={!!q.currency} />
         <p className="t3 comp-denom">The {count(r.items.length, 'most recent exit fill')} of {r.total}. {r.items.length - ok.length ? `${count(r.items.length - ok.length, 'fill')} without a known ${x === 'Entry price' ? 'entry price' : 'holding period'} or result aren’t plotted.` : ''}</p></div>
     }}</Loading>
   </>
 }
 
-function ScatterPlot({ pts, xLabel, asset }: { pts: { i: ExitFill; x: number; y: number }[]; xLabel: string; asset: string }) {
+function ScatterPlot({ pts, xLabel, asset, consolidated }: { pts: { i: ExitFill; x: number; y: number }[]; xLabel: string; asset: string; consolidated: boolean }) {
   const W = 640, H = 260, P = { l: 48, r: 12, t: 10, b: 30 }
   const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y)
   const x0 = Math.min(0, ...xs), x1 = Math.max(1e-9, ...xs), y0 = Math.min(-0.1, ...ys), y1 = Math.max(0.1, ...ys)
@@ -184,9 +184,9 @@ function ScatterPlot({ pts, xLabel, asset }: { pts: { i: ExitFill; x: number; y:
         <text x={P.l - 8} y={Y(y1) + 4} textAnchor="end">{(y1 * 100).toFixed(0)}%</text><text x={P.l - 8} y={Y(y0) + 4} textAnchor="end">{(y0 * 100).toFixed(0)}%</text>
         <text x={P.l} y={H - 8}>{x0.toFixed(2)}</text><text x={W - P.r} y={H - 8} textAnchor="end">{x1.toFixed(2)}</text><text x={(W + P.l) / 2} y={H - 8} textAnchor="middle">{xLabel}</text></g>
       {pts.map((p, k) => <circle key={p.i.id} cx={X(p.x)} cy={Y(p.y)} r={hot === k ? 6 : 4} className={cx('sc-pt', p.y >= 0 ? 'gain' : 'loss')} tabIndex={0} role="img"
-        aria-label={`${p.i.title ?? 'Unnamed instrument'}: return ${(p.y * 100).toFixed(1)}%, ${xLabel.toLowerCase()} ${p.x.toFixed(2)}, net ${native(p.i.realized, p.i.asset ?? asset)}`} onPointerEnter={() => setHot(k)} onPointerLeave={() => setHot(null)} onFocus={() => setHot(k)} onBlur={() => setHot(null)} />)}
+        aria-label={`${p.i.title ?? 'Unnamed instrument'}: return ${(p.y * 100).toFixed(1)}%, ${xLabel.toLowerCase()} ${p.x.toFixed(2)}, net ${native(consolidated ? p.i.reportingNet : p.i.realized, consolidated ? asset : p.i.asset ?? asset)}`} onPointerEnter={() => setHot(k)} onPointerLeave={() => setHot(null)} onFocus={() => setHot(k)} onBlur={() => setHot(null)} />)}
     </svg>
-    <div className="t3 tm-readout" aria-live="polite">{hot != null ? `${pts[hot].i.title ?? 'Unnamed instrument'}, ${day(pts[hot].i.at)}: return ${(pts[hot].y * 100).toFixed(1)}%, net ${native(pts[hot].i.realized, pts[hot].i.asset ?? asset)}` : 'Hover or focus a point for its fill.'}</div>
+    <div className="t3 tm-readout" aria-live="polite">{hot != null ? `${pts[hot].i.title ?? 'Unnamed instrument'}, ${day(pts[hot].i.at)}: return ${(pts[hot].y * 100).toFixed(1)}%, net ${native(consolidated ? pts[hot].i.reportingNet : pts[hot].i.realized, consolidated ? asset : pts[hot].i.asset ?? asset)}` : 'Hover or focus a point for its fill.'}</div>
   </div>
 }
 
@@ -197,7 +197,9 @@ function Results({ q, asset, firstPage }: { q: Q; asset: string; firstPage: Retu
   const pages = cur?.v ? Math.max(1, Math.ceil(cur.v.total / PAGE)) : 1
   const act = useMemo(() => cur?.v?.dailyExitActivity ?? [], [cur])
   const top = Math.max(1, ...act.map((a) => a.exits))
-  const list = (xs: ExitFill[]) => <ol className="plain-list res-top">{xs.map((i) => <li key={i.id}>{i.title ?? 'Unnamed instrument'}{i.outcome && <small className="t3"> {i.outcome.toUpperCase()}</small>} <span className={cx('tnum', (num(i.realized) ?? 0) >= 0 ? 'gain' : 'loss')}>{native(i.realized, i.asset ?? asset)}</span> <small className="t3">{day(i.at)}</small></li>)}</ol>
+  const net = (i: ExitFill) => q.currency ? i.reportingNet : i.realized
+  const money = (i: ExitFill, value: string | null | undefined) => native(value, q.currency ?? i.asset ?? asset)
+  const list = (xs: ExitFill[]) => <ol className="plain-list res-top">{xs.map((i) => <li key={i.id}>{i.title ?? 'Unnamed instrument'}{i.outcome && <small className="t3"> {i.outcome.toUpperCase()}</small>} <span className={cx('tnum', (num(net(i)) ?? 0) >= 0 ? 'gain' : 'loss')}>{money(i, net(i))}</span> <small className="t3">{day(i.at)}</small></li>)}</ol>
   return <>
     <Loading cur={cur} retry={retry}>{(r) => <>
     <div className="card-b">
@@ -221,11 +223,11 @@ function Results({ q, asset, firstPage }: { q: Q; asset: string; firstPage: Retu
     <div className="dt-wrap"><table className="dt rec-table" aria-label="Exit fills">
       <thead><tr><th scope="col">Date</th><th scope="col">Market and outcome</th><th scope="col" className="r">Quantity</th><th scope="col" className="r">Proceeds</th><th scope="col" className="r">Entry (avg. execution)</th><th scope="col" className="r">Fee</th><th scope="col" className="r">Gross realized</th><th scope="col" className="r">Net realized</th></tr></thead>
       <tbody>{r.items.map((i) => <tr key={i.id}><td className="tnum">{day(i.at)}</td><td className="mkt">{i.title ?? 'Unnamed instrument'}{i.outcome && <small className="t3"> {i.outcome.toUpperCase()}</small>}<small className="t3" style={{ display: 'block' }}>{venueName(i.venue)}{i.positionSizeBeforeExit != null ? `, held ${num(i.positionSizeBeforeExit)} before exit` : ''}</small></td>
-        <td className="r tnum">{num(i.quantity) ?? <span className="t3">Unavailable</span>}</td><td className="r">{native(i.executionNotional, i.asset ?? asset)}<small className="t3" style={{ display: 'block' }}>{BASIS[i.notionalBasis ?? ''] ?? 'Basis not stated'}</small></td>
-        <td className="r">{i.averageEntryExecutionPrice == null ? <span className="t3">Unknown</span> : native(i.averageEntryExecutionPrice, i.asset ?? asset)}{i.costBasis != null && <small className="t3" style={{ display: 'block' }}>basis {native(i.costBasis, asset)} incl. fees</small>}</td>
-        <td className="r">{i.fee == null ? <span className="t3">not reported</span> : native(i.fee, i.asset ?? asset)}</td>
-        <td className="r">{i.grossRealized == null ? <span className="t3">Unavailable</span> : native(i.grossRealized, i.asset ?? asset)}</td>
-        <td className="r">{i.realized == null ? <span className="t3">Unavailable</span> : <>{native(i.realized, i.asset ?? asset)}{i.realizedReturn && <small className="t3" style={{ display: 'block' }}>{pct(i.realizedReturn)}</small>}</>}</td></tr>)}</tbody>
+        <td className="r tnum">{num(i.quantity) ?? <span className="t3">Unavailable</span>}</td><td className="r">{money(i, q.currency ? i.reportingAmounts?.execution : i.executionNotional)}<small className="t3" style={{ display: 'block' }}>{BASIS[i.notionalBasis ?? ''] ?? 'Basis not stated'}</small></td>
+        <td className="r">{money(i, q.currency ? i.reportingAmounts?.entry : i.averageEntryExecutionPrice)}{(q.currency ? i.reportingAmounts?.basis : i.costBasis) != null && <small className="t3" style={{ display: 'block' }}>basis {money(i, q.currency ? i.reportingAmounts?.basis : i.costBasis)} incl. fees</small>}</td>
+        <td className="r">{money(i, q.currency ? i.reportingAmounts?.fee : i.fee)}</td>
+        <td className="r">{money(i, q.currency ? i.reportingAmounts?.gross : i.grossRealized)}</td>
+        <td className="r">{net(i) == null ? <span className="t3">—</span> : <>{money(i, net(i))}{i.realizedReturn && <small className="t3" style={{ display: 'block' }}>{pct(i.realizedReturn)}</small>}</>}</td></tr>)}</tbody>
     </table></div>
     <div className="foot"><span>{count(r.total, 'exit fill')}, page {page + 1} of {pages}</span>
       <span className="row"><Button size="sm" variant="ghost" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>Previous</Button><Button size="sm" variant="ghost" disabled={page >= pages - 1} onClick={() => setPage((p) => p + 1)}>Next</Button></span></div>

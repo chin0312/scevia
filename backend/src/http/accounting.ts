@@ -45,7 +45,7 @@ import { reviewedEventsByMarket } from '../tracking/reviewed-classification.js'
 import { keyOf, markReusable, SingleFlight, snapshotClock } from './read-cache.js'
 import { BENCHMARK_LIMIT, BenchmarkUpstreamError, OBSERVATION_TOLERANCE_MS, benchmarkCurrency, benchmarkId, type BenchmarkData } from '../benchmarks/coingecko.js'
 import { compareBenchmarks } from '../benchmarks/compare.js'
-import { dailyRealized, mondayUtc, episodeMembership, episodeStatistics, executionActivity, executionDates, positionEpisodes, postedExecutions, realizedDayStatistics, realizedPostings, realizedTotal, type Episode, type Translate, type UnitVerified } from '../analytics/episodes.js'
+import { cumulativeTradingRealized, dailyRealized, directionalEpisodeStatistics, mondayUtc, episodeMembership, episodeStatistics, executionActivity, executionDates, positionEpisodes, postedExecutions, realizedDayStatistics, realizedPostings, realizedTotal, tradingUnrealized, type Episode, type Translate, type UnitVerified } from '../analytics/episodes.js'
 
 const prepareHistoricalProjection = profiled('projection_prepare', prepareHistoricalProjectionRaw)
 const consolidatePerformance = profiled('fx_consolidate', consolidatePerformanceRaw)
@@ -1146,7 +1146,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     const { portfolioId } = request.params
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
     const parsed = analyticsQuery.extend({ asset: analyticsQuery.shape.asset.optional(), currency: reportingCurrency.optional(), from: z.iso.datetime({ offset: true }),
-      category: z.string().trim().min(1).max(100).optional(),
+      translation: z.literal('cutoff').optional(), category: z.string().trim().min(1).max(100).optional(),
       region: z.enum(eventRegions).optional(),
       liquidityRole: z.enum(['maker', 'taker', 'unknown']).optional(),
       side: z.enum(['yes', 'no', 'up', 'down']).optional(),
@@ -1172,9 +1172,9 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       }
       const [preference] = query.currency ? await tx.select({ fiatSource: users.fiatReferenceSource,
         stablecoinSource: users.stablecoinReferenceSource }).from(users).where(eq(users.id, request.principalId!)).limit(1) : []
-      const rates = query.currency && exits.length ? await loadFx(tx, from, asOf, {
-        assets: [...new Set(exits.map((row) => row.asset))], currency: query.currency,
-        cutoffs: fxAnchors(exits.map((row) => row.timestamp)),
+      const rates = query.currency && exits.length ? await loadFx(tx, query.translation ? asOf : from, asOf, {
+        assets: [...new Set(exits.flatMap((row) => row.feeAsset ? [row.asset, row.feeAsset] : [row.asset]))], currency: query.currency,
+        cutoffs: fxAnchors(query.translation ? [asOf] : exits.map((row) => row.timestamp)),
       }) : []
       const ids = [...new Set(exits.map((row) => row.instrument).filter((id): id is string => z.uuid().safeParse(id).success))]
       const catalog = ids.length ? await tx.select({ id: instruments.id, market: markets.id, event: markets.eventId,
@@ -1239,11 +1239,16 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         const duration = leg?.meanAcquisitionAgeMs == null ? null : new AnalyticalDecimal(leg.meanAcquisitionAgeMs)
         const holdingDurationBand = duration === null ? null : duration.lt(86_400_000) ? 'under_1_day'
           : duration.lt(7 * 86_400_000) ? '1_to_7_days' : duration.lt(30 * 86_400_000) ? '7_to_30_days' : '30_days_or_more'
-        const fx = query.currency ? selectRate(rates, event.asset, query.currency, event.timestamp, preference) : null
+        const fx = query.currency ? selectRate(rates, event.asset, query.currency, query.translation ? asOf : event.timestamp, preference) : null
         const reporting = fx ? {
           currency: query.currency!, reference: fx,
           grossRealized: convertAmount(leg?.grossRealized ?? null, fx.rate),
           netRealized: convertAmount(leg?.realized ?? null, fx.rate),
+          executionNotional: convertAmount(notional ?? quantity.mul(event.price!).toFixed(), fx.rate),
+          entryPrice: convertAmount(averageEntry?.toFixed() ?? null, fx.rate),
+          costBasis: convertAmount(basis?.toFixed() ?? null, fx.rate),
+          fee: convertAmount(event.fee, event.feeAsset && event.feeAsset !== event.asset
+            ? selectRate(rates, event.feeAsset, query.currency!, query.translation ? asOf : event.timestamp, preference).rate : fx.rate),
         } : null
         return [{ id: event.economicId, at: event.timestamp, venue: event.venue, account: event.account, asset: event.asset, reporting, liquidityRole,
           market: instrument?.market ?? null, event: instrument?.event ?? null, outcome: instrument?.outcome ?? null,
@@ -1285,7 +1290,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         activity.set(day, (activity.get(day) ?? 0) + 1)
       }
       return { from, asOf, asset: query.asset ?? null, reportingCurrency: query.currency ?? null,
-        reportingMethodology: query.currency ? 'exit_timestamp_translation_of_native_realized_pnl' : null, methodology: 'posted_weighted_average_exit_fills', groupBy: query.groupBy,
+        reportingMethodology: query.currency ? query.translation ? 'cutoff_translation_of_native_realized_pnl' : 'exit_timestamp_translation_of_native_realized_pnl' : null, methodology: 'posted_weighted_average_exit_fills', groupBy: query.groupBy,
         secondaryGroupBy: query.secondaryGroupBy ?? null,
         holdingDuration: { methodology: 'quantity_weighted_acquisition_age_under_proportional_inventory_release',
           available: rows.filter((row) => row.meanAcquisitionAgeMs !== null).length,
@@ -1324,14 +1329,14 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
   })
 
   /** Reporting-currency translation at each posting's own time, with the user's reference preference. */
-  async function translator(tx: AccountingRead, principalId: string, currency: string | undefined, from: string, through: string, assets: string[], times: string[]): Promise<Translate | undefined> {
+  async function translator(tx: AccountingRead, principalId: string, currency: string | undefined, from: string, through: string, assets: string[], times: string[], fxCutoff?: string): Promise<Translate | undefined> {
     if (!currency) return undefined
     const [preference] = await tx.select({ fiatSource: users.fiatReferenceSource, stablecoinSource: users.stablecoinReferenceSource })
       .from(users).where(eq(users.id, principalId)).limit(1)
-    const rates = times.length ? await loadFx(tx, from, through, { assets: [...new Set(assets)], currency, cutoffs: fxAnchors(times) }) : []
+    const rates = times.length ? await loadFx(tx, fxCutoff ?? from, fxCutoff ?? through, { assets: [...new Set(assets)], currency, cutoffs: fxAnchors(fxCutoff ? [fxCutoff] : times) }) : []
     return (asset, at, amount) => {
       if (amount === null) return null
-      const fx = selectRate(rates, asset, currency, at, preference)
+      const fx = selectRate(rates, asset, currency, fxCutoff ?? at, preference)
       return convertAmount(amount, fx.rate)
     }
   }
@@ -1409,7 +1414,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
   }
 
   const episodeSort = z.enum(['closedAt', 'openedAt', 'netRealized', 'returnOnCost', 'duration'])
-  const episodeQuery = analyticsQuery.extend({ asset: analyticsQuery.shape.asset.optional(), currency: reportingCurrency.optional(), from: z.iso.datetime({ offset: true }),
+  const episodeQuery = analyticsQuery.extend({ translation: z.literal('cutoff').optional(), asset: analyticsQuery.shape.asset.optional(), currency: reportingCurrency.optional(), from: z.iso.datetime({ offset: true }),
     status: z.enum(['closed', 'open', 'all']).default('closed'), settlement: z.enum(['exit', 'settlement', 'pending_payout']).optional(),
     result: z.enum(['profitable', 'losing', 'breakeven', 'excluded']).optional(),
     search: z.string().trim().min(1).max(120).optional(), instrument: z.uuid().optional(), account: z.string().min(1).max(160).optional(),
@@ -1441,7 +1446,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       if (left.key === null || right.key === null) return left.key === right.key ? left.row.id.localeCompare(right.row.id) : left.key === null ? 1 : -1
       return new AnalyticalDecimal(left.key).cmp(right.key) * sign || left.row.id.localeCompare(right.row.id)
     })
-    return { closed, open, sorted: keyed.map((entry) => entry.row), monetarySort: query.sort === 'netRealized' ? (whole ? (translate ? 'reporting_currency_at_close' : 'unavailable_without_one_denomination') : 'settlement_asset') : null }
+    return { closed, open, sorted: keyed.map((entry) => entry.row), monetarySort: query.sort === 'netRealized' ? (whole ? (translate ? query.translation ? 'reporting_currency_at_cutoff' : 'reporting_currency_at_close' : 'unavailable_without_one_denomination') : 'settlement_asset') : null }
   }
 
   app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/position-episodes', {
@@ -1464,8 +1469,9 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const fills = postedExecutions(state, { from, asOf, asset: query.asset })
       const closedAll = analysis.episodes.filter((row) => row.status === 'closed' && row.closedAt! > from && row.closedAt! <= asOf)
       const window = state.events.filter((row) => row.timestamp > from && row.timestamp <= asOf)
+      const tradingAssets = [...new Set(state.events.map((row) => row.asset).concat(state.ledger.map((leg) => leg.asset)))]
       const translate = await translator(tx, request.principalId!, query.currency, from, asOf,
-        [...closedAll.map((row) => row.asset), ...window.map((row) => row.asset)], [...closedAll.map((row) => row.closedAt!), ...window.map((row) => row.timestamp)])
+        query.translation ? tradingAssets : [...closedAll.map((row) => row.asset), ...window.map((row) => row.asset)], [...closedAll.map((row) => row.closedAt!), ...window.map((row) => row.timestamp)], query.translation ? asOf : undefined)
       const list = episodeList(analysis, query, from, asOf, translate)
       const base = { context: analysis.selected.context, from, asOf, asset: query.asset ?? null, reportingCurrency: query.currency ?? null }
       const items = query.view === 'summary' ? null : {
@@ -1475,10 +1481,21 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           const known = describe(row)
           return { ...row, eventCount: legs.length, market: known?.market ?? null, event: known?.event ?? null, title: known?.title ?? null,
             outcome: known?.outcome ?? null, category: known?.category ?? null,
-            reporting: translate && row.status === 'closed' ? { netRealized: translate(row.asset, row.closedAt!, row.netRealized), methodology: 'native_result_translated_at_close' } : null }
+            reporting: translate && (query.translation || row.status === 'closed') ? { feeInclusiveAcquisitionCost: query.translation ? translate(row.asset, asOf, row.feeInclusiveAcquisitionCost) : null, netRealized: translate(row.asset, row.closedAt ?? asOf, row.netRealized), methodology: query.translation ? 'native_result_translated_at_cutoff' : 'native_result_translated_at_close' } : null }
         }) }
       if (query.view === 'items') return { ...base, ...items }
       const { closed, open } = list
+      const latestTranslation = query.translation ? translate : await translator(tx, request.principalId!, query.currency, asOf, asOf, tradingAssets, [asOf])
+      const tradingAmounts = latestTranslation ? cumulativeTradingRealized(state, { from, asOf, asset: query.asset, translate: latestTranslation }) : null
+      const unrealized = latestTranslation ? tradingUnrealized(state, query.asset, asOf, latestTranslation) : null
+      const openingUnrealized = latestTranslation ? tradingUnrealized(replayAccounting(analysis.selected.evidence, from), query.asset, asOf, latestTranslation) : null
+      const unrealizedChange = unrealized !== null && openingUnrealized !== null ? new AnalyticalDecimal(unrealized).minus(openingUnrealized) : null
+      const tradingRealized = tradingAmounts && {
+        ...tradingAmounts, unrealized, unrealizedChange: unrealizedChange?.toFixed() ?? null,
+        net: tradingAmounts.amount !== null && tradingAmounts.missing === 0 && unrealizedChange !== null
+          ? unrealizedChange.plus(tradingAmounts.amount).toFixed() : null,
+      }
+      const direction = directionalEpisodeStatistics(closed)
       const activity = executionActivity(state, analysis.selected.evidence, { from, asOf, asset: query.asset, translate, unit: analysis.unit })
       const reportingAmount = (key: 'total' | 'buy' | 'sell') => {
         const measured = activity.flatMap((row) => row.reporting?.[key] ?? [])
@@ -1510,16 +1527,16 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const missingReference = converted?.filter((row) => row.missing).length ?? 0
       const reporting = converted ? { currency: query.currency!,
         // Native episode results stated in the reporting currency at the close: not a reporting-currency return including FX moves.
-        methodology: 'native_episode_results_translated_at_close', missingReference, completeness: missingReference ? 'known_subtotal' : 'complete',
+        methodology: query.translation ? 'native_episode_results_translated_at_cutoff' : 'native_episode_results_translated_at_close', missingReference, completeness: missingReference ? 'known_subtotal' : 'complete',
         statistics: episodeStatistics(converted.map((row) => row.missing ? { ...row, net: null, episode: { ...row.episode, eligibility: 'reporting_reference_missing' as const } } : row), completeHistory(query.asset)) } : null
       // Day statistics over the same period and scope, from complete realized days.
-      const days = dailyRealized(state, { from: new Date(Date.parse(from) + 1).toISOString(), through: asOf, asset: query.asset, translate })
+      const days = dailyRealized(state, { from: new Date(Date.parse(from) + 1).toISOString(), through: asOf, asset: query.asset, translate, tradingOnly: !!query.translation })
       const dayStatistics = {
         byAsset: [...new Set(days.flatMap((row) => row.assets.map((entry) => entry.asset)))].sort().map((asset) => ({ asset,
           ...realizedDayStatistics(days.flatMap(({ day, assets }) => assets.filter((entry) => entry.asset === asset)
             .map((entry) => ({ day, value: entry.netRealized, state: entry.status }))),
           executionDates(state, { from, asOf, asset }), from, asOf) })),
-        reporting: translate ? { currency: query.currency!, methodology: 'postings_translated_at_their_own_time',
+        reporting: translate ? { currency: query.currency!, methodology: query.translation ? 'postings_translated_at_cutoff' : 'postings_translated_at_their_own_time',
           ...realizedDayStatistics(days.flatMap(({ day, reporting }) => reporting ? [{ day, value: reporting.netRealized,
             state: !reporting.postings ? 'executions_without_realization' : reporting.missing ? 'incomplete' : 'complete' }] : []), dates, from, asOf) } : null,
       }
@@ -1535,7 +1552,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           activeTradingDays: 'distinct_utc_dates_with_a_posted_buy_or_sell_across_settlement_assets' },
         activity: { executions: activity, reportingVolume, activeTradingDays: dates.length, distinctMarkets: markets.size, distinctEvents: events.size, eventIdentity: 'venue_catalog_event',
           distinctInstruments: new Set(fills.flatMap((row) => row.instrument ? [JSON.stringify([row.venue, row.instrument])] : [])).size },
-        statistics, reporting, days: dayStatistics,
+        statistics, reporting, direction, tradingRealized, days: dayStatistics,
         openEpisodes: open.length,
         historyCoverage: { declaredComplete: closed.filter((row) => row.history === 'declared_complete').length, notDeclared: closed.filter((row) => row.history === 'not_declared').length },
         ...(items ?? { pagination: null, items: [] }) }
@@ -1563,24 +1580,26 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         .from(portfolios).where(eq(portfolios.id, portfolioId)).limit(1)
       const mode = metadata?.paper ? 'paper' : metadata?.sample ? 'sample' : 'actual'
       const closedAll = analysis.episodes.filter((row) => row.status === 'closed' && row.closedAt! > from && row.closedAt! <= asOf)
-      const translate = await translator(tx, request.principalId!, query.currency, from, asOf, closedAll.map((row) => row.asset), closedAll.map((row) => row.closedAt!))
+      const translate = await translator(tx, request.principalId!, query.currency, from, asOf, closedAll.map((row) => row.asset), closedAll.map((row) => row.closedAt!), query.translation ? asOf : undefined)
       const { sorted } = episodeList(analysis, query, from, asOf, translate)
       if (sorted.length > 5000) return reply.code(422).send({ error: { code: 'episode_export_limit', limit: 5000, total: sorted.length } })
       const columns = ['episode_id', 'platform', 'account', 'market', 'outcome', 'event_id', 'market_id', 'instrument_id', 'settlement_asset', 'status', 'opening', 'opened_at', 'closed_at', 'closing',
         'acquired_quantity', 'released_quantity', 'acquisition_cost_before_fees', 'acquisition_fees', 'acquisition_cost_with_fees', 'exit_fees', 'exit_proceeds',
         'gross_realized', 'net_realized', 'return_on_cost', 'holding_period_hours', 'settlement_status', 'payout_due', 'payout_paid', 'eligibility', 'history_coverage', 'amount_evidence',
-        ...(translate ? [`net_realized_${query.currency}_at_close`] : [])]
+        ...(translate && !query.translation ? [`net_realized_${query.currency}_at_close`] : [])]
+      if (query.translation && query.currency) columns[8] = 'reporting_currency'
       const rows = sorted.map((row) => {
         const known = analysis.describe(row)
+        const amount = (value: string | null) => query.translation && query.currency ? translate?.(row.asset, asOf, value) ?? null : value
         return [csvText(row.id), csvText(row.venue), csvText(row.account), csvText(known?.title), csvText(known?.outcome),
-          csvText(known?.event), csvText(known?.market), csvText(row.instrument), csvText(row.asset), csvText(row.status),
+          csvText(known?.event), csvText(known?.market), csvText(row.instrument), csvText(query.translation && query.currency ? query.currency : row.asset), csvText(row.status),
           csvText(row.opening), csvText(row.openedAt), csvText(row.closedAt), csvText(row.closing),
-          ...[row.acquiredQuantity, row.releasedQuantity, row.grossAcquisitionCost, row.acquisitionFees, row.feeInclusiveAcquisitionCost,
-            row.exitFees, row.exitProceeds, row.grossRealized, row.netRealized, row.returnOnCost,
+          ...[row.acquiredQuantity, row.releasedQuantity, ...[row.grossAcquisitionCost, row.acquisitionFees, row.feeInclusiveAcquisitionCost,
+            row.exitFees, row.exitProceeds, row.grossRealized, row.netRealized].map(amount), row.returnOnCost,
             row.durationMs === null ? null : new AnalyticalDecimal(row.durationMs).div(3_600_000).toDecimalPlaces(2).toFixed()].map(csvNumber),
-          csvText(row.settlement.status), csvNumber(row.settlement.entitled), csvNumber(row.settlement.paid), csvText(row.eligibility),
+          csvText(row.settlement.status), csvNumber(amount(row.settlement.entitled)), csvNumber(amount(row.settlement.paid)), csvText(row.eligibility),
           csvText(row.history), csvText(row.amountEvidence.join(' ')),
-          ...(translate ? [csvNumber(row.closedAt ? translate(row.asset, row.closedAt, row.netRealized) : null)] : [])].join(',')
+          ...(translate && !query.translation ? [csvNumber(row.closedAt ? translate(row.asset, row.closedAt, row.netRealized) : null)] : [])].join(',')
       })
       const disclosure = mode === 'sample' ? '# Sample portfolio: hypothetical executions' : mode === 'paper' ? '# Paper portfolio: hypothetical executions' : null
       return { filename: `scevia-closed-positions-${new Date(Date.parse(from) + 1).toISOString().slice(0, 10)}-to-${asOf.slice(0, 10)}.csv`,
@@ -1589,7 +1608,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
   })
 
-  const calendarQuery = analyticsQuery.extend({ asset: analyticsQuery.shape.asset.optional(), currency: reportingCurrency.optional(),
+  const calendarQuery = analyticsQuery.extend({ translation: z.literal('cutoff').optional(), asset: analyticsQuery.shape.asset.optional(), currency: reportingCurrency.optional(),
     from: z.iso.datetime({ offset: true }).optional(), through: z.iso.datetime({ offset: true }).optional() })
   app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/realized-periods', {
     schema: { ...auth, tags: ['analytics'], summary: 'Read bounded UTC monthly or annual realized results', params: portfolioParams },
@@ -1623,7 +1642,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const translations = new Map<string, Translate>()
       // The FX read itself is bounded to a year. Use the same month-sized windows as the calendar,
       // while sharing a single ledger replay and evidence snapshot across the response.
-      if (query.currency) for (const [month, entries] of byMonth) {
+      if (query.currency && !query.translation) for (const [month, entries] of byMonth) {
         const [y, m] = month.split('-').map(Number) as [number, number]
         const floor = `${month}-01T00:00:00.000Z`
         const ceiling = new Date(Date.UTC(y, m, 1) - 1).toISOString()
@@ -1631,9 +1650,11 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           ceiling > through ? through : ceiling, entries.map((row) => row.asset), entries.map((row) => row.timestamp))
         if (convert) translations.set(month, convert)
       }
-      const translate: Translate | undefined = query.currency ? (asset, at, amount) =>
+      const translate: Translate | undefined = query.translation
+        ? await translator(tx, request.principalId!, query.currency, asOf, asOf, state.ledger.map((row) => row.asset), [asOf])
+        : query.currency ? (asset, at, amount) =>
         translations.get(at.slice(0, 7))?.(asset, at, amount) ?? null : undefined
-      const days = dailyRealized(state, { from: start, through, asset: query.asset, translate })
+      const days = dailyRealized(state, { from: start, through, asset: query.asset, translate, tradingOnly: !!query.translation })
       type Total = ReturnType<typeof realizedTotal>
       type CalendarAmounts = { period: string; totals: ({ asset: string } & Pick<Total, 'postings' | 'missing' | 'knownSubtotal'>)[]; reporting: Total | null }
       const group = (rows: readonly CalendarAmounts[], key: (period: string) => string) => {
@@ -1688,8 +1709,8 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       if ('error' in scoped) return reply.code(422).send({ error: { code: scoped.error } })
       const { state, selected } = scoped.analysis
       const window = state.events.filter((row) => row.timestamp >= start && row.timestamp <= through)
-      const translate = await translator(tx, request.principalId!, query.currency, start, through, window.map((row) => row.asset), window.map((row) => row.timestamp))
-      const days = dailyRealized(state, { from: start, through, asset: query.asset, translate })
+      const translate = await translator(tx, request.principalId!, query.currency, start, through, window.map((row) => row.asset), window.map((row) => row.timestamp), query.translation ? asOf : undefined)
+      const days = dailyRealized(state, { from: start, through, asset: query.asset, translate, tradingOnly: !!query.translation })
       const assets = [...new Set(days.flatMap((row) => row.assets.map((entry) => entry.asset)))].sort()
       const totals = assets.map((asset) => {
         const rows = days.flatMap((row) => row.assets.filter((entry) => entry.asset === asset))
@@ -1706,7 +1727,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       return { context: selected.context, month: query.month, from: start, through, period: { from: periodFrom, asOf }, timezone: 'UTC', asset: query.asset ?? null,
         measure: 'daily_net_realized_after_fees', recognition: 'settlement_recognized_when_entitlement_posts_redemption_adds_nothing',
         days, totals,
-        reporting: translate ? { currency: query.currency!, methodology: 'postings_translated_at_their_own_time',
+        reporting: translate ? { currency: query.currency!, methodology: query.translation ? 'postings_translated_at_cutoff' : 'postings_translated_at_their_own_time',
           missingReference, ...reportingTotal } : null,
         historyCoverage: { declaredComplete: coverage.filter((row) => row.historyCoverage === 'user_declared_complete' || row.historyCoverage === 'simulated_ledger_complete').length,
           total: coverage.length },
@@ -1737,9 +1758,9 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const scoped = await episodeScope(tx, portfolioId, asOf, query)
       if ('error' in scoped) return reply.code(422).send({ error: { code: scoped.error } })
       const { state, describe, membership, selected } = scoped.analysis
-      const postings = realizedPostings(state, { from: start, through, asset: query.asset })
-      const translate = await translator(tx, request.principalId!, query.currency, start, through, postings.map((row) => row.leg.asset), postings.map((row) => row.event.timestamp))
-      const summary = dailyRealized(state, { from: start, through, asset: query.asset, translate })[0] ?? { day: query.day, assets: [] }
+      const postings = realizedPostings(state, { from: start, through, asset: query.asset, tradingOnly: !!query.translation })
+      const translate = await translator(tx, request.principalId!, query.currency, start, through, postings.map((row) => row.leg.asset), postings.map((row) => row.event.timestamp), query.translation ? asOf : undefined)
+      const summary = dailyRealized(state, { from: start, through, asset: query.asset, translate, tradingOnly: !!query.translation })[0] ?? { day: query.day, assets: [] }
       return { context: selected.context, day: query.day, from: start, through, timezone: 'UTC', asset: query.asset ?? null, summary,
         pagination: { total: postings.length, offset: query.offset, limit: query.limit },
         items: postings.slice(query.offset, query.offset + query.limit).map((row) => {

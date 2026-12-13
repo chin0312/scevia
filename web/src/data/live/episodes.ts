@@ -53,10 +53,14 @@ export interface Episode {
   settlement: { status: 'not_held_to_settlement' | 'pending_payout' | 'paid' | 'no_payout'; resolvedAt: string | null; entitled: string; paid: string; pending: string; paidAt: string | null }
   eligibility: string; openingBoundary?: string | null; history: 'declared_complete' | 'not_declared'; amountEvidence: AmountEvidence[]
   title: string | null; outcome: string | null; market: string | null; event: string | null; category: string | null
-  reporting: { netRealized: string | null } | null
+  reporting: { netRealized: string | null; feeInclusiveAcquisitionCost?: string | null } | null
   events: EpisodeEvent[]
 }
+export interface TradingRealized { amount: string | null; net: string | null; unrealized: string | null; unrealizedChange: string | null; known: number; missing: number; points: { at: string; amount: string | null }[] }
+export type DirectionalStatistics = Pick<EpisodeStatistics, 'eligible' | 'profitable' | 'losing' | 'breakeven' | 'winRate' | 'streaks'>
 export interface EpisodesResponse {
+  tradingRealized: TradingRealized | null
+  direction: DirectionalStatistics | null
   from: string; asOf: string; reportingCurrency: string | null
   activity: { executions: ExecutionActivity[]; reportingVolume: { total: string | null; complete: boolean; sides?: Record<'buy' | 'sell', { amount: string | null; complete: boolean }> } | null; activeTradingDays: number | null; distinctMarkets: number; distinctEvents: number }
   days: { byAsset: (DayStatistics & { asset: string })[]; reporting: (DayStatistics & { currency: string }) | null } | null
@@ -75,13 +79,17 @@ function readDays(r: Obj, field: string): DayStatistics {
     dayWinRate: s(r.dayWinRate), averageProfitableDay: s(r.averageProfitableDay), averageLosingDay: s(r.averageLosingDay), bestDay: day(r.bestDay), worstDay: day(r.worstDay) }
 }
 
-function readStats(r: Obj, field: string): EpisodeStatistics {
-  const roc = obj(r.returnOnCost), hold = obj(r.holding), gross = obj(r.gross), fees = obj(r.fees), al = obj(r.aligned)
+function readStreaks(r: Obj, field: string): EpisodeStatistics['streaks'] {
   const streak = obj(r.streaks), current = obj(streak.current)
-  return { averageWinLossRatio: s(r.averageWinLossRatio), streaks: {
+  return {
       longestWin: streak.longestWin == null ? null : cnt(streak.longestWin, field + '.winningStreak'),
       longestLoss: streak.longestLoss == null ? null : cnt(streak.longestLoss, field + '.losingStreak'),
-      current: current.outcome === 'win' || current.outcome === 'loss' ? { outcome: current.outcome, count: cnt(current.count, field + '.currentStreak') } : null },
+      current: current.outcome === 'win' || current.outcome === 'loss' ? { outcome: current.outcome, count: cnt(current.count, field + '.currentStreak') } : null }
+}
+
+function readStats(r: Obj, field: string): EpisodeStatistics {
+  const roc = obj(r.returnOnCost), hold = obj(r.holding), gross = obj(r.gross), fees = obj(r.fees), al = obj(r.aligned)
+  return { averageWinLossRatio: s(r.averageWinLossRatio), streaks: readStreaks(r, field),
     closed: cnt(r.closed, field + '.closed'), eligible: cnt(r.eligible, field + '.eligible'),
     excluded: arr(r.excluded).map((x) => ({ reason: s(x.reason) ?? 'unknown', count: cnt(x.count, field + '.excluded') })),
     profitable: cnt(r.profitable, field + '.profitable'), losing: cnt(r.losing, field + '.losing'), breakeven: cnt(r.breakeven, field + '.breakeven'),
@@ -111,7 +119,7 @@ export function readEpisode(r: Obj): Episode {
     eligibility: s(r.eligibility) ?? 'result_unavailable', openingBoundary: s(r.openingBoundary), history: r.history === 'declared_complete' ? 'declared_complete' : 'not_declared',
     amountEvidence: (Array.isArray(r.amountEvidence) ? r.amountEvidence.filter((x): x is AmountEvidence => typeof x === 'string') : []),
     title: s(r.title), outcome: s(r.outcome), market: s(r.market), event: s(r.event), category: s(r.category),
-    reporting: isObj(r.reporting) ? { netRealized: s(r.reporting.netRealized) } : null,
+    reporting: isObj(r.reporting) ? { netRealized: s(r.reporting.netRealized), feeInclusiveAcquisitionCost: s(r.reporting.feeInclusiveAcquisitionCost) } : null,
     events: arr(r.events).map((e) => ({ eventId: s(e.eventId) ?? '', type: s(e.type) ?? '', at: s(e.at) ?? '', quantityDelta: s(e.quantityDelta) ?? '0',
       realized: s(e.realized), price: s(e.price), evidence: s(e.evidence) as AmountEvidence | null })) }
 }
@@ -145,6 +153,20 @@ export function readEpisodesResponse(raw: unknown): EpisodesResponse {
           reporting: isObj(x.reporting) ? { total: s(x.reporting.total), buy: s(x.reporting.buy), sell: s(x.reporting.sell),
             missingReference: cnt(x.reporting.missingReference ?? 0, 'missingReference'), completeness: s(x.reporting.completeness) ?? 'known_subtotal' } : null }
       }) },
+    tradingRealized: isObj(raw.tradingRealized) ? {
+      amount: s(raw.tradingRealized.amount), net: s(raw.tradingRealized.net), unrealized: s(raw.tradingRealized.unrealized), unrealizedChange: s(raw.tradingRealized.unrealizedChange),
+      known: cnt(raw.tradingRealized.known, 'tradingRealized.known'),
+      missing: cnt(raw.tradingRealized.missing, 'tradingRealized.missing'),
+      points: arr(raw.tradingRealized.points).flatMap((point) => typeof point.at === 'string' ? [{ at: point.at, amount: s(point.amount) }] : []),
+    } : null,
+    direction: isObj(raw.direction) ? {
+      eligible: cnt(raw.direction.eligible, 'direction.eligible'),
+      profitable: cnt(raw.direction.profitable, 'direction.profitable'),
+      losing: cnt(raw.direction.losing, 'direction.losing'),
+      breakeven: cnt(raw.direction.breakeven, 'direction.breakeven'),
+      winRate: s(raw.direction.winRate),
+      streaks: readStreaks(raw.direction, 'direction'),
+    } : null,
     statistics: arr(raw.statistics).map((x) => ({ asset: s(x.asset) ?? '', ...readStats(x, 'statistics') })),
     reporting: rep ? { currency: s(rep.currency) ?? '', missingReference: cnt(rep.missingReference ?? 0, 'reporting'), completeness: s(rep.completeness) ?? 'known_subtotal', statistics: isObj(rep.statistics) ? readStats(rep.statistics, 'reporting') : null } : null,
     openEpisodes: cnt(raw.openEpisodes ?? 0, 'openEpisodes'),
@@ -154,6 +176,7 @@ export function readEpisodesResponse(raw: unknown): EpisodesResponse {
 }
 
 export interface EpisodeQuery {
+  translation?: 'cutoff'
   from: string; asOf: string; asset?: string | null; currency?: string | null; venue?: string | null; accounts?: string | null
   status?: 'closed' | 'open' | 'all'; settlement?: 'exit' | 'settlement' | 'pending_payout' | null; result?: 'profitable' | 'losing' | 'breakeven' | 'excluded' | null
   /** `summary`: figures only; `items`: the paged list only (pagination never reloads the statistics). */
@@ -162,7 +185,7 @@ export interface EpisodeQuery {
 }
 export function episodeParams(q: EpisodeQuery) {
   const p = new URLSearchParams({ from: q.from, asOf: q.asOf })
-  for (const k of ['asset', 'currency', 'venue', 'accounts', 'status', 'settlement', 'result', 'search', 'sort', 'direction', 'view'] as const) {
+  for (const k of ['translation', 'asset', 'currency', 'venue', 'accounts', 'status', 'settlement', 'result', 'search', 'sort', 'direction', 'view'] as const) {
     const v = q[k]
     if (v) p.set(k, String(v))
   }
@@ -208,9 +231,9 @@ export function readCalendarResponse(raw: unknown): RealizedCalendar {
     period: { from: s(obj(raw.period).from), asOf: s(obj(raw.period).asOf) ?? s(raw.through) ?? '' },
     firstActivityAt: s(raw.firstActivityAt) }
 }
-interface DayScope { asOf: string; through?: string; from?: string | null; asset?: string | null; currency?: string | null; venue?: string | null; accounts?: string | null }
+interface DayScope { translation?: 'cutoff'; asOf: string; through?: string; from?: string | null; asset?: string | null; currency?: string | null; venue?: string | null; accounts?: string | null }
 const scopeParams = (p: URLSearchParams, q: DayScope) => {
-  for (const k of ['from', 'through', 'asset', 'currency', 'venue', 'accounts'] as const) if (q[k]) p.set(k, q[k]!)
+  for (const k of ['translation', 'from', 'through', 'asset', 'currency', 'venue', 'accounts'] as const) if (q[k]) p.set(k, q[k]!)
   return p
 }
 export function readRealizedCalendar(portfolioId: string, q: DayScope & { month: string }, t: typeof fetch = fetch) {

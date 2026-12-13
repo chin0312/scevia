@@ -12,6 +12,7 @@ import { InfoTip } from '../../components/overlays'
 import { Button, Chip, Tabs, cx } from '../../components/ui'
 import { HELP } from '../../lib/help'
 import { alignByElapsed, type TimePoint } from '../../lib/timescale'
+import type { DirectionalStatistics, EpisodeStatistics, TradingRealized } from '../../data/live/episodes'
 import type { ReportingPerformance, ReportingPoint } from '../../data/live/research'
 import { day, instant, num, reasonText } from './common'
 
@@ -86,20 +87,21 @@ export function monthsOf(pts: ReportPoint[], custom = false, grouping: 'month' |
 
 const spct = (v: number, d = 1) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${(Math.abs(v) * 100).toFixed(d)}%`
 const short = (t: string) => day(t, { month: 'short', day: 'numeric', year: 'numeric' })
-type View = 'Net P&L' | 'Value' | 'Return'
+type View = 'Net P&L' | 'Valuation P&L' | 'Realized P&L' | 'Value' | 'Return'
 
-export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smoney, capital, onRange, custom, onReset, onMonth, months, benchmark, trading, earlierDrawdown }: {
-  rp: ReportingPerformance; pts: ReportPoint[]; priorPts: ReportPoint[] | null; compare: boolean
+export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smoney, capital, onRange, custom, onReset, onMonth, months, benchmark, trading, direction, tradingRealized, earlierDrawdown }: {
+  rp: ReportingPerformance | null; pts: ReportPoint[]; priorPts: ReportPoint[] | null; compare: boolean
   money: (n: number) => string; smoney: (n: number) => string; capital: number | null
   custom: boolean; onRange: (from: string, to: string) => void; onReset: () => void
-  onMonth?: (m: string) => void; months: ReturnType<typeof monthsOf>; earlierDrawdown?: { value: string; through: string } | null; trading?: { winRate: string | null; eligible: number; profitable: number } | null
+  onMonth?: (m: string) => void; months: ReturnType<typeof monthsOf>; earlierDrawdown?: { value: string; through: string } | null; trading?: EpisodeStatistics | null; direction?: DirectionalStatistics | null; tradingRealized?: TradingRealized | null
   /** Benchmark selection and comparison (whole portfolio only); its series join the Return view. */
   benchmark?: BenchmarkView | null
 }) {
+  const valuationPnlView = tradingRealized ? 'Valuation P&L' : 'Net P&L'
   const hasPnl = pts.some((p) => p.pnl != null)
-  const [chosenView, setView] = useState<View>(benchmark?.selected ? 'Return' : 'Net P&L')
+  const [chosenView, setView] = useState<View>(benchmark?.selected ? 'Return' : 'Realized P&L')
   const hasReturn = pts.some((p) => p.ret != null), hasValue = pts.some((p) => p.value != null)
-  const views = (['Net P&L', 'Value', 'Return'] as View[]).filter((option) => option === 'Net P&L' ? hasPnl : option === 'Value' ? hasValue : hasReturn)
+  const views = ([valuationPnlView, 'Realized P&L', 'Value', 'Return'] as View[]).filter((option) => option === valuationPnlView ? hasPnl : option === 'Realized P&L' ? !!tradingRealized?.known : option === 'Value' ? hasValue : hasReturn)
   const view: View = views.includes(chosenView) ? chosenView : views[0] ?? 'Value'
   const [hover, setHover] = useState<string | null>(null)
   // Adding a benchmark opens the Return view, where the comparison is drawn on one normalized scale.
@@ -109,6 +111,7 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
   const pnlBase = pnlOpening?.pnl ?? 0
   const pnlStart = pnlOpening && pnlOpening.t !== pts[0]?.t ? short(pnlOpening.t) : null
   const pnl: TimePoint[] = pts.map((p) => ({ t: p.t, v: p.pnl == null ? null : p.pnl - pnlBase }))
+  const realizedPoints: TimePoint[] = (tradingRealized?.points ?? []).map(({ at, amount }) => ({ t: at, v: num(amount) }))
   const value: TimePoint[] = pts.map((p) => ({ t: p.t, v: p.value }))
   const reportRet: TimePoint[] = pts.map((p) => ({ t: p.t, v: p.ret != null && Number.isFinite(p.ret) && p.ret >= -1 ? p.ret : null }))
   // With a benchmark compared, the Return view draws the comparison's own portfolio series (same interval, schedule,
@@ -116,19 +119,19 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
   const compared = view === 'Return' && benchmark?.portfolio ? benchmark.portfolio : null
   const ret: TimePoint[] = compared ?? reportRet
   const dd: TimePoint[] = pts.map((p) => ({ t: p.t, v: p.dd }))
-  const netPnl = change(pts, 'pnl'), realized = change(pts, 'realized'), priorNet = priorPts ? change(priorPts, 'pnl') : null
-  const priorLine = compare && priorPts && priorPts.length > 1 && view === 'Net P&L'
+  const netPnl = tradingRealized ? num(tradingRealized.net) : change(pts, 'pnl'), realized = tradingRealized ? num(tradingRealized.amount) : change(pts, 'realized'), priorNet = priorPts ? change(priorPts, 'pnl') : null
+  const priorLine = compare && priorPts && priorPts.length > 1 && view === valuationPnlView
     ? alignByElapsed(priorPts.map((p) => ({ t: p.t, v: p.pnl == null ? null : p.pnl - (priorPts.find((q) => q.pnl != null)?.pnl ?? 0) })), priorPts[0].t, pts[0].t) : null
   const episodes = useMemo(() => episodesOf(pts), [pts])
-  const bars: TimeBar[] = view === 'Net P&L' ? months.filter((m) => m.realized != null && m.realized !== 0).map((m) => ({
+  const bars: TimeBar[] = view === valuationPnlView ? months.filter((m) => m.realized != null && m.realized !== 0).map((m) => ({
     from: `${m.month}-01`, to: new Date(Date.UTC(+m.month.slice(0, 4), +m.month.slice(5, 7), 1)).toISOString().slice(0, 10), v: m.realized!,
     color: m.realized! >= 0 ? 'var(--color-gain-fg)' : 'var(--color-loss-fg)', label: `${day(`${m.month}-01T00:00:00Z`, { month: 'long', year: 'numeric' })}: ${smoney(m.realized!)} realized${onMonth ? '. Analyze this month' : ''}`,
     onClick: onMonth ? () => onMonth(m.month) : undefined,
   })) : []
-  const twr = rp.twr != null ? num(rp.twr) : null
+  const twr = rp?.twr != null ? num(rp?.twr) : null
   const lastRet = pts.findLast((p) => p.ret != null)
   const twrShown = twr ?? (lastRet && lastRet.t !== pts.at(-1)?.t ? lastRet.ret : null)
-  const mdd = num(rp.maximumDrawdown ?? earlierDrawdown?.value)
+  const mdd = num(rp?.maximumDrawdown ?? earlierDrawdown?.value)
   const worst = episodes[0]
   const at = (series: TimePoint[], t: string) => series.find((p) => p.t === t)?.v ?? null
   const readout = (t: string) => {
@@ -137,31 +140,37 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
       <dl className="tip-kv">
         <dt>Value</dt><dd>{v == null ? 'Unavailable' : money(v)}</dd>
         <dt>{pnlStart ? `Net P&L since ${pnlStart}` : 'Net P&L in period'}</dt><dd>{n == null ? 'Unavailable' : smoney(n)}</dd>
+        {view === 'Realized P&L' && <><dt>Realized P&amp;L</dt><dd>{at(realizedPoints, t) == null ? '—' : smoney(at(realizedPoints, t)!)}</dd></>}
         <dt>{compared ? 'Return (comparison)' : 'Return'}</dt><dd>{r == null ? (compared ? 'Not compared' : 'Unavailable') : spct(r, 2)}</dd>
         <dt>Drawdown</dt><dd>{d == null ? 'Unavailable' : spct(d, 2)}</dd>
       </dl>{view === 'Return' && benchmark ? benchmark.readout(t) : null}</>)
   }
   const pctFmt = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${(Math.abs(v) * 100).toFixed(Math.abs(v) < 0.01 ? 2 : 0)}%`
-  const main = view === 'Value'
+  const main = view === 'Realized P&L'
+    ? { series: [{ id: 'realized', label: tradingRealized?.missing ? 'Known realized P&L' : 'Cumulative realized P&L', color: 'var(--color-text-primary)', points: realizedPoints, step: true }], yFmt: smoney, zero: true }
+    : view === 'Value'
     ? { series: [{ id: 'value', label: 'Portfolio value', color: 'var(--color-gain-fg)', points: value, area: 0.12 }, ...(capital != null ? [{ id: 'cap', label: 'Starting capital', color: 'var(--color-text-tertiary)', points: pts.map((p) => ({ t: p.t, v: capital })), dash: '4 4', step: true, width: 1.4 }] : [])], yFmt: (v: number) => money(v), zero: false }
-    : view === 'Net P&L'
-      ? { series: [{ id: 'pnl', label: pnlStart ? `Net P&L since ${pnlStart}` : 'Cumulative net P&L', color: 'var(--color-text-primary)', points: pnl }, ...(priorLine ? [{ id: 'prior', label: 'Prior period, aligned by elapsed time', color: 'var(--color-text-tertiary)', points: priorLine, dash: '4 4', width: 1.3 }] : [])], yFmt: (v: number) => smoney(v), zero: true }
+    : view === valuationPnlView
+      ? { series: [{ id: 'pnl', label: pnlStart ? `Net P&L since ${pnlStart}` : 'Cumulative P&L at reporting valuations', color: 'var(--color-text-primary)', points: pnl }, ...(priorLine ? [{ id: 'prior', label: 'Prior period, aligned by elapsed time', color: 'var(--color-text-tertiary)', points: priorLine, dash: '4 4', width: 1.3 }] : [])], yFmt: (v: number) => smoney(v), zero: true }
       : { series: [{ id: 'ret', label: benchmark?.series.length ? 'Portfolio time-weighted return' : 'Time-weighted return', color: 'var(--color-text-primary)', points: ret, width: benchmark?.series.length ? 2.4 : undefined }, ...(benchmark?.series ?? [])], yFmt: pctFmt, zero: true }
-  const start = pts[0]?.t, end = pts.at(-1)?.t
+  const domain = view === 'Realized P&L' ? realizedPoints : pts
+  const start = domain[0]?.t, end = domain.at(-1)?.t
+  const outcomes = direction ?? trading
+  const streaks = outcomes?.streaks
   return (
     <div className="card perf-report" id="performance-report">
       <div className="perf-summary perf-summary-live hl hl-4" id="highlights">
         <div className={cx('hl-tile', netPnl == null ? 'neutral' : netPnl >= 0 ? 'good' : 'bad')}>
           <div className="l">Net P&amp;L</div><div className={cx('v', netPnl == null ? 't3' : netPnl >= 0 ? 'gain' : 'loss')}>{netPnl == null ? '—' : smoney(netPnl)}</div>
-          <div className="f">{netPnl == null ? 'Needs opening and closing results' : compare && priorNet != null ? `${smoney(netPnl - priorNet)} vs. prior` : 'After fees'}</div>
+          <div className="f">{netPnl == null ? 'Needs opening and closing results' : !tradingRealized && compare && priorNet != null ? `${smoney(netPnl - priorNet)} vs. prior` : 'After fees'}</div>
         </div>
         <div className="hl-tile neutral">
           <div className="l">Time-weighted return</div><div className={cx('v', twrShown == null ? 't3' : twrShown > 0 ? 'gain' : twrShown < 0 ? 'loss' : null)}>{twrShown == null ? '—' : spct(twrShown, 2)}</div>
-          <div className="f">{twr != null ? 'Deposits and withdrawals excluded' : twrShown != null && lastRet ? `Through ${short(lastRet.t)}` : reasonText(rp.twrUnavailableReason)}</div>
+          <div className="f">{twr != null ? 'Deposits and withdrawals excluded' : twrShown != null && lastRet ? `Through ${short(lastRet.t)}` : reasonText(rp?.twrUnavailableReason ?? null)}</div>
         </div>
-        {mdd != null && <div className={cx('hl-tile', (mdd ?? 0) < 0 ? 'bad' : 'neutral')}><div className="l">Maximum drawdown</div><div className={cx('v', (mdd ?? 0) < 0 && 'loss', mdd == null && 't3')}>{mdd == null ? 'Unavailable' : spct(mdd, 2)}</div><div className="f">{earlierDrawdown && rp.maximumDrawdown == null ? `Through ${short(earlierDrawdown.through)}` : worst ? `${short(worst.peak)} to ${short(worst.trough)}, ${worst.recovered ? `recovered ${short(worst.recovered)}` : 'not yet recovered'}` : mdd == null ? 'The return index doesn’t cover the period' : 'No fall below an earlier peak'}</div></div>}
-        {realized != null && <div className="hl-tile neutral"><div className="l">Realized P&amp;L</div><div className={cx('v', realized > 0 ? 'gain' : realized < 0 ? 'loss' : undefined)}>{smoney(realized)}</div><div className="f">Measured at period valuations</div></div>}
-        {realized == null && trading?.winRate != null && <div className="hl-tile neutral"><div className="l">Position win rate</div><div className="v">{new Intl.NumberFormat('en-US', { style: 'percent', maximumFractionDigits: 1 }).format(Number(trading.winRate))}</div><div className="f">{trading.profitable} of {trading.eligible} closed positions with results</div></div>}
+        {mdd != null && <div className={cx('hl-tile', (mdd ?? 0) < 0 ? 'bad' : 'neutral')}><div className="l">Maximum drawdown</div><div className={cx('v', (mdd ?? 0) < 0 && 'loss', mdd == null && 't3')}>{mdd == null ? 'Unavailable' : spct(mdd, 2)}</div><div className="f">{earlierDrawdown && rp?.maximumDrawdown == null ? `Through ${short(earlierDrawdown.through)}` : worst ? `${short(worst.peak)} to ${short(worst.trough)}, ${worst.recovered ? `recovered ${short(worst.recovered)}` : 'not yet recovered'}` : mdd == null ? 'The return index doesn’t cover the period' : 'No fall below an earlier peak'}</div></div>}
+        {realized != null && <div className="hl-tile neutral"><div className="l">Realized P&amp;L</div><div className={cx('v', realized > 0 ? 'gain' : realized < 0 ? 'loss' : undefined)}>{smoney(realized)}</div><div className="f">{tradingRealized ? tradingRealized.missing ? 'Known postings at cutoff FX rates' : 'Trading postings at cutoff FX rates' : 'Measured at period valuations'}</div></div>}
+
       </div>
 
       <div className="perf-sec" id="returns">
@@ -172,8 +181,8 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
         {benchmark && view === 'Return' && hasReturn && <div className="perf-bench">{benchmark.control}</div>}
         {start && end && start !== end && views.length > 0 ? <TimeChart label={`${main.series[0].label}, ${short(start)} to ${short(end)}`} series={main.series} bars={bars} includeZero={main.zero}
           domain={[start, end]} yFmt={main.yFmt} hover={hover} onHover={setHover} onSelect={onRange} readout={readout} h={280} />
-          : <p className="unavailable">Choose a period with at least two recorded valuations.</p>}
-        {rp.history.some((p) => p.marketQuality?.carried || p.marketQuality?.staleCarried) && <p className="t3">
+          : <p className="unavailable">Trading and valuation history will appear here when available.</p>}
+        {rp?.history.some((p) => p.marketQuality?.carried || p.marketQuality?.staleCarried) && <p className="t3">
           Some valuations use earlier market prices.
         </p>}
         {start && end && dd.some((p) => p.v != null) && <div className="perf-dd">
@@ -188,6 +197,15 @@ export function LivePerformanceReport({ rp, pts, priorPts, compare, money, smone
         </div>}
         {benchmark && view === 'Return' ? benchmark.details : null}
       </div>
+      {trading && <div className="perf-sec dt-wrap"><table className="dt compact" aria-label="Trading highlights">
+        <thead><tr><th>Closed positions</th><th>Win rate</th><th>Profit factor</th><th>Average win/loss</th><th>Longest win streak</th><th>Longest loss streak</th><th>Current streak</th>{tradingRealized && <th>Unrealized P&amp;L at cutoff</th>}</tr></thead>
+        <tbody><tr>
+          <td>{trading.closed}</td><td>{outcomes?.winRate == null ? '—' : new Intl.NumberFormat('en-US', { style: 'percent', maximumFractionDigits: 1 }).format(Number(outcomes.winRate))}</td>
+          <td>{num(trading.profitFactor)?.toFixed(2) ?? '—'}</td><td>{num(trading.averageWinLossRatio)?.toFixed(2) ?? '—'}</td>
+          <td>{streaks?.longestWin ?? '—'}</td><td>{streaks?.longestLoss ?? '—'}</td>
+          <td>{streaks?.current ? `${streaks.current.count} ${streaks.current.outcome === 'win' ? 'winning' : 'losing'}` : '—'}</td>{tradingRealized && <td>{num(tradingRealized.unrealized) == null ? '—' : smoney(num(tradingRealized.unrealized)!)}</td>}
+        </tr></tbody>
+      </table></div>}
 
     </div>
   )

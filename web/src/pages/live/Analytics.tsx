@@ -49,15 +49,15 @@ export default function LiveAnalytics() {
     const earliest = new Date(Date.parse(asOf) - 365 * 86_400_000).toISOString()
     return { from: from && from < earliest ? earliest : from, to: asOf }
   }, [period, asOf, start, today])
-  const boundedHistory = !!start && Date.parse(asOf) - Date.parse(start) > 365 * 86_400_000
   const span = range.from ? Date.parse(range.to) - Date.parse(range.from) : 0
   const prior = range.from && start && Date.parse(range.from) - span >= Date.parse(start) ? { from: new Date(Date.parse(range.from) - span).toISOString(), to: range.from } : null
   const [compareOn, setCompareOn] = useState(true)
   const compare = compareOn && !!prior
 
   const hasPeriod = !!range.from && range.from < range.to
-  const sc = hasPeriod ? { portfolioId: live.portfolioId, from: range.from!, asOf: range.to, asset, currency, venue, revision } : null
-  const summary = useTradingSummary(sc)
+  const sc = hasPeriod ? { portfolioId: live.portfolioId, from: range.from!, asOf: range.to, asset, currency, venue, revision, translation: 'cutoff' as const } : null
+  const tradingScope = sc && period === 'All' && start ? { ...sc, from: new Date(Date.parse(start) - 1).toISOString() } : sc
+  const summary = useTradingSummary(tradingScope)
   const params = (from: string, asOf: string) => ({ from, asOf, currency, ...(venue ? { venue } : {}) })
   const rpKey = (from: string, to: string) => JSON.stringify(['rp', live.portfolioId, params(from, to), revision])
   const readPerformance = (from: string, to: string) => readReportingPerformance(live.portfolioId, params(from, to), fetch, revision)
@@ -119,24 +119,25 @@ export default function LiveAnalytics() {
     <div className="shell">
       <SectionRail title="Analytics" sections={sections} />
       <main>
-        <PageHead caption={range.from ? label : undefined} title="Portfolio performance"
+        <PageHead caption={period === 'All' && start && range.from && range.from > start ? 'All recorded trades' : range.from ? label : undefined} title="Portfolio performance"
           actions={<>{control}<Button icon="compare" variant={compare ? undefined : 'ghost'} disabled={!prior} title={prior ? undefined : 'Your history doesn’t cover a full prior period'} onClick={() => setCompareOn((c) => !c)}>{!prior ? 'No prior period' : compare ? 'Comparing to prior' : 'Compare to prior'}</Button></>} />
         <LiveNotices live={live} />
-        <div className="period-row"><PeriodControl value={period} onChange={setPeriod} bounds={{ start: first, end: today, available, allLabel: boundedHistory ? 'Recent history' : undefined }} />
-          {start && <span className="t3 history-from">{period === 'All' && range.from && range.from > start ? 'Page reports cover up to one year. The annual calendar can show up to five years.' : `History from ${day(start, { month: 'short', day: 'numeric', year: 'numeric' })}`}</span>}</div>
+        <div className="period-row"><PeriodControl value={period} onChange={setPeriod} bounds={{ start: first, end: today, available, allLabel: undefined }} />
+          {start && <span className="t3 history-from">{period === 'All' && range.from && range.from > start ? 'Trading statistics use all recorded history. Valuation reports cover up to one year.' : `History from ${day(start, { month: 'short', day: 'numeric', year: 'numeric' })}`}</span>}</div>
         <section className="anchor section-stack" id="performance" aria-label="Performance">
           {!range.from || range.from >= range.to ? <p className="summary">Portfolio and trading reports appear when there is activity across a period you can review.</p>
-            : r.loading ? <div className="card"><div className="card-b"><div className="skeleton" style={{ height: 'var(--space-12)' }} aria-busy="true" aria-label="Loading performance" /></div></div>
-            : r.error ? <div className="card"><div className="card-b"><p className="unavailable" role="status">Performance unavailable. {r.error} <button type="button" className="link" onClick={r.retry}>Try again</button></p></div></div>
-            : r.value && <LivePerformanceReport rp={r.value} earlierDrawdown={earlier.value?.maximumDrawdown != null && drawdownThrough ? { value: earlier.value.maximumDrawdown, through: drawdownThrough } : null} trading={summary.value?.reporting?.statistics}
+            : r.loading && !summary.value ? <div className="card"><div className="card-b"><div className="skeleton" style={{ height: 'var(--space-12)' }} aria-busy="true" aria-label="Loading performance" /></div></div>
+            : r.error && !summary.value ? <div className="card"><div className="card-b"><p className="unavailable" role="status">Performance unavailable. {r.error} <button type="button" className="link" onClick={r.retry}>Try again</button></p></div></div>
+            : (r.value || summary.value) && <LivePerformanceReport rp={r.value} earlierDrawdown={earlier.value?.maximumDrawdown != null && drawdownThrough ? { value: earlier.value.maximumDrawdown, through: drawdownThrough } : null} trading={summary.value?.reporting?.statistics} direction={summary.value?.direction} tradingRealized={summary.value?.tradingRealized}
                 pts={pts} priorPts={priorPts} compare={compare} money={money} smoney={smoney} capital={capital}
                 custom={isCustom(period)} onRange={(f, t) => setPeriod({ start: f < first ? first : f, end: t > today ? today : t })} onReset={() => setPeriod(lastPreset.current)}
                 onMonth={(m) => setPeriod({ start: `${m}-01` < first ? first : `${m}-01`, end: (() => { const e = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).toISOString().slice(0, 10); return e > today ? today : e })() })}
                 months={months} benchmark={benchmark} />}
-          {sc && <ReturnsCalendar sc={sc} returns={calendarReturns} historyFrom={period === 'All' ? start : null} />}
+          {summary.value && r.error && <p className="t3">Portfolio valuations couldn’t be loaded. <button type="button" className="link" onClick={r.retry}>Try again</button></p>}
+          {sc && <ReturnsCalendar sc={tradingScope ?? sc} returns={calendarReturns} historyFrom={period === 'All' ? start : null} />}
           {r.value && <PerformanceDetails rp={r.value} pts={pts} statistics={statistics}
             onRange={(f, t) => setPeriod({ start: f < first ? first : f, end: t > today ? today : t })} />}
-          {sc && <TradingStatisticsCard sc={sc} summary={summary} performanceReady={!r.loading} />}
+          {tradingScope && <TradingStatisticsCard sc={tradingScope} summary={summary} />}
         </section>
 
         <section className="anchor" aria-label="Portfolio composition">

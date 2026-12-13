@@ -10,7 +10,7 @@ import { count } from '../../lib/text'
 import { readReportingPerformance, readResolved, type ResolvedSummary } from '../../data/live/research'
 import { exportEpisodes, readPositionEpisodes, readRealizedCalendar, readRealizedDay, readRealizedPeriods, type AmountEvidence, type CalendarDate, type DayPosting, type DayStatistics, type Episode, type EpisodeEvent, type EpisodeStatistics, type EpisodeQuery, type ExecutionActivity, readStoredReferenceHistory } from '../../data/live/episodes'
 import { BackendError } from '../../data/liveWorkspace'
-import { day, instant, native, num, reporting, useApproachingSection, useRead, venueName } from './common'
+import { day, instant, native, num, reporting, useRead, venueName } from './common'
 import { monthsOf, reportPoints } from './Report'
 import { PositionLedger } from './PositionDetail'
 import { readLivePositionTransactions } from '../../data/live/positionDetail'
@@ -43,8 +43,8 @@ const EVENT_LABEL: Record<string, string> = { buy: 'Buy', sell: 'Sell', opening_
 export const episodeTitle = (e: Pick<Episode, 'title' | 'outcome'>) => `${e.title ?? 'Unnamed market'}${e.outcome ? ` (${e.outcome.toUpperCase()})` : ''}`
 const exclusionText = (rows: { reason: string; count: number }[]) => rows.map((r) => `${r.count} with ${EXCLUSION[r.reason] ?? r.reason.replaceAll('_', ' ')}`).join(', ')
 
-interface Scope { portfolioId: string; from: string; asOf: string; asset: string | null; currency: string; venue?: string | null; accounts?: string; revision?: string }
-const query = (sc: Scope, extra: Partial<EpisodeQuery> = {}): EpisodeQuery => ({ from: sc.from, asOf: sc.asOf, asset: sc.asset, currency: sc.asset ? null : sc.currency, venue: sc.venue ?? null, accounts: sc.accounts, ...extra })
+interface Scope { translation?: 'cutoff'; portfolioId: string; from: string; asOf: string; asset: string | null; currency: string; venue?: string | null; accounts?: string; revision?: string }
+const query = (sc: Scope, extra: Partial<EpisodeQuery> = {}): EpisodeQuery => ({ from: sc.from, asOf: sc.asOf, asset: sc.asset, currency: sc.asset ? null : sc.currency, venue: sc.venue ?? null, accounts: sc.accounts, translation: sc.translation, ...extra })
 
 function ReadState({ loading, error, retry, what, h = 120 }: { loading: boolean; error: string | null; retry: () => void; what: string; h?: number }) {
   if (loading) return <div className="card-b"><div className="skeleton" style={{ height: h }} aria-busy="true" aria-label={`Loading ${what}`} /></div>
@@ -60,13 +60,13 @@ export function useTradingSummary(sc: Scope | null) {
   return useRead(sc ? JSON.stringify(['episodes-stats', sc]) : null, () => readPositionEpisodes(sc!.portfolioId, query(sc!, { view: 'summary' })))
 }
 
-export function TradingStatisticsCard({ sc, summary: r, performanceReady }: { sc: Scope; summary: ReturnType<typeof useTradingSummary>; performanceReady: boolean }) {
+export function TradingStatisticsCard({ sc, summary: r }: { sc: Scope; summary: ReturnType<typeof useTradingSummary> }) {
   const preference = scopedKey('scevia-trading-statistics', sc.portfolioId)
   const [expanded, setExpanded] = useState(() => location.hash === '#trading-detail' || readStored(preference, false, (value) => typeof value === 'boolean' ? value : null))
   useEffect(() => {
     setExpanded(location.hash === '#trading-detail' || readStored(preference, false, (value) => typeof value === 'boolean' ? value : null))
   }, [preference])
-  const { ref: closedRef, ready: closedNear } = useApproachingSection(performanceReady)
+  const [closedOpen, setClosedOpen] = useState(() => location.hash === '#closed-positions')
   const resolved = useRead(expanded ? JSON.stringify(['resolved-stats', sc]) : null, () => readResolved(sc.portfolioId, { asset: sc.asset, ...(sc.accounts ? { accounts: sc.accounts } : {}), ...(sc.venue ? { venue: sc.venue } : {}), asOf: sc.asOf, from: sc.from }))
   return (
     <div id="patterns" className="anchor section-stack">
@@ -79,10 +79,12 @@ export function TradingStatisticsCard({ sc, summary: r, performanceReady }: { sc
           : <ReadState loading={r.loading} error={r.error} retry={r.retry} what="Trading statistics" />)}
         {expanded && resolved.error && <ReadState loading={false} error={resolved.error} retry={resolved.retry} what="Settlement results" />}
       </details>
-      <section id="closed-positions" ref={closedRef} className="card anchor">
-        <CardHeader title="Closed positions" />
-        {closedNear ? <ClosedPositions sc={sc} title={false} /> : <div className="card-b"><div className="skeleton" style={{ height: 120 }} aria-busy="true" /></div>}
-      </section>
+      <details id="closed-positions" className="card anchor perf-sec perf-stats" open={closedOpen}
+        onFocus={(event) => { if (event.target === event.currentTarget) setClosedOpen(true) }}
+        onToggle={(event) => setClosedOpen(event.currentTarget.open)}>
+        <summary className="perf-h">Closed positions</summary>
+        {closedOpen && <ClosedPositions sc={sc} title={false} />}
+      </details>
     </div>
   )
 }
@@ -101,11 +103,13 @@ function StatisticsBody({ r, resolved, sc }: { r: Awaited<ReturnType<typeof read
       return { label: asset, s: r.statistics.find((x) => x.asset === asset) ?? null, money: moneyIn({ asset }), activity, days, activeDays: days?.activeTradingDays ?? activity[0]?.activeDays ?? null }
     })
   const reportingColumn = !!(r.reporting?.statistics && !sc.asset)
+  const directional = (c: typeof columns[number]) => reportingColumn && sc.translation ? r.direction ?? c.s : c.s
   const volume = (c: typeof columns[number]) => {
     const executed = c.activity.filter((x) => x.executions > 0)
     if (!executed.length) return '—'
     const result = r.activity.reportingVolume
     if (reportingColumn && result?.complete && result.total != null) return c.money(result.total)
+    if (sc.translation) return result?.total != null ? c.money(result.total) + ' (known trades)' : '—'
     return executed.map(({ asset, volume }) => <div key={asset}>{volume.total == null ? `No amounts in ${asset}`
       : <>{native(volume.total, asset)}{volume.completeness !== 'complete' && <small className="t3"> (recorded amounts)</small>}</>}</div>)
   }
@@ -139,16 +143,16 @@ function StatisticsBody({ r, resolved, sc }: { r: Awaited<ReturnType<typeof read
         {row('Return on cost', (c) => st(c, (s) => pct(s.returnOnCost.value)), 'Net results as a share of what you paid, including fees.')}
         {head('Closed positions')}
         {row('Closed positions', (c) => c.s?.closed ?? '—')}
-        {row('Closed positions with results', (c) => c.s?.eligible ?? '—', excluded.length ? `Some results are missing: ${exclusionText(excluded)}` : undefined)}
-        {row('Profitable positions', (c) => st(c, (s) => s.profitable))}
-        {row('Losing positions', (c) => st(c, (s) => s.losing))}
-        {row('Break-even positions', (c) => st(c, (s) => s.breakeven))}
-        {row('Position win rate', (c) => st(c, (s) => ratio(s.winRate) ?? '—'))}
-        {columns.some((c) => c.s?.streaks.longestWin != null) && <>
-          {row('Longest winning streak', (c) => c.s?.streaks.longestWin == null ? '—' : count(c.s.streaks.longestWin, 'position'), 'Consecutive profitable closures. Break-even, unknown results and mixed simultaneous outcomes break a streak.')}
-          {row('Longest losing streak', (c) => c.s?.streaks.longestLoss == null ? '—' : count(c.s.streaks.longestLoss, 'position'))}
-          {columns.some((c) => c.s?.streaks.current) && row('Current streak', (c) => {
-            const current = c.s?.streaks.current
+        {row('Closed positions with results', (c) => directional(c)?.eligible ?? '—', excluded.length ? `Some results are missing: ${exclusionText(excluded)}` : undefined)}
+        {row('Profitable positions', (c) => directional(c)?.profitable ?? '—')}
+        {row('Losing positions', (c) => directional(c)?.losing ?? '—')}
+        {row('Break-even positions', (c) => directional(c)?.breakeven ?? '—')}
+        {row('Position win rate', (c) => ratio(directional(c)?.winRate) ?? '—')}
+        {columns.some((c) => directional(c)?.streaks.longestWin != null) && <>
+          {row('Longest winning streak', (c) => directional(c)?.streaks.longestWin == null ? '—' : count(directional(c)!.streaks.longestWin!, 'position'), 'Consecutive profitable closures. Break-even, unknown results and mixed simultaneous outcomes break a streak.')}
+          {row('Longest losing streak', (c) => directional(c)?.streaks.longestLoss == null ? '—' : count(directional(c)!.streaks.longestLoss!, 'position'))}
+          {columns.some((c) => directional(c)?.streaks.current) && row('Current streak', (c) => {
+            const current = directional(c)?.streaks.current
             return current ? count(current.count, current.outcome) : '—'
           })}
         </>}
@@ -166,7 +170,7 @@ function StatisticsBody({ r, resolved, sc }: { r: Awaited<ReturnType<typeof read
         {row('Buys', (c) => c.activity.length ? c.activity.reduce((sum, x) => sum + x.buys, 0) : '—')}
         {row('Sells', (c) => c.activity.length ? c.activity.reduce((sum, x) => sum + x.sells, 0) : '—')}
         {(['buy', 'sell'] as const).map((side) => r.activity.executions.some((entry) => entry[side === 'buy' ? 'buys' : 'sells'] > 0) &&
-          <Fragment key={side}>{row(side === 'buy' ? 'Buy volume' : 'Sell volume', (column) => { const translated = r.activity.reportingVolume?.sides?.[side]; return reportingColumn && translated?.complete && translated.amount != null ? column.money(translated.amount) : column.activity.filter((entry) => entry.executions > 0).map((entry) => {
+          <Fragment key={side}>{row(side === 'buy' ? 'Buy volume' : 'Sell volume', (column) => { const translated = r.activity.reportingVolume?.sides?.[side]; return sc.translation ? translated?.amount == null ? '—' : column.money(translated.amount) + (translated.complete ? '' : ' (known trades)') : reportingColumn && translated?.complete && translated.amount != null ? column.money(translated.amount) : column.activity.filter((entry) => entry.executions > 0).map((entry) => {
             const value = entry.volume[side]
             const missing = entry.volume.sides?.[side]?.unavailableExecutions ?? 0
             return <div key={entry.asset}>{value == null ? `No amounts in ${entry.asset}` : native(value, entry.asset)}{value != null && missing > 0 && <small className="t3"> ({count(missing, 'trade')} without an amount)</small>}</div>
@@ -174,7 +178,7 @@ function StatisticsBody({ r, resolved, sc }: { r: Awaited<ReturnType<typeof read
         {r.activity.distinctMarkets > 0 && row('Markets traded', () => r.activity.distinctMarkets, 'Across the selected portfolio or platform')}
         {r.activity.distinctEvents > 0 && row('Events traded', () => r.activity.distinctEvents, 'Each platform’s events are counted separately')}
         {row('Trading volume', volume, 'Uses the reporting currency when all trade amounts can be converted.')}
-        {row('Trading fees', (c) => c.activity.length ? c.activity.map(({ fees, asset }) => <div key={asset}>
+        {!sc.translation && row('Trading fees', (c) => c.activity.length ? c.activity.map(({ fees, asset }) => <div key={asset}>
           {fees.knownExecutionFees === null ? `No fees recorded in ${asset}` : native(fees.knownExecutionFees, asset)}
           {fees.executionsWithUnknownFee > 0 && <small className="t3"> ({count(fees.executionsWithUnknownFee, 'trade')} with no fee recorded)</small>}
           {fees.executionsWithCrossAssetFee > 0 && <small className="t3"> (excludes {count(fees.executionsWithCrossAssetFee, 'fee')} paid in another currency)</small>}
@@ -241,7 +245,8 @@ export function ClosedPositions({ sc, title = true }: { sc: Scope; title?: boole
       : e instanceof BackendError && e.kind === 'rate_limited' ? 'Too many exports in a short time. Try again in a minute.' : 'The export couldn’t be prepared. Try again.'))
       .finally(() => setExporting(false))
   }
-  const money = (e: Episode) => (d: string | null | undefined) => native(d, e.asset)
+  const money = (e: Episode) => sc.translation ? moneyIn({ currency: sc.currency }) : (d: string | null | undefined) => native(d, e.asset)
+  const net = (e: Episode) => sc.translation ? e.reporting?.netRealized ?? null : e.netRealized
   return <>
     {title && <div className="card-b"><p className="t3">Positions you have fully exited or held to settlement since {day(sc.from)}. Each entry-to-exit cycle is one row. Filters apply to this list and its export.</p></div>}
     <div className="card-b res-tools">
@@ -261,8 +266,8 @@ export function ClosedPositions({ sc, title = true }: { sc: Scope; title?: boole
             <td className="mkt"><div className="mk"><PlatformBadge p={e.venue} /><div><button type="button" className="link" onClick={() => setSelected({ scope, episode: e })}>{e.title ?? 'Unnamed market'}</button>
               <small className="t3" style={{ display: 'block' }}>{e.outcome ? `${e.outcome.toUpperCase()} on ` : ''}{venueName(e.venue)} ({e.asset})</small></div></div></td>
             <td className="tnum">{e.status === 'open' ? day(e.openedAt) : `${day(e.openedAt, { month: 'short', day: 'numeric' })} – ${day(e.closedAt)}`}<small className="t3" style={{ display: 'block' }}>{e.status === 'open' ? `${e.quantity} contracts` : e.openingBoundary === 'first_observed' ? 'first observed entry' : e.opening === 'declared_opening' ? 'declared opening' : duration(e.durationMs)}</small></td>
-            <td className="r tnum">{money(e)(e.feeInclusiveAcquisitionCost)}</td>
-            <td className={cx('r tnum', tone(e.netRealized))}>{e.netRealized == null ? <span className="t3">{EXCLUSION[e.eligibility] ?? 'Unavailable'}</span> : signedMoney(money(e))(e.netRealized)}</td>
+            <td className="r tnum">{money(e)(sc.translation ? e.reporting?.feeInclusiveAcquisitionCost : e.feeInclusiveAcquisitionCost)}</td>
+            <td className={cx('r tnum', tone(net(e)))}>{net(e) == null ? <span className="t3">{EXCLUSION[e.eligibility] ?? 'Unavailable'}</span> : signedMoney(money(e))(net(e))}</td>
             <td className="r tnum">{e.status === 'open' ? '—' : pct(e.returnOnCost)}</td>
             <td>{e.status === 'open' ? 'Open' : CLOSING[e.closing ?? 'exit']}{PAYOUT[e.settlement.status] && <small className="t3" style={{ display: 'block' }}>{PAYOUT[e.settlement.status]}</small>}</td>
           </tr>)}</tbody>
@@ -437,7 +442,8 @@ export function ReturnsCalendar({ sc, returns, historyFrom }: { sc: Scope; retur
   const [historyRequestedFor, requestHistory] = useState<string | null>(null)
   const group = granularity === 'Annually' ? 'year' : 'month'
   const annualLimit = new Date(Date.UTC(+sc.asOf.slice(0, 4) - 4, 0, 1) - 1).toISOString()
-  const calendarStart = historyFrom && historyFrom < sc.from ? (historyFrom > annualLimit ? historyFrom : annualLimit) : sc.from
+  const firstCalendarDate = historyFrom && historyFrom < sc.from ? historyFrom : sc.from
+  const calendarStart = firstCalendarDate > annualLimit ? firstCalendarDate : annualLimit
   const historyKey = JSON.stringify([sc, calendarStart])
   const hasEarlierYears = calendarStart < sc.from
   const years = Array.from({ length: Math.min(5, +sc.asOf.slice(0, 4) - +calendarStart.slice(0, 4) + 1) },
@@ -469,8 +475,9 @@ export function ReturnsCalendar({ sc, returns, historyFrom }: { sc: Scope; retur
   const monthBounds = bounds(selectedYear, historical ? calendarStart : sc.from)
   const activeBounds = historical ? { from: calendarStart, through: sc.asOf } : { from: sc.from, through: sc.asOf }
   const monday = (date: string) => addDays(date, -(new Date(date + 'T00:00:00Z').getUTCDay() + 6) % 7)
-  const weeklyStart = historical ? new Date(Date.parse(monday(addDays(month + '-01', -14)) + 'T00:00:00Z') - 1).toISOString() : activeBounds.from
-  const weeklyEnd = historical ? addDays(monday(addDays(shift(month, 1) + '-01', 14)), 6) + 'T23:59:59.999Z' : activeBounds.through
+  const boundedWeek = historical || Date.parse(activeBounds.through) - Date.parse(activeBounds.from) > 365 * 86_400_000
+  const weeklyStart = boundedWeek ? new Date(Date.parse(monday(addDays(month + '-01', -14)) + 'T00:00:00Z') - 1).toISOString() : activeBounds.from
+  const weeklyEnd = boundedWeek ? addDays(monday(addDays(shift(month, 1) + '-01', 14)), 6) + 'T23:59:59.999Z' : activeBounds.through
   const from = group === 'year' ? calendarStart : granularity === 'Weekly' ? (weeklyStart > activeBounds.from ? weeklyStart : activeBounds.from) : monthBounds.from
   const through = group === 'year' ? sc.asOf : granularity === 'Weekly' ? (weeklyEnd < activeBounds.through ? weeklyEnd : activeBounds.through) : monthBounds.through
   const q = { ...sc, from, through, group: granularity === 'Weekly' ? 'week' : group, currency: sc.asset ? null : sc.currency } as const
@@ -535,7 +542,7 @@ export function ReturnsCalendar({ sc, returns, historyFrom }: { sc: Scope; retur
           </div>
           : pnl?.length ? <div className="heat calendar-periods" role="list" aria-label={group === 'year' ? 'Annual realized P&L' : granularity === 'Weekly' ? 'Weekly realized P&L' : 'Monthly realized P&L'}>
             {pnl.map((entry) => {
-              const values = entry.reporting?.netRealized != null ? [{ asset: sc.currency, ...entry.reporting }] : entry.totals.filter((value) => value.postings)
+              const values = entry.reporting?.netRealized != null ? [{ asset: sc.currency, ...entry.reporting }] : sc.translation ? [{ asset: sc.currency, netRealized: null }] : entry.totals.filter((value) => value.postings)
               return <button type="button" role="listitem" className={cx('heat-c', values.length === 1 && tone(values[0].netRealized))} key={entry.period} aria-label={`${entry.period.length === 10 ? weekLabel(entry.period) : day(entry.period + (entry.period.length === 4 ? '-01-01' : '-01'), entry.period.length === 4 ? { year: 'numeric' } : { month: 'short', year: 'numeric' })}: ${values.map((value) => value.netRealized == null ? value.asset : native(value.netRealized, value.asset)).join(', ')}`} onClick={() => go(entry.period)}>
                 <span className="t3">{granularity === 'Weekly' ? weekLabel(entry.period) : periodLabel(entry.period, sc.asOf, from)}</span>
                 {values.map((value) => <b key={value.asset}>{value.netRealized == null ? `See ${value.asset} activity` : signedMoney((v) => native(v, value.asset))(value.netRealized)}</b>)}
@@ -552,7 +559,7 @@ function DailyRealizedCalendar({ sc, month, onMonth }: { sc: Scope & { through: 
   const last = monthOf(sc.through), earliest = monthOf(periodStart)
   const [sel, setSel] = useState<string | null>(null)
   const whole = !sc.asset
-  const r = useRead(JSON.stringify(['calendar', sc, month]), () => readRealizedCalendar(sc.portfolioId, { month, from: sc.from, asOf: sc.asOf, ...(sc.through === sc.asOf ? {} : { through: sc.through }), asset: sc.asset, currency: whole ? sc.currency : null, venue: sc.venue ?? null, accounts: sc.accounts }))
+  const r = useRead(JSON.stringify(['calendar', sc, month]), () => readRealizedCalendar(sc.portfolioId, { month, from: sc.from, asOf: sc.asOf, ...(sc.through === sc.asOf ? {} : { through: sc.through }), asset: sc.asset, currency: whole ? sc.currency : null, venue: sc.venue ?? null, accounts: sc.accounts, translation: sc.translation }))
   const c = r.value
   // One unit per calendar: the reporting currency for the whole portfolio, the asset for one settlement asset.
   const unit: Money = whole ? (d) => (num(d) == null ? 'Unavailable' : reporting(num(d)!, sc.currency)) : (d) => native(d, sc.asset!)
@@ -576,7 +583,7 @@ function DailyRealizedCalendar({ sc, month, onMonth }: { sc: Scope & { through: 
         <Button size="sm" variant="ghost" aria-label="Next month" disabled={month >= last} onClick={() => { onMonth(shift(month, 1)); setSel(null) }}>Next</Button>
         {c && <span className="t3">Month: {total != null ? <b className={tone(total)}>{signedMoney(unit)(total)}</b>
           : !monthResult?.postings ? <b>{c.days.length ? 'Nothing realized' : 'No activity'}</b>
-            : c.totals.some((value) => value.netRealized != null)
+            : !sc.translation && c.totals.some((value) => value.netRealized != null)
               ? c.totals.filter((value) => value.netRealized != null).map((value) => <b key={value.asset}> {signedMoney((amount) => native(amount, value.asset))(value.netRealized)} </b>)
               : <b>No realized amount available in {whole ? sc.currency : sc.asset}</b>}</span>}
       </div>
@@ -616,7 +623,7 @@ const DAY_PAGE = 25
 function CalendarDay({ sc, d, unit, whole }: { sc: Scope & { through: string }; d: CalendarDate; unit: Money; whole: boolean }) {
   const [page, setPage] = useState(0)
   useEffect(() => setPage(0), [d.day])
-  const q = { day: d.day, from: sc.from, asOf: sc.asOf, ...(sc.through === sc.asOf ? {} : { through: sc.through }), asset: sc.asset, currency: whole ? sc.currency : null, venue: sc.venue ?? null, accounts: sc.accounts, offset: page * DAY_PAGE, limit: DAY_PAGE }
+  const q = { day: d.day, from: sc.from, asOf: sc.asOf, ...(sc.through === sc.asOf ? {} : { through: sc.through }), asset: sc.asset, currency: whole ? sc.currency : null, venue: sc.venue ?? null, accounts: sc.accounts, translation: sc.translation, offset: page * DAY_PAGE, limit: DAY_PAGE }
   const r = useRead(JSON.stringify(['realized-day', sc.portfolioId, q]), () => readRealizedDay(sc.portfolioId, q))
   const [open, setOpen] = useState<Episode | null>(null)
   const [opening, setOpening] = useState<string | null>(null)
@@ -636,9 +643,9 @@ function CalendarDay({ sc, d, unit, whole }: { sc: Scope & { through: string }; 
     {d.partial && <p className="t3">Only part of this day falls within the selected dates.</p>}
     {whole && d.reporting?.postings ? <p className="t3">{d.reporting.netRealized !== null ? signedMoney(unit)(d.reporting.netRealized)
       : d.reporting.knownSubtotal !== null ? signedMoney(unit)(d.reporting.knownSubtotal) + ' (some amounts missing)' : 'No realized amount available in ' + sc.currency}</p> : null}
-    <dl className="conc-stats res-counts">{d.assets.map((a) => <div key={a.asset}><dt>{a.asset}{whole && a.reporting?.netRealized != null ? ` (${unit(a.reporting.netRealized)})` : ''}</dt>
+    {!sc.translation && <dl className="conc-stats res-counts">{d.assets.map((a) => <div key={a.asset}><dt>{a.asset}{whole && a.reporting?.netRealized != null ? ` (${unit(a.reporting.netRealized)})` : ''}</dt>
       <dd className={tone(a.netRealized)}>{a.status === 'executions_without_realization' ? `${count(a.executions, 'execution')}, nothing realized` : a.netRealized != null ? signedMoney((x) => native(x, a.asset))(a.netRealized) : `${count(a.unknownPostings, 'entry')} without a recorded result`}
-        <small className="t3" style={{ display: 'block' }}>{a.status === 'complete' ? `Trading ${native(a.trading, a.asset)}, settlement ${native(a.settlement, a.asset)}, fees and other ${native(a.other, a.asset)}` : ''}{a.executions && a.status !== 'executions_without_realization' ? `${a.status === 'complete' ? '. ' : ''}${count(a.executions, 'execution')}` : ''}</small></dd></div>)}</dl>
+        <small className="t3" style={{ display: 'block' }}>{a.status === 'complete' ? `Trading ${native(a.trading, a.asset)}, settlement ${native(a.settlement, a.asset)}, fees and other ${native(a.other, a.asset)}` : ''}{a.executions && a.status !== 'executions_without_realization' ? `${a.status === 'complete' ? '. ' : ''}${count(a.executions, 'execution')}` : ''}</small></dd></div>)}</dl>}
     {!r.value ? (r.loading ? <div className="skeleton" style={{ height: 60 }} aria-busy="true" aria-label="Loading the day’s activity" /> : <p className="unavailable">Couldn’t load this day’s activity. <button type="button" className="link" onClick={r.retry}>Try again</button></p>)
       : r.value.items.length === 0 ? <p className="t3">No activity for this day in the current view.</p>
         : <>
@@ -649,10 +656,10 @@ function CalendarDay({ sc, d, unit, whole }: { sc: Scope & { through: string }; 
                 <td className="tnum">{p.at.slice(11, 16)}</td>
                 <td>{p.episodes.length && p.instrument ? <button type="button" className="link" disabled={opening === p.eventId} onClick={() => openPosting(p)}>{p.title ?? 'Unnamed market'}</button> : (p.title ?? <span className="t3">{venueName(p.venue)} account</span>)}
                   <small className="t3" style={{ display: 'block' }}>{p.outcome ? `${p.outcome.toUpperCase()} on ` : ''}{venueName(p.venue)} ({p.asset})</small></td>
-                <td>{POSTING_LABEL[p.type] ?? p.type.replaceAll('_', ' ')}{p.fee != null && p.feeAsset && p.feeAsset !== p.asset && <small className="t3" style={{ display: 'block' }}>{native(p.fee, p.feeAsset)} fee paid in another currency</small>}{p.kind === 'execution' && <small className="t3" style={{ display: 'block' }}>Trade with no realized gain or loss</small>}</td>
+                <td>{POSTING_LABEL[p.type] ?? p.type.replaceAll('_', ' ')}{!sc.translation && p.fee != null && p.feeAsset && p.feeAsset !== p.asset && <small className="t3" style={{ display: 'block' }}>{native(p.fee, p.feeAsset)} fee paid in another currency</small>}{p.kind === 'execution' && <small className="t3" style={{ display: 'block' }}>Trade with no realized gain or loss</small>}</td>
                 <td className="r tnum">{q === 0 ? '—' : `${q > 0 ? '+' : '−'}${Math.abs(q)}`}</td>
                 <td className="r tnum">{p.price ?? '—'}</td>
-                <td className={cx('r tnum', tone(p.realized))}>{p.kind === 'execution' ? '' : p.resultKnown === false ? <span className="t3">result not recorded</span> : signedMoney((x) => native(x, p.asset))(p.realized)}</td>
+                <td className={cx('r tnum', tone(p.realized))}>{p.kind === 'execution' ? '' : p.resultKnown === false ? <span className="t3">result not recorded</span> : sc.translation ? (p.reporting?.realized == null ? '—' : signedMoney(unit)(p.reporting.realized)) : signedMoney((x) => native(x, p.asset))(p.realized)}</td>
               </tr> })}</tbody>
           </table></div>
           <div className="foot"><span className="t3">{count(r.value.total, 'posting')}{complete ? '. The realized amounts add up to the day’s result.' : '. Some entries have no realized amount in this view.'}</span>

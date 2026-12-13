@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { Decimal } from 'decimal.js'
 import { replayAccounting } from '../src/accounting/ledger.js'
 import type { Evidence, FinancialObservation } from '../src/accounting/model.js'
-import { dailyRealized, mondayUtc, episodeMembership, episodeStatistics, executionActivity, executionAmount, executionDates, positionEpisodes, realizedDayStatistics, realizedPostings, realizedTotal, sourceRecordKey } from '../src/analytics/episodes.js'
+import { cumulativeTradingRealized, directionalEpisodeStatistics, tradingUnrealized, dailyRealized, mondayUtc, episodeMembership, episodeStatistics, executionActivity, executionAmount, executionDates, positionEpisodes, realizedDayStatistics, realizedPostings, realizedTotal, sourceRecordKey } from '../src/analytics/episodes.js'
 
 const at = (day: number, hour: number) => `2026-11-${String(day).padStart(2, '0')}T${String(hour).padStart(2, '0')}:00:00.000Z`
 type Row = Partial<FinancialObservation> & { id: string; timestamp: string; type: FinancialObservation['type'] }
@@ -448,4 +448,58 @@ describe('closed episode ratios and streaks', () => {
 it('assigns December and January postings to the same UTC week', () => {
   expect(['2025-12-29', '2025-12-31', '2026-01-01', '2026-01-04'].map(mondayUtc)).toEqual(Array(4).fill('2025-12-29'))
   expect(mondayUtc('2026-01-05')).toBe('2026-01-05')
+})
+
+describe('trade-derived results without a cash-account history', () => {
+  const trades = [
+    ev(buy('a-open', at(2, 1), 'A', '100', '0.4')),
+    ev(sell('a-close', at(3, 1), 'A', '100', '0.7')),
+    ev(buy('b-open', at(4, 1), 'B', '100', '0.3')),
+    ev(sell('b-close', at(5, 1), 'B', '100', '0.1')),
+    ev(buy('c-open', at(6, 1), 'C', '100', '0.25')),
+    ev({ id: 'c-refund', timestamp: at(7, 1), type: 'settlement', instrument: 'C', quantity: '100', price: '0.25' }),
+    ev(buy('d-open', at(8, 1), 'D', '100', '0.5')),
+  ]
+  const asOf = at(8, 3)
+  const from = at(1, 0)
+  const identity = (_asset: string, _at: string, value: string | null) => value
+
+  it('retains realized results with or without an open mark', () => {
+    const mark = ev({ id: 'd-mark', timestamp: at(8, 2), type: 'mark', instrument: 'D', price: '0.65' })
+    const marked = run([...trades, mark], asOf)
+    const missing = run(trades, asOf)
+    for (const { state, episodes } of [marked, missing]) {
+      const result = cumulativeTradingRealized(state, { from, asOf, translate: identity })
+      expect(result).toMatchObject({ amount: '10', known: 3, missing: 0 })
+      expect(result.points.map((point) => point.amount)).toEqual(['0', '30', '10', '10', '10'])
+      expect(directionalEpisodeStatistics(episodes.filter((row) => row.status === 'closed')))
+        .toMatchObject({ eligible: 3, profitable: 1, losing: 1, breakeven: 1 })
+    }
+    expect(tradingUnrealized(marked.state, undefined, asOf, identity)).toBe('15')
+    expect(tradingUnrealized(missing.state, undefined, asOf, identity)).toBeNull()
+  })
+
+  it('uses the same cutoff rate for all recognized postings', () => {
+    const { state } = run(trades, asOf)
+    const translate = (_asset: string, cutoff: string, value: string | null) => cutoff === asOf && value !== null
+      ? new Decimal(value).mul('0.8').toFixed() : null
+    expect(cumulativeTradingRealized(state, { from, asOf, translate })).toMatchObject({ amount: '8', missing: 0 })
+  })
+})
+
+it('preserves a cross-year lifecycle and does not replay the same source record twice', () => {
+  const old = ev(buy('long-entry', '2023-12-31T12:00:00.000Z', 'A', '100', '0.4'))
+  const first = ev(sell('partial', '2024-01-01T10:00:00.000Z', 'A', '40', '0.7'))
+  const final = ev(sell('final', '2026-01-02T10:00:00.000Z', 'A', '60', '0.5'))
+  const opening = ev({ id: 'qualified-opening', type: 'opening_inventory', timestamp: '2023-12-31T00:00:00.000Z' }, 'manual')
+  const evidence = [opening, old, first, first, final]
+  const asOf = '2026-01-02T23:59:59.999Z'
+  const state = replayAccounting(evidence, asOf)
+  const episodes = positionEpisodes(state, evidence, () => true)
+  expect(episodes.filter((episode) => episode.status === 'closed')).toHaveLength(1)
+  const realized = cumulativeTradingRealized(state, {
+    from: '2023-12-31T00:00:00.000Z', asOf, translate: (_asset, _at, value) => value,
+  })
+  expect(realized).toMatchObject({ amount: '18', known: 2, missing: 0 })
+  expect(realized.points.map((point) => point.amount)).toEqual(['0', '12', '18'])
 })

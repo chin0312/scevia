@@ -28,7 +28,7 @@ export type OverlapView = (typeof OVERLAP_VIEWS)[number]
 export interface OverlapLevel { id: string; title: string; help: string; empty: string; rows: { key: string; label: ReactNode; detail: ReactNode; amount?: ReactNode; onOpen?: () => void }[]; unavailable?: string | null }
 
 /** Card shell with the views as tabs. Each view's content is supplied by the page. */
-export function OverlapExplorer({ sub, render, right, relationshipAnchor }: { sub?: string; render: (v: OverlapView) => ReactNode; right?: ReactNode; relationshipAnchor?: boolean }) {
+export function OverlapExplorer({ sub, render, right, relationshipAnchor, views = OVERLAP_VIEWS }: { sub?: string; render: (v: OverlapView) => ReactNode; right?: ReactNode; relationshipAnchor?: boolean; views?: readonly OverlapView[] }) {
   const [view, setView] = useState<OverlapView>(relationshipAnchor && location.hash === '#rel' ? 'Relationships' : 'Within portfolio')
   useEffect(() => {
     if (!relationshipAnchor) return
@@ -39,9 +39,9 @@ export function OverlapExplorer({ sub, render, right, relationshipAnchor }: { su
   return (
     <Card id="overlap">
       {relationshipAnchor && <span id="rel" className="anchor" onFocus={() => setView('Relationships')} />}
-      <CardHeader title="Overlap and relationships" sub={sub} right={right} info="Each view answers a different question. A position can appear in several overlap levels, so their amounts are never added together." />
+      <CardHeader title={views === OVERLAP_VIEWS ? "Overlap and relationships" : "Exposure overlap"} sub={sub} right={right} info="Each view answers a different question. A position can appear in several overlap levels, so their amounts are never added together." />
       <div className="card-b overlap">
-        <Tabs label="Overlap views" options={OVERLAP_VIEWS} value={view} onChange={setView} />
+        <Tabs label="Overlap views" options={views} value={view} onChange={setView} />
         <div className="ov-body">{render(view)}</div>
       </div>
     </Card>

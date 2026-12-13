@@ -131,8 +131,11 @@ test('Analytics: trading statistics and the daily realized calendar read the bac
   const asset = (a: string, status: string, net: string | null, rep: string | null) => ({ asset: a, status, netRealized: net, trading: net ?? '0', settlement: '0', other: '0',
     postings: status === 'executions_without_realization' ? 0 : 1, unknownPostings: 0, executions: 1, reporting: { netRealized: rep, missingReference: rep == null ? 1 : 0 } })
   const calls = await backend(page, (path, q) => {
+    if (path.endsWith('/analytics/reporting-performance')) return { status: 503, body: { error: { code: 'unavailable' } } }
     if (path.endsWith('/analytics/position-episodes')) return { body: { from: q.get('from'), asOf: q.get('asOf'), reportingCurrency: 'USD',
-      activity: { reportingVolume: { total: '20', complete: true }, executions: [{ asset: 'USDC', executions: 4, buys: 2, sells: 2, completeSetConversions: 0, excludedUnposted: 0, distinctInstruments: 2, activeDays: 3,
+      tradingRealized: { amount: '4', known: 1, missing: 0, net: null, unrealized: null, unrealizedChange: null,
+        points: [{ at: q.get('from'), amount: '0' }, { at: q.get('asOf'), amount: '4' }] },
+      activity: { reportingVolume: { total: '20', complete: true, sides: { buy: { amount: '10', complete: true }, sell: { amount: '10', complete: true } } }, executions: [{ asset: 'USDC', executions: 4, buys: 2, sells: 2, completeSetConversions: 0, excludedUnposted: 0, distinctInstruments: 2, activeDays: 3,
         firstExecutionAt: '2026-12-02T10:00:00Z', lastExecutionAt: '2026-12-04T10:00:00Z',
         volume: { total: '20', buy: '10', sell: '10', measuredExecutions: 4, unavailableExecutions: 0, completeness: 'complete', qualification: 'recorded' },
         amountEvidence: [{ evidence: 'provider_reported', executions: 4, volume: '20' }], fees: { knownExecutionFees: '0.2', executionsWithUnknownFee: 0, completeness: 'complete' },
@@ -153,6 +156,11 @@ test('Analytics: trading statistics and the daily realized calendar read the bac
   })
   await openDemo(page, '/analytics')
   const card = page.locator('#performance-report')
+  await expect(card.locator('.hl-tile', { hasText: 'Realized P&L' })).toContainText('+$4.00')
+  await expect(card.getByRole('tab', { name: 'Realized P&L' })).toHaveAttribute('aria-selected', 'true')
+  await expect(card.getByRole('table', { name: 'Trading highlights' })).toContainText('50%')
+  await expect(page.locator('#closed-positions')).not.toHaveAttribute('open', '')
+  expect(calls.some((call) => call.includes('view=items'))).toBe(false)
   await expect(page.locator('#performance')).toContainText('Closed positions')
   const details = page.locator('#trading-detail')
   await expect(details).not.toHaveAttribute('open', '')
@@ -161,21 +169,21 @@ test('Analytics: trading statistics and the daily realized calendar read the bac
   await expect(details.getByRole('row', { name: /^Profit factor/ })).toContainText('1.64')
   await expect(details.getByRole('row', { name: /^Position win rate/ })).toContainText('50%')
   const statsTable = details.getByRole('table', { name: 'Trading activity and daily results' })
-  await expect(statsTable.getByRole('row', { name: /^Buy volume/ })).toContainText('10.00 USDC')
-  await expect(statsTable.getByRole('row', { name: /^Sell volume/ })).toContainText('10.00 USDC')
+  await expect(statsTable.getByRole('row', { name: /^Buy volume/ })).toContainText('$10.00')
+  await expect(statsTable.getByRole('row', { name: /^Sell volume/ })).toContainText('$10.00')
   await expect(statsTable).not.toContainText('·')
   expect(await card.evaluate((el) => Boolean(el.compareDocumentPosition(document.querySelector('#pnl-calendar')!) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true)
   const cal = page.locator('#pnl-calendar')
   // A day without a USD reference has no figure; a day before the Analytics period can't be opened.
   await expect(cal.getByRole('gridcell', { name: /^Dec 6, 2026: result in the day breakdown, incomplete/ })).toContainText('View')
   await expect(cal.getByRole('gridcell', { name: /^Dec 2, 2026: outside the period/ })).toBeDisabled()
-  await expect(cal).toContainText('+1.00 USDC')
+  await expect(cal).not.toContainText('+1.00 USDC')
   await cal.getByRole('gridcell', { name: /^Dec 6, 2026/ }).click()
-  await expect(cal).toContainText('+1.00 USDC')
+  await expect(cal).not.toContainText('+1.00 USDC')
   const postings = cal.getByRole('table', { name: /^Postings on Dec 6, 2026/ })
   await expect(postings.getByRole('row')).toHaveCount(3)
-  await expect(postings).toContainText('+0.40 USDC')
-  await expect(postings).toContainText('+0.60 USDC')
+  await expect(postings.locator('tbody tr').first().locator('td').last()).toHaveText('—')
+  await expect(postings.locator('tbody tr').last().locator('td').last()).toHaveText('—')
   // Statistics read the summary view once; the calendar is bounded by the same period.
   expect(calls.some((c) => c.includes('position-episodes?') && c.includes('view=summary'))).toBe(true)
   expect(calls.some((c) => c.includes('realized-calendar?') && c.includes('month=2026-12') && c.includes('from='))).toBe(true)
@@ -338,8 +346,8 @@ test('Analytics: older history loads only through the annual calendar and drills
     }
   })
   await openDemo(page, '/analytics')
-  await page.getByRole('radio', { name: 'Recent history', exact: true }).click()
-  await expect(page.getByText('Page reports cover up to one year.', { exact: false })).toBeVisible()
+  await page.getByRole('radio', { name: 'All', exact: true }).click()
+  await expect(page.getByText('Trading statistics use all recorded history.', { exact: false })).toBeVisible()
   const calendar = page.locator('#pnl-calendar')
   await expect(calendar.getByRole('radio', { name: 'Daily' })).toBeChecked()
   expect(calls.some((call) => call.includes('/analytics/realized-periods'))).toBe(false)
@@ -347,7 +355,7 @@ test('Analytics: older history loads only through the annual calendar and drills
   await calendar.getByRole('listitem').filter({ hasText: '2025' }).click()
   await expect(calendar.getByRole('radio', { name: 'Monthly' })).toBeChecked()
   await expect(calendar.getByRole('listitem', { name: /Mar 2025/ })).toBeVisible()
-  expect(calls.some((call) => call.includes('/analytics/realized-periods') && call.includes('group=year') && call.includes('2024-01-01'))).toBe(true)
+  expect(calls.some((call) => call.includes('/analytics/realized-periods') && call.includes('group=year') && call.includes('2023-12-31T23%3A59%3A59.999Z'))).toBe(true)
   expect(calls.some((call) => call.includes('/analytics/realized-periods') && call.includes('group=month') && call.includes('2025-12-31'))).toBe(true)
 })
 
@@ -408,7 +416,7 @@ test('Risk: reviewed payouts remain visible without a cost basis or current valu
   await expect(settlement).not.toContainText(/Today|Settlement P&L|Change from current value/)
 })
 
-test('Overlap: compare portfolios reads the backend weighted overlap; relationships come from reviewed event detail', async ({ page }) => {
+test('Overlap: compares backend weighted exposure and offers correlation without standalone relation tabs', async ({ page }) => {
   const btcEvent = { event: { id: fx.BTC.event, providerCode: 'hyperliquid', name: fx.BTC.title }, identity: { kind: 'canonical', nativeId: 'btc' }, navigation: { kind: 'venue', url: 'https://app.hyperliquid.xyz/' }, markets: [],
     relationships: [{ eventAId: fx.BTC.event, eventBId: fx.HYPE.event, relationshipClass: 'mutually_exclusive', review: 'confirmed' }] }
   // Held events' details are read together (one batch); only the BTC event is readable.
@@ -423,7 +431,7 @@ test('Overlap: compare portfolios reads the backend weighted overlap; relationsh
       rows: [{ id: 'e1', leftWeight: '0.42', rightWeight: '0.5', sharedWeight: '0.42' }] } } : undefined))
   await openDemo(page, '/risk')
   const card = page.locator('#overlap')
-  await expect(card.getByRole('tablist', { name: 'Overlap views' }).getByRole('tab')).toHaveText(['Within portfolio', 'Compare events and markets', 'Compare portfolios', 'Relationships', 'Correlation'])
+  await expect(card.getByRole('tablist', { name: 'Overlap views' }).getByRole('tab')).toHaveText(['Within portfolio', 'Compare portfolios', 'Correlation'])
   // Classification follows the backend's subject and exact position keys, even when the titles differ.
   await card.getByRole('radiogroup', { name: 'Overlap level' }).getByRole('radio', { name: 'Underlying' }).click()
   await expect(card).toContainText('NBA')
@@ -432,16 +440,6 @@ test('Overlap: compare portfolios reads the backend weighted overlap; relationsh
   await expect(card.locator('.ov-big').first()).toHaveText('42.0%')
   await expect(card).toContainText('Known subset')
   expect(calls.some((c) => c.startsWith('POST ') && c.includes('/analytics/overlap'))).toBe(true)
-  await card.getByRole('tab', { name: 'Relationships' }).click()
-  await expect(card).toContainText('Blank cells have no recorded relationship.')
-  // One event's detail was answered with a reviewed relationship; the other couldn't be read and stays unknown.
-  expect(calls.some((c) => c === `GET market-events/${fx.BTC.event}` || (c.startsWith('GET market-events/details') && c.includes(fx.BTC.event)))).toBe(true)
-  await expect(card).toContainText('couldn’t be checked.')
-  await card.getByRole('button', { name: /Mutually exclusive|exclusive/i }).first().click()
-  await expect(card.getByRole('region', { name: 'Relationship evidence' })).toBeVisible()
-  await card.getByRole('button', { name: 'Show affected positions' }).click()
-  await expect(page.getByRole('dialog')).toContainText('Affected positions')
-  await page.keyboard.press('Escape')
   await card.getByRole('tab', { name: 'Correlation' }).click()
   // The fixture's markets aren't catalog UUIDs, so no canonical instrument is known: nothing is compared or estimated.
   await expect(card).toContainText('nothing is carried forward or interpolated')

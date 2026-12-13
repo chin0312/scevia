@@ -413,7 +413,7 @@ export default function LiveScenarioLab() {
       setVb(researchBuckets(example))
       exampleAsOf.current = asOf
       exampleTargets.current = variantAmounts(example, base)
-      exampleCats.current = new Map(example.markets.map((m) => [m.instrument, m.category] as const))
+      exampleCats.current = new Map(example.markets.flatMap((m) => m.category ? [[m.instrument, m.category] as const] : []))
       setResearch({ example, variant: base.id, archived })
       setAdded(example.markets.map((m) => m.instrument)); setAddedAsset(Object.fromEntries(example.markets.map((m) => [m.instrument, m.asset])))
       setStage('Build'); setAutoStart(true); setIndep({ busy: false, error: null })

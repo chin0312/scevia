@@ -364,6 +364,57 @@ const median = (values: Dec[]) => {
 
 type EpisodeResult = { episode: Episode; net: string | null; gross: string | null; cost: string | null; fees: string | null }
 
+export function directionalEpisodeStatistics(episodes: Episode[]) {
+  const rows = episodes.map((episode) => ({ episode, net: episode.netRealized, gross: null, cost: null, fees: null }))
+  const known = rows.flatMap(({ episode, net }) => episode.eligibility === 'eligible' && net !== null ? [new D(net)] : [])
+  const profitable = known.filter((value) => value.gt(0)).length
+  return {
+    eligible: known.length,
+    profitable,
+    losing: known.filter((value) => value.lt(0)).length,
+    breakeven: known.filter((value) => value.isZero()).length,
+    winRate: known.length ? new D(profitable).div(known.length).toFixed() : null,
+    streaks: episodeStreaks(rows, true),
+  }
+}
+
+/** Accumulate recognized trading postings in UTC order. Cash transfers and account-level rewards are excluded. */
+export function cumulativeTradingRealized(state: State, options: { from: string; asOf: string; asset?: string | undefined; translate: Translate }) {
+  const daily = new Map<string, { amount: InstanceType<typeof D>; known: number; missing: number }>()
+  for (const posting of realizedPostings(state, { from: new Date(Date.parse(options.from) + 1).toISOString(), through: options.asOf, asset: options.asset, tradingOnly: true })) {
+    if (posting.kind === 'execution') continue
+    const row = daily.get(posting.day) ?? { amount: new D(0), known: 0, missing: 0 }
+    const value = options.translate(posting.leg.asset, options.asOf, posting.realized)
+    if (value === null) row.missing++
+    else { row.amount = row.amount.plus(value); row.known++ }
+    daily.set(posting.day, row)
+  }
+  let total = new D(0), known = 0, missing = 0
+  const points: { at: string; amount: string | null }[] = [{ at: options.from, amount: '0' }]
+  for (const [day, row] of [...daily].sort(([left], [right]) => left.localeCompare(right))) {
+    total = total.plus(row.amount)
+    known += row.known
+    missing += row.missing
+    const end = day + 'T23:59:59.999Z'
+    points.push({ at: end < options.asOf ? end : options.asOf, amount: known ? total.toFixed() : null })
+  }
+  const amount = known ? total.toFixed() : null
+  if (daily.size && points.at(-1)?.at !== options.asOf) points.push({ at: options.asOf, amount })
+  return { amount, known, missing, points: daily.size ? points : [] }
+}
+
+export function tradingUnrealized(state: State, asset: string | undefined, at: string, translate: Translate) {
+  let total = new D(0)
+  for (const holding of state.holdings) {
+    if ((asset && holding.asset !== asset) || !new D(holding.quantity).gt(0)) continue
+    if (holding.quantityStatus === 'partial') return null
+    const value = translate(holding.asset, at, holding.trackedPerformance.netUnrealized)
+    if (value === null) return null
+    total = total.plus(value)
+  }
+  return total.toFixed()
+}
+
 function episodeStreaks(rows: EpisodeResult[], complete: boolean) {
   const empty = { longestWin: null, longestLoss: null, current: null }
   if (!complete || rows.some(({ episode }) => episode.history !== 'declared_complete')) return { ...empty, reason: 'history_incomplete' }
@@ -455,13 +506,14 @@ export type PostingKind = 'execution' | 'trading' | 'settlement' | 'other'
  *  settlement entitlements and paper settlement corrections (settlement), standalone fees, rebates and rewards with a
  *  posted result (other), plus buys as executions without a result. A redemption pays an entitlement already
  *  recognized at settlement and is never a posting. A merge is one posting, on its conversion leg. */
-export function realizedPostings(state: State, options: { from: string; through: string; asset?: string | null | undefined }) {
+export function realizedPostings(state: State, options: { from: string; through: string; asset?: string | null | undefined; tradingOnly?: boolean | undefined }) {
   const events = new Map(state.events.map((row) => [row.economicId, row]))
   const result: Array<{ day: string; kind: PostingKind; event: Event; leg: Leg; realized: string | null; known: boolean }> = []
   const seen = new Set<string>()
   for (const leg of state.ledger as Leg[]) {
     const event = events.get(leg.eventId)
     if (!event || event.timestamp < options.from || event.timestamp > options.through || (options.asset && leg.asset !== options.asset)) continue
+    if (options.tradingOnly && ['deposit', 'withdrawal', 'reward'].includes(event.type)) continue
     const day = event.timestamp.slice(0, 10)
     if (event.type === 'buy') {
       if (leg.asset === event.asset && leg.instrument && !seen.has(leg.eventId)) { seen.add(leg.eventId); result.push({ day, kind: 'execution', event, leg, realized: null, known: true }) }
@@ -494,7 +546,7 @@ export function realizedTotal(rows: { postings: number; missing: number; knownSu
 
 /** Realized postings per UTC day in [from, through]. A posting with an unknown result marks its day incomplete;
  *  nothing becomes zero. A day with only buys has executions without realization. */
-export function dailyRealized(state: State, options: { from: string; through: string; asset?: string | null | undefined; translate?: Translate | undefined }) {
+export function dailyRealized(state: State, options: { from: string; through: string; asset?: string | null | undefined; translate?: Translate | undefined; tradingOnly?: boolean | undefined }) {
   type Day = { day: string; assets: Map<string, { net: Dec; trading: Dec; settlement: Dec; other: Dec; postings: number; unknown: number; executions: number; reporting: Dec; missingReference: number }> }
   const days = new Map<string, Day>()
   const slot = (day: string, asset: string) => {

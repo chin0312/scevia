@@ -29,7 +29,7 @@ import { LiveNotices, Unavailable, contract, day, heldTitle, instant, marketTitl
 const RAIL: RailSection[] = [
   { id: 'summary', label: 'Exposure summary', icon: 'home' },
   { id: 'exposure', label: 'Concentration', icon: 'bars', children: [{ id: 'conc', label: 'Breakdown' }, { id: 'curve', label: 'Concentration profile' }] },
-  { id: 'overlap', label: 'Overlap and relationships', icon: 'compare', children: [{ id: 'rel', label: 'Relationships' }] },
+  { id: 'overlap', label: 'Exposure overlap', icon: 'compare' },
   { id: 'calendar', label: 'Resolution calendar', icon: 'cal' },
   { id: 'settlement-area', label: 'Settlement analysis', icon: 'table' },
 ]

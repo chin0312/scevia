@@ -7,13 +7,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { LivePositionDetail } from './PositionDetail'
-import { ClosedPositions } from './Episodes'
+import { ClosedPositions, useTradingSummary } from './Episodes'
 import { BackendRecordDetail, DataSourcesCard, TransactionHistory, useBackendRecords } from '../../components/PortfolioSidebar'
 import { LiveHoldingActions } from '../../components/HoldingActions'
 import { listAccounts } from '../../data/live/records'
 import { readAllocation } from '../../data/live/allocationHistory'
 import { readAssetPerformance, readReportingPerformance, readResolved } from '../../data/live/research'
-import { scopeCash, committedShare as shareOf, completeAllocation, currentPnl, lifetimePnl, pnlOf, portfolioValue, venueValue } from './overviewFigures'
+import { scopeCash, committedShare as shareOf, completeAllocation, lifetimePnl, pnlOf, portfolioValue, venueValue } from './overviewFigures'
 import type { InstrumentRow, ValuedHolding } from '../../data/live/contracts'
 import type { LiveScope } from '../../data/liveWorkspace'
 import { Donut, LineChart } from '../../components/charts'
@@ -65,6 +65,11 @@ export default function LiveOverview() {
   const asset = scope?.asset ?? null
   const inScope = useMemo(() => (all ? scopes : scope ? [scope] : []), [all, scopes, scope])
   const start = snapshot.historyStart
+  const trading = useTradingSummary(start && start <= v.asOf ? {
+    portfolioId: live.portfolioId, from: new Date(Date.parse(start) - 1).toISOString(), asOf: v.asOf,
+    asset: null, venue, currency: cur, translation: 'cutoff',
+    revision: JSON.stringify([snapshot.summary.mode, snapshot.financialRevision, snapshot.marketRevision]),
+  } : null)
   const money = (d: string | number | null | undefined) => { const n = typeof d === 'number' ? d : num(d); return n == null ? '—' : whole ? reporting(n, cur) : native(String(n), asset!) }
   const smoney = (d: string | number | null | undefined) => { const n = typeof d === 'number' ? d : num(d); return n == null ? '—' : `${n > 0 ? '+' : ''}${money(n)}` }
 
@@ -81,7 +86,6 @@ export default function LiveOverview() {
   const lifetime = useRead(rpQ(allFrom), () => readReportingPerformance(live.portfolioId, { from: allFrom!, asOf: v.asOf, currency: cur }))
   const rp = consolidated.value, rpAll = lifetime.value
   const perf = scope?.performance.ok ? scope.performance.value : null
-  const nativeRp = asset && rpAll ? rpAll.native.find((n) => n.asset === asset) ?? null : null
 
   // Holdings across the scope, each in its own asset, described by its asset's exposure.
   const held: Held[] = useMemo(() => inScope.flatMap((sc) => {
@@ -91,7 +95,6 @@ export default function LiveOverview() {
   }), [inScope, v.holdings])
   const events = useBareEventNames(held.map((x) => ({ title: x.d?.title ?? null, event: x.d?.event ?? null, venue: x.d?.venue ?? null })))
   const title = (d: InstrumentRow | null) => heldTitle(d?.title, d?.event ? events.get(d.event) : null) ?? 'Unnamed market'
-  const closed = useMemo(() => v.holdings.filter((h) => (!asset || all || h.asset === asset) && (!venue || h.venue === venue) && num(h.quantity) === 0 && num(h.pendingQuantity) === 0 && h.quantityStatus !== 'partial'), [v.holdings, asset, all, venue])
   const exposures = inScope.flatMap((sc) => (sc.exposure.ok ? [{ sc, e: sc.exposure.value }] : []))
   const exposureFailures = inScope.filter((sc) => !sc.exposure.ok)
   const staleMarks = held.filter((x) => x.h.markStatus === 'stale' || x.h.mark == null).length
@@ -152,16 +155,17 @@ export default function LiveOverview() {
   const cashRows = scopeCash(v.cash, { all, asset, venue })
   // Current venue valuation sums the tracking endpoint's complete account values
   // within a single denomination. Historical chart marks follow their own policy.
-  const sharedAsset = !!venue && !!scope && live.scopes.find((x) => x.asset === scope.asset)?.accounts.join(',') !== scope.accounts.join(',')
   const nativeTotal = venue ? venueValue(cashRows) : group?.complete ? group.value : null
   // Only a complete valuation is the Portfolio Value; a known subtotal stays a labelled qualification.
   const heroValue = portfolioValue(whole, total, nativeTotal)
   const marked = rpAll?.tracked?.markedValue
   const cashValue = whole ? (rpAll?.endingValue != null && marked?.knownSubtotal != null && !marked.unavailablePositions ? num(rpAll.endingValue)! - num(marked.knownSubtotal)! : null)
     : cashRows.every((c) => c.balance != null) && cashRows.length ? cashRows.reduce((a, c) => a + num(c.balance)!, 0) : null
-  const ownTracked = (m: 'netRealized' | 'netUnrealized') => perf?.trackedHoldings?.[m] ?? null
-  const realized = whole ? rpAll?.tracked?.netRealized ?? null : sharedAsset ? ownTracked('netRealized') : nativeRp?.netRealized ?? null
-  const unrealized = whole ? rpAll?.tracked?.netUnrealized ?? null : sharedAsset ? ownTracked('netUnrealized') : nativeRp?.netUnrealized ?? null
+  const tradingAmounts = trading.value?.tradingRealized
+  const tradingMoney = (value: string | null | undefined) => {
+    const n = num(value)
+    return n == null ? '—' : (n > 0 ? '+' : '') + reporting(n, cur)
+  }
   const committedTotal = completeAllocation(basisPoint) ? num(basisPoint!.denominator) : null
   const committedShare = shareOf(basisPoint, heroValue)
   const missingRefs = (rep.valuation?.reporting.components ?? []).filter((c) => c.availability !== 'identity' && c.availability !== 'available').map((c) => c.asset).filter((a, i, l) => l.indexOf(a) === i)
@@ -296,10 +300,12 @@ export default function LiveOverview() {
         </div>
 
         <div className="tiles">
-          <Tile label="Realized P&L" info="Closed and resolved positions, after fees, from the backend’s accounting." value={lifetime.loading ? '…' : smoney(currentPnl(whole, total, realized))} tone={tone(currentPnl(whole, total, realized))}
-            foot={realized?.unavailablePositions ? `${count(realized.unavailablePositions, 'position')} not included` : closed.length ? 'After fees' : 'No closed positions yet'} />
-          <Tile label="Unrealized P&L" info="Open positions at mark price minus cost basis. Cost basis includes fees paid on those purchases, so unrealized P&L is after acquisition fees." value={lifetime.loading ? '…' : smoney(currentPnl(whole, total, unrealized))} tone={tone(currentPnl(whole, total, unrealized))}
-            foot={unrealized?.unavailablePositions ? `${count(unrealized.unavailablePositions, 'position')} without a mark` : `${count(held.length, 'open position')}, after purchase fees`} />
+          <Tile label="Realized P&L" info="Recognized sales and settlements after fees, translated at the portfolio’s reporting cutoff."
+            value={trading.loading ? '…' : tradingMoney(tradingAmounts?.amount)} tone={tone(tradingAmounts?.amount)}
+            foot={tradingAmounts?.missing ? 'Known trading results' : 'All recorded trades'} />
+          <Tile label="Unrealized P&L" info="The marked value of current holdings minus their remaining cost basis, including acquisition fees."
+            value={trading.loading ? '…' : tradingMoney(tradingAmounts?.unrealized)} tone={tone(tradingAmounts?.unrealized)}
+            foot={`${count(held.length, 'open position')}, after purchase fees`} />
           <Tile label="Capital committed" info="Cost basis of open positions, including purchase fees: what you’d lose if every open contract resolved against you." value={committedTotal != null ? money(committedTotal) : committed.loading ? '…' : '—'}
             foot={committedShare != null ? `${fmtRatio({ unit: 'ratio', value: committedShare }, 0)} of portfolio value` : committed.error ?? undefined} />
           <Tile label={paper ? 'Virtual cash' : 'Cash'} info="Cash per account from the backend’s accounting; in the whole portfolio, the reported value minus the marked value of open positions." value={cashValue != null ? money(cashValue) : lifetime.loading ? '…' : '—'}
