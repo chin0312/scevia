@@ -133,7 +133,8 @@ Production acceptance: see `BENCHMARKS.md` (Production acceptance).
 - **Health.** `GET /opsz/tracking` reports per-provider held, open, fresh and failing quotes with classified reasons, FX source status (last attempt, last success, last observation, consecutive failures) and recovery job counts. `GET /v1/portfolios/:id/tracking/readiness` gives the user-facing state.
 - **Priority.** Quotes are claimed by deadline: held quotes nearing expiry, held quotes missing or failed, markets changing lifecycle, other held markets, then watchlists and research. Request success and quote success are recorded separately, and rate limits honour `Retry-After`.
 - **Recovery.** Gap detection runs every 15 minutes per portfolio and enqueues durable `history_recovery_jobs`. Jobs are leased (five minutes), resume after a restart and back off on errors; refusals are unsupported, empty histories are exhausted and reopened after 24 hours (at most three attempts). See METHODOLOGY › Continuous tracking.
-- **Retention.** `MARKET_TRACKING_RETENTION_DAYS` and `FX_REFERENCE_RETENTION_DAYS` set the full-resolution window; older intraday rows are compacted to the last observation per day, never deleted wholesale.
+- **Retention.** `MARKET_TRACKING_RETENTION_DAYS` and `FX_REFERENCE_RETENTION_DAYS` set the full-resolution window; older intraday rows are compacted to the last observation per series (instrument, source, method) and day, never deleted wholesale.
+- **Operations health.** `GET /opsz/tracking` is served only with the deployment's `OPERATIONS_TOKEN` as a bearer token (404 otherwise).
 
 ### PR #24 integration contract
 
