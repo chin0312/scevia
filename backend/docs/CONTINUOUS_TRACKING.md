@@ -9,7 +9,7 @@ Before enabling, record the provider permissions for collection, frequency, rete
 Run `npm run db:migrate` locally. Set the existing provider-specific gates and then set:
 
 - `CONTINUOUS_TRACKING_ENABLED=YES` on the loopback development server.
-- `MARKET_TRACKING_RETENTION_DAYS` to the approved integer duration from 1 through 366. The bounded cleanup deletes expired shared references only. Saved scenario inputs are frozen. Historical requests can lose coverage once an eligible observation expires.
+- `MARKET_TRACKING_RETENTION_DAYS` to the approved integer duration from 1 through 366. Beyond it, intraday shared references are compacted to the last original observation per instrument and UTC day; archival daily series are never removed, so historical valuation keeps its daily references. Saved scenario inputs are frozen.
 - `MARKET_TRACKING_INTERVAL_MS` and `ACCOUNT_TRACKING_INTERVAL_MS` for approved cadence. Defaults are five and fifteen minutes respectively. History jobs use four times the account interval before retry backoff.
 - `TRACKED_PROVIDER_ACCOUNT_IDS` to an optional comma-delimited list of approved, owned source UUIDs. Kalshi additionally requires the established account and credential binding. A CSV bucket has no account poll.
 

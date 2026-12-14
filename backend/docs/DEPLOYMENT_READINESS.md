@@ -66,7 +66,7 @@ These flags apply only to externally authenticated hosted_demo or production pro
 | Jupiter Prediction | HOSTED_JUPITER_POLYMARKET_AUTHORIZED and HOSTED_JUPITER_KALSHI_AUTHORIZED with JUPITER_API_KEY. Both upstream approvals are needed because the existing service exposes both families. Public historical execution collection also needs HOSTED_JUPITER_EXECUTION_FEED_AUTHORIZED and the tracking worker. Forecast and private wallet ingestion remain local. |
 | Hyperliquid and Manifold | HOSTED_HYPERLIQUID_MARKET_DATA_AUTHORIZED or HOSTED_MANIFOLD_MARKET_DATA_AUTHORIZED. Manifold remains MANA-only. Optional Hyperliquid underlying context needs HOSTED_COINGECKO_HYPERLIQUID_CONTEXT_AUTHORIZED and a CoinGecko Pro key. |
 | Predexon and Prediction.com | Set HOSTED_PREDEXON_POLYMARKET_MARKET_DATA_AUTHORIZED, HOSTED_PREDEXON_KALSHI_MARKET_DATA_AUTHORIZED, HOSTED_PREDICTION_POLYMARKET_MARKET_DATA_AUTHORIZED, or HOSTED_PREDICTION_KALSHI_MARKET_DATA_AUTHORIZED individually. Set the selected service credential server-side, including PREDICTION_COM_API_KEY for Prediction.com. |
-| FX acquisition | HOSTED_ECB_FX_AUTHORIZED, HOSTED_KRAKEN_USDC_FX_AUTHORIZED, HOSTED_COINGECKO_PUSD_FX_AUTHORIZED, and HOSTED_COINGECKO_JUPUSD_FX_AUTHORIZED act independently. CoinGecko requires the existing Pro or Demo credential. Bounded historical backfill additionally needs FX_ARCHIVE_AUTHORIZED=YES. DefiLlama evaluation retains its separate local archive path. |
+| FX acquisition | HOSTED_ECB_FX_AUTHORIZED, HOSTED_KRAKEN_USDC_FX_AUTHORIZED, HOSTED_COINGECKO_PUSD_FX_AUTHORIZED, and HOSTED_COINGECKO_JUPUSD_FX_AUTHORIZED act independently. CoinGecko requires the existing Pro or Demo credential. Bounded historical backfill additionally needs FX_ARCHIVE_AUTHORIZED=YES (hosted: HOSTED_FX_ARCHIVE_AUTHORIZED=YES). Each source keeps its own schedule and backoff (ECB at its publication window, Kraken every 15 minutes, CoinGecko every 20 minutes per token), so one failing source never delays another. FX_REFERENCE_RETENTION_DAYS (1–366) sets the window after which intraday references are compacted to one per day; daily archives and ECB fixings are kept. DefiLlama evaluation retains its separate local archive path. |
 | Shared market worker | HOSTED_MARKET_TRACKING_AUTHORIZED and MARKET_TRACKING_RETENTION_DAYS. Tune MARKET_TRACKING_INTERVAL_MS within its supported range. The worker services eligible shared markets for owned workspaces and uses existing leases and budgets. Hosted account collection is disabled and local account allowlists have no effect. |
 
 Secrets belong in application service variables or narrowly readable runtime mounts. Only the configured public issuer verification key may be bundled as a public artifact. Use an isolated authorized database to rehearse the Sample import, including native identities, outcome mappings, lifecycle evidence, archived quotes and required FX. Validate the private manifest before importing it, provision the external owner, and use the ordinary /v1/sample initializer. Copy approved evidence only and independently reconcile the seven open holdings and both settlement postings. A hosted configuration flag records operator authorization. It does not certify a provider license or deployment health.
@@ -125,3 +125,26 @@ Production acceptance passed at the public URL; see `PERFORMANCE.md`.
 - **Rollback:** redeploy `0dc72c2` (`railway redeploy --commit 0dc72c233bbc9e7dee043e6672f4906634562916`) and remove the two variables. To disable benchmarks only, set `HOSTED_COINGECKO_BENCHMARK_AUTHORIZED=NO` and redeploy as-is: the capability turns off and the UI shows no control.
 
 Production acceptance: see `BENCHMARKS.md` (Production acceptance).
+
+## Continuous tracker runtime (PR #26)
+
+- **Writer pool.** A public demo serves every visitor request through a read-only database session. Tracking, FX collection, gap detection and recovery write through a separate acquisition pool (`acquisitionDatabase`), so the tracker runs without a browser and visitors still cannot write. Notifications derived at request time are returned without being stored.
+- **Clock.** `PUBLIC_DEMO_CAPTURED_VALUATION=YES` keeps the fixed-capture regression mode (every read at the capture cutoff). With `NO`, reads use the request time, and live coverage comes from the tracker.
+- **Health.** `GET /opsz/tracking` reports per-provider held, open, fresh and failing quotes with classified reasons, FX source status (last attempt, last success, last observation, consecutive failures) and recovery job counts. `GET /v1/portfolios/:id/tracking/readiness` gives the user-facing state.
+- **Priority.** Quotes are claimed by deadline: held quotes nearing expiry, held quotes missing or failed, markets changing lifecycle, other held markets, then watchlists and research. Request success and quote success are recorded separately, and rate limits honour `Retry-After`.
+- **Recovery.** Gap detection runs every 15 minutes per portfolio and enqueues durable `history_recovery_jobs`. Jobs are leased (five minutes), resume after a restart and back off on errors; refusals are unsupported, empty histories are exhausted and reopened after 24 hours (at most three attempts). See METHODOLOGY › Continuous tracking.
+- **Retention.** `MARKET_TRACKING_RETENTION_DAYS` and `FX_REFERENCE_RETENTION_DAYS` set the full-resolution window; older intraday rows are compacted to the last observation per day, never deleted wholesale.
+
+### PR #24 integration contract
+
+PR #24 consumes these interfaces and must not duplicate them:
+- `GET /v1/portfolios/:id/tracking/readiness` → `{ asOf, state, clock, held, markets, recovery }`; `state` is one of `ready`, `updating`, `initial_sync`, `temporary_interruption`, `recovery_required`, `unsupported`.
+- `GET /v1/portfolios/:id/tracking/valuation?currency=&asOf=` → the request-time valuation; `asOf` (at most a day back) pins a second currency to the same evidence.
+- `GET /v1/portfolios/:id/analytics/position-episodes?netSeries=daily` → `tradingRealized.netPoints[]` with optional `carried` and `stale` counts; hourly points when the period is two days or shorter.
+- `GET /opsz/tracking` for operations only; it is not a product surface.
+- Writes stay behind the read-only gate in the public demo.
+
+### Request cost (measured)
+
+Measured in the accelerated harness for one Kalshi market: 170 provider requests over 12 hours including the outage and rate-limit retries, against 144 nominal quote refreshes at the five-minute cadence (plus hourly metadata). Hyperliquid quotes have a two-minute freshness window and refresh about every minute. For the Sample's 32 held markets (25 on five-minute venues, 7 on Hyperliquid) that is about 25 × 300 + 7 × 1,500 ≈ 18,000 requests a day, all on public endpoints except Jupiter (keyed). CoinGecko uses two credits per hour per token (PUSD, JUPUSD), about 96 credits a day, plus one archive call per recovered stablecoin range. ECB and Kraken are free. These are estimates from the configured cadences and one measured harness run, not a billing record. No paid infrastructure, Redis or message broker is required.
+

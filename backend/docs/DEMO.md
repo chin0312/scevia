@@ -67,7 +67,7 @@ Capture plans may include Jupiter general markets. The Demo account is `jupiter:
 - The execution reference for a Jupiter leg is a retrieved `jupiter_orderbook` book midpoint. It becomes eligible only once it has been retrieved, and `last_trade` is never an execution reference.
 - Forecast-only up/down side names apply only to Forecast rounds.
 
-Consolidated reporting converts USDC through Kraken, and JUPUSD and PUSD through CoinGecko's exact-token references. That requires `COINGECKO_PUSD_REFERENCE_AUTHORIZED=YES`.
+Consolidated reporting converts USDC through Kraken, and JUPUSD and PUSD through CoinGecko's exact-token references. Each token has its own gate: `COINGECKO_PUSD_REFERENCE_AUTHORIZED=YES` for PUSD and `COINGECKO_JUPUSD_REFERENCE_AUTHORIZED=YES` for JUPUSD (hosted: `HOSTED_COINGECKO_PUSD_FX_AUTHORIZED` and `HOSTED_COINGECKO_JUPUSD_FX_AUTHORIZED`). Neither token is ever assumed to equal 1 USD.
 
 On 6 December a local four-venue capture used:
 - Polymarket `0x1e5564…`, YES 200 contracts.
