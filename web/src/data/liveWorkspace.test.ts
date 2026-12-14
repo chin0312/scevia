@@ -30,17 +30,47 @@ function backend(override: Route = () => undefined, log: string[] = []) {
 const json = (status: number, code: string) => Response.json({ error: { code } }, { status })
 
 describe('live workspace service', () => {
-  it('never sweeps Sample markets on a refresh of a continuously tracked Sample', async () => {
+  const readinessBody = (state: string, current: Record<string, unknown>) => ({ asOf: fx.AS_OF, state, clock: 'request_time', held: 32,
+    markets: { ready: state === 'ready' ? 32 : 0, updating: 0, initial_sync: state === 'ready' ? 0 : 32, temporary_interruption: 0, recovery_required: 0, unsupported: 0 },
+    recovery: { pending: 0, failed: 0 }, history: null,
+    current: { state, held: 32, valued: state === 'ready' ? 32 : 0, unpriced: state === 'ready' ? {} : { not_yet_acquired: 32 }, undemanded: 0, currency: 'USD', fxMissing: [], completeValue: state === 'ready', ...current } })
+  const requestTime = (state: string) => (url: string) => {
+    const path = url.split('?')[0]!
+    if (path.endsWith('/tracking/valuation')) return Response.json({ ...fx.valuation('USD', 'm1'), valuationClock: 'request_time' })
+    if (path.endsWith('/tracking/readiness')) return Response.json(readinessBody(state, {}))
+    return undefined
+  }
+
+  it('never sweeps Sample markets on a refresh when the backend reports every held quote current', async () => {
     const log: string[] = []
-    const tracked = (url: string) => (url.split('?')[0]!.endsWith('/tracking/valuation')
-      ? Response.json({ ...fx.valuation('USD', 'm1'), valuationClock: 'request_time' }) : undefined)
-    const service = liveWorkspaceService(backend(tracked, log))
+    const service = liveWorkspaceService(backend(requestTime('ready'), log))
     const snap = await service.load('demo')
     expect(snap.live?.valuation.valuationClock).toBe('request_time')
+    expect(snap.live?.readiness?.current?.state).toBe('ready')
     await service.refresh(snap)
     expect(log.some((l) => l.includes('demo/refresh'))).toBe(false)
     // The refresh still reads the valuation again.
     expect(log.filter((l) => l.includes('/tracking/valuation')).length).toBeGreaterThan(1)
+  })
+
+  it('sweeps Sample markets when request-time quotes are not being kept current (no tracking worker)', async () => {
+    const log: string[] = []
+    const service = liveWorkspaceService(backend(requestTime('initial_sync'), log))
+    const snap = await service.load('demo')
+    expect(snap.live?.readiness?.current?.state).toBe('initial_sync')
+    await service.refresh(snap)
+    expect(log.some((l) => l.includes('demo/refresh'))).toBe(true)
+  })
+
+  it('sweeps when the readiness read failed, since nothing shows the quotes are current', async () => {
+    const log: string[] = []
+    const noReadiness = (url: string) => (url.split('?')[0]!.endsWith('/tracking/valuation')
+      ? Response.json({ ...fx.valuation('USD', 'm1'), valuationClock: 'request_time' }) : undefined)
+    const service = liveWorkspaceService(backend(noReadiness, log))
+    const snap = await service.load('demo')
+    expect(snap.live?.readiness ?? null).toBeNull()
+    await service.refresh(snap)
+    expect(log.some((l) => l.includes('demo/refresh'))).toBe(true)
   })
 
   it('initializes and refreshes the authoritative Sample by its backend ID, keeping native values and revisions', async () => {

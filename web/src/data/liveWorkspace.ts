@@ -395,7 +395,7 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
     return { attempted, total: total || attempted, statuses, pages, complete: offset === null && !stopped, stopped, coverage: trackingSummary(tracking) }
   }
   /** `sweep`: on a refresh of a Sample valued at its fixed capture, ask the backend to refresh every Sample market.
-   *  A continuously tracked Sample (valued at the request time) is kept current by the backend and is never swept. */
+   *  A Sample whose backend readiness reports every held quote current is kept current by the tracker and is not swept. */
   async function load(id: string, refresh = false, publish?: (snapshot: WorkspaceSnapshot) => void, sweepMarkets = refresh): Promise<WorkspaceSnapshot> {
     if (id === FIXTURE_ID) return { ...(await bundled.load(id)), summary: DEV_FIXTURE_SUMMARY }
     const list = await summaries()
@@ -437,8 +437,9 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
     // The hosted Sample is read-only and valued at its authorized capture: its reads are stable for that capture.
     if (hostedReadOnly && captureRevision && valuation.valuationClock === 'authorized_capture') pinBackendReads(prefix, captureRevision, transport)
     const denominationRead = settle(request(prefix + '/analytics/denominations?' + new URLSearchParams({ asOf })).then(readDenominations))
-    // A portfolio valued at the request time is continuously tracked: its readiness comes from the backend's acquisition
-    // state. A failed read leaves the market stream to the valuation's own completeness.
+    // A portfolio valued at the request time reports its readiness from the backend's acquisition state (whether a
+    // tracker keeps its quotes current is read from that state, not assumed). A failed read leaves the market stream to
+    // the valuation's own completeness.
     const readinessRead = valuation.valuationClock === 'request_time'
       ? settle(request(prefix + '/tracking/readiness').then(readReadiness)) : Promise.resolve(null)
     const scopeRes = await scopeRead
@@ -536,12 +537,19 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
       return r.name
     },
     async refresh(current) {
-      const tracked = current.live?.valuation.valuationClock === 'request_time'
-      const snapshot = holdLastComplete(current, await load(current.summary.id, true, undefined, !tracked))
+      const snapshot = holdLastComplete(current, await load(current.summary.id, true, undefined, needsSweep(current)))
       return { snapshot, changed: snapshot.financialRevision !== current.financialRevision || snapshot.marketRevision !== current.marketRevision
         || snapshot.live?.valuation.revision !== current.live?.valuation.revision }
     },
   }
+}
+
+/** Whether a refresh asks the backend to sweep the Sample's markets. A request-time valuation alone does not show that
+ *  anything keeps the quotes current (a backend without the tracking worker also values at the request time), so the
+ *  sweep is skipped only when the backend's readiness reports every held quote current. */
+export function needsSweep(current: WorkspaceSnapshot): boolean {
+  const live = current.live
+  return !(live?.valuation.valuationClock === 'request_time' && live.readiness?.current?.state === 'ready')
 }
 
 /** Causes that a provider or rate source will clear on its own: the records are unchanged and only quotes are missing. */

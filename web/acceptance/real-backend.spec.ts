@@ -28,7 +28,8 @@ interface Row extends Result { journey: number; title: string; route: string; ba
 const RUN = Date.now().toString(36)
 /** The 30 mandatory journeys and the Phase 10 product journeys (31 onwards). */
 const JOURNEYS = 36
-const SAMPLE = { markets: 47, trades: 100, providers: { polymarket: 7, kalshi: 21, jupiter: 10, hyperliquid: 9 } }
+/** The approved Sample (PRODUCT.md / PR #26 §17): 46 markets and 97 executions. */
+const SAMPLE = { markets: 46, trades: 97, providers: { polymarket: 7, kalshi: 21, jupiter: 10, hyperliquid: 8 } }
 const rows: Row[] = []
 let ctx: BrowserContext
 let page: Page

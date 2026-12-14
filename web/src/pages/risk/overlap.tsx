@@ -421,7 +421,7 @@ function ComparePortfolios({ sources }: { sources: { id: string; label: string; 
     </div>
     {c.sameSource ? <p className="unavailable">A and B are the same source. Choose two different ones.</p> : <>
       <div className="ov-score">
-        <div><span className="t3">Weight overlap O(A, B)</span><b className="ov-big">{c.overlap ? p1(c.overlap.value) : 'Unavailable'}</b>
+        <div><span className="t3">Weight overlap O(A, B)</span>{c.overlap && <b className="ov-big">{p1(c.overlap.value)}</b>}
           <small className="t3">{c.overlap ? `Σ min(weight in A, weight in B) over every ${noun}, ${basisL.toLowerCase()}` : `A side has a position without a ${basisL.toLowerCase()}, or holds nothing.`}</small>
           {opaque > 0 && <small className="t3">Unclassified or multi-valued groups on both sides aren’t counted as shared.</small>}</div>
         <Venn a={A.label} b={B.label} selected={region} onSelect={(r) => setRegion((x) => (x === r ? null : r))} values={{

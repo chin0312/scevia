@@ -219,14 +219,19 @@ function ComparePortfolios({ held, portfolioId, asOf, currency: reporting, revis
     </div>
     {A.id === B.id ? <p className="unavailable">A and B are the same source. Choose two different ones.</p>
       : comparison.error ? <p className="t3">Couldn’t compare these selections. <button type="button" className="link" onClick={comparison.retry}>Try again</button></p>
-      : !r ? <p className="t3" aria-busy="true">Comparing A and B…</p> : <>
+      : !r ? <p className="t3" aria-busy="true">Comparing A and B…</p>
+      : r.ratio == null ? <div className="empty">
+        <p>{basis === 'marked_value'
+          ? `Weighted overlap needs a known market value on both sides. ${[sideNote(r.left, 'A'), sideNote(r.right, 'B')].filter(Boolean).join('; ') || 'A side has no priced holding'}.`
+          : `One side holds nothing measurable on ${BASES.find((b) => b.id === basis)!.label.toLowerCase()}. Choose another selection.`}</p>
+        {basis === 'marked_value' && <button type="button" className="btn" onClick={() => setBasis('gross_acquisition_notional')}>Compare by gross cost</button>}
+      </div> : <>
         <div className="ov-score"><div><span className="t3">Weighted overlap</span><b className="ov-big">{p1(r.ratio)}</b>
-          <small className="t3">{r.ratio == null ? 'Unavailable: a side has no known amount on this basis.' : `Share of ${BASES.find((b) => b.id === basis)!.label.toLowerCase()} matched across both selections`}</small>
+          <small className="t3">{`Share of ${BASES.find((b) => b.id === basis)!.label.toLowerCase()} matched across both selections`}</small>
           {r.coverage === 'comparable_known_subset' && <small className="stale">Known subset. {[sideNote(r.left, 'A'), sideNote(r.right, 'B')].filter(Boolean).join('; ')}. These aren’t in any shared group.</small>}</div>
           <div><span className="t3">Groups held by both</span><b className="ov-big">{common}</b><small className="t3">of {count(rows.length, 'group')}</small></div></div>
         <div className="comp-bar"><Seg label="Comparison view" options={VIEWS} value={view} onChange={setView} /></div>
-        {r.ratio == null ? <p className="unavailable">The overlap is unavailable for these selections.</p>
-          : view === 'Overlap' ? <>
+        {view === 'Overlap' ? <>
             <Venn a={A.label} b={B.label} label={`Weighted overlap diagram. Shared ${p1(r.ratio)}. Circle areas are schematic.`} values={{
               a: { count: p1(1 - r.ratio), detail: 'Unmatched weight in A' },
               both: { count: p1(r.ratio), detail: 'Shared weight' },
