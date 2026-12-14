@@ -16,9 +16,17 @@ const DAY = 86_400_000
 const ratio = (d: string | null | undefined) => { const n = num(d); return n == null ? null : { unit: 'ratio' as const, value: n } }
 export function periodStart(p: Period, asOf: string, start: string | null): string | null {
   const end = Date.parse(asOf)
-  const from = p === 'All' ? (start ? Date.parse(start) : null) : p === 'YTD' ? Date.UTC(new Date(end).getUTCFullYear(), 0, 1)
-    : end - ({ '1W': 7, '1M': 30, '3M': 91, '6M': 182, '1Y': 365 } as const)[p] * DAY
-  return from == null || !Number.isFinite(from) ? null : new Date(from).toISOString()
+  if (!Number.isFinite(end)) return null
+  if (p === 'All') return start
+  const date = new Date(end)
+  if (p === 'YTD') return new Date(Date.UTC(date.getUTCFullYear(), 0, 1)).toISOString()
+  if (p === '1W') return new Date(end - 7 * DAY).toISOString()
+  if (p === '1Y') return new Date(end - 365 * DAY).toISOString()
+  const originalDay = date.getUTCDate()
+  date.setUTCMonth(date.getUTCMonth() - ({ '1M': 1, '3M': 3, '6M': 6 } as const)[p], 1)
+  const lastDay = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate()
+  date.setUTCDate(Math.min(originalDay, lastDay))
+  return date.toISOString()
 }
 /** A period the portfolio's history covers and the backend analyses at once (under 366 days). */
 export function periodCovered(p: Period, asOf: string, start: string | null) {

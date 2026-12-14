@@ -305,7 +305,7 @@ export default function LiveRisk() {
         </div>
 
         <div className="anchor">
-          <LiveOverlap scopes={overlapScopes} portfolioId={live.portfolioId} asOf={asOf} currency={currency} venue={venue} portfolios={portfolios} closed={closed} />
+          <LiveOverlap revision={JSON.stringify([live.valuation.financialRevision, live.valuation.marketRevision, live.valuation.fxRevision])} scopes={overlapScopes} portfolioId={live.portfolioId} asOf={asOf} currency={currency} venue={venue} portfolios={portfolios} closed={closed} />
         </div>
 
         <Card id="calendar">

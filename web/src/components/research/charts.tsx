@@ -120,18 +120,18 @@ export function Heatmap({ rows, cols, cell, scale, minN, onCell, label, rowHead,
 /* ---------- Two-set Venn ---------- */
 export type VennRegion = 'a' | 'both' | 'b'
 /** Fixed geometry: two equal circles, so area never implies a value. Each region is a button; the figures are stated. */
-export function Venn({ a, b, values, selected, onSelect }: {
-  a: string; b: string; values: Record<VennRegion, { count: number; detail: string }>; selected?: VennRegion | null; onSelect: (r: VennRegion) => void
+export function Venn({ a, b, values, selected, onSelect, label }: {
+  a: string; b: string; values: Record<VennRegion, { count: number | string; detail: string }>; selected?: VennRegion | null; onSelect?: (r: VennRegion) => void; label?: string
 }) {
   const W = 360, H = 200, R = 82, ca = 140, cb = 220, cy = 100
-  const reg = (r: VennRegion, title: string) => ({
+  const reg = (r: VennRegion, title: string) => onSelect ? ({
     role: 'button', tabIndex: 0, 'aria-pressed': selected === r, 'aria-label': `${title}: ${values[r].count}, ${values[r].detail}`,
     className: cx('venn-r', selected === r && 'on'), onClick: () => onSelect(r),
     onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(r) } },
-  })
+  }) : {}
   return (
     <div className="venn">
-      <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ maxWidth: W }}>
+      <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ maxWidth: W }} role={label ? 'img' : undefined} aria-label={label}>
         <defs><clipPath id="venn-a"><circle cx={ca} cy={cy} r={R} /></clipPath></defs>
         <circle cx={ca} cy={cy} r={R} {...reg('a', `Only in ${a}`)} style={{ fill: 'color-mix(in srgb, var(--color-data-1) 30%, transparent)' }} />
         <circle cx={cb} cy={cy} r={R} {...reg('b', `Only in ${b}`)} style={{ fill: 'color-mix(in srgb, var(--color-data-2) 30%, transparent)' }} />
@@ -139,9 +139,9 @@ export function Venn({ a, b, values, selected, onSelect }: {
         <text x={ca - 36} y={cy} textAnchor="middle" className="venn-n">{values.a.count}</text>
         <text x={(ca + cb) / 2} y={cy} textAnchor="middle" className="venn-n">{values.both.count}</text>
         <text x={cb + 36} y={cy} textAnchor="middle" className="venn-n">{values.b.count}</text>
-        <text x={ca - 36} y={cy + 18} textAnchor="middle" className="venn-s">only A</text>
+        <text x={ca - 36} y={cy + 18} textAnchor="middle" className="venn-s">{label ? 'A unmatched' : 'only A'}</text>
         <text x={(ca + cb) / 2} y={cy + 18} textAnchor="middle" className="venn-s">both</text>
-        <text x={cb + 36} y={cy + 18} textAnchor="middle" className="venn-s">only B</text>
+        <text x={cb + 36} y={cy + 18} textAnchor="middle" className="venn-s">{label ? 'B unmatched' : 'only B'}</text>
       </svg>
       <dl className="venn-legend">
         <div><dt><i className="dl-sw" style={{ background: 'var(--color-data-1)' }} />A: {a}</dt><dd className="t3">{values.a.detail}</dd></div>

@@ -30,7 +30,7 @@ export default function LiveAnalytics() {
   const { snapshot } = useActiveWorkspace()
   const { settings } = useSettings()
   const { venue, control } = useScope(live, false, false)
-  const revision = JSON.stringify([snapshot.summary.mode, snapshot.financialRevision, snapshot.marketRevision])
+  const revision = JSON.stringify([snapshot.summary.mode, snapshot.financialRevision, snapshot.marketRevision, live.valuation.fxRevision])
   const { currency } = useReporting()
   const asset = null
   const asOf = live.valuation.asOf
@@ -56,11 +56,12 @@ export default function LiveAnalytics() {
   const compare = compareOn && !!prior
 
   const hasPeriod = !!range.from && range.from < range.to
-  const sc = hasPeriod ? { portfolioId: live.portfolioId, from: range.from!, asOf: range.to, asset, currency, venue, revision, translation: 'cutoff' as const, fxAsOf: asOf } : null
+  const sc = hasPeriod ? { portfolioId: live.portfolioId, from: range.from!, asOf: range.to, asset, currency, venue, revision, translation: 'cutoff' as const, fxAsOf: asOf, rateEvidenceMode: 'retrospective' as const } : null
   const beginsAtInception = knownInception && !isCustom(period) && range.from === start
   const tradingScope = sc && start && (period === 'All' || beginsAtInception)
     ? { ...sc, from: new Date(Date.parse(start) - 1).toISOString() } : sc
-  const summary = useTradingSummary(tradingScope)
+  const summary = useTradingSummary(tradingScope, true)
+  const priorTrading = useTradingSummary(compare && prior && sc ? { ...sc, from: prior.from, asOf: prior.to } : null, true)
   const params = (from: string, asOf: string) => ({ from, asOf, currency, ...(venue ? { venue } : {}) })
   const rpKey = (from: string, to: string) => JSON.stringify(['rp', live.portfolioId, params(from, to), revision])
   const readPerformance = (from: string, to: string) => readReportingPerformance(live.portfolioId, params(from, to), fetch, revision)
@@ -74,6 +75,8 @@ export default function LiveAnalytics() {
   const calendarBounds = range.from ? { from: range.from, through: range.to } : undefined
   const months = monthsOf(pts, isCustom(period), 'month', calendarBounds)
   const calendarReturns = {
+    day: monthsOf(pts, isCustom(period), 'day', calendarBounds).map(({ periodKey, value, from, through }) => ({ period: periodKey, value, from, through })),
+    week: monthsOf(pts, isCustom(period), 'week', calendarBounds).map(({ periodKey, value, from, through }) => ({ period: periodKey, value, from, through })),
     month: months.map(({ periodKey, value, from, through }) => ({ period: periodKey, value, from, through })),
     year: monthsOf(pts, isCustom(period), 'year', calendarBounds).map(({ periodKey, value, from, through }) => ({ period: periodKey, value, from, through })),
   }
@@ -85,9 +88,14 @@ export default function LiveAnalytics() {
   // Benchmarks follow the report's period and currency; the selection survives a change of period.
   const benchmark = useBenchmarks({ portfolioId: live.portfolioId, from: range.from, to: range.to, currency, whole: !venue, revision,
     onRange: (f, t) => setPeriod({ start: f < first ? first : f, end: t > today ? today : t }), onWhole: () => setScopeChoice(live.portfolioId, ALL_ASSETS) })
-  const netPnl = change(pts, 'pnl'), realized = change(pts, 'realized'), fees = change(pts, 'fees')
-  const unrealized = netPnl != null && realized != null ? netPnl - realized : null
-  const priorNet = priorPts ? change(priorPts, 'pnl') : null
+  const tradingAmounts = summary.value?.tradingRealized
+  const priorAmounts = priorTrading.value?.tradingRealized
+  const netPnl = num(tradingAmounts?.net)
+  const realized = !tradingAmounts?.missing ? num(tradingAmounts?.amount) : null
+  const fees = change(pts, 'fees')
+  const unrealized = num(tradingAmounts?.unrealizedChange)
+  const priorNet = num(priorAmounts?.net)
+  const priorRealized = !priorAmounts?.missing ? num(priorAmounts?.amount) : null
   const years = isCustom(period) || range.from?.slice(0, 4) !== range.to.slice(0, 4)
   const dateLabel = (at: string | null) => day(at, years ? { month: 'short', day: 'numeric', year: 'numeric' } : undefined)
   const label = `${dateLabel(range.from)} – ${dateLabel(range.to)}`
@@ -110,8 +118,8 @@ export default function LiveAnalytics() {
       <tbody>
         {stat('Time-weighted return', pctv(twrOf(r.value)), compare ? pctv(twrOf(rPrior.value)) : null, null)}
         {stat('Maximum drawdown', pctv(mddOf(r.value)), compare ? pctv(mddOf(rPrior.value)) : null, null)}
-        {netPnl != null && stat('Net P&L (after fees)', netPnl == null ? 'Unavailable' : smoney(netPnl), pf && change(pf, 'pnl') != null ? smoney(change(pf, 'pnl')!) : null, netPnl != null && priorNet != null ? { text: smoney(netPnl - priorNet), good: netPnl >= priorNet } : null)}
-        {realized != null && stat('Realized P&L at reporting valuations', realized == null ? 'Unavailable' : smoney(realized), pf && change(pf, 'realized') != null ? smoney(change(pf, 'realized')!) : null, realized != null && pf && change(pf, 'realized') != null ? { text: smoney(realized - change(pf, 'realized')!), good: realized >= change(pf, 'realized')! } : null)}
+        {netPnl != null && stat('Net P&L (after fees)', smoney(netPnl), priorNet == null ? null : smoney(priorNet), priorNet != null ? { text: smoney(netPnl - priorNet), good: netPnl >= priorNet } : null)}
+        {realized != null && stat('Realized P&L', smoney(realized), priorRealized == null ? null : smoney(priorRealized), priorRealized == null ? null : { text: smoney(realized - priorRealized), good: realized >= priorRealized })}
         {valuationSubtotal != null && stat('Portfolio value covered by prices and FX', money(valuationSubtotal), null, null)}
         {unrealized != null && stat('Change in unrealized P&L', smoney(unrealized), null, null)}
         {fees != null && stat('Realized costs', fees == null ? 'Unavailable' : money(fees), pf && change(pf, 'fees') != null ? money(change(pf, 'fees')!) : null, null)}
@@ -131,13 +139,13 @@ export default function LiveAnalytics() {
           {!range.from || range.from >= range.to ? <p className="summary">Portfolio and trading reports appear when there is activity across a period you can review.</p>
             : r.loading && !summary.value ? <div className="card"><div className="card-b"><div className="skeleton" style={{ height: 'var(--space-12)' }} aria-busy="true" aria-label="Loading performance" /></div></div>
             : r.error && !summary.value ? <div className="card"><div className="card-b"><p className="unavailable" role="status">Performance unavailable. {r.error} <button type="button" className="link" onClick={r.retry}>Try again</button></p></div></div>
-            : (r.value || summary.value) && <LivePerformanceReport rp={r.value} earlierDrawdown={earlier.value?.maximumDrawdown != null && drawdownThrough ? { value: earlier.value.maximumDrawdown, through: drawdownThrough } : null} trading={summary.value?.reporting?.statistics} direction={summary.value?.direction} tradingRealized={summary.value?.tradingRealized}
-                pts={pts} priorPts={priorPts} compare={compare} money={money} smoney={smoney} capital={capital}
+            : (r.value || summary.value) && <LivePerformanceReport cutoff={range.to} rp={r.value} earlierDrawdown={earlier.value?.maximumDrawdown != null && drawdownThrough ? { value: earlier.value.maximumDrawdown, through: drawdownThrough } : null} trading={summary.value?.reporting?.statistics} direction={summary.value?.direction} tradingRealized={summary.value?.tradingRealized}
+                pts={pts} priorTrading={priorAmounts} compare={compare} money={money} smoney={smoney} capital={capital}
                 custom={isCustom(period)} onRange={(f, t) => setPeriod({ start: f < first ? first : f, end: t > today ? today : t })} onReset={() => setPeriod(lastPreset.current)}
                 onMonth={(m) => setPeriod({ start: `${m}-01` < first ? first : `${m}-01`, end: (() => { const e = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).toISOString().slice(0, 10); return e > today ? today : e })() })}
-                months={months} benchmark={benchmark} />}
+                benchmark={benchmark} />}
           {summary.value && r.error && <p className="t3">Portfolio valuations couldn’t be loaded. <button type="button" className="link" onClick={r.retry}>Try again</button></p>}
-          {sc && <ReturnsCalendar sc={tradingScope ?? sc} returns={calendarReturns} historyFrom={period === 'All' ? start : null} />}
+          {sc && <ReturnsCalendar sc={tradingScope ?? sc} returns={calendarReturns} net={tradingAmounts?.netCalendar} historyFrom={period === 'All' ? start : null} />}
           {r.value && <PerformanceDetails rp={r.value} pts={pts} statistics={statistics}
             onRange={(f, t) => setPeriod({ start: f < first ? first : f, end: t > today ? today : t })} />}
           {tradingScope && <TradingStatisticsCard sc={tradingScope} summary={summary} />}
@@ -147,7 +155,7 @@ export default function LiveAnalytics() {
           <AllAssetsComposition scopes={live.scopes.flatMap((sc) => (sc.exposure.ok ? [{ asset: sc.asset, exp: sc.exposure.value }] : []))} portfolioId={live.portfolioId} asOf={asOf} from={range.from} through={range.to} currency={currency} venue={venue} revision={revision} />
         </section>
 
-        {range.from && Date.parse(range.from) < Date.parse(range.to) && <LiveAttribution portfolioId={live.portfolioId} pts={pts} asOf={range.to} from={range.from} currency={currency} asset={asset} venue={venue} smoney={smoney} revision={revision} fxAsOf={asOf} initial={settings.defaultGrouping === 'platform' ? 'Platform' : 'Category'} />}
+        {range.from && Date.parse(range.from) < Date.parse(range.to) && <LiveAttribution portfolioId={live.portfolioId} trading={tradingAmounts} asOf={range.to} from={range.from} currency={currency} asset={asset} venue={venue} smoney={smoney} revision={revision} fxAsOf={asOf} initial={settings.defaultGrouping === 'platform' ? 'Platform' : 'Category'} />}
         {range.from && Date.parse(range.from) < Date.parse(range.to) && <TradeResearchCard revision={revision} fxAsOf={asOf} portfolioId={live.portfolioId} asset={asset} venue={venue} currency={currency} asOf={range.to} from={range.from} />}
       </main>
     </div>

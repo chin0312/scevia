@@ -67,8 +67,8 @@ export default function LiveOverview() {
   const start = snapshot.historyStart
   const trading = useTradingSummary(start && start <= v.asOf ? {
     portfolioId: live.portfolioId, from: new Date(Date.parse(start) - 1).toISOString(), asOf: v.asOf,
-    asset: null, venue, currency: cur, translation: 'cutoff',
-    revision: JSON.stringify([snapshot.summary.mode, snapshot.financialRevision, snapshot.marketRevision]),
+    asset: null, venue, currency: cur, translation: 'cutoff', rateEvidenceMode: 'retrospective',
+    revision: JSON.stringify([snapshot.summary.mode, snapshot.financialRevision, snapshot.marketRevision, live.valuation.fxRevision]),
   } : null)
   const money = (d: string | number | null | undefined) => { const n = typeof d === 'number' ? d : num(d); return n == null ? '—' : whole ? reporting(n, cur) : native(String(n), asset!) }
   const smoney = (d: string | number | null | undefined) => { const n = typeof d === 'number' ? d : num(d); return n == null ? '—' : `${n > 0 ? '+' : ''}${money(n)}` }

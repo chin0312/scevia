@@ -9,7 +9,7 @@ import { Button, Callout, Card, CardHeader, Chip, PlatformBadge, Seg, cx } from 
 import { useReporting } from '../../lib/reporting'
 import { count } from '../../lib/text'
 import { readReportingPerformance, readResolved, type ResolvedSummary } from '../../data/live/research'
-import { exportEpisodes, readPositionEpisodes, readRealizedCalendar, readRealizedDay, readRealizedPeriods, type AmountEvidence, type CalendarDate, type DayPosting, type DayStatistics, type Episode, type EpisodeEvent, type EpisodeStatistics, type EpisodeQuery, type ExecutionActivity, readStoredReferenceHistory } from '../../data/live/episodes'
+import { exportEpisodes, readPositionEpisodes, readRealizedCalendar, readRealizedDay, readRealizedPeriods, type AmountEvidence, type CalendarDate, type CalendarNet, type CalendarUnit, type DayPosting, type DayStatistics, type Episode, type EpisodeEvent, type EpisodeStatistics, type EpisodeQuery, type ExecutionActivity, readStoredReferenceHistory } from '../../data/live/episodes'
 import { BackendError } from '../../data/liveWorkspace'
 import { day, instant, native, num, reporting, useRead, venueName } from './common'
 import { monthsOf, reportPoints } from './Report'
@@ -44,8 +44,8 @@ const EVENT_LABEL: Record<string, string> = { buy: 'Buy', sell: 'Sell', opening_
 export const episodeTitle = (e: Pick<Episode, 'title' | 'outcome'>) => `${e.title ?? 'Unnamed market'}${e.outcome ? ` (${e.outcome.toUpperCase()})` : ''}`
 const exclusionText = (rows: { reason: string; count: number }[]) => rows.map((r) => `${r.count} with ${EXCLUSION[r.reason] ?? r.reason.replaceAll('_', ' ')}`).join(', ')
 
-interface Scope { translation?: 'cutoff'; fxAsOf?: string; portfolioId: string; from: string; asOf: string; asset: string | null; currency: string; venue?: string | null; accounts?: string; revision?: string }
-const query = (sc: Scope, extra: Partial<EpisodeQuery> = {}): EpisodeQuery => ({ from: sc.from, asOf: sc.asOf, asset: sc.asset, currency: sc.asset ? null : sc.currency, venue: sc.venue ?? null, accounts: sc.accounts, translation: sc.translation, fxAsOf: sc.fxAsOf, ...extra })
+interface Scope { translation?: 'cutoff'; fxAsOf?: string; rateEvidenceMode?: 'retrospective'; portfolioId: string; from: string; asOf: string; asset: string | null; currency: string; venue?: string | null; accounts?: string; revision?: string }
+const query = (sc: Scope, extra: Partial<EpisodeQuery> = {}): EpisodeQuery => ({ from: sc.from, asOf: sc.asOf, asset: sc.asset, currency: sc.asset ? null : sc.currency, venue: sc.venue ?? null, accounts: sc.accounts, translation: sc.translation, fxAsOf: sc.fxAsOf, rateEvidenceMode: sc.rateEvidenceMode, ...extra })
 
 function ReadState({ loading, error, retry, what, h = 120 }: { loading: boolean; error: string | null; retry: () => void; what: string; h?: number }) {
   if (loading) return <div className="card-b"><div className="skeleton" style={{ height: h }} aria-busy="true" aria-label={`Loading ${what}`} /></div>
@@ -57,8 +57,9 @@ function ReadState({ loading, error, retry, what, h = 120 }: { loading: boolean;
 /** Execution activity, closed-position statistics and verified settlement outcomes for the period, kept as three
  *  populations. Whole portfolio: one reporting-currency column when every result translates, otherwise one column per
  *  settlement asset (never summed across assets). */
-export function useTradingSummary(sc: Scope | null) {
-  return useRead(sc ? JSON.stringify(['episodes-stats', sc]) : null, () => readPositionEpisodes(sc!.portfolioId, query(sc!, { view: 'summary' })))
+export function useTradingSummary(sc: Scope | null, chart = false) {
+  const options: Partial<EpisodeQuery> = { view: 'summary', valuationEvidenceMode: 'retrospective', ...(chart ? { netSeries: 'daily' } : {}) }
+  return useRead(sc ? JSON.stringify(['episodes-stats', sc, options]) : null, () => readPositionEpisodes(sc!.portfolioId, query(sc!, options)))
 }
 
 export function TradingStatisticsCard({ sc, summary: r }: { sc: Scope; summary: ReturnType<typeof useTradingSummary> }) {
@@ -412,9 +413,10 @@ const shift = (m: string, by: number) => { const d = new Date(Date.UTC(+m.slice(
 /** Daily net realized P&L (after fees) for one UTC month. Realized results only: a day without postings is empty, a
  *  day with executions but nothing realized says so, and a day with an unknown result is marked incomplete. */
 type CalendarReturn = { period: string; value: number | null; from: string; through: string }
-interface CalendarReturns { month: CalendarReturn[]; year: CalendarReturn[] }
+type CalendarReturns = Partial<Record<CalendarUnit, CalendarReturn[]>>
 type Granularity = 'Daily' | 'Weekly' | 'Monthly' | 'Annually'
-type CalendarMetric = 'P&L' | 'Return'
+type CalendarMetric = 'Net P&L' | 'Realized P&L' | 'Return'
+const CALENDAR_UNITS = { Daily: 'day', Weekly: 'week', Monthly: 'month', Annually: 'year' } as const
 const GRANULARITIES: Granularity[] = ['Daily', 'Weekly', 'Monthly', 'Annually']
 const yearStart = (year: string) => `${year}-01-01T00:00:00.000Z`
 const addDays = (date: string, days: number) => new Date(Date.parse(date + 'T00:00:00Z') + days * 86_400_000).toISOString().slice(0, 10)
@@ -429,9 +431,10 @@ const periodLabel = (key: string, cutoff: string, opening: string) => {
   return day(key + '-01T00:00:00Z', { month: 'short' }) + (key === cutoff.slice(0, 7) && opening <= key + '-01T00:00:00.000Z' && cutoff.slice(0, 10) < lastDay ? ' MTD' : '')
 }
 
-export function ReturnsCalendar({ sc, returns, historyFrom }: { sc: Scope; returns: CalendarReturns; historyFrom: string | null }) {
+export function ReturnsCalendar({ sc, returns, net, historyFrom }: { sc: Scope; returns: CalendarReturns; net?: Partial<Record<CalendarUnit, CalendarNet[]>>; historyFrom: string | null }) {
   const [granularity, setGranularity] = useState<Granularity>(location.hash === '#monthly' ? 'Monthly' : 'Daily')
-  const [metric, setMetric] = useState<CalendarMetric>('P&L')
+  const [metric, setMetric] = useState<CalendarMetric | null>(null)
+  const selected = metric ?? (net?.day?.some((row) => row.amount !== null) ? 'Net P&L' : 'Realized P&L')
   const [year, setYear] = useState(sc.asOf.slice(0, 4))
   const [month, setMonth] = useState(sc.asOf.slice(0, 7))
   const [week, setWeek] = useState<string | null>(null)
@@ -445,6 +448,7 @@ export function ReturnsCalendar({ sc, returns, historyFrom }: { sc: Scope; retur
   }, [])
   const [historyRequestedFor, requestHistory] = useState<string | null>(null)
   const group = granularity === 'Annually' ? 'year' : 'month'
+  const unit = CALENDAR_UNITS[granularity]
   const annualLimit = new Date(Date.UTC(+sc.asOf.slice(0, 4) - 4, 0, 1) - 1).toISOString()
   const firstCalendarDate = historyFrom && historyFrom < sc.from ? historyFrom : sc.from
   const calendarStart = firstCalendarDate > annualLimit ? firstCalendarDate : annualLimit
@@ -470,11 +474,14 @@ export function ReturnsCalendar({ sc, returns, historyFrom }: { sc: Scope; retur
     return { year: results.flatMap((row) => row?.annual ?? []), month: results.flatMap((row) => row?.months ?? []) }
   })
   useEffect(() => {
-    if (granularity === 'Annually' && metric === 'Return' && hasEarlierYears) requestHistory(historyKey)
-  }, [granularity, metric, hasEarlierYears, historyKey])
-  const options = (history.value ?? returns)[group].filter((r) => r.value !== null)
-  const canReturn = (granularity === 'Monthly' || granularity === 'Annually') && (options.length > 0 || (group === 'year' && hasEarlierYears))
-  const selected = canReturn ? metric : 'P&L'
+    if (granularity === 'Annually' && selected === 'Return' && hasEarlierYears) requestHistory(historyKey)
+  }, [granularity, selected, hasEarlierYears, historyKey])
+  const options = ((unit === 'year' || unit === 'month' ? history.value?.[unit] : undefined) ?? returns[unit] ?? [])
+    .filter((r) => r.value !== null)
+  const netPeriods = net?.[unit] ?? []
+  const canReturn = options.length > 0 || (unit === 'year' && hasEarlierYears)
+  const metrics: CalendarMetric[] = ['Net P&L', 'Realized P&L']
+  if (canReturn || selected === 'Return') metrics.push('Return')
   const selectedYear = years.includes(year) ? year : years[0]
   const monthBounds = bounds(selectedYear, historical ? calendarStart : sc.from)
   const activeBounds = historical ? { from: calendarStart, through: sc.asOf } : { from: sc.from, through: sc.asOf }
@@ -485,7 +492,7 @@ export function ReturnsCalendar({ sc, returns, historyFrom }: { sc: Scope; retur
   const from = group === 'year' ? calendarStart : granularity === 'Weekly' ? (weeklyStart > activeBounds.from ? weeklyStart : activeBounds.from) : monthBounds.from
   const through = group === 'year' ? sc.asOf : granularity === 'Weekly' ? (weeklyEnd < activeBounds.through ? weeklyEnd : activeBounds.through) : monthBounds.through
   const q = { ...sc, from, through, group: granularity === 'Weekly' ? 'week' : group, currency: sc.asset ? null : sc.currency } as const
-  const result = useRead(granularity !== 'Daily' && selected === 'P&L' && from < through ? JSON.stringify(['realized-periods', q]) : null, () => readRealizedPeriods(sc.portfolioId, q))
+  const result = useRead(granularity !== 'Daily' && selected === 'Realized P&L' && from < through ? JSON.stringify(['realized-periods', q]) : null, () => readRealizedPeriods(sc.portfolioId, q))
   const go = (key: string) => {
     if (key.length === 4) {
       setHistorical(hasEarlierYears); setYear(key); setMonth(`${key}-01`); setGranularity('Monthly')
@@ -493,7 +500,7 @@ export function ReturnsCalendar({ sc, returns, historyFrom }: { sc: Scope; retur
       const weekly = key.length === 10
       setWeek(weekly ? key : null)
       const start = weekly && key < activeBounds.from.slice(0, 10) ? activeBounds.from.slice(0, 10) : key
-      setMonth(start.slice(0, 7)); setGranularity('Daily'); setMetric('P&L')
+      setMonth(start.slice(0, 7)); setGranularity('Daily')
     }
   }
   const weekFrom = week ? new Date(Date.parse(week + 'T00:00:00Z') - 1).toISOString() : null
@@ -503,30 +510,35 @@ export function ReturnsCalendar({ sc, returns, historyFrom }: { sc: Scope; retur
     through: weekThrough && weekThrough < activeBounds.through ? weekThrough : activeBounds.through }
   const dailyMonth = [monthOf(new Date(Date.parse(dailyScope.from) + 1).toISOString()), month, monthOf(dailyScope.through)].sort()[1]
   const changeGranularity = (view: Granularity) => {
-    if (view === 'Daily' || view === 'Weekly') setMetric('P&L')
     if (view !== 'Daily') setWeek(null)
-    if (view === 'Annually' && metric === 'Return' && hasEarlierYears) requestHistory(historyKey)
+    if (view === 'Annually' && selected === 'Return' && hasEarlierYears) requestHistory(historyKey)
     setGranularity(view)
   }
   const pnl = result.value?.filter((entry) => entry.reporting?.postings || entry.totals.some((value) => value.postings))
+  const periodResults = selected === 'Return' ? options.map((row) => ({ ...row, amount: String(row.value) })) : netPeriods
+  const shownPeriods = periodResults.filter((r) => unit === 'year' || r.period.startsWith(selectedYear))
+  const formattedPeriod = (amount: string | null) => amount === null ? '—' : selected === 'Return' ? pct(amount, 2) : signedMoney((d) => reporting(num(d), sc.currency))(amount)
+  const dailyValues = selected === 'Realized P&L' ? undefined : new Map(periodResults.map((row) => [row.period, row.amount]))
+  const dailyMonthTotal = week ? null : selected === 'Net P&L' ? net?.month?.find((row) => row.period === dailyMonth)?.amount ?? null
+    : selected === 'Return' ? returns.month?.find((row) => row.period === dailyMonth)?.value?.toString() ?? null : null
   return <Card id="pnl-calendar" flush>
     <span id="monthly" className="anchor" onFocus={() => setGranularity('Monthly')} />
-    <CardHeader title={selected === 'Return' ? 'Portfolio returns' : 'Realized P&L'}
-      info={selected === 'Return' ? 'Time-weighted returns account for deposits and withdrawals. Each figure uses the return index at the start and end of the displayed period.' : 'Realized amounts after fees. Trades and settlements appear on the UTC date when the result was recorded.'}
+    <CardHeader title={selected === 'Return' ? 'Portfolio returns' : selected}
+      info={selected === 'Return' ? 'Time-weighted returns account for deposits and withdrawals. Each figure uses the return index at the start and end of the displayed period.' : selected === 'Net P&L' ? 'Realized P&L after fees plus the change in unrealized P&L, using prices at each period boundary.' : 'Realized amounts after fees. Trades and settlements appear on the UTC date when the result was recorded.'}
       right={<div className="row exp-tools">
         <Seg label="Calendar period" options={GRANULARITIES} value={granularity} onChange={changeGranularity} />
-        {canReturn && <Seg label="Calendar metric" options={['P&L', 'Return'] as const} value={selected} onChange={(value) => {
+        <Seg label="Calendar metric" options={metrics} value={selected} onChange={(value) => {
           setMetric(value)
           if (value === 'Return' && group === 'year' && hasEarlierYears) requestHistory(historyKey)
-        }} />}
+        }} />
       </div>} />
     {granularity === 'Daily' ? <>
       {week && <div className="card-b"><Button size="sm" variant="ghost" onClick={() => setWeek(null)}>Clear week filter</Button> <span className="t3">{weekLabel(week)}</span></div>}
-      <DailyRealizedCalendar key={JSON.stringify(dailyScope)} sc={dailyScope} month={dailyMonth}
+      <DailyRealizedCalendar key={JSON.stringify(dailyScope)} sc={dailyScope} month={dailyMonth} values={dailyValues} labelOfMetric={selected} format={formattedPeriod} monthTotal={dailyMonthTotal}
         onMonth={(next) => { setMonth(next); setYear(next.slice(0, 4)) }} />
     </>
       : <div className="card-b">
-        {selected === 'P&L' && <p className="t3 comp-denom">{day(new Date(Date.parse(from) + 1).toISOString(), { month: 'short', day: 'numeric', year: 'numeric' })} to {day(through, { month: 'short', day: 'numeric', year: 'numeric' })}{pnl?.some((r) => r.reporting && r.reporting.netRealized == null) ? '. Original currencies are shown where conversion is incomplete.' : ''}</p>}
+        {selected === 'Realized P&L' && <p className="t3 comp-denom">{day(new Date(Date.parse(from) + 1).toISOString(), { month: 'short', day: 'numeric', year: 'numeric' })} to {day(through, { month: 'short', day: 'numeric', year: 'numeric' })}{pnl?.some((r) => r.reporting && r.reporting.netRealized == null) ? '. Some results need exchange rates.' : ''}</p>}
         {granularity === 'Weekly' && historical && <div className="row res-tools cal-nav">
           <Button size="sm" variant="ghost" aria-label="Previous month" disabled={month <= monthOf(activeBounds.from)}
             onClick={() => { const next = shift(month, -1); setMonth(next); setYear(next.slice(0, 4)) }}>Previous</Button>
@@ -535,12 +547,14 @@ export function ReturnsCalendar({ sc, returns, historyFrom }: { sc: Scope; retur
             onClick={() => { const next = shift(month, 1); setMonth(next); setYear(next.slice(0, 4)) }}>Next</Button>
         </div>}
         {granularity === 'Monthly' && years.length > 1 && <Seg label="Calendar year" options={years} value={selectedYear} onChange={(year) => { setYear(year); if (month.slice(0, 4) !== year) setMonth(`${year}-01`); setHistorical(hasEarlierYears) }} />}
-        {selected === 'Return' && (history.loading || history.error) ? <ReadState loading={history.loading} error={history.error} retry={history.retry} what="Portfolio returns" />
-          : selected === 'P&L' && !result.value ? <ReadState loading={result.loading} error={result.error} retry={result.retry} what="Realized P&L" />
-          : selected === 'Return' && !options.some((r) => group === 'year' || r.period.startsWith(selectedYear)) ? <p className="t3">There are no measured returns for this period.</p>
-          : selected === 'Return' ? <div className="heat calendar-periods" role="list" aria-label={group === 'year' ? 'Annual returns' : 'Monthly returns'}>
-            {options.filter((r) => group === 'year' || r.period.startsWith(selectedYear)).map((r) => <button type="button" role="listitem" className={cx('heat-c', r.value! >= 0 ? 'gain' : 'loss')} key={r.period} onClick={() => go(r.period)}>
-              <span className="t3" title={`${day(r.from)} to ${day(r.through)}`}>{periodLabel(r.period, sc.asOf, r.from)}</span><b>{pct(String(r.value), 2)}</b>
+        {selected === 'Return' && unit === 'year' && (history.loading || history.error) ? <ReadState loading={history.loading} error={history.error} retry={history.retry} what="Portfolio returns" />
+          : selected === 'Realized P&L' && !result.value ? <ReadState loading={result.loading} error={result.error} retry={result.retry} what="Realized P&L" />
+          : selected !== 'Realized P&L' && !shownPeriods.some((r) => r.amount !== null) ? <p className="t3">{selected === 'Return' ? 'This period needs portfolio values and cash-flow history to calculate returns.' : 'This period needs market prices and cost basis to calculate Net P&L.'}</p>
+          : selected !== 'Realized P&L' ? <div className="heat calendar-periods" role="list" aria-label={`${unit === 'year' ? 'Annual' : granularity} ${selected === 'Return' ? 'returns' : 'Net P&L'}`}>
+            {shownPeriods.map((r) => <button type="button" role="listitem" className={cx('heat-c', tone(r.amount))} key={r.period} onClick={() => go(r.period)}>
+              <span className="t3" title={`${day(r.from)} to ${day(r.through)}`}>{unit === 'week' && (new Date(Date.parse(r.from) + 1).toISOString().slice(0, 10) > r.period || r.through.slice(0, 10) < addDays(r.period, 6))
+                ? conciseDates(new Date(Date.parse(r.from) + 1).toISOString(), r.through)
+                : unit === 'week' ? weekLabel(r.period) : periodLabel(r.period, sc.asOf, r.from)}</span><b>{formattedPeriod(r.amount)}</b>
               {r.period.length === 4 && r.from > yearStart(r.period) && <small className="t3">{conciseDates(r.from, r.through)}</small>}
             </button>)}
           </div>
@@ -557,13 +571,16 @@ export function ReturnsCalendar({ sc, returns, historyFrom }: { sc: Scope; retur
   </Card>
 }
 
-function DailyRealizedCalendar({ sc, month, onMonth }: { sc: Scope & { through: string }; month: string; onMonth: (month: string) => void }) {
+function DailyRealizedCalendar({ sc, month, onMonth, values, labelOfMetric, format, monthTotal }: {
+  sc: Scope & { through: string }; month: string; onMonth: (month: string) => void
+  values?: Map<string, string | null>; labelOfMetric: CalendarMetric; format: (amount: string | null) => string; monthTotal: string | null
+}) {
   // The calendar is bounded by the Analytics period: (from, asOf], in UTC days.
   const periodStart = new Date(Date.parse(sc.from) + 1).toISOString().slice(0, 10), lastDay = sc.through.slice(0, 10)
   const last = monthOf(sc.through), earliest = monthOf(periodStart)
   const [sel, setSel] = useState<string | null>(null)
   const whole = !sc.asset
-  const r = useRead(JSON.stringify(['calendar', sc, month]), () => readRealizedCalendar(sc.portfolioId, { month, from: sc.from, asOf: sc.asOf, ...(sc.through === sc.asOf ? {} : { through: sc.through }), asset: sc.asset, currency: whole ? sc.currency : null, venue: sc.venue ?? null, accounts: sc.accounts, translation: sc.translation, fxAsOf: sc.fxAsOf }))
+  const r = useRead(!values || sel ? JSON.stringify(['calendar', sc, month]) : null, () => readRealizedCalendar(sc.portfolioId, { month, from: sc.from, asOf: sc.asOf, ...(sc.through === sc.asOf ? {} : { through: sc.through }), asset: sc.asset, currency: whole ? sc.currency : null, venue: sc.venue ?? null, accounts: sc.accounts, translation: sc.translation, fxAsOf: sc.fxAsOf, rateEvidenceMode: sc.rateEvidenceMode }))
   const c = r.value
   // One unit per calendar: the reporting currency for the whole portfolio, the asset for one settlement asset.
   const unit: Money = whole ? (d) => (num(d) == null ? 'Unavailable' : reporting(num(d)!, sc.currency)) : (d) => native(d, sc.asset!)
@@ -585,34 +602,45 @@ function DailyRealizedCalendar({ sc, month, onMonth }: { sc: Scope & { through: 
         <Button size="sm" variant="ghost" aria-label="Previous month" disabled={month <= earliest} onClick={() => { onMonth(shift(month, -1)); setSel(null) }}>Previous</Button>
         <b className="cal-month">{label}</b>
         <Button size="sm" variant="ghost" aria-label="Next month" disabled={month >= last} onClick={() => { onMonth(shift(month, 1)); setSel(null) }}>Next</Button>
-        {c && <span className="t3">Month: {total != null ? <b className={tone(total)}>{signedMoney(unit)(total)}</b>
+        {values && monthTotal !== null && <span className="t3">Month <b className={tone(monthTotal)}>{format(monthTotal)}</b></span>}
+        {c && !values && <span className="t3">Month: {total != null ? <b className={tone(total)}>{signedMoney(unit)(total)}</b>
           : !monthResult?.postings ? <b>{c.days.length ? 'Nothing realized' : 'No activity'}</b>
             : !sc.translation && c.totals.some((value) => value.netRealized != null)
               ? c.totals.filter((value) => value.netRealized != null).map((value) => <b key={value.asset}> {signedMoney((amount) => native(amount, value.asset))(value.netRealized)} </b>)
               : <b>No realized amount available in {whole ? sc.currency : sc.asset}</b>}</span>}
       </div>
-      {!c ? <ReadState loading={r.loading} error={r.error} retry={r.retry} what="The calendar" h={220} />
+      {!c && !values ? <ReadState loading={r.loading} error={r.error} retry={r.retry} what="The calendar" h={220} />
         : <div className="card-b">
-          <div className="cal-grid" role="grid" aria-label={`Daily realized P&L, ${label}`}>
+          <div className="cal-grid" role="grid" aria-label={`Daily ${labelOfMetric === 'Realized P&L' ? 'realized P&L' : labelOfMetric}, ${label}`}>
             {WEEK.map((w) => <div key={w} className="cal-wd t3" role="columnheader">{w}</div>)}
             {cells.map((d, k) => {
               if (!d) return <div key={'x' + k} className="cal-cell empty" aria-hidden="true" />
               const entry = byDay.get(d), outside = d > lastDay || d < periodStart
-              const dv = entry ? dayValue(entry) : null
+              const measured = values?.get(d)
+              const dv = values ? { v: measured ?? null, state: measured == null ? 'incomplete' : 'complete' } : entry ? dayValue(entry) : null
               const n = num(dv?.v)
-              const desc = outside ? 'outside the period' : !entry ? 'no recorded activity' : dv!.state === 'activity' ? dv!.v == null ? 'no realized result' : signedMoney(unit)(dv!.v) : `${dv!.v == null ? 'result in the day breakdown' : signedMoney(unit)(dv!.v)}${dv!.state === 'incomplete' ? ', incomplete' : ''}`
-              return <button key={d} type="button" role="gridcell" className={cx('cal-cell', entry && 'has', n != null && n > 0 && 'gain', n != null && n < 0 && 'loss', sel === d && 'on', dv?.state === 'incomplete' && 'partial', outside && 'out')}
-                disabled={!entry || outside} aria-pressed={sel === d} aria-label={`${day(d)}: ${desc}`} onClick={() => setSel(sel === d ? null : d)}>
+              const show = values ? values.has(d) : !!entry
+              const cellFormat = values ? format : signedMoney(unit)
+              const desc = outside ? 'outside the period' : !show ? 'no result for this date'
+                : dv?.v != null ? cellFormat(dv.v)
+                : dv?.state === 'activity' ? 'no realized result'
+                : values ? 'needs prices or valuations' : 'result in the day breakdown, incomplete'
+              return <button key={d} type="button" role="gridcell" className={cx('cal-cell', show && 'has', n != null && n > 0 && 'gain', n != null && n < 0 && 'loss', sel === d && 'on', show && !outside && dv?.state === 'incomplete' && 'partial', outside && 'out')}
+                disabled={!show || outside} aria-pressed={sel === d} aria-label={`${day(d)}: ${desc}`} onClick={() => setSel(sel === d ? null : d)}>
                 <span className="cal-d">{+d.slice(8)}</span>
-                {entry && <span className={cx('cal-v tnum', dv!.v == null && 'cal-v-words')}>{dv!.v == null ? '—' : <><span className="cal-v-full">{signedMoney(unit)(dv!.v)}</span><span className="cal-v-short" aria-hidden="true">{shortSigned(dv!.v)}</span></>}</span>}
+                {show && <span className={cx('cal-v tnum', dv!.v == null && 'cal-v-words')}>{dv!.v == null ? '—' : <><span className="cal-v-full">{cellFormat(dv!.v)}</span><span className="cal-v-short" aria-hidden="true">{values && labelOfMetric === 'Return' ? format(dv!.v) : shortSigned(dv!.v)}</span></>}</span>}
 
               </button>
             })}
           </div>
 
-          {c.days.length === 0 && <p className="t3 comp-denom">No executions or realized results in {label}.</p>}
-          {whole && c.reporting && c.reporting.missingReference > 0 && <p className="t3 comp-denom">Some amounts have no exchange rate to {sc.currency}. Open a day to see them in the original currency.</p>}
-          {c.historyCoverage.declaredComplete < c.historyCoverage.total && <p className="t3 comp-denom">Earlier trades may be missing from some accounts.</p>}
+          {!values && c?.days.length === 0 && <p className="t3 comp-denom">No executions or realized results in {label}.</p>}
+          {whole && c?.reporting && c.reporting.missingReference > 0 && <p className="t3 comp-denom">Some amounts have no exchange rate to {sc.currency}. Open a day to see them in the original currency.</p>}
+          {c && c.historyCoverage.declaredComplete < c.historyCoverage.total && <p className="t3 comp-denom">Earlier trades may be missing from some accounts.</p>}
+          {values && ![...values.entries()].some(([date, amount]) => date.startsWith(month) && amount !== null) && <p className="t3 comp-denom">This month needs more valuation history.</p>}
+          {values && sel && <p className="t3 comp-denom">{day(sel)} {labelOfMetric} {format(values.get(sel) ?? null)}</p>}
+          {values && sel && !c && <ReadState loading={r.loading} error={r.error} retry={r.retry} what="Transactions" h={60} />}
+          {values && sel && c && !selected && <p className="t3">No recorded transactions on this date.</p>}
           {selected && <CalendarDay key={JSON.stringify([sc.portfolioId, sc.asOf, sc.from, sc.asset, sc.currency, sc.venue, selected.day])} sc={sc} d={selected} unit={unit} whole={whole} />}
         </div>}
     </>
@@ -627,7 +655,7 @@ const DAY_PAGE = 25
 function CalendarDay({ sc, d, unit, whole }: { sc: Scope & { through: string }; d: CalendarDate; unit: Money; whole: boolean }) {
   const [page, setPage] = useState(0)
   useEffect(() => setPage(0), [d.day])
-  const q = { day: d.day, from: sc.from, asOf: sc.asOf, ...(sc.through === sc.asOf ? {} : { through: sc.through }), asset: sc.asset, currency: whole ? sc.currency : null, venue: sc.venue ?? null, accounts: sc.accounts, translation: sc.translation, fxAsOf: sc.fxAsOf, offset: page * DAY_PAGE, limit: DAY_PAGE }
+  const q = { day: d.day, from: sc.from, asOf: sc.asOf, ...(sc.through === sc.asOf ? {} : { through: sc.through }), asset: sc.asset, currency: whole ? sc.currency : null, venue: sc.venue ?? null, accounts: sc.accounts, translation: sc.translation, fxAsOf: sc.fxAsOf, rateEvidenceMode: sc.rateEvidenceMode, offset: page * DAY_PAGE, limit: DAY_PAGE }
   const r = useRead(JSON.stringify(['realized-day', sc.portfolioId, q]), () => readRealizedDay(sc.portfolioId, q))
   const [open, setOpen] = useState<Episode | null>(null)
   const [opening, setOpening] = useState<string | null>(null)

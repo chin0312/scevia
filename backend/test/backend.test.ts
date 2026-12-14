@@ -3599,6 +3599,12 @@ describe('provider contracts and API security', () => {
     expect(body.comparison.benchmarks.map((b: { id: string }) => b.id)).toEqual(['bitcoin'])
     expect(JSON.stringify(body)).not.toContain('fixture-key')
 
+    const usdc = await enabled.inject({ method: 'GET', url: url(PORTFOLIO_ID, 'bitcoin').replace('currency=USD', 'currency=USDC'), headers: auth })
+    expect(usdc.statusCode, usdc.body).toBe(200)
+    expect(usdc.json()).toMatchObject({ currency: 'USDC', provider: { quoteTranslation: 'usd_to_usdc_at_each_valuation' } })
+    const benchmarkCalls = transport.mock.calls.map(([input]) => new URL(String(input))).filter((url) => url.pathname.endsWith('/market_chart/range'))
+    expect(benchmarkCalls.every((request) => request.searchParams.get('vs_currency') === 'usd')).toBe(true)
+
     const allFailed = await enabled.inject({ method: 'GET', url: url(PORTFOLIO_ID, 'limited'), headers: auth })
     expect(allFailed.statusCode).toBe(503)
     expect(allFailed.headers['retry-after']).toBe('90')
@@ -4684,21 +4690,6 @@ it('tracks catalog-backed manual records and derives exact posted exit-fill rese
   expect(tradingWeeks.json().items[0].reporting).toMatchObject({ netRealized: '0.0026625' })
   expect(tradingCalendar.json().reporting.netRealized).toBe('0.0026625')
   expect(tradingDay.json().items.find((row: { type: string }) => row.type === 'sell').reporting.realized).toBe('0.0026625')
-  await database.insert(sharedMarketObservations).values([
-    { price: '0.7', at: '2026-11-25T02:15:00Z' },
-    { price: '0.75', at: '2026-11-25T02:45:00Z' },
-  ].map(({ price, at }) => ({
-    price, instrumentId: instrument!.id, asset: 'USD', method: 'book_midpoint', source: 'kalshi_trade_api',
-    revision: 'manual-catalog-mark-' + at, effectiveAt: new Date(at), retrievedAt: new Date(at), observedAt: new Date(at),
-  })))
-  const markedPeriod = await read('/analytics/position-episodes', {
-    ...scope, from: '2026-11-25T02:30:00Z', currency: 'USD', translation: 'cutoff', view: 'summary',
-  })
-  expect(markedPeriod.statusCode, markedPeriod.body).toBe(200)
-  expect(markedPeriod.json().tradingRealized).toMatchObject({
-    amount: '0.005325', unrealized: '0', unrealizedChange: '-0.137202', net: '-0.131877',
-  })
-
   const group = await read('/analytics/trade-research', { ...scope, currency: 'EUR', groupBy: 'market', groupId: market!.id, order: 'net_ascending', limit: '1' })
   expect(group.statusCode, group.body).toBe(200)
   expect(group.json()).toMatchObject({ totalNetRealized: '0.00426', pagination: { total: 1 }, groups: [{ title: 'Catalog fixture', sampleCount: 1 }] })
@@ -4809,6 +4800,62 @@ it('tracks catalog-backed manual records and derives exact posted exit-fill rese
     observations: [{ revision: 'same-time-revision-498', availableAtCutoff: false }, { revision: 'same-time-revision-499', availableAtCutoff: false }] })
   expect(new Set([...firstPage.observations, ...nextPage.observations].map((row) => row.revision)).size).toBe(502)
   expect(await counts()).toEqual(beforePages)
+
+  await database.insert(sharedMarketObservations).values([
+    { price: '0.7', at: '2026-11-25T02:15:00Z' },
+    { price: '0.75', at: '2026-11-25T02:45:00Z' },
+  ].map(({ price, at }) => ({
+    price, instrumentId: instrument!.id, asset: 'USD', method: 'book_midpoint', source: 'kalshi_trade_api',
+    revision: 'manual-catalog-mark-' + at, effectiveAt: new Date(at), retrievedAt: new Date(at), observedAt: new Date(at),
+  })))
+  const markedPeriod = await read('/analytics/position-episodes', {
+    ...scope, from: '2026-11-25T02:29:00Z', currency: 'USD', translation: 'cutoff', view: 'summary',
+  })
+  expect(markedPeriod.statusCode, markedPeriod.body).toBe(200)
+  expect(markedPeriod.json().tradingRealized).toMatchObject({
+    valuationEvidenceMode: 'knowledge', amount: '0.005325', unrealized: '0', unrealizedChange: '-0.137202', net: '-0.131877',
+  })
+  await database.insert(sharedMarketObservations).values({
+    instrumentId: instrument!.id, asset: 'USD', method: 'historical_close', source: 'kalshi_historical_reference',
+    revision: 'manual-catalog-archive', price: '0.74', effectiveAt: new Date('2026-11-25T02:27:00Z'),
+    observedAt: new Date('2026-11-25T02:27:00Z'), retrievedAt: new Date('2026-11-25T04:30:00Z'),
+  })
+  const afterArchive = await read('/analytics/position-episodes', {
+    ...scope, from: '2026-11-25T02:29:00Z', currency: 'USD', translation: 'cutoff', view: 'summary',
+  })
+  const retrospective = await read('/analytics/position-episodes', {
+    ...scope, from: '2026-11-25T02:29:00Z', currency: 'USD', translation: 'cutoff', view: 'summary', valuationEvidenceMode: 'retrospective', netSeries: 'daily',
+  })
+  expect(afterArchive.statusCode, afterArchive.body).toBe(200)
+  expect(retrospective.statusCode, retrospective.body).toBe(200)
+  expect(afterArchive.json().tradingRealized).toEqual(markedPeriod.json().tradingRealized)
+  expect(retrospective.json().tradingRealized).toMatchObject({
+    valuationEvidenceMode: 'retrospective', amount: '0.005325', unrealized: '0', unrealizedChange: '-0.411602', net: '-0.406277',
+    netPoints: [
+      { at: '2026-11-25T02:29:00.000Z', amount: '0' },
+      { at: '2026-11-25T06:00:00.000Z', amount: '-0.406277' },
+    ],
+    months: [{ month: '2026-11', amount: '0.005325' }],
+  })
+
+  await database.execute(sql`
+    insert into scevia.fx_references (base, quote, rate, source, methodology, observed_at, retrieved_at, revision)
+    values ('EUR','USD',2,'ecb_euro_reference','fiat_reference','2026-11-24T00:00:00Z','2026-11-26T15:00:00Z','retrospective-ecb-usd'),
+      ('EUR','GBP',0.8,'ecb_euro_reference','fiat_reference','2026-11-24T00:00:00Z','2026-11-26T15:00:00Z','retrospective-ecb-gbp')
+  `)
+  const sterling = { ...scope, currency: 'GBP', translation: 'cutoff', rateEvidenceMode: 'retrospective' }
+  const [strictFx, closedFx, monthFx, weekFx] = await Promise.all([
+    read('/analytics/position-episodes', { ...sterling, view: 'summary', rateEvidenceMode: 'knowledge' }),
+    read('/analytics/position-episodes', { ...sterling, view: 'summary' }),
+    read('/analytics/realized-calendar', { ...sterling, month: '2026-11' }),
+    read('/analytics/realized-periods', { ...sterling, group: 'week' }),
+  ])
+  for (const response of [strictFx, closedFx, monthFx, weekFx]) expect(response.statusCode, response.body).toBe(200)
+  expect(strictFx.json().tradingRealized).toMatchObject({ amount: null, known: 0, missing: 1 })
+  expect(closedFx.json().tradingRealized).toMatchObject({ amount: '0.00213', known: 1, missing: 0,
+    attribution: { exits: '0.00213', otherRealized: '0' } })
+  expect(monthFx.json().reporting.netRealized).toBe('0.00213')
+  expect(weekFx.json().items[0].reporting.netRealized).toBe('0.00213')
 })
 
 it('reconciles Actual Risk by position, instrument and catalog event without duplicating accounts or denominations', async () => {

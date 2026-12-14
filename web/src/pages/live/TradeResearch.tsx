@@ -22,7 +22,7 @@ const MIN = 5
 export const GROUP_LABEL: Record<ResearchGroup, string> = { liquidityRole: 'Liquidity role', venue: 'Venue', market: 'Market', event: 'Event', category: 'Category', outcome: 'Outcome', entryBasisBand: 'Entry basis (with fees)', entryExecutionPriceBand: 'Entry price', exitQuantityBand: 'Exit size', preExitPositionSizeBand: 'Position before exit', holdingDurationBand: 'Holding period', region: 'Region', subcategory: 'Subcategory', contractType: 'Contract type', account: 'Account' }
 const BAND: Record<string, string> = { '0_to_0.25': 'Below 0.25', '0.25_to_0.50': '0.25 to 0.50', '0.50_to_0.75': '0.50 to 0.75', '0.75_or_more': '0.75 or more', under_10: 'Under 10 contracts', '10_to_100': '10 to 100', '100_to_1000': '100 to 1,000', '1000_or_more': '1,000 or more',
   under_1_day: 'Under 1 day', '1_to_7_days': '1 to 7 days', '7_to_30_days': '7 to 30 days', '30_days_or_more': '30 days or more' }
-const BASIS: Record<string, string> = { verified: 'Reported amount', user_declared: 'Declared amount', quantity_times_price: 'Quantity × price' }
+const BASIS: Record<string, string> = { unavailable: 'No verified amount', hypothetical: 'Hypothetical', verified: 'Reported amount', user_declared: 'Declared amount', quantity_times_price: 'Quantity × price' }
 const pct = (d: string | null) => { const x = num(d); return x == null ? 'Unavailable' : `${(x * 100).toFixed(1)}%` }
 
 function useRead<T>(key: string, read: () => Promise<T>, enabled = true) {
@@ -38,7 +38,7 @@ interface Q { revision?: string; fxAsOf?: string; portfolioId: string; asset: st
 /** One backend read for a grouping; keyed by everything that scopes the result. */
 function useResearch(q: Q, group: ResearchGroup, second: ResearchGroup | '', page = 0, limit = PAGE, enabled = true) {
   const key = JSON.stringify([q.portfolioId, q.revision, q.fxAsOf, q.asset, q.currency, q.venue, q.asOf, q.from, group, second, page, limit])
-  return useRead<TradeResearch>(key, () => readTradeResearch(q.portfolioId, { asset: q.asset, currency: q.currency, translation: 'cutoff', fxAsOf: q.fxAsOf, ...(q.venue ? { venue: q.venue } : {}), asOf: q.asOf, from: q.from, groupBy: group, ...(second ? { secondaryGroupBy: second } : {}), offset: page * limit, limit }), enabled)
+  return useRead<TradeResearch>(key, () => readTradeResearch(q.portfolioId, { asset: q.asset, currency: q.currency, translation: 'cutoff', rateEvidenceMode: 'retrospective', fxAsOf: q.fxAsOf, ...(q.venue ? { venue: q.venue } : {}), asOf: q.asOf, from: q.from, groupBy: group, ...(second ? { secondaryGroupBy: second } : {}), offset: page * limit, limit }), enabled)
 }
 
 function labeler(r: TradeResearch | null | undefined) {

@@ -233,13 +233,16 @@ test('Analytics: the performance report reads the backend; unavailable TWR stays
   for (const id of ['#costs', '#windows', '#periodic', '#more']) await expect(page.locator(id)).toHaveCount(0)
 })
 
-test('Analytics: the attribution bridge comes from the backend’s tracked results', async ({ page }) => {
-  await backend(page)
+test('Analytics: the attribution bridge comes from the same backend trading results as the headline', async ({ page }) => {
+  await backend(page, (path) => path.endsWith('/analytics/position-episodes') ? { body: {
+    tradingRealized: { amount: '0', known: 0, missing: 0, net: '-1.23', unrealized: '-1.23', unrealizedChange: '-1.23',
+      attribution: { exits: '0', grossExits: '0', exitFees: '0', otherRealized: '0' }, points: [] },
+  } } : undefined)
   await openDemo(page, '/analytics')
   const attr = page.locator('#attribution')
   await expect(attr).toContainText('Change in unrealized')
-  // Net P&L over the period: tracked net unrealized moved from 0 to −0.78 USD, nothing realized.
-  await expect(attr.getByRole('group', { name: 'Net P&L bridge' }).or(attr.locator('.attr-bridge'))).toContainText('−$0.78')
+  await expect(page.locator('#highlights .hl-tile').first()).toContainText('−$1.23')
+  await expect(attr.getByRole('group', { name: 'Net P&L bridge' }).or(attr.locator('.attr-bridge'))).toContainText('−$1.23')
 })
 
 test('Analytics: trade results grouped by the backend, exit fills paged on the server; consolidated reporting', async ({ page }) => {
@@ -300,7 +303,6 @@ test('Analytics: trade results grouped by the backend, exit fills paged on the s
   // Attribution: realized results grouped by the backend's trade research, in the reporting currency.
   const attr = page.locator('#attribution')
   await expect(attr.getByRole('table')).toContainText('+$5.40')
-  await expect(attr).toContainText('Change in unrealized')
 })
 
 test('Analytics: one calendar drills from annual P&L to monthly returns and daily activity', async ({ page }) => {

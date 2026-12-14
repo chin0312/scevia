@@ -8,9 +8,9 @@ import { allocationPositionKey } from '../../data/live/allocationHistory'
    - Relationships: the backend's reviewed relationships between held events (event detail).
    - Correlation: the backend's aligned reference history and pairwise coefficients. */
 import { useEffect, useMemo, useState } from 'react'
-import { Chip, Seg } from '../../components/ui'
-import { DonutLegend, PairedBars, stableColors, type LegendSlice } from '../../components/research/charts'
-import { ExposureMatrix, MultiPicker, OverlapDonuts, OverlapExplorer, OverlapLevels, RepeatedView, type MatrixMeasure, type OverlapLevel, type RepeatedModel } from '../risk/overlap'
+import { Seg } from '../../components/ui'
+import { DonutLegend, PairedBars, Venn, stableColors, type LegendSlice } from '../../components/research/charts'
+import { ExposureMatrix, MultiPicker, OverlapDonuts, OverlapExplorer, RepeatedView, type MatrixMeasure, type RepeatedModel } from '../risk/overlap'
 import { Heatmap } from '../../components/research/charts'
 import { readAllocation, type HistoryDimension } from '../../data/live/allocationHistory'
 import { readLiveEvent, readLiveMarket, type EventDetail } from '../../data/live/marketDetail'
@@ -36,7 +36,7 @@ interface Held { i: InstrumentRow; asset: string; exp: Exposure }
 
 /** Overlap of the whole portfolio (or one platform, `venue`), every settlement asset together. Amounts and weights are
  *  the backend's allocation at the cutoff in the reporting currency (its own FX references); nothing is converted here. */
-export function LiveOverlap({ scopes, portfolioId, asOf, currency, venue, portfolios, closed = [] }: { scopes: { asset: string; exp: Exposure }[]; portfolioId: string; asOf: string; currency: string; venue?: string | null; portfolios?: ComparablePortfolio[]; closed?: ClosedRef[] }) {
+export function LiveOverlap({ scopes, portfolioId, asOf, currency, venue, portfolios, revision, closed = [] }: { scopes: { asset: string; exp: Exposure }[]; portfolioId: string; asOf: string; currency: string; venue?: string | null; revision: string; portfolios?: ComparablePortfolio[]; closed?: ClosedRef[] }) {
   const [deep, setDeep] = useState<LiveOpen | null>(null)
   const held = useMemo(() => scopes.flatMap(({ asset, exp }) => exp.instruments.filter((i) => Number(i.quantity) > 0 && (!venue || i.venue === venue)).map((i) => ({ i, asset, exp }))), [scopes, venue])
   // Event groups are named by their event (the backend's event detail), not by one of their markets.
@@ -60,21 +60,21 @@ export function LiveOverlap({ scopes, portfolioId, asOf, currency, venue, portfo
     return new Map(eventIds.map((id) => [id, root(id)]))
   }, [rels]) // eslint-disable-line react-hooks/exhaustive-deps
   const sub = `Held positions${venue ? `, ${venueName(venue)}` : ''}`
-  const ctx = { held, portfolioId, asOf, currency, venue: venue ?? null, events: eventNames, eventGroups }
+  const ctx = { held, portfolioId, asOf, currency, revision, venue: venue ?? null, events: eventNames, eventGroups }
   return <>
     <OverlapExplorer sub={sub} views={['Within portfolio', 'Compare portfolios', 'Correlation']} render={(v) =>
       v === 'Within portfolio' ? <Within {...ctx} onOpen={setDeep} />
-      : v === 'Compare portfolios' ? <ComparePortfolios {...ctx} revision={scopes.map((x) => x.exp.evidenceRevision).join('|')} portfolios={portfolios ?? []} />
+      : v === 'Compare portfolios' ? <ComparePortfolios {...ctx} portfolios={portfolios ?? []} />
       : <LiveCorrelation held={held} asOf={asOf} closed={closed} related={relatedEvents} />} />
     {deep && scopes.length > 0 && <LiveDetail open={deep} exp={scopes[0].exp} asset={scopes[0].asset} scopes={scopes} onClose={() => setDeep(null)} />}
   </>
 }
 
-interface Ctx { held: Held[]; portfolioId: string; asOf: string; currency: string; venue: string | null; events: Map<string, string>; eventGroups: Map<string, string> }
+interface Ctx { held: Held[]; portfolioId: string; asOf: string; currency: string; revision: string; venue: string | null; events: Map<string, string>; eventGroups: Map<string, string> }
 /** One allocation snapshot at the cutoff in the reporting currency (marked value). */
-function useSnapshot({ portfolioId, asOf, currency, venue }: Ctx, dimension: HistoryDimension | null) {
+function useSnapshot({ portfolioId, asOf, currency, venue, revision }: Ctx, dimension: HistoryDimension | null) {
   const q = dimension ? { asset: '', currency, asOf, from: asOf, dimension, basis: 'marked_value' as const, sampling: 'daily' as const, limit: 1, ...(venue ? { venue } : {}) } : null
-  const r = useRead(q && JSON.stringify(['ov', portfolioId, q]), () => readAllocation(portfolioId, q!))
+  const r = useRead(q && JSON.stringify(['ov', portfolioId, revision, q]), () => readAllocation(portfolioId, q!, fetch, revision))
   return { item: r.value?.items.at(-1) ?? null, loading: r.loading, error: r.error }
 }
 const groupLabel = (held: Held[], level: Level | 'market', id: string, events?: Map<string, string>) => {
@@ -87,7 +87,18 @@ const groupLabel = (held: Held[], level: Level | 'market', id: string, events?: 
 
 function Within({ onOpen, ...ctx }: Ctx & { onOpen: (o: LiveOpen) => void }) {
   const { held, currency } = ctx
-  const [level, setLevel] = useState<Level>('event')
+  const [chosenLevel, setLevel] = useState<Level>('event')
+  const instrumentAccounts = new Map<string, Set<string>>()
+  for (const { i, asset } of held) {
+    if (!comparableKey(i.instrument)) continue
+    const key = JSON.stringify([i.venue, asset, i.instrument])
+    const accounts = instrumentAccounts.get(key) ?? new Set<string>()
+    accounts.add(i.account)
+    instrumentAccounts.set(key, accounts)
+  }
+  const canCompareInstruments = [...instrumentAccounts.values()].some((accounts) => accounts.size > 1)
+  const levels = LEVELS.filter((option) => option !== 'instrument' || canCompareInstruments)
+  const level = levels.includes(chosenLevel) ? chosenLevel : 'event'
   const [across, setAcross] = useState<'Platform' | 'Account'>('Platform')
   const [measure, setMeasure] = useState<MatrixMeasure>('column')
   const alloc = useSnapshot(ctx, LEVEL_DIM[level])
@@ -142,7 +153,7 @@ function Within({ onOpen, ...ctx }: Ctx & { onOpen: (o: LiveOpen) => void }) {
     return { weight: amount == null || !d ? null : amount / d, amount: amount == null ? null : money(amount), n: xs.length }
   }
   return <>
-    <div className="comp-bar"><Seg label="Overlap level" options={LEVELS} value={level} onChange={setLevel} render={(o) => LEVEL_LABEL[o]} /></div>
+    <div className="comp-bar"><Seg label="Overlap level" options={levels} value={level} onChange={setLevel} render={(o) => LEVEL_LABEL[o]} /></div>
     {alloc.loading ? <div className="skeleton" style={{ height: 160 }} aria-busy="true" aria-label="Loading overlap" />
       : !it || it.availability === 'unavailable' ? <p className="unavailable">The {LEVEL_LABEL[level].toLowerCase()} allocation couldn’t be loaded.{alloc.error ? ` ${alloc.error}` : ''}</p>
       : <RepeatedView level={level} m={m} basis={`known marked value in ${currency}`} noun="this portfolio" />}
@@ -151,27 +162,7 @@ function Within({ onOpen, ...ctx }: Ctx & { onOpen: (o: LiveOpen) => void }) {
       measure={measure} onMeasure={setMeasure} coverage={unmarked ? 'Positions without a current mark aren’t in any cell.' : null}
       rows={[...groups.keys()].map((k) => ({ key: k, label: groupLabel(held, level, k, ctx.events) }))} cols={colList} cell={cell}
       onCell={(r, c) => { const xs = (groups.get(r) ?? []).filter((h) => colKey(h.i) === c); if (xs.length) openGroup(r, xs, colList.find((x) => x.key === c)?.label ?? '') }} />
-    <OverlapLevels levels={liveLevels(held, ctx.events, (i) => money(valueOf(i)), (id) => onOpen({ kind: 'position', id }))} />
   </>
-}
-
-function liveLevels(held: Held[], names: Map<string, string>, value: (h: Held) => string, onPosition: (id: string) => void): OverlapLevel[] {
-  const vals = (g: Held[]) => g.map((h) => value(h)).join(', ')
-  const byInst = new Map<string, Held[]>(), byEvent = new Map<string, Held[]>()
-  for (const h of held) {
-    byInst.set(h.i.instrument, [...(byInst.get(h.i.instrument) ?? []), h])
-    if (h.i.event) byEvent.set(h.i.event, [...(byEvent.get(h.i.event) ?? []), h])
-  }
-  const exact = [...byInst.values()].filter((g) => new Set(g.map((h) => `${h.i.venue}|${h.i.account}`)).size > 1)
-  const events = [...byEvent.entries()].filter(([, g]) => new Set(g.map((h) => h.i.instrument)).size > 1)
-  return [
-    { id: 'exact', title: 'Same instrument in several accounts', help: 'The same canonical instrument held in two or more accounts. Identity is account + instrument.', empty: 'No instrument is held in more than one account.',
-      rows: exact.map((g) => ({ key: g[0].i.instrument, label: positionTitle(g[0].i), detail: `${count(g.length, 'account')}: ${vals(g)}` })) },
-    { id: 'event', title: 'Several positions on one event', help: 'Two or more instruments that settle on the same event.', empty: 'Every event has a single position.',
-      rows: events.map(([id, g]) => ({ key: id, label: names.get(id) ?? marketTitle(g[0].i.title) ?? 'Event', detail: <>{count(new Set(g.map((h) => h.i.instrument)).size, 'instrument')}{new Set(g.map((h) => h.i.outcome)).size > 1 && <>, <Chip tone="warn">opposing outcomes</Chip></>}: {vals(g)}</> })) },
-    { id: 'positions', title: 'Positions', help: 'Every open position, to open its detail.', empty: 'No open positions.',
-      rows: held.map((h) => ({ key: positionKey(h.i), label: positionTitle(h.i), detail: venueName(h.i.venue), amount: value(h), onOpen: () => onPosition(positionKey(h.i)) })) },
-  ]
 }
 
 /* Compare portfolios: the backend's weighted overlap between two selections. A side is this portfolio (whole, one
@@ -182,7 +173,7 @@ export interface ComparablePortfolio { id: string; label: string; mode: string }
 const DIMS: { id: LiveOverlapDimension; label: string }[] = [{ id: 'byCategory', label: 'Category' }, { id: 'byUnderlyingSubject', label: 'Underlying' }, { id: 'byReviewedEvent', label: 'Event' }]
 const BASES: { id: LiveOverlapBasis; label: string }[] = [{ id: 'marked_value', label: 'Market value' }, { id: 'gross_acquisition_notional', label: 'Gross cost' }, { id: 'fee_inclusive_basis', label: 'Cost with fees' }]
 const VIEWS = ['Overlap', 'Composition', 'Exposure difference'] as const
-function ComparePortfolios({ held, portfolioId, asOf, currency: reporting, revision, portfolios, events: evNames }: Ctx & { revision: string; portfolios: ComparablePortfolio[] }) {
+function ComparePortfolios({ held, portfolioId, asOf, currency: reporting, revision, portfolios, events: evNames }: Ctx & { portfolios: ComparablePortfolio[] }) {
   const sources = useMemo((): { id: string; label: string; sel: OverlapSelection }[] => {
     const venues = [...new Set(held.map((h) => h.i.venue))].sort()
     const accounts = [...new Map(held.map((h) => [`${h.i.venue}|${h.i.account}`, h.i])).values()]
@@ -199,25 +190,19 @@ function ComparePortfolios({ held, portfolioId, asOf, currency: reporting, revis
   const [dim, setDim] = useState<LiveOverlapDimension>('byCategory')
   const [basis, setBasis] = useState<LiveOverlapBasis>('marked_value')
   const [view, setView] = useState<(typeof VIEWS)[number]>('Overlap')
-  const [state, setState] = useState<{ key: string; r?: OverlapResult; error?: string } | null>(null)
   const A = sources.find((s) => s.id === aId) ?? sources[0], B = sources.find((s) => s.id === bId) ?? sources[0]
   const crossPortfolio = !!(A.sel.portfolioId || B.sel.portfolioId)
-  const key = `${A.id}|${B.id}|${dim}|${basis}|${reporting}`
-  useEffect(() => {
-    if (A.id === B.id) return
-    let live = true
-    const q = { currency: reporting, asOf, dimension: dim, basis, left: A.sel, right: B.sel }
-    readLiveOverlap(portfolioId, q, fetch, revision)
-      .then((r) => live && setState({ key, r }), (e: unknown) => live && setState({ key, error: e && typeof e === 'object' && 'code' in e ? String((e as { code: unknown }).code) : 'failed' }))
-    return () => { live = false }
-  }, [portfolioId, asOf, dim, basis, reporting, A, B, key, revision])
+  const key = JSON.stringify([portfolioId, asOf, revision, A.id, B.id, dim, basis, reporting])
+  const comparison = useRead(A.id === B.id ? null : key, () =>
+    readLiveOverlap(portfolioId, { currency: reporting, asOf, dimension: dim, basis, left: A.sel, right: B.sel }, fetch, revision))
   const level = (dim as LiveOverlapDimension) === 'byCategory' ? 'category' : dim === 'byReviewedEvent' ? 'event' : 'underlying'
-  const r = state?.key === key ? state.r : undefined
+  const r = comparison.value
   const label = (id: string) => (groupLabel(held, level, id, evNames) === 'Unmapped' && crossPortfolio ? `${DIMS.find((d) => d.id === dim)!.label} ${id.slice(0, 8)}` : groupLabel(held, level, id, evNames))
   const rows = (r?.rows ?? []).map((x) => ({ key: x.id, label: label(x.id), a: x.left, b: x.right, shared: x.shared }))
   // One colour per group across both sides, so the same group never gets two colours.
   const colorOf = stableColors([...rows].sort((p, q) => Math.max(q.a ?? 0, q.b ?? 0) - Math.max(p.a ?? 0, p.b ?? 0)).map((x) => x.key))
   const side = (s: 'a' | 'b'): LegendSlice[] => rows.filter((x) => (x[s] ?? 0) > 0).sort((p, q) => (q[s] ?? 0) - (p[s] ?? 0)).map((x) => ({ key: x.key, label: x.label, value: x[s]!, display: p1(x[s]), share: x[s], color: colorOf.get(x.key) }))
+  const shared = rows.filter((row) => (row.shared ?? 0) > 0).sort((a, b) => b.shared! - a.shared!)
   const common = rows.filter((x) => (x.a ?? 0) > 0 && (x.b ?? 0) > 0).length
   const sideNote = (o: OverlapResult['left'], n: string) => {
     const parts = [o.unmarked ? count(o.unmarked, 'unpriced holding') : '', o.unmapped ? count(o.unmapped, 'unmapped holding') : '', o.missingFx ? count(o.missingFx, 'missing conversion') : ''].filter(Boolean)
@@ -232,17 +217,28 @@ function ComparePortfolios({ held, portfolioId, asOf, currency: reporting, revis
     <div className="comp-bar">
       <Seg label="Comparison basis" options={BASES.map((b) => b.id)} value={basis} onChange={setBasis} render={(o) => BASES.find((b) => b.id === o)!.label} />
     </div>
-    <p className="t3 comp-denom">Scenarios are compared in Scenario Lab, where the backend checks their funding, valuation and settlement compatibility; this comparison covers portfolios, platforms and accounts.</p>
     {A.id === B.id ? <p className="unavailable">A and B are the same source. Choose two different ones.</p>
-      : state?.key === key && state.error ? <p className="unavailable">The backend couldn’t compare these selections ({state.error.replaceAll('_', ' ')}). This comparison is rate limited; try again in a minute.</p>
+      : comparison.error ? <p className="t3">Couldn’t compare these selections. <button type="button" className="link" onClick={comparison.retry}>Try again</button></p>
       : !r ? <p className="t3" aria-busy="true">Comparing A and B…</p> : <>
-        <div className="ov-score"><div><span className="t3">Weight overlap O(A, B)</span><b className="ov-big">{p1(r.ratio)}</b>
-          <small className="t3">{r.ratio == null ? 'Unavailable: a side has no known amount on this basis.' : `Σ min(weight in A, weight in B), ${BASES.find((b) => b.id === basis)!.label.toLowerCase()} in ${r.currency ?? reporting}, from the backend`}</small>
+        <div className="ov-score"><div><span className="t3">Weighted overlap</span><b className="ov-big">{p1(r.ratio)}</b>
+          <small className="t3">{r.ratio == null ? 'Unavailable: a side has no known amount on this basis.' : `Share of ${BASES.find((b) => b.id === basis)!.label.toLowerCase()} matched across both selections`}</small>
           {r.coverage === 'comparable_known_subset' && <small className="stale">Known subset. {[sideNote(r.left, 'A'), sideNote(r.right, 'B')].filter(Boolean).join('; ')}. These aren’t in any shared group.</small>}</div>
-          <div><span className="t3">Groups held by both</span><b className="ov-big">{common}</b><small className="t3">of {count(rows.length, 'group')}; a count, separate from the weighted overlap</small></div></div>
+          <div><span className="t3">Groups held by both</span><b className="ov-big">{common}</b><small className="t3">of {count(rows.length, 'group')}</small></div></div>
         <div className="comp-bar"><Seg label="Comparison view" options={VIEWS} value={view} onChange={setView} /></div>
         {r.ratio == null ? <p className="unavailable">The overlap is unavailable for these selections.</p>
-          : view === 'Overlap' ? <OverlapDonuts rows={rows} overlap={r.ratio} a={A.label} b={B.label} />
+          : view === 'Overlap' ? <>
+            <Venn a={A.label} b={B.label} label={`Weighted overlap diagram. Shared ${p1(r.ratio)}. Circle areas are schematic.`} values={{
+              a: { count: p1(1 - r.ratio), detail: 'Unmatched weight in A' },
+              both: { count: p1(r.ratio), detail: 'Shared weight' },
+              b: { count: p1(1 - r.ratio), detail: 'Unmatched weight in B' },
+            }} />
+            <p className="t3 comp-denom">Circle areas are schematic. Percentages use each selection’s own total.</p>
+            <OverlapDonuts rows={rows} overlap={r.ratio} a={A.label} b={B.label} />
+            {shared.length > 0 && <div>
+              <h4 className="comp-h">Largest shared exposures</h4>
+              <ul aria-label="Largest shared exposures">{shared.slice(0, 5).map((row) => <li className="list-row" key={row.key}><span>{row.label}</span><b className="tnum">{p1(row.shared)}</b></li>)}</ul>
+            </div>}
+          </>
           : view === 'Composition' ? <div className="ov-donuts">{(['a', 'b'] as const).map((s) => <div key={s}><h4 className="comp-h">{s === 'a' ? `A: ${A.label}` : `B: ${B.label}`}</h4>
             <DonutLegend variant="comparison" label={`${s.toUpperCase()} composition`} slices={side(s)} center={<><b>{side(s).length}</b><small className="t3">groups</small></>} /></div>)}</div>
           : <PairedBars mode="diverging" a={`A: ${A.label}`} b={`B: ${B.label}`} rows={rows} />}

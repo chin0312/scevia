@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { Decimal } from 'decimal.js'
 import { replayAccounting } from '../src/accounting/ledger.js'
 import type { Evidence, FinancialObservation } from '../src/accounting/model.js'
-import { cumulativeTradingRealized, directionalEpisodeStatistics, tradingUnrealized, dailyRealized, mondayUtc, episodeMembership, episodeStatistics, executionActivity, executionAmount, executionDates, positionEpisodes, realizedDayStatistics, realizedPostings, realizedTotal, sourceRecordKey } from '../src/analytics/episodes.js'
+import { cumulativeTradingRealized, directionalEpisodeStatistics, tradingUnrealized, dailyRealized, mondayUtc, episodeMembership, episodeStatistics, executionActivity, executionAmount, executionDates, positionEpisodes, realizedDayStatistics, realizedPostings, realizedTotal, tradingNetCalendar, sourceRecordKey } from '../src/analytics/episodes.js'
 
 const at = (day: number, hour: number) => `2026-11-${String(day).padStart(2, '0')}T${String(hour).padStart(2, '0')}:00:00.000Z`
 type Row = Partial<FinancialObservation> & { id: string; timestamp: string; type: FinancialObservation['type'] }
@@ -450,6 +450,21 @@ it('assigns December and January postings to the same UTC week', () => {
   expect(mondayUtc('2026-01-05')).toBe('2026-01-05')
 })
 
+it('reconciles signed net P&L by UTC date and period, including missing adjacent valuations', () => {
+  const points = [
+    { at: '2025-12-29T00:00:00.000Z', amount: '0' },
+    { at: '2025-12-29T23:59:59.999Z', amount: '0.12' },
+    { at: '2025-12-30T23:59:59.999Z', amount: null },
+    { at: '2025-12-31T23:59:59.999Z', amount: '0.19' },
+    { at: '2026-01-01T12:00:00.000Z', amount: '0.09' },
+  ]
+  const result = tradingNetCalendar(points)
+  expect(result.day?.map((row) => row.amount)).toEqual(['0.12', null, null, '-0.1'])
+  expect(result.week).toEqual([{ period: '2025-12-29', from: points[0]?.at, through: points.at(-1)?.at, amount: '0.09' }])
+  expect(result.month?.map((row) => [row.period, row.amount])).toEqual([['2025-12', '0.19'], ['2026-01', '-0.1']])
+  expect(result.year?.map((row) => [row.period, row.amount])).toEqual([['2025', '0.19'], ['2026', '-0.1']])
+})
+
 describe('trade-derived results without a cash-account history', () => {
   const trades = [
     ev(buy('a-open', at(2, 1), 'A', '100', '0.4')),
@@ -491,7 +506,7 @@ describe('trade-derived results without a cash-account history', () => {
     for (const trades of [[], [entry]]) {
       const complete = replayAccounting([...declared, ...trades], asOf)
       expect(cumulativeTradingRealized(complete, options)).toEqual({
-        amount: '0', known: 0, missing: 0, points: [{ at: openedAt, amount: '0' }, { at: asOf, amount: '0' }],
+        amount: '0', known: 0, missing: 0, attribution: { exits: '0', grossExits: '0', exitFees: '0', otherRealized: '0' }, points: [{ at: openedAt, amount: '0', missing: 0 }, { at: asOf, amount: '0', missing: 0 }], months: [],
       })
       expect(cumulativeTradingRealized(complete, { ...options, from: '2026-10-31T00:00:00.000Z' }).amount).toBeNull()
     }

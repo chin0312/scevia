@@ -56,7 +56,11 @@ export interface Episode {
   reporting: { netRealized: string | null; feeInclusiveAcquisitionCost?: string | null; grossAcquisitionCost?: string | null; acquisitionFees?: string | null; exitFees?: string | null; exitProceeds?: string | null; grossRealized?: string | null; payoutDue?: string | null; payoutPaid?: string | null; payoutPending?: string | null } | null
   events: EpisodeEvent[]
 }
-export interface TradingRealized { amount: string | null; net: string | null; unrealized: string | null; unrealizedChange: string | null; known: number; missing: number; points: { at: string; amount: string | null }[] }
+export type CalendarUnit = 'day' | 'week' | 'month' | 'year'
+export interface CalendarNet { period: string; from: string; through: string; amount: string | null }
+const calendarUnits: CalendarUnit[] = ['day', 'week', 'month', 'year']
+export interface TradingAttribution { exits: string | null; grossExits: string | null; exitFees: string | null; otherRealized: string | null }
+export interface TradingRealized { attribution: TradingAttribution | null; valuationEvidenceMode: 'knowledge' | 'retrospective' | null; amount: string | null; net: string | null; unrealized: string | null; unrealizedChange: string | null; known: number; missing: number; points: { at: string; amount: string | null }[]; netPoints: { at: string; amount: string | null }[]; months: { month: string; amount: string | null }[]; netCalendar: Partial<Record<CalendarUnit, CalendarNet[]>> }
 export type DirectionalStatistics = Pick<EpisodeStatistics, 'eligible' | 'profitable' | 'losing' | 'breakeven' | 'winRate' | 'streaks'>
 export interface EpisodesResponse {
   tradingRealized: TradingRealized | null
@@ -156,9 +160,21 @@ export function readEpisodesResponse(raw: unknown): EpisodesResponse {
             missingReference: cnt(x.reporting.missingReference ?? 0, 'missingReference'), completeness: s(x.reporting.completeness) ?? 'known_subtotal' } : null }
       }) },
     tradingRealized: isObj(raw.tradingRealized) ? {
+      attribution: isObj(raw.tradingRealized.attribution) ? {
+        exits: s(raw.tradingRealized.attribution.exits), grossExits: s(raw.tradingRealized.attribution.grossExits),
+        exitFees: s(raw.tradingRealized.attribution.exitFees), otherRealized: s(raw.tradingRealized.attribution.otherRealized),
+      } : null,
+      valuationEvidenceMode: raw.tradingRealized.valuationEvidenceMode === 'knowledge' || raw.tradingRealized.valuationEvidenceMode === 'retrospective' ? raw.tradingRealized.valuationEvidenceMode : null,
       amount: s(raw.tradingRealized.amount), net: s(raw.tradingRealized.net), unrealized: s(raw.tradingRealized.unrealized), unrealizedChange: s(raw.tradingRealized.unrealizedChange),
       known: cnt(raw.tradingRealized.known, 'tradingRealized.known'),
       missing: cnt(raw.tradingRealized.missing, 'tradingRealized.missing'),
+      months: arr(raw.tradingRealized.months).flatMap((point) => typeof point.month === 'string' ? [{ month: point.month, amount: s(point.amount) }] : []),
+      netCalendar: Object.fromEntries(calendarUnits.map((unit) => {
+        const calendar = isObj(raw.tradingRealized) && isObj(raw.tradingRealized.netCalendar) ? raw.tradingRealized.netCalendar : {}
+        return [unit, arr(calendar[unit]).flatMap((p) => typeof p.period === 'string' && typeof p.from === 'string' && typeof p.through === 'string'
+          ? [{ period: p.period, from: p.from, through: p.through, amount: s(p.amount) }] : [])]
+      })),
+      netPoints: arr(raw.tradingRealized.netPoints).flatMap((point) => typeof point.at === 'string' ? [{ at: point.at, amount: s(point.amount) }] : []),
       points: arr(raw.tradingRealized.points).flatMap((point) => typeof point.at === 'string' ? [{ at: point.at, amount: s(point.amount) }] : []),
     } : null,
     direction: isObj(raw.direction) ? {
@@ -178,7 +194,7 @@ export function readEpisodesResponse(raw: unknown): EpisodesResponse {
 }
 
 export interface EpisodeQuery {
-  translation?: 'cutoff'; fxAsOf?: string
+  translation?: 'cutoff'; fxAsOf?: string; valuationEvidenceMode?: 'retrospective'; rateEvidenceMode?: 'retrospective'; netSeries?: 'daily'
   from: string; asOf: string; asset?: string | null; currency?: string | null; venue?: string | null; accounts?: string | null
   status?: 'closed' | 'open' | 'all'; settlement?: 'exit' | 'settlement' | 'pending_payout' | null; result?: 'profitable' | 'losing' | 'breakeven' | 'excluded' | null
   /** `summary`: figures only; `items`: the paged list only (pagination never reloads the statistics). */
@@ -187,7 +203,7 @@ export interface EpisodeQuery {
 }
 export function episodeParams(q: EpisodeQuery) {
   const p = new URLSearchParams({ from: q.from, asOf: q.asOf })
-  for (const k of ['translation', 'fxAsOf', 'asset', 'currency', 'venue', 'accounts', 'status', 'settlement', 'result', 'search', 'sort', 'direction', 'view'] as const) {
+  for (const k of ['translation', 'fxAsOf', 'valuationEvidenceMode', 'rateEvidenceMode', 'netSeries', 'asset', 'currency', 'venue', 'accounts', 'status', 'settlement', 'result', 'search', 'sort', 'direction', 'view'] as const) {
     const v = q[k]
     if (v) p.set(k, String(v))
   }
@@ -233,9 +249,9 @@ export function readCalendarResponse(raw: unknown): RealizedCalendar {
     period: { from: s(obj(raw.period).from), asOf: s(obj(raw.period).asOf) ?? s(raw.through) ?? '' },
     firstActivityAt: s(raw.firstActivityAt) }
 }
-interface DayScope { translation?: 'cutoff'; fxAsOf?: string; asOf: string; through?: string; from?: string | null; asset?: string | null; currency?: string | null; venue?: string | null; accounts?: string | null }
+interface DayScope { translation?: 'cutoff'; fxAsOf?: string; rateEvidenceMode?: 'retrospective'; asOf: string; through?: string; from?: string | null; asset?: string | null; currency?: string | null; venue?: string | null; accounts?: string | null }
 const scopeParams = (p: URLSearchParams, q: DayScope) => {
-  for (const k of ['translation', 'fxAsOf', 'from', 'through', 'asset', 'currency', 'venue', 'accounts'] as const) if (q[k]) p.set(k, q[k]!)
+  for (const k of ['translation', 'fxAsOf', 'rateEvidenceMode', 'from', 'through', 'asset', 'currency', 'venue', 'accounts'] as const) if (q[k]) p.set(k, q[k]!)
   return p
 }
 export function readRealizedCalendar(portfolioId: string, q: DayScope & { month: string }, t: typeof fetch = fetch) {

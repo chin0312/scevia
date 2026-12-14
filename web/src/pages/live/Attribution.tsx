@@ -1,8 +1,4 @@
-/* The Fixture's Attribution card for a backend portfolio: the net P&L bridge of the period (realized before fees, fees on
-   closed positions, change in unrealized, net P&L, from the backend's tracked results at the period's first and last
-   points) and realized results grouped by category, platform, market, side or account (the backend's trade research
-   in the reporting currency). A group opens its exits. Fees per group aren't reported in the reporting currency, so the
-   table shows exits and realized results. */
+/* Exit groups and the full Net P&L bridge share the trading ledger and reporting cutoff. */
 import { useEffect, useState } from 'react'
 import { Card, CardHeader, Button, Seg, cx } from '../../components/ui'
 import { Drawer } from '../../components/overlays'
@@ -10,7 +6,7 @@ import { Waterfall } from '../../components/Waterfall'
 import { HELP } from '../../lib/help'
 import { count } from '../../lib/text'
 import { readTradeResearch, type ExitFill, type ResearchGroup } from '../../data/live/research'
-import { change, type ReportPoint } from './Report'
+import type { TradingRealized } from '../../data/live/episodes'
 import { day, marketTitle, num, useRead, venueName } from './common'
 
 const BY = ['Category', 'Platform', 'Market', 'Side', 'Account'] as const
@@ -18,14 +14,14 @@ type By = (typeof BY)[number]
 const GROUP: Record<By, ResearchGroup> = { Category: 'category', Platform: 'venue', Market: 'market', Side: 'outcome', Account: 'account' }
 const keyOf = (by: By, f: ExitFill) => (by === 'Category' ? f.category : by === 'Platform' ? f.venue : by === 'Market' ? f.market : by === 'Side' ? f.outcome : f.account)
 
-export function LiveAttribution({ portfolioId, pts, asOf, from, currency, asset, venue, smoney, revision, fxAsOf, initial }: {
-  portfolioId: string; pts: ReportPoint[]; asOf: string; from: string; currency: string; asset: string | null; venue?: string | null
+export function LiveAttribution({ portfolioId, trading, asOf, from, currency, asset, venue, smoney, revision, fxAsOf, initial }: {
+  portfolioId: string; trading?: TradingRealized | null; asOf: string; from: string; currency: string; asset: string | null; venue?: string | null
   smoney: (n: number) => string; revision?: string; fxAsOf?: string; initial: 'Category' | 'Platform'
 }) {
   const [by, setBy] = useState<By>(initial)
   const [all, setAll] = useState(false)
   const [selection, setOpen] = useState<{ key: string; id: string | null; title: string; page: number } | null>(null)
-  const q = { asset, currency: asset ? null : currency, translation: 'cutoff' as const, fxAsOf, ...(venue ? { venue } : {}), asOf, from, groupBy: GROUP[by], offset: 0, limit: 1 }
+  const q = { asset, currency: asset ? null : currency, translation: 'cutoff' as const, rateEvidenceMode: 'retrospective' as const, fxAsOf, ...(venue ? { venue } : {}), asOf, from, groupBy: GROUP[by], offset: 0, limit: 1 }
   const key = JSON.stringify(['attr', portfolioId, q, revision])
   const open = selection?.key === key ? selection : null
   useEffect(() => { setOpen(null) }, [key])
@@ -50,11 +46,18 @@ export function LiveAttribution({ portfolioId, pts, asOf, from, currency, asset,
   const measured = groups.filter((group) => group.net !== null)
   const shown = by === 'Market' && !all ? groups.slice(0, 12) : groups
   const maxAbs = Math.max(1e-9, ...shown.map((g) => Math.abs(g.net ?? 0)))
-  const realized = change(pts, 'realized'), fees = change(pts, 'fees'), netPnl = change(pts, 'pnl')
-  const unrealized = netPnl != null && realized != null ? netPnl - realized : null
-  const steps = realized != null && fees != null && unrealized != null && netPnl != null ? [
-    { key: 'realizedGross', label: 'Realized before fees', value: realized + fees },
-    { key: 'closedFees', label: 'Fees on closed trades', value: -fees },
+  const realized = num(trading?.attribution?.exits)
+  const gross = num(trading?.attribution?.grossExits)
+  const fees = num(trading?.attribution?.exitFees)
+  const other = num(trading?.attribution?.otherRealized)
+  const unrealized = num(trading?.unrealizedChange)
+  const netPnl = num(trading?.net)
+  const steps = realized != null && unrealized != null && netPnl != null ? [
+    ...(gross != null && fees != null ? [
+      { key: 'realizedGross', label: 'Exits before fees', value: gross },
+      { key: 'closedFees', label: 'Fees on exits', value: -fees },
+    ] : [{ key: 'realizedExits', label: 'Realized at exits', value: realized }]),
+    ...(other ? [{ key: 'other', label: 'Other realized P&L', value: other }] : []),
     { key: 'unrealized', label: 'Change in unrealized', value: unrealized },
     { key: 'net', label: 'Net P&L', value: netPnl, total: true },
   ] : null

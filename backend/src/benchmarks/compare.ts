@@ -142,7 +142,7 @@ const noStats = (scheduled: number) => ({ return: null, maximumDrawdown: null, m
  * where the portfolio's return is eligible. Every series uses that interval; a benchmark without an eligible price at
  * its opening or end is not compared, and gets a recovery hint only when a different period would genuinely resolve it.
  */
-export function compareBenchmarks(portfolio: PortfolioPoint[], benchmarks: BenchmarkInput[], tolerance: number): Comparison {
+export function compareBenchmarks(portfolio: PortfolioPoint[], benchmarks: BenchmarkInput[], tolerance: number, convert?: (price: number, at: string) => string | null): Comparison {
   const sorted = [...portfolio].sort((a, b) => a.asOf.localeCompare(b.asOf))
   const opening = sorted[0]
   const requestedEnd = sorted.at(-1)?.asOf ?? null
@@ -168,9 +168,15 @@ export function compareBenchmarks(portfolio: PortfolioPoint[], benchmarks: Bench
     const inPeriod = prices.filter(([t]) => t >= start - tolerance && t <= end)
     const firstObservation = inPeriod.length ? new Date(inPeriod[0]![0]).toISOString() : null
     const lastObservation = inPeriod.length ? new Date(inPeriod.at(-1)![0]).toISOString() : null
-    const obs = schedule.map((t) => observationAt(prices, Date.parse(t), tolerance))
-    const points = schedule.map((asOf, i) => ({ asOf, value: null as string | null, price: obs[i] ? String(obs[i]![1]) : null,
-      observedAt: obs[i] ? new Date(obs[i]![0]).toISOString() : null }))
+    const quoteAt = (at: string) => {
+      const observation = observationAt(prices, Date.parse(at), tolerance)
+      if (!observation) return null
+      const price = convert ? convert(observation[1], at) : String(observation[1])
+      return price === null ? null : { price, observedAt: new Date(observation[0]).toISOString() }
+    }
+    const obs = schedule.map(quoteAt)
+    const points = schedule.map((asOf, i) => ({ asOf, value: null as string | null, price: obs[i]?.price ?? null,
+      observedAt: obs[i]?.observedAt ?? null }))
     const observed = obs.filter(Boolean).length
     const base = { ...noStats(schedule.length), observed, id: b.id, firstObservation, lastObservation, suggestedFrom: null as string | null,
       suggestedThrough: null as string | null, excessReturn: null, points }
@@ -179,7 +185,7 @@ export function compareBenchmarks(portfolio: PortfolioPoint[], benchmarks: Bench
       // A later UTC-day opening is covered when the first in-period observation is at or before its midnight.
       const day = Math.ceil(inPeriod[0]![0] / DAY) * DAY
       const endDay = Math.floor(end / DAY) * DAY
-      const covered = observationAt(prices, day, tolerance) !== null && observationAt(prices, end, tolerance) !== null
+      const covered = quoteAt(new Date(day).toISOString()) !== null && quoteAt(new Date(end).toISOString()) !== null
       return { ...base, status: 'missing_opening', suggestedFrom: covered && day < endDay ? new Date(day).toISOString().slice(0, 10) : null }
     }
     if (!obs.at(-1)) {
@@ -187,7 +193,7 @@ export function compareBenchmarks(portfolio: PortfolioPoint[], benchmarks: Bench
       for (let i = obs.length - 2; i > 0; i--) if (obs[i]) { last = i; break }
       return { ...base, status: 'missing_ending', suggestedThrough: last > 0 ? schedule[last]! : null }
     }
-    const stats = seriesStats(schedule, obs.map((o) => (o ? level(o[1]) : null)))
+    const stats = seriesStats(schedule, obs.map((o) => level(o?.price)))
     points.forEach((p, i) => { p.value = stats.points[i]!.value })
     const excess = portfolioStats.return !== null && stats.return !== null ? new D(portfolioStats.return).minus(stats.return) : null
     const { points: _unused, ...rest } = stats

@@ -209,7 +209,12 @@
 /* Performance report: one container, sections divided by rules instead of separate cards. */
 .perf-report { padding: 0; }
 .perf-summary { padding: var(--space-5) var(--space-6); }
-@container (max-width: 440px) { .perf-summary-live.hl.hl-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.perf-summary-live.hl.hl-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.perf-trading { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-5) var(--space-4); margin: 0; }
+.perf-trading dt { font-size: var(--font-size-sm); color: var(--color-text-tertiary); }
+.perf-trading dd { margin: var(--space-1) 0 0; font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); font-variant-numeric: tabular-nums; }
+@container (max-width: 920px) { .perf-summary-live.hl.hl-5, .perf-trading { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@container (max-width: 540px) { .perf-summary-live.hl.hl-5, .perf-trading { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .perf-sec { padding: var(--space-5) var(--space-6); border-top: 1px solid var(--color-border-subtle); min-width: 0; }
 .perf-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-3); }
 .perf-range { gap: var(--space-2); align-items: center; }

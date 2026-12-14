@@ -391,29 +391,49 @@ function tradingHistoryCovers(state: State, from: string, through: string, asset
 
 /** Accumulate recognized trading postings in UTC order. Cash transfers and account-level rewards are excluded. */
 export function cumulativeTradingRealized(state: State, options: { from: string; asOf: string; asset?: string | undefined; translate: Translate }) {
+  let exitNet = zero(), exitGross: Dec | null = zero()
   const daily = new Map<string, { amount: InstanceType<typeof D>; known: number; missing: number }>()
   for (const posting of realizedPostings(state, { from: new Date(Date.parse(options.from) + 1).toISOString(), through: options.asOf, asset: options.asset, tradingOnly: true })) {
     if (posting.kind === 'execution') continue
     const row = daily.get(posting.day) ?? { amount: new D(0), known: 0, missing: 0 }
     const value = options.translate(posting.leg.asset, options.asOf, posting.realized)
     if (value === null) row.missing++
-    else { row.amount = row.amount.plus(value); row.known++ }
+    else {
+      row.amount = row.amount.plus(value)
+      row.known++
+      if (posting.event.type === 'sell') {
+        exitNet = exitNet.plus(value)
+        const gross = options.translate(posting.leg.asset, options.asOf, posting.leg.grossRealized ?? null)
+        exitGross = exitGross !== null && gross !== null ? exitGross.plus(gross) : null
+      }
+    }
     daily.set(posting.day, row)
   }
   let total = new D(0), known = 0, missing = 0
-  const points: { at: string; amount: string | null }[] = [{ at: options.from, amount: '0' }]
+  const points: { at: string; amount: string | null; missing: number }[] = [{ at: options.from, amount: '0', missing: 0 }]
+  const months = new Map<string, { amount: InstanceType<typeof D>; missing: number }>()
   for (const [day, row] of [...daily].sort(([left], [right]) => left.localeCompare(right))) {
     total = total.plus(row.amount)
     known += row.known
     missing += row.missing
+    const month = day.slice(0, 7)
+    const monthly = months.get(month) ?? { amount: new D(0), missing: 0 }
+    monthly.amount = monthly.amount.plus(row.amount)
+    monthly.missing += row.missing
+    months.set(month, monthly)
     const end = day + 'T23:59:59.999Z'
-    points.push({ at: end < options.asOf ? end : options.asOf, amount: known ? total.toFixed() : null })
+    points.push({ at: end < options.asOf ? end : options.asOf, amount: known ? total.toFixed() : null, missing })
   }
   const verifiedNoRealization = daily.size === 0 && tradingHistoryCovers(state, options.from, options.asOf, options.asset)
   const amount = known || verifiedNoRealization ? total.toFixed() : null
   const hasSeries = daily.size > 0 || verifiedNoRealization
-  if (hasSeries && points.at(-1)?.at !== options.asOf) points.push({ at: options.asOf, amount })
-  return { amount, known, missing, points: hasSeries ? points : [] }
+  if (hasSeries && points.at(-1)?.at !== options.asOf) points.push({ at: options.asOf, amount, missing })
+  const attribution = amount !== null && !missing ? {
+    exits: exitNet.toFixed(), grossExits: exitGross?.toFixed() ?? null,
+    exitFees: exitGross?.minus(exitNet).toFixed() ?? null, otherRealized: total.minus(exitNet).toFixed(),
+  } : null
+  return { amount, known, missing, points: hasSeries ? points : [], attribution,
+    months: [...months].map(([month, row]) => ({ month, amount: row.missing ? null : row.amount.toFixed() })) }
 }
 
 export function tradingUnrealized(state: State, asset: string | undefined, at: string, translate: Translate) {
@@ -546,6 +566,32 @@ export function mondayUtc(day: string) {
   const date = new Date(day + 'T00:00:00Z')
   date.setUTCDate(date.getUTCDate() - (date.getUTCDay() + 6) % 7)
   return date.toISOString().slice(0, 10)
+}
+
+/** Aggregate the same cumulative period P&L at exact valuation boundaries, without filling gaps. */
+export function tradingNetCalendar(points: { at: string; amount: string | null }[]) {
+  const measures = {
+    day: (date: string) => date,
+    week: mondayUtc,
+    month: (date: string) => date.slice(0, 7),
+    year: (date: string) => date.slice(0, 4),
+  }
+  const result = Object.entries(measures).map(([unit, keyOf]) => {
+    const buckets = new Map<string, { first: typeof points[number]; last: typeof points[number] }>()
+    for (let i = 1; i < points.length; i++) {
+      const last = points[i]!
+      const period = keyOf(last.at.slice(0, 10))
+      const bucket = buckets.get(period)
+      if (bucket) bucket.last = last
+      else buckets.set(period, { first: points[i - 1]!, last })
+    }
+    const values = [...buckets].map(([period, { first, last }]) => ({
+      period, from: first.at, through: last.at,
+      amount: first.amount !== null && last.amount !== null ? new D(last.amount).minus(first.amount).toFixed() : null,
+    }))
+    return [unit, values] as const
+  })
+  return Object.fromEntries(result)
 }
 
 export function realizedTotal(rows: { postings: number; missing: number; knownSubtotal: string | null }[]) {
