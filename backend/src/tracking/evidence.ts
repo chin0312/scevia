@@ -4,10 +4,20 @@ import { Decimal } from 'decimal.js'
 import { canonicalInstrumentKeys, instrumentKey } from '../analytics/scope.js'
 import type { Evidence } from '../accounting/model.js'
 import type { Database } from '../db/client.js'
-import { instruments, markets, marketTracking, sharedMarketObservations } from '../db/schema.js'
+import { historyRecoveryJobs, instruments, markets, marketTracking, sharedMarketObservations } from '../db/schema.js'
 import { liveReferenceExpired } from './freshness.js'
 
 const dailyPage = 5000
+
+/**
+ * The valuation eligibility of a shared market observation as historical (retrospective) evidence, shared by valuation
+ * and by history-gap recovery so a recovered day is exactly a day valuation can use: execution evidence never values a
+ * holding, a price must exist, and an archival close is available at its effective time while any other observation is
+ * available only once it was both effective and retrieved.
+ */
+export const qualifiedHistoricalMark = sql`${sharedMarketObservations.method} <> 'historical_execution' and ${sharedMarketObservations.price} is not null`
+export const historicalMarkAvailability = sql`case when ${sharedMarketObservations.method} in ('historical_close', 'historical_sample')
+  then ${sharedMarketObservations.effectiveAt} else greatest(${sharedMarketObservations.effectiveAt}, ${sharedMarketObservations.retrievedAt}) end`
 const maxDailyMarks = 60_000
 const maxProjected = 120_000
 
@@ -74,9 +84,7 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
     if (liveReferenceExpired(row, cutoff)) continue
     reportedMarks.set(JSON.stringify([row.instrumentId, row.asset]), row)
   }
-  const availability = retrospective
-    ? sql`case when ${table.method} in ('historical_close', 'historical_sample') then ${table.effectiveAt} else greatest(${table.effectiveAt}, ${table.retrievedAt}) end`
-    : sql`greatest(${table.effectiveAt}, ${table.retrievedAt})`
+  const availability = retrospective ? historicalMarkAvailability : sql`greatest(${table.effectiveAt}, ${table.retrievedAt})`
   // One mark per UTC day; a period of up to two days (1D) keeps one per hour, matching its hourly closes.
   const unit = from && Date.parse(cutoff) - Date.parse(from) <= 2 * 86_400_000 ? sql.raw(`'hour'`) : sql.raw(`'day'`)
   const day = sql`date_trunc(${unit}, ${availability} AT TIME ZONE 'UTC')`
@@ -165,6 +173,26 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
         method: 'trading_window_closed', revision: close.revision, retrievedAt: close.known.toISOString(), observedAt: null },
       observation: { ...scope, id: 'jupiter-close:' + instrument, type: 'mark', terminalMarketReference: true,
         timestamp: closedAt.toISOString(), sequence: null, price: null, quantity: null, amount: null, fee: null, feeAsset: null } })
+    }
+  }
+  // Checked archive ranges (history recovery completed or exhausted): evidence for the carry-forward policy that the
+  // provider published no newer qualified price over the range (accounting/ledger.ts). Not a price.
+  if (scoped.size) {
+    const checks = await db.select({ id: historyRecoveryJobs.id, instrument: historyRecoveryJobs.instrumentId, asset: historyRecoveryJobs.quote,
+      provider: historyRecoveryJobs.provider, from: historyRecoveryJobs.rangeFrom, through: historyRecoveryJobs.rangeThrough,
+      status: historyRecoveryJobs.status, completedAt: historyRecoveryJobs.completedAt }).from(historyRecoveryJobs)
+      .where(and(inArray(historyRecoveryJobs.instrumentId, [...scoped.keys()]), inArray(historyRecoveryJobs.kind, ['market_daily', 'market_hourly']),
+        inArray(historyRecoveryJobs.status, ['complete', 'exhausted']), lte(historyRecoveryJobs.rangeFrom, new Date(cutoff)),
+        retrospective ? undefined : lte(historyRecoveryJobs.completedAt, new Date(cutoff)))).limit(20_000)
+    for (const check of checks) {
+      for (const scope of scoped.get(check.instrument!)?.values() ?? []) {
+        if (scope.asset !== check.asset) continue
+        if (projected.length === maxProjected) return { evidence: projected, truncated: true, reportedMarks }
+        projected.push({ batchId: check.id, row: 0, marketReference: { source: check.provider + '_archive', method: 'archive_checked',
+          revision: check.id + ':' + check.status, retrievedAt: (check.completedAt ?? check.through).toISOString(), observedAt: null },
+        observation: { ...scope, id: 'archive-checked:' + check.id, type: 'mark', timestamp: check.from.toISOString(),
+          coveredThrough: check.through.toISOString(), sequence: null, price: null, quantity: null, amount: null, fee: null, feeAsset: null } })
+      }
     }
   }
   if (!demo && scoped.size) {

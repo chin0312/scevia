@@ -49,6 +49,8 @@ export interface KalshiConfig {
 
 export interface ServerConfig extends DatabaseConfig {
   webDistPath?: string
+  /** Operator token for `/opsz/tracking`, supplied by the deployment. Without it the endpoint is not served. */
+  operationsToken?: string
   kalshi?: KalshiConfig
   tracking?: { accountIds: string[]; marketIntervalMs: number; accountIntervalMs: number; retentionDays: number }
   demoDataset?: { path: string; cacheMs: number; allowFixture: boolean }
@@ -203,8 +205,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   }
   const authorizedCoinGecko = () => cgProKey ? { proKey: z.string().max(256).parse(cgProKey) }
     : z.string().min(1).max(256).parse(env.COINGECKO_DEMO_API_KEY)
+  const operationsToken = z.string().min(32).max(256).regex(/^[\x21-\x7e]+$/).safeParse(env.OPERATIONS_TOKEN).data
+  if (env.OPERATIONS_TOKEN && !operationsToken) throw new Error('OPERATIONS_TOKEN must be 32 to 256 printable characters')
   return {
     ...database,
+    ...(operationsToken ? { operationsToken } : {}),
     marketAcquisition,
     hyperliquidAccountEvaluationAuthorized: localDevelopment && hyperliquid && env.HYPERLIQUID_ACCOUNT_EVALUATION_AUTHORIZED === 'YES',
     ...(polymarketPolygonRpc ? { polymarketPolygonRpc,

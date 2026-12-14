@@ -281,6 +281,13 @@
       "when": 1797241747444,
       "tag": "0039_tracking_quote_state_and_recovery",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1797277680648,
+      "tag": "0040_recovery_reopen_policy",
+      "breakpoints": true
     }
   ]
 }

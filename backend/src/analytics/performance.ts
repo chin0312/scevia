@@ -189,18 +189,18 @@ function valuation(replay: ValuationReplay, accounts: string[], asset: string, o
   const complete = coversAccounts(balances, accounts, scopes) && balances.every((bucket) => bucket.referencePortfolioValue !== null)
   const openMarked = replay.holdings.filter((row) => row.asset === asset && decimal(row.quantity).gt(0) && row.markAt !== null)
   const markTimes = openMarked.map((row) => row.markAt!).sort()
-  const carriedReferenceCount = openMarked.filter((row) => row.valuationQualification === 'carried_forward_reference').length
-  const staleCarriedReferenceCount = openMarked.filter((row) => row.valuationQualification === 'stale_carried_reference').length
+  const carriedReferenceCount = openMarked.filter((row) => row.valuationQualification === 'provisional_reference').length
+  const lastObservationCount = openMarked.filter((row) => row.valuationQualification === 'last_observation').length
   return {
     asOf: replay.asOf, accounts: balances.length,
     trackedHoldings: trackedTotals(replay.holdings.filter((row) => row.asset === asset)),
     knownValue: balances.some((bucket) => bucket.referencePortfolioValue !== null)
       ? sum(balances.flatMap((bucket) => bucket.referencePortfolioValue ?? [])).toFixed() : null,
     value: complete ? sum(balances.map((bucket) => bucket.referencePortfolioValue!)).toFixed() : null,
-    oldestReferenceMarkAt: markTimes[0] ?? null, carriedReferenceCount, staleCarriedReferenceCount,
+    oldestReferenceMarkAt: markTimes[0] ?? null, carriedReferenceCount, lastObservationCount,
     staleReferenceCount: markTimes.filter((time) => Date.parse(replay.asOf) - Date.parse(time) > dayMs).length,
     valuationQuality: !complete ? 'unavailable' as const
-      : carriedReferenceCount > 0 || staleCarriedReferenceCount > 0 || markTimes.some((time) => time !== replay.asOf)
+      : carriedReferenceCount > 0 || lastObservationCount > 0 || markTimes.some((time) => time !== replay.asOf)
         ? 'carry_forward_reference_estimate' as const : 'reconstructed_selected_value' as const,
     returnEligible: complete && balances.every((bucket) => ['user_declared_complete', 'simulated_ledger_complete'].includes(bucket.historyCoverage)
       && bucket.historyFrom !== null && bucket.historyFrom <= openingCutoff && bucket.netContributions !== null),

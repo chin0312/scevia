@@ -442,16 +442,17 @@ export function cumulativeTradingRealized(state: State, options: { from: string;
     months: [...months].map(([month, row]) => ({ month, amount: row.missing ? null : row.amount.toFixed() })) }
 }
 
-/** How many held positions a historical point values with a carried (or stale, older than 7 days) reference. */
+/** How many held positions a historical point values with a provisional carried reference (interval not yet checked)
+ *  or with a last observation (the provider's archive was checked and published no newer price). */
 export function markQualification(state: State, asset: string | undefined) {
-  let carried = 0, stale = 0
+  let carried = 0, lastObserved = 0
   for (const holding of state.holdings) {
     if ((asset && holding.asset !== asset) || !new D(holding.quantity).gt(0)) continue
     const quality = holding.valuationQualification
-    if (quality === 'carried_forward_reference') carried += 1
-    if (quality === 'stale_carried_reference') stale += 1
+    if (quality === 'provisional_reference') carried += 1
+    if (quality === 'last_observation') lastObserved += 1
   }
-  return { carried, stale }
+  return { carried, lastObserved }
 }
 
 export function tradingUnrealized(state: State, asset: string | undefined, at: string, translate: Translate) {

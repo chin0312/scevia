@@ -25,7 +25,9 @@ export class HistoryRefusal extends Error {
 }
 const refuse = (status: number, code: string): never => { throw new HistoryRefusal(status, code) }
 export const historyInput = z.object({ instrumentId: z.uuid(), from: iso, through: iso, cursor: z.string().max(6000).optional(),
-  source: z.enum(['native', 'auto', 'predexon', 'prediction']).optional() }).strict()
+  source: z.enum(['native', 'auto', 'predexon', 'prediction']).optional(),
+  /** Archive resolution: daily closes (default) or hourly closes for the trailing-48-hour hourly analysis. */
+  granularity: z.enum(['day', 'hour']).optional() }).strict()
 export type HistoryInput = z.infer<typeof historyInput>
 export type AcquireHistory = (input: HistoryInput) => Promise<{ nextCursor: string | null; observations: unknown[]; coverage: string; truncated: boolean }>
 
@@ -230,6 +232,8 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
 
   async function acquireHistory(store: Database, input: HistoryInput) {
     const { instrumentId, from, through, cursor: requestedCursor, source } = input
+    const hourly = input.granularity === 'hour'
+    if (hourly && Date.parse(through) - Date.parse(from) > 49 * 3_600_000) return refuse(422, 'invalid_market_history_scope')
     if (from >= through || Date.parse(through) > Date.now() || Date.parse(through) - Date.parse(from) > 366 * 86_400_000) {
       return refuse(422, 'invalid_market_history_scope')
     }
@@ -257,7 +261,7 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
       } catch { return refuse(422, 'invalid_market_history_cursor') }
     }
     const cursor = stored ? stored.upstream ?? undefined : requestedCursor
-    const revision = digest([instrumentId, from, through, cursor ?? null, source ?? 'default', ...(aggregate ? ['paged-v2'] : [])])
+    const revision = digest([instrumentId, from, through, cursor ?? null, source ?? 'default', ...(aggregate ? ['paged-v2'] : []), ...(hourly ? ['hour'] : [])])
     const [cached] = await store.select().from(marketHistoryWindows).where(eq(marketHistoryWindows.revision, revision)).limit(1)
     const openingFloor = new Date(Date.parse(from) - 7 * 86_400_000)
     const hyperliquidWindow = selected.market.providerCode === 'hyperliquid'
@@ -326,12 +330,14 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
         } else if (selected.market.providerCode === 'kalshi' && kalshi && asset === 'USD' && !cursor
           && (selected.leg.outcomeType === 'yes' || selected.leg.outcomeType === 'no')) {
           const side = selected.leg.outcomeType
-          const result = await kalshi.historicalPrices({ marketTicker: selected.market.externalId, side, minutes: 1440,
-            from: Math.floor(openingFloor.getTime() / 1000), through: Math.floor(Date.parse(through) / 1000) }, signal)
+          // Hourly: 60-minute candles from a day before the range (Kalshi returns at most 500 candles per request).
+          const start = hourly ? Math.max(openingFloor.getTime(), Date.parse(from) - 86_400_000) : openingFloor.getTime()
+          const result = await kalshi.historicalPrices({ marketTicker: selected.market.externalId, side, minutes: hourly ? 60 : 1440,
+            from: Math.floor(start / 1000), through: Math.floor(Date.parse(through) / 1000) }, signal)
           points = result.items.flatMap((row) => row.price === null ? [] : [{ at: row.timestamp, price: row.price }])
         } else if (selected.market.providerCode === 'polymarket' && polymarket && selected.mapping?.asset === asset) {
-          const response = await polymarket.priceHistory({ tokenId: selected.leg.externalId, interval: 'max',
-            bucketSeconds: 86400, ...(cursor ? { cursor } : {}) }, signal)
+          const response = await polymarket.priceHistory({ tokenId: selected.leg.externalId, interval: hourly ? '1w' : 'max',
+            bucketSeconds: hourly ? 3600 : 86400, ...(cursor ? { cursor } : {}) }, signal)
           const result = z.object({ tokenId: z.literal(selected.leg.externalId), items: z.array(z.object({
             observedAt: iso, price: z.string().regex(/^(?:0|1)(?:\.\d{1,18})?$/).refine((value) => Number(value) <= 1),
           })).max(500), nextCursor: z.string().max(4096).nullable() }).parse(response)

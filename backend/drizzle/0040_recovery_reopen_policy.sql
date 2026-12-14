@@ -1,0 +1,2 @@
+ALTER TABLE "scevia"."history_recovery_jobs" ADD COLUMN "reopens" integer DEFAULT 0 NOT NULL;--> statement-breakpoint
+ALTER TABLE "scevia"."history_recovery_jobs" ADD COLUMN "policy" integer DEFAULT 1 NOT NULL;

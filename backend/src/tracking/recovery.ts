@@ -5,6 +5,7 @@ import type { Database } from '../db/client.js'
 import { fxReferences, historyRecoveryJobs, instruments, marketLifecycleEvidence, markets, sharedMarketObservations } from '../db/schema.js'
 import type { Evidence } from '../accounting/model.js'
 import { HistoryRefusal, type AcquireHistory } from './market-references.js'
+import { historicalMarkAvailability, qualifiedHistoricalMark } from './evidence.js'
 
 /**
  * Automatic history-gap recovery.
@@ -17,8 +18,16 @@ import { HistoryRefusal, type AcquireHistory } from './market-references.js'
  * reason recorded on the job.
  */
 const day = 86_400_000
+const hour = 3_600_000
 const maxJobDays = 30
 const utcDay = (time: number) => Math.floor(time / day) * day
+const utcHour = (time: number) => Math.floor(time / hour) * hour
+/**
+ * Coverage policy version. 1: any stored observation covered a market day. 2: only a valuation-qualified observation
+ * (shared with valuation, tracking/evidence.ts) covers a market day or hour, and stablecoin FX closes need a reference
+ * inside their freshness window. Jobs evaluated under an older policy are re-evaluated.
+ */
+export const RECOVERY_POLICY = 2
 
 export type HeldInterval = { instrument: string; asset: string; from: string; through: string }
 
@@ -83,9 +92,9 @@ export async function catalogInstruments(db: Pick<Database, 'select'>, ids: stri
  * Groups missing days into jobs of at most 30 required days. Two missing days are contiguous when no required day lies
  * between them, so an ECB range is not split at a weekend.
  */
-function ranges(days: number[], required?: number[]) {
+function ranges(days: number[], required?: number[], step = day) {
   const index = required ? new Map(required.map((time, position) => [time, position])) : null
-  const adjacent = (a: number, b: number) => index ? index.get(b)! - index.get(a)! === 1 : b - a === day
+  const adjacent = (a: number, b: number) => index ? index.get(b)! - index.get(a)! === 1 : b - a === step
   const out: Array<{ from: number; through: number; days: number }> = []
   for (const time of days.sort((a, b) => a - b)) {
     const last = out.at(-1)
@@ -95,20 +104,60 @@ function ranges(days: number[], required?: number[]) {
   return out
 }
 
-/** An exhausted range is retried after a day (a provider may publish late), at most three times in total. */
-const reopenExhausted = () => ({ target: historyRecoveryJobs.dedupeKey, set: { status: 'pending', nextAttemptAt: new Date(),
-  completedAt: null, updatedAt: new Date() },
-where: sql`${historyRecoveryJobs.status} = 'exhausted' and ${historyRecoveryJobs.attempts} < 3
-  and ${historyRecoveryJobs.updatedAt} < now() - interval '24 hours'` })
+/**
+ * Detection reopens a range it still finds missing:
+ * - an exhausted or failed range (the provider had nothing, or failed repeatedly) after a backoff of 1, 2 and 4 days,
+ *   at most three times, so a provider that publishes late is picked up without retrying forever;
+ * - any range evaluated under an older coverage policy, at once (a corrected policy re-evaluates old outcomes).
+ * Unsupported ranges are reopened only when the missing capability becomes available (`reopenForCapabilities`).
+ */
+const reopenMissing = () => ({ target: historyRecoveryJobs.dedupeKey, set: { status: 'pending', nextAttemptAt: new Date(),
+  completedAt: null, updatedAt: new Date(), failures: 0, policy: RECOVERY_POLICY,
+  reopens: sql`case when ${historyRecoveryJobs.policy} < ${RECOVERY_POLICY} then ${historyRecoveryJobs.reopens} else ${historyRecoveryJobs.reopens} + 1 end` },
+where: sql`(${historyRecoveryJobs.status} in ('exhausted', 'failed') and ${historyRecoveryJobs.reopens} < 3
+    and ${historyRecoveryJobs.updatedAt} < now() - make_interval(days => power(2, ${historyRecoveryJobs.reopens})::int))
+  or (${historyRecoveryJobs.status} in ('exhausted', 'failed', 'complete') and ${historyRecoveryJobs.policy} < ${RECOVERY_POLICY})` })
 
-async function coveredMarketDays(db: Pick<Database, 'execute'>, instrumentId: string, asset: string, from: number, through: number) {
-  const result = await db.execute<{ day: string }>(sql`
-    select distinct to_char((${sharedMarketObservations.effectiveAt} at time zone 'UTC')::date, 'YYYY-MM-DD') as day
+/** Buckets (UTC days or hours) with a valuation-qualified observation for one instrument and asset. */
+async function coveredMarketBuckets(db: Pick<Database, 'execute'>, instrumentId: string, asset: string, from: number, through: number, unit: 'day' | 'hour' = 'day') {
+  const size = unit === 'day' ? day : hour
+  const result = await db.execute<{ bucket: string }>(sql`
+    select distinct (extract(epoch from date_trunc(${sql.raw(`'${unit}'`)}, ${historicalMarkAvailability} at time zone 'UTC')) * 1000)::bigint::text as bucket
     from ${sharedMarketObservations}
-    where ${sharedMarketObservations.instrumentId} = ${instrumentId} and ${sharedMarketObservations.asset} = ${asset}
-      and ${sharedMarketObservations.effectiveAt} >= ${new Date(from).toISOString()}::timestamptz
-      and ${sharedMarketObservations.effectiveAt} < ${new Date(through + day).toISOString()}::timestamptz`)
-  return new Set(result.rows.map((row) => Date.parse(row.day + 'T00:00:00.000Z')))
+    where ${sharedMarketObservations.instrumentId} = ${instrumentId} and ${sharedMarketObservations.asset} = ${asset} and ${qualifiedHistoricalMark}
+      and ${historicalMarkAvailability} >= ${new Date(from).toISOString()}::timestamptz
+      and ${historicalMarkAvailability} < ${new Date(through + size).toISOString()}::timestamptz`)
+  return new Set(result.rows.map((row) => Number(row.bucket)))
+}
+const coveredMarketDays = (db: Pick<Database, 'execute'>, instrumentId: string, asset: string, from: number, through: number) =>
+  coveredMarketBuckets(db, instrumentId, asset, from, through, 'day')
+
+/**
+ * Completes open jobs (pending, exhausted or failed) of one series whose required buckets are all covered now, by any
+ * job, live collection or a corrected policy: a stale outcome never keeps history looking incomplete.
+ */
+async function settleCoveredJobs(db: Database, where: ReturnType<typeof and>, required: (job: typeof historyRecoveryJobs.$inferSelect) => number[], missing: Set<number>) {
+  const open = await db.select().from(historyRecoveryJobs).where(and(where, inArray(historyRecoveryJobs.status, ['pending', 'exhausted', 'failed'])))
+  let settled = 0
+  for (const job of open) {
+    // A range with no required bucket left (for example after trading closed) is superseded elsewhere, not completed.
+    const days = required(job)
+    if (!days.length || days.some((time) => missing.has(time))) continue
+    await db.update(historyRecoveryJobs).set({ status: 'complete', completedAt: new Date(), remainingDays: 0, lastFailure: null,
+      policy: RECOVERY_POLICY, updatedAt: new Date() }).where(and(eq(historyRecoveryJobs.id, job.id), inArray(historyRecoveryJobs.status, ['pending', 'exhausted', 'failed'])))
+    settled += 1
+  }
+  return settled
+}
+
+/** Ranges whose missing capability (a configured FX archive or market history adapter) is available again. */
+export async function reopenForCapabilities(db: Database, capabilities: { fxArchive: boolean; marketHistory: boolean }) {
+  const reasons = [...(capabilities.fxArchive ? ['fx_archive_unavailable'] : []), ...(capabilities.marketHistory ? ['market_history_unconfigured'] : [])]
+  if (!reasons.length) return 0
+  const reopened = await db.update(historyRecoveryJobs).set({ status: 'pending', nextAttemptAt: new Date(), completedAt: null, lastFailure: null,
+    failures: 0, updatedAt: new Date() }).where(and(eq(historyRecoveryJobs.status, 'unsupported'), inArray(historyRecoveryJobs.lastFailure, reasons)))
+    .returning({ id: historyRecoveryJobs.id })
+  return reopened.length
 }
 
 function requiredMarketDays(from: number, through: number) {
@@ -146,7 +195,77 @@ async function coveredFxDays(db: Pick<Database, 'execute'>, base: string, quote:
   return new Set(result.rows.map((row) => Date.parse(row.day + 'T00:00:00.000Z')))
 }
 
-export type RecoverySummary = { series: number; missingDays: number; enqueued: number; unsupported: number }
+export type RecoverySummary = { series: number; missingDays: number; enqueued: number; unsupported: number; settled: number }
+
+/** When each market stopped trading (scheduled close, or the first closed or resolved observation). */
+async function tradingClosedAt(db: Pick<Database, 'execute'>, marketIds: string[]) {
+  const closes = marketIds.length ? await db.execute<{ market_id: string; closed_at: string | null }>(sql`
+    select market_id, least(min(trading_closes_at), min(retrieved_at) filter (where lifecycle in ('closed', 'resolved')))::text as closed_at
+    from ${marketLifecycleEvidence} where market_id in (${sql.join(marketIds.map((id) => sql`${id}::uuid`), sql`, `)})
+      and conflict is not true group by market_id`) : { rows: [] }
+  return new Map(closes.rows.filter((row) => row.closed_at).map((row) => [row.market_id, Date.parse(row.closed_at!)]))
+}
+
+/** Providers whose market history archive is supported at hourly resolution by the existing adapters. */
+const hourlyProviders = new Set(['kalshi', 'polymarket', 'hyperliquid'])
+const hourlyWindow = 48 * hour
+
+/**
+ * Enqueues hourly market-history jobs for the trailing 48 hours (the hourly 1D analysis): completed hours a position was
+ * held and its market traded, without a qualified observation (typically while the runtime was down). Hours a provider
+ * already answered for (a completed hourly job) are not requested again: an hour without a published close means the
+ * market didn't trade, and valuation then uses the last observation. Providers without an archive (Jupiter, Manifold)
+ * are not enqueued; their hours stay provisional (docs/METHODOLOGY.md).
+ */
+export async function detectHourlyGaps(db: Database, evidence: Evidence[], asOf: string): Promise<RecoverySummary> {
+  const now = Date.parse(asOf)
+  const windowStart = utcHour(now) - hourlyWindow
+  const lastComplete = utcHour(now) - hour
+  const intervals = heldIntervals(evidence, asOf).filter((row) => Date.parse(row.through) >= windowStart)
+  const catalog = await catalogInstruments(db, [...new Set(intervals.map((row) => row.instrument))])
+  const closedAt = await tradingClosedAt(db, [...new Set([...catalog.values()].map((row) => row.market))])
+  const summary: RecoverySummary = { series: 0, missingDays: 0, enqueued: 0, unsupported: 0, settled: 0 }
+  const bySeries = new Map<string, { id: string; provider: string; asset: string; hours: Set<number> }>()
+  for (const interval of intervals) {
+    const target = catalog.get(interval.instrument)
+    if (!target || !hourlyProviders.has(target.provider)) continue
+    const key = target.id + '|' + interval.asset
+    const series = bySeries.get(key) ?? { ...target, asset: interval.asset, hours: new Set<number>() }
+    const tradingEnd = closedAt.get(target.market)
+    const end = Math.min(lastComplete, utcHour(Date.parse(interval.through)), tradingEnd === undefined ? Infinity : utcHour(tradingEnd) - hour)
+    for (let time = Math.max(windowStart, utcHour(Date.parse(interval.from))); time <= end; time += hour) series.hours.add(time)
+    bySeries.set(key, series)
+  }
+  for (const series of bySeries.values()) {
+    if (!series.hours.size) continue
+    summary.series += 1
+    const sorted = [...series.hours].sort((a, b) => a - b)
+    const covered = await coveredMarketBuckets(db, series.id, series.asset, sorted[0]!, sorted.at(-1)!, 'hour')
+    const answered = await db.select({ from: historyRecoveryJobs.rangeFrom, through: historyRecoveryJobs.rangeThrough }).from(historyRecoveryJobs)
+      .where(and(eq(historyRecoveryJobs.kind, 'market_hourly'), eq(historyRecoveryJobs.instrumentId, series.id), eq(historyRecoveryJobs.quote, series.asset),
+        eq(historyRecoveryJobs.status, 'complete'), gt(historyRecoveryJobs.rangeThrough, new Date(windowStart))))
+    const checked = (time: number) => answered.some((job) => job.from.getTime() <= time && job.through.getTime() >= time + hour - 1)
+    const missing = sorted.filter((time) => !covered.has(time) && !checked(time))
+    summary.missingDays += missing.length
+    summary.settled += await settleCoveredJobs(db, and(eq(historyRecoveryJobs.kind, 'market_hourly'), eq(historyRecoveryJobs.instrumentId, series.id),
+      eq(historyRecoveryJobs.quote, series.asset)), (job) => requiredMarketHours(job.rangeFrom.getTime(), job.rangeThrough.getTime()), new Set(missing))
+    for (const range of ranges(missing, undefined, hour)) {
+      const inserted = await db.insert(historyRecoveryJobs).values({ dedupeKey: ['market-hour', series.id, series.asset,
+        new Date(range.from).toISOString(), new Date(range.through).toISOString()].join('|'), kind: 'market_hourly',
+        provider: series.provider, instrumentId: series.id, quote: series.asset, rangeFrom: new Date(range.from),
+        rangeThrough: new Date(range.through + hour - 1), missingDays: range.days, policy: RECOVERY_POLICY,
+      }).onConflictDoUpdate(reopenMissing()).returning({ id: historyRecoveryJobs.id })
+      if (inserted.length) summary.enqueued += 1
+    }
+  }
+  return summary
+}
+
+function requiredMarketHours(from: number, through: number) {
+  const hours: number[] = []
+  for (let time = utcHour(from); time <= through; time += hour) hours.push(time)
+  return hours
+}
 
 /**
  * Enqueues market-history jobs for the held days of one portfolio that have no qualified observation. Today is left
@@ -156,15 +275,10 @@ export async function detectMarketGaps(db: Database, evidence: Evidence[], asOf:
   const intervals = heldIntervals(evidence, asOf)
   const catalog = await catalogInstruments(db, [...new Set(intervals.map((row) => row.instrument))])
   const lastCompleteDay = utcDay(Date.parse(asOf)) - day
-  const summary: RecoverySummary = { series: 0, missingDays: 0, enqueued: 0, unsupported: 0 }
+  const summary: RecoverySummary = { series: 0, missingDays: 0, enqueued: 0, unsupported: 0, settled: 0 }
   // Market prices exist only while the market trades. After trading closes (pending resolution or resolved), daily
   // valuation follows the inactive-market policy and verified settlement, so those days are not provider gaps.
-  const marketIds = [...new Set([...catalog.values()].map((row) => row.market))]
-  const closes = marketIds.length ? await db.execute<{ market_id: string; closed_at: string | null }>(sql`
-    select market_id, least(min(trading_closes_at), min(retrieved_at) filter (where lifecycle in ('closed', 'resolved')))::text as closed_at
-    from ${marketLifecycleEvidence} where market_id in (${sql.join(marketIds.map((id) => sql`${id}::uuid`), sql`, `)})
-      and conflict is not true group by market_id`) : { rows: [] }
-  const closedAt = new Map(closes.rows.filter((row) => row.closed_at).map((row) => [row.market_id, Date.parse(row.closed_at!)]))
+  const closedAt = await tradingClosedAt(db, [...new Set([...catalog.values()].map((row) => row.market))])
   const bySeries = new Map<string, { id: string; provider: string; asset: string; days: Set<number> }>()
   for (const interval of intervals) {
     const target = catalog.get(interval.instrument)
@@ -183,6 +297,9 @@ export async function detectMarketGaps(db: Database, evidence: Evidence[], asOf:
     const covered = await coveredMarketDays(db, series.id, series.asset, sorted[0]!, sorted.at(-1)!)
     const missing = sorted.filter((time) => !covered.has(time))
     summary.missingDays += missing.length
+    summary.settled += await settleCoveredJobs(db, and(eq(historyRecoveryJobs.kind, 'market_daily'), eq(historyRecoveryJobs.instrumentId, series.id),
+      eq(historyRecoveryJobs.quote, series.asset)), (job) => requiredMarketDays(job.rangeFrom.getTime(), utcDay(job.rangeThrough.getTime()))
+      .filter((time) => series.days.has(time)), new Set(missing))
     // Work that is no longer required (for example days after the market stopped trading) is superseded, not run.
     await db.update(historyRecoveryJobs).set({ status: 'superseded', completedAt: new Date(), updatedAt: new Date() })
       .where(and(eq(historyRecoveryJobs.instrumentId, series.id), eq(historyRecoveryJobs.quote, series.asset),
@@ -194,8 +311,10 @@ export async function detectMarketGaps(db: Database, evidence: Evidence[], asOf:
         new Date(range.from).toISOString(), new Date(range.through).toISOString()].join('|'), kind: 'market_daily',
         provider: series.provider, instrumentId: series.id, quote: series.asset, rangeFrom: new Date(range.from),
         rangeThrough: new Date(range.through + day - 1), missingDays: range.days,
+        policy: RECOVERY_POLICY,
         ...(unsupported ? { status: 'unsupported', lastFailure: 'provider_publishes_no_price_archive', completedAt: new Date() } : {}),
-      }).onConflictDoUpdate(reopenExhausted()).returning({ id: historyRecoveryJobs.id })
+      }).onConflictDoUpdate(unsupported ? { target: historyRecoveryJobs.dedupeKey, set: { policy: RECOVERY_POLICY },
+        where: sql`${historyRecoveryJobs.policy} < ${RECOVERY_POLICY}` } : reopenMissing()).returning({ id: historyRecoveryJobs.id })
       if (inserted.length) unsupported ? summary.unsupported += 1 : summary.enqueued += 1
     }
   }
@@ -240,7 +359,7 @@ export function requiredFxDays(base: string, from: number, through: number) {
 }
 
 export async function detectFxGaps(db: Database, assets: string[], inception: string, asOf: string): Promise<RecoverySummary> {
-  const summary: RecoverySummary = { series: 0, missingDays: 0, enqueued: 0, unsupported: 0 }
+  const summary: RecoverySummary = { series: 0, missingDays: 0, enqueued: 0, unsupported: 0, settled: 0 }
   const from = utcDay(Date.parse(inception))
   const through = utcDay(Date.parse(asOf)) - day
   if (through < from) return summary
@@ -252,11 +371,15 @@ export async function detectFxGaps(db: Database, assets: string[], inception: st
     const required = requiredFxDays(base, from, through)
     const missing = required.filter((time) => !covered.has(time))
     summary.missingDays += missing.length
+    const requiredSet = new Set(required)
+    summary.settled += await settleCoveredJobs(db, and(eq(historyRecoveryJobs.kind, 'fx_daily'), eq(historyRecoveryJobs.base, base),
+      eq(historyRecoveryJobs.quote, quote)), (job) => requiredFxDays(base, job.rangeFrom.getTime(), utcDay(job.rangeThrough.getTime()))
+      .filter((time) => requiredSet.has(time)), new Set(missing))
     for (const range of ranges(missing, required)) {
       const inserted = await db.insert(historyRecoveryJobs).values({ dedupeKey: ['fx', base, quote, new Date(range.from).toISOString(),
         new Date(range.through).toISOString()].join('|'), kind: 'fx_daily', provider: fiat ? 'ecb' : base === 'USDC' ? 'kraken' : 'coingecko',
-        base, quote, rangeFrom: new Date(range.from), rangeThrough: new Date(range.through + day - 1), missingDays: range.days })
-        .onConflictDoUpdate(reopenExhausted()).returning({ id: historyRecoveryJobs.id })
+        base, quote, rangeFrom: new Date(range.from), rangeThrough: new Date(range.through + day - 1), missingDays: range.days, policy: RECOVERY_POLICY })
+        .onConflictDoUpdate(reopenMissing()).returning({ id: historyRecoveryJobs.id })
       if (inserted.length) summary.enqueued += 1
     }
   }
@@ -288,12 +411,15 @@ export async function runRecoveryJob(db: Database, deps: { acquireHistory?: Acqu
   const mine = and(eq(historyRecoveryJobs.id, job.id), eq(historyRecoveryJobs.leaseToken, token))
   // Coverage is measured against the days the job must cover, so work another job (or live collection) already did
   // counts, and a range that is already covered completes without calling the provider again.
-  const last = utcDay(job.rangeThrough.getTime())
-  const required = job.kind === 'market_daily' ? requiredMarketDays(job.rangeFrom.getTime(), last)
-    : requiredFxDays(job.base!, job.rangeFrom.getTime(), last)
+  const hourly = job.kind === 'market_hourly'
+  const market = job.kind === 'market_daily' || hourly
+  const last = hourly ? utcHour(job.rangeThrough.getTime()) : utcDay(job.rangeThrough.getTime())
+  const required = hourly ? requiredMarketHours(job.rangeFrom.getTime(), job.rangeThrough.getTime())
+    : job.kind === 'market_daily' ? requiredMarketDays(job.rangeFrom.getTime(), last)
+      : requiredFxDays(job.base!, job.rangeFrom.getTime(), last)
   const countDays = async () => {
-    const covered = job.kind === 'market_daily'
-      ? await coveredMarketDays(db, job.instrumentId!, job.quote!, job.rangeFrom.getTime(), last)
+    const covered = market
+      ? await coveredMarketBuckets(db, job.instrumentId!, job.quote!, job.rangeFrom.getTime(), last, hourly ? 'hour' : 'day')
       : await coveredFxDays(db, job.base!, job.quote!, job.rangeFrom.getTime(), last)
     return required.filter((time) => covered.has(time)).length
   }
@@ -301,17 +427,18 @@ export async function runRecoveryJob(db: Database, deps: { acquireHistory?: Acqu
   if (before >= required.length) {
     await db.update(historyRecoveryJobs).set({ status: 'complete', completedAt: new Date(), observationsBefore: before,
       observationsAfter: before, remainingDays: 0, cursor: null, lastFailure: null, leaseToken: null, leaseUntil: null,
-      updatedAt: new Date() }).where(mine)
+      policy: RECOVERY_POLICY, updatedAt: new Date() }).where(mine)
     return true
   }
   try {
     let cursor = job.cursor ?? undefined
-    if (job.kind === 'market_daily') {
-      if (!deps.acquireHistory) throw new HistoryRefusal(503, 'market_history_provider_unavailable')
+    if (market) {
+      if (!deps.acquireHistory) throw new HistoryRefusal(503, 'market_history_unconfigured')
       // Bounded pages per claim; a continuation is persisted so a restart resumes where it left off.
       for (let page = 0; page < 20 && !signal.aborted; page += 1) {
         const result = await deps.acquireHistory({ instrumentId: job.instrumentId!, from: new Date(job.rangeFrom.getTime() - 1).toISOString(),
-          through: new Date(Math.min(job.rangeThrough.getTime(), Date.now() - 1000)).toISOString(), ...(cursor ? { cursor } : {}) })
+          through: new Date(Math.min(job.rangeThrough.getTime(), Date.now() - 1000)).toISOString(), ...(cursor ? { cursor } : {}),
+          ...(hourly ? { granularity: 'hour' as const } : {}) })
         const next = result.nextCursor && !result.nextCursor.startsWith('stored:') ? result.nextCursor : null
         cursor = next ?? undefined
         if (!next) break
@@ -324,10 +451,12 @@ export async function runRecoveryJob(db: Database, deps: { acquireHistory?: Acqu
     }
     const after = await countDays()
     const remaining = required.length - after
-    const done = remaining === 0
+    // An hourly archive answers for its whole range: an hour without a published close is an hour without trading, so
+    // the range is checked (complete), with the hours that had no close recorded.
+    const done = remaining === 0 || hourly && !cursor
     await db.update(historyRecoveryJobs).set({ observationsBefore: before, observationsAfter: after, remainingDays: remaining,
-      cursor: cursor ?? null, leaseToken: null, leaseUntil: null, updatedAt: new Date(), failures: 0, lastFailure: done ? null
-        : cursor ? null : 'provider_history_incomplete',
+      cursor: cursor ?? null, leaseToken: null, leaseUntil: null, updatedAt: new Date(), failures: 0, policy: RECOVERY_POLICY,
+      lastFailure: remaining === 0 ? null : hourly && !cursor ? 'provider_published_no_close' : cursor ? null : 'provider_history_incomplete',
       ...(done ? { status: 'complete', completedAt: new Date() } : cursor ? { status: 'pending', nextAttemptAt: new Date() }
         : { status: 'exhausted', completedAt: new Date() }) }).where(mine)
     return true
@@ -338,7 +467,7 @@ export async function runRecoveryJob(db: Database, deps: { acquireHistory?: Acqu
     }
     const refusal = error instanceof HistoryRefusal ? error.code : null
     const unsupported = refusal === 'market_history_provider_unavailable' || refusal === 'market_history_identity_unverified'
-      || refusal === 'fx_archive_unavailable'
+      || refusal === 'fx_archive_unavailable' || refusal === 'market_history_unconfigured'
     const failures = job.failures + 1
     await db.update(historyRecoveryJobs).set({ failures, lastFailure: refusal ?? 'acquisition_failed', leaseToken: null, leaseUntil: null,
       updatedAt: new Date(), observationsBefore: before,

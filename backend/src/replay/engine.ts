@@ -51,7 +51,6 @@ export function validateReplay(config: ReplayConfig, evidenceAt: string, maxDays
   for (const bucket of config.buckets) {
     if (new D(bucket.capital).gt(100_000_000) || (bucket.venue === 'kalshi') !== (bucket.asset === 'USD')
       || (bucket.venue === 'manifold') !== (bucket.asset === 'MANA') || (config.currency === 'MANA') !== (bucket.asset === 'MANA')
-      || config.currency === 'USDC' && bucket.asset !== 'USDC'
       || bucket.venue === 'hyperliquid' && bucket.asset !== 'USDC'
       || (bucket.venue === 'jupiter') !== (bucket.asset === 'JUPUSD')
       || bucket.asset === 'MANA' && (config.reportingBudget || config.assumedUsdPerUnit)) {
@@ -350,7 +349,9 @@ export function evaluateReplay(config: ReplayConfig & { currency: string }, data
       reporting: event.type === 'opening_cash' ? report([{ asset: event.asset, value: event.amount }], event.timestamp)
         : report((ledgerByEvent.get(event.economicId) ?? [])
         .map((row) => ({ asset: row.asset, value: row.feeEffect?.amount === null ? null : row.cashDelta })), event.timestamp),
-      feeReporting: event.type === 'buy' || event.type === 'sell' ? report([{ asset: event.asset, value: event.fee }], event.timestamp) : null }))
+      feeReporting: event.type === 'buy' || event.type === 'sell' ? report([{ asset: event.asset, value: event.fee }], event.timestamp) : null,
+      grossReporting: (event.type === 'buy' || event.type === 'sell') && event.quantity != null && event.price != null
+        ? report([{ asset: event.asset, value: new D(event.quantity).mul(event.price).toFixed() }], event.timestamp) : null }))
   const cutoffs = [...new Set([...schedule.map((event) => event.at), ...missing.map((item) => item.at),
     ...evidence.filter(({ observation }) => observation.terminalMarketReference).map(({ observation }) => observation.timestamp)]
     .filter((at) => at >= from && at <= through))]
@@ -485,7 +486,13 @@ export function evaluateReplay(config: ReplayConfig & { currency: string }, data
       cash: final.cash.map((row) => bucketUsable(row.account, through) ? row
         : { ...row, balance: null, realized: null, portfolioValue: null, referencePortfolioValue: null, requestedOperationsComplete: false }),
       holdings: final.holdings.map((row) => ({ ...row, requestedOperationsComplete: bucketUsable(row.account, through) })) },
-    funding: { status: fundingStatus, buckets: bucketFunding }, positions: positionResults, attribution: pooledAttribution,
+    funding: { status: fundingStatus, buckets: bucketFunding.map((bucket) => ({ ...bucket, reporting: {
+      currency, capital: report([{ asset: bucket.asset, value: bucket.capital }], from).completeValue,
+      closingCash: bucket.closingCash === null ? null : report([{ asset: bucket.asset, value: bucket.closingCash }], through).completeValue } })) }, positions: positionResults.map((position) => ({ ...position, operations: position.operations.map((operation) => {
+      // Each operation's gross and fee in the reporting currency, at the operation's own time.
+      const row = schedule.find((item) => item.id === operation.id)
+      return { ...operation, reporting: row ? { currency, gross: row.grossReporting?.completeValue ?? null, fee: row.feeReporting?.completeValue ?? null } : null }
+    }) })), attribution: pooledAttribution,
     native: reporting.native.map((row) => {
       const complete = config.buckets.filter((bucket) => bucket.asset === row.asset).every((bucket) => bucketUsable(bucket.id, through))
       const eligible = complete && config.buckets.filter((bucket) => bucket.asset === row.asset)

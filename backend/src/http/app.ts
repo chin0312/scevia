@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
 import { enterProfile, mark, profiling, serverTiming } from '../observability/profile.js'
 import { compressResponse, readCache, snapshotClock } from './read-cache.js'
@@ -49,7 +50,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { initializeTrackedAccounts, registerTrackingRoutes } from '../tracking/routes.js'
 import { TrackingWorker } from '../tracking/worker.js'
 import { HistoryRefusal, type AcquireHistory } from '../tracking/market-references.js'
-import { recoveryStatus, runRecoveryJob, type FxArchive } from '../tracking/recovery.js'
+import { recoveryStatus, reopenForCapabilities, runRecoveryJob, type FxArchive } from '../tracking/recovery.js'
 import { registerDemoRoutes } from '../demo/workspace.js'
 import { PolymarketAdapter } from '../providers/polymarket/adapter.js'
 import { PolymarketCollateralReader } from '../providers/polymarket/collateral.js'
@@ -564,8 +565,15 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   }, async () => ({ status: 'ok' }))
 
   // Operational tracking health: actual held-market quote coverage, FX source state and recovery backlog. Shared,
-  // aggregate data only (no owner records, identifiers or credentials).
-  app.get('/opsz/tracking', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async () => {
+  // aggregate data only (no owner records, identifiers or credentials), and served only to the operator: the request
+  // must carry the deployment's OPERATIONS_TOKEN as a bearer token. Without a configured token it isn't served.
+  const operationsToken = options.config.operationsToken ? Buffer.from(options.config.operationsToken) : null
+  const operator = (header: string | undefined) => {
+    const presented = header?.startsWith('Bearer ') ? Buffer.from(header.slice(7)) : null
+    return Boolean(operationsToken && presented && presented.length === operationsToken.length && timingSafeEqual(presented, operationsToken))
+  }
+  app.get('/opsz/tracking', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
+    if (!operator(request.headers.authorization)) return reply.code(404).send(errorBody(request.id, 'not_found', 'Not found.'))
     const quotes = await writer.execute<{ provider: string; held: number; open: number; fresh: number; failing: number; closed: number
       median_age_s: number | null; max_age_s: number | null; reasons: Record<string, number> | null }>(sql`
       with held as (
@@ -904,6 +912,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     }
     const detectedAt = new Map<string, number>()
     const detectGaps = async () => {
+      // A range refused only because an archive wasn't configured resumes once it is (no manual job reset).
+      const reopened = await reopenForCapabilities(writer, { fxArchive: Boolean(fxArchive), marketHistory: Boolean(historyAcquisition) })
+      if (reopened) app.log.info({ reopened }, 'History recovery reopened after a capability change')
       const rows = await writer.select({ id: portfolios.id }).from(portfolios)
         .where(and(hosted ? isNull(portfolios.archivedAt) : eq(portfolios.ownerId, options.config.devPrincipalId), eq(portfolios.simulationOnly, false)))
         .orderBy(asc(portfolios.id)).limit(200)
@@ -911,7 +922,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         if (stopping.signal.aborted || Date.now() - (detectedAt.get(row.id) ?? 0) < 15 * 60_000) continue
         detectedAt.set(row.id, Date.now())
         const found = await reconcileTracking.detectHistoryGaps(row.id)
-        if (found && (found.market.enqueued || found.fx.enqueued)) app.log.info({ portfolioId: row.id, ...found }, 'History recovery enqueued')
+        if (found && (found.market.enqueued || found.hourly.enqueued || found.fx.enqueued)) app.log.info({ portfolioId: row.id, ...found }, 'History recovery enqueued')
       }
     }
     trackingRuntime.recovery = () => recoveryStatus(writer)

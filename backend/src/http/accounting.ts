@@ -17,7 +17,7 @@ import { demoResolutionEvidence } from '../demo/resolutions.js'
 import { kalshiCsvMapping, parseMappedKalshiCsv } from '../accounting/kalshi-csv.js'
 import { registerScenarioRoutes, type RefreshPaperMarket } from './scenarios.js'
 import { methodology, scopedReference, ScenarioError, type ScenarioBaseline, type ScenarioHolding, type FundingBucket } from '../scenarios/engine.js'
-import { detectFxGaps, detectMarketGaps } from '../tracking/recovery.js'
+import { detectFxGaps, detectHourlyGaps, detectMarketGaps } from '../tracking/recovery.js'
 import { canonicalInstrumentKeys, instrumentKey } from '../analytics/scope.js'
 import { nativeToSimulation, simulationNatives } from '../analytics/simulation-identity.js'
 import { Decimal } from 'decimal.js'
@@ -1462,7 +1462,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
   }
 
   const episodeSort = z.enum(['closedAt', 'openedAt', 'netRealized', 'returnOnCost', 'duration'])
-  const episodeQuery = analyticsQuery.extend({ netSeries: z.literal('daily').optional(), valuationEvidenceMode: fxEvidenceMode.default('knowledge'), translation: z.literal('cutoff').optional(), fxAsOf: tradingFxClock, rateEvidenceMode: fxEvidenceMode.default('knowledge'), asset: analyticsQuery.shape.asset.optional(), currency: reportingCurrency.optional(), from: z.iso.datetime({ offset: true }),
+  const episodeQuery = analyticsQuery.extend({ netSeries: z.literal('daily').optional(), reconcile: z.literal('instrument').optional(), valuationEvidenceMode: fxEvidenceMode.default('knowledge'), translation: z.literal('cutoff').optional(), fxAsOf: tradingFxClock, rateEvidenceMode: fxEvidenceMode.default('knowledge'), asset: analyticsQuery.shape.asset.optional(), currency: reportingCurrency.optional(), from: z.iso.datetime({ offset: true }),
     status: z.enum(['closed', 'open', 'all']).default('closed'), settlement: z.enum(['exit', 'settlement', 'pending_payout']).optional(),
     result: z.enum(['profitable', 'losing', 'breakeven', 'excluded']).optional(),
     search: z.string().trim().min(1).max(120).optional(), instrument: z.uuid().optional(), account: z.string().min(1).max(160).optional(),
@@ -1539,6 +1539,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const tradingAmounts = latestTranslation ? cumulativeTradingRealized(state, { from, asOf, asset: query.asset, translate: latestTranslation }) : null
       const unrealized = latestTranslation ? tradingUnrealized(state, query.asset, asOf, latestTranslation) : null
       let openingUnrealized: string | null = null
+      let openingState: ReturnType<typeof replayAccounting> | null = null
       if (latestTranslation) {
         // The closing snapshot only includes the latest shared marks. Openings need
         // the separate cutoff in the same evidence mode as the closing valuation.
@@ -1547,13 +1548,14 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           const openingScope = analyticalContext(opening, analysis.selected.context.accounts, from, query.asset ?? '', query.venue)
           // The opening is a historical valuation: the documented carry-forward policy (METHODOLOGY "Missing
           // observations"), the same one the daily points and the Value and Return charts use.
-          openingUnrealized = tradingUnrealized(replayAccounting(openingScope.evidence, from, false, { carryForward: true }), query.asset, asOf, latestTranslation)
+          openingState = replayAccounting(openingScope.evidence, from, false, { carryForward: true })
+          openingUnrealized = tradingUnrealized(openingState, query.asset, asOf, latestTranslation)
         }
       }
       const unrealizedChange = unrealized !== null && openingUnrealized !== null ? new AnalyticalDecimal(unrealized).minus(openingUnrealized) : null
       const net = tradingAmounts?.amount != null && tradingAmounts.missing === 0 && unrealizedChange !== null
         ? unrealizedChange.plus(tradingAmounts.amount).toFixed() : null
-      const netPoints: Array<{ at: string; amount: string | null; carried?: number; stale?: number }> = []
+      const netPoints: Array<{ at: string; amount: string | null; carried?: number; lastObserved?: number }> = []
       const dayMs = 86_400_000
       if (query.netSeries && latestTranslation && tradingAmounts?.points.length && openingUnrealized !== null
         && Date.parse(asOf) - Date.parse(from) <= MAX_ANALYTICS_DAYS * dayMs) {
@@ -1588,12 +1590,29 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
             const mark = missing ? null : tradingUnrealized(projected, query.asset, asOf, latestTranslation)
             const valuation = markQualification(projected, query.asset)
             netPoints.push({ at, amount: mark === null ? null : new AnalyticalDecimal(mark).minus(openingUnrealized).plus(realized).toFixed(),
-              ...(valuation.carried || valuation.stale ? { carried: valuation.carried, stale: valuation.stale } : {}) })
+              ...(valuation.carried || valuation.lastObserved ? { carried: valuation.carried, lastObserved: valuation.lastObserved } : {}) })
           }
           netPoints.push({ at: asOf, amount: net })
         }
       }
+      // Opt-in reconciliation of the period Net P&L (realized + ending unrealized − opening unrealized), per instrument
+      // and per realized posting, from the same states and translation the totals use.
+      const holdingRows = (snapshot: ReturnType<typeof replayAccounting> | null) => latestTranslation && snapshot ? snapshot.holdings
+        .filter((row) => (!query.asset || row.asset === query.asset) && new Decimal(row.quantity).gt(0)).map((row) => ({
+          instrument: row.instrument, account: row.account, asset: row.asset, quantity: row.quantity, basis: row.basis, mark: row.mark,
+          markAt: row.markAt, reference: row.marketReference ? { source: row.marketReference.source, method: row.marketReference.method } : null,
+          qualification: row.valuationQualification, netUnrealized: row.trackedPerformance.netUnrealized,
+          reporting: latestTranslation(row.asset, asOf, row.trackedPerformance.netUnrealized) })) : null
+      const reconciliation = query.reconcile && latestTranslation ? {
+        formula: 'net = realized + ending_unrealized - opening_unrealized',
+        opening: holdingRows(openingState), ending: holdingRows(state),
+        realized: realizedPostings(state, { from: new Date(Date.parse(from) + 1).toISOString(), through: asOf, asset: query.asset, tradingOnly: true })
+          .filter((posting) => posting.kind !== 'execution').map((posting) => ({ at: posting.event.timestamp, type: posting.event.type,
+            instrument: posting.leg.instrument ?? null, asset: posting.leg.asset, realized: posting.realized,
+            reporting: latestTranslation(posting.leg.asset, asOf, posting.realized) })),
+      } : null
       const tradingRealized = tradingAmounts && {
+        ...(reconciliation ? { reconciliation } : {}),
         ...tradingAmounts, valuationEvidenceMode: retrospective ? 'retrospective' : 'knowledge',
         unrealized, unrealizedChange: unrealizedChange?.toFixed() ?? null, net, netPoints, netCalendar: tradingNetCalendar(netPoints),
       }
@@ -2885,7 +2904,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         const keys = canonicalInstrumentKeys(evidence, at)
         const rows = new Map<string, Decimal>()
         const members = from === asOf ? new Map<string, string[]>() : null
-        let carriedReferenceCount = 0, staleCarriedReferenceCount = 0
+        let carriedReferenceCount = 0, lastObservationCount = 0
         let unmarkedPositions = 0, unavailablePositions = 0, unmappedPositions = 0, missingConversions = 0
         const references = new Map(nativeAssets.map((asset) => [asset,
           scope.currency && monetary ? selectRate(rates, asset, scope.currency, at, { ...preference, mode: scope.evidenceMode }) : null]))
@@ -2907,8 +2926,8 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           const value = holding.quantityStatus === 'partial' ? null : ['marked_value', 'cash_inclusive'].includes(scope.basis) ? holding.marketValue
             : scope.basis === 'gross_acquisition_notional' ? holding.trackedPerformance.acquisitionNotional
               : scope.basis === 'fee_inclusive_basis' ? holding.trackedPerformance.feeInclusiveBasis : '1'
-          if (markedBasis && holding.valuationQualification === 'carried_forward_reference') carriedReferenceCount++
-          if (markedBasis && holding.valuationQualification === 'stale_carried_reference') staleCarriedReferenceCount++
+          if (markedBasis && holding.valuationQualification === 'provisional_reference') carriedReferenceCount++
+          if (markedBasis && holding.valuationQualification === 'last_observation') lastObservationCount++
           const metadata = keys.has(instrumentKey(holding, holding.instrument)) ? catalogById.get(holding.instrument) : undefined
           const stable = metadata && (scope.evidenceMode === 'retrospective' || metadata.createdAt.toISOString() <= at) ? metadata : undefined
           const categoryCutoff = scope.classification === 'retrospective_current_catalog' ? asOf : at
@@ -2961,7 +2980,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         }
         const groups = [...rows].map(([id, value]) => ({ id, knownValue: value.toFixed() }))
         const weights = concentration(groups.map((row) => row.knownValue))
-        return { asOf: at, carriedReferenceCount, staleCarriedReferenceCount, unmarkedPositions, unavailablePositions, unmappedPositions, missingConversions, fxReferences: scope.currency && monetary ? [...references].map(([asset, reference]) => ({ asset, reference })) : [], denominator: weights?.denominator ?? null, concentration: weights,
+        return { asOf: at, carriedReferenceCount, lastObservationCount, unmarkedPositions, unavailablePositions, unmappedPositions, missingConversions, fxReferences: scope.currency && monetary ? [...references].map(([asset, reference]) => ({ asset, reference })) : [], denominator: weights?.denominator ?? null, concentration: weights,
           availability: weights === null ? 'unavailable' : unavailablePositions || unmappedPositions || missingConversions ? 'known_subset' : 'known_marked_scope',
           rows: groups.map((row, index) => ({ ...row, weight: weights?.weights[index] ?? null, ...(members ? { positionKeys: members.get(row.id) ?? [] } : {}) })) }
       })
@@ -3552,25 +3571,20 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
 
   })
   const valuationCache = new Map<string, { revision: string; prepared: ReturnType<typeof prepareAccounting> }>()
-  app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/tracking/valuation', { schema: { ...auth, params: portfolioParams } }, async (request, reply) => {
-    const { portfolioId } = request.params
-    if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
-    // `asOf` pins a request-time valuation to an earlier instant (at most a day back), so the same valuation can be read in
-    // another reporting currency while tracking keeps moving. Evidence is selected as known at that instant.
-    const query = z.object({ asset: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/).optional(), currency: reportingCurrency.optional(),
-      asOf: z.iso.datetime({ offset: true }).optional() }).strict().safeParse(request.query)
-    if (!query.success) return reply.code(422).send({ error: { code: 'invalid_tracking_scope' } })
-    const requested = query.data.asOf ? Date.parse(query.data.asOf) : null
-    if (requested !== null && (requested > Date.now() || requested < Date.now() - 86_400_000)) return reply.code(422).send({ error: { code: 'invalid_tracking_scope' } })
-    return database.transaction(async (tx) => {
+  /**
+   * The canonical valuation of one portfolio at a request instant (or its authorized capture). Shared by the valuation
+   * read and readiness, so readiness judges exactly the marks and FX the figures use.
+   */
+  const buildValuation = async (tx: Parameters<Parameters<Database['transaction']>[0]>[0], portfolioId: string, principalId: string,
+    query: { asset?: string | undefined; currency?: string | undefined }, requested: number | null) => {
       const now = requested !== null ? new Date(requested).toISOString() : new Date().toISOString()
       const [sample] = publicDemoCapturedValuation ? await tx.select({ demo: portfolios.demo }).from(portfolios)
-        .where(and(eq(portfolios.id, portfolioId), eq(portfolios.ownerId, request.principalId!))).limit(1) : []
+        .where(and(eq(portfolios.id, portfolioId), eq(portfolios.ownerId, principalId))).limit(1) : []
       const approved = sample?.demo?.dataset
       const capturedAt = approved?.evidenceKind === 'authorized_capture' && approved.capturedAt <= now ? approved.capturedAt : null
       const asOf = capturedAt ?? now
       const input = await loadEvidence(portfolioId, asOf, undefined, tx)
-      if (input.truncated || input.tracking.truncated) return reply.code(422).send({ error: { code: 'valuation_work_limit' } })
+      if (input.truncated || input.tracking.truncated) return null
       const financial = input.evidence.filter((row) => (!row.marketReference || row.observation.terminalMarketReference || row.marketReference.method === 'catalog_presence_unverified') && row.observation.timestamp <= asOf)
       const financialRevision = digest([financial.filter((row) => row.observation.type !== 'mark' || row.observation.simulatedResolution),
         input.positions.map(({ mark: _mark, markAt: _time, ...row }) => ({ ...row, observedAt: row.observedAt.toISOString() })),
@@ -3587,13 +3601,13 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       if (valuationCache.size > 10) valuationCache.delete(valuationCache.keys().next().value!)
       const catalogAvailabilityChanged = financial.some((row) => row.marketReference?.method === 'catalog_presence_unverified')
       const state = (catalogAvailabilityChanged ? null : prepared(asOf, overlays)) ?? replayAccounting(input.evidence, asOf)
-      const exposure = query.data.asset ? (await loadExposureInputs(tx, portfolioId, asOf, query.data.asset, {}, [], { input, state })).response : null
+      const exposure = query.asset ? (await loadExposureInputs(tx, portfolioId, asOf, query.asset, {}, [], { input, state })).response : null
       const [preference] = await tx.select({ currency: users.reportingCurrency, fiatSource: users.fiatReferenceSource, stablecoinSource: users.stablecoinReferenceSource }).from(users)
-        .where(eq(users.id, request.principalId!)).limit(1)
-      const currency = query.data.currency ?? preference?.currency ?? 'USD'
+        .where(eq(users.id, principalId)).limit(1)
+      const currency = query.currency ?? preference?.currency ?? 'USD'
       const mode = capturedAt ? 'retrospective' as const : 'knowledge' as const
       const fxPreference = { ...preference, mode }
-      const assets = [...new Set([...state.cash.map((row) => row.asset), ...state.holdings.map((row) => row.asset), ...(query.data.asset ? [query.data.asset] : [])])]
+      const assets = [...new Set([...state.cash.map((row) => row.asset), ...state.holdings.map((row) => row.asset), ...(query.asset ? [query.asset] : [])])]
       const rates = await loadFx(tx, asOf, asOf, { assets, currency, mode })
       const ratesByAsset = new Map(assets.map((asset) => [asset, selectRate(rates, asset, currency, asOf, fxPreference).rate]))
       const convert = (asset: string, amount: string | null) => convertAmount(amount, ratesByAsset.get(asset) ?? null)
@@ -3613,8 +3627,8 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const trackedGains = Object.fromEntries((['grossUnrealized', 'netUnrealized', 'grossRealized', 'netRealized'] as const)
         .map((metric) => [metric, state.holdings.length ? reportAmounts(rates,
           state.holdings.map((row) => ({ asset: row.asset, value: row.trackedPerformance[metric] })), currency, asOf, fxPreference) : null]))
-      const independentlyObserved = exposure && query.data.asset ? reportAmounts(rates,
-        [{ asset: query.data.asset, value: exposure.reportedExposure.knownCombinedSubtotal }], currency, asOf, fxPreference) : null
+      const independentlyObserved = exposure && query.asset ? reportAmounts(rates,
+        [{ asset: query.asset, value: exposure.reportedExposure.knownCombinedSubtotal }], currency, asOf, fxPreference) : null
       const cash = state.cash.map((row) => ({ ...row, reporting: {
         balance: convert(row.asset, row.balance), portfolioValue: convert(row.asset, row.portfolioValue),
       } }))
@@ -3632,17 +3646,33 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const exposureDigest = exposure ? { ...exposure, context: { ...exposure.context, asOf: null } } : null
       const revision = digest([financialRevision, marketRevision, state.status, cash, holdings,
         qualified, known.revision, known.knownSubtotal, trackedHoldingsReporting, trackedGains, independentlyObserved, exposureDigest, exposure ? input.coverage : null, exposure ? input.demoCapture?.trackingCoverage : null])
+      return { capturedAt, state, input, currency, ratesByAsset, assets, revision,
+        response: { asOf, valuationClock: capturedAt ? 'authorized_capture' : 'request_time', financialRevision, marketRevision, revision, ...result } }
+  }
+  app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/tracking/valuation', { schema: { ...auth, params: portfolioParams } }, async (request, reply) => {
+    const { portfolioId } = request.params
+    if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
+    // `asOf` pins a request-time valuation to an earlier instant (at most a day back), so the same valuation can be read in
+    // another reporting currency while tracking keeps moving. Evidence is selected as known at that instant.
+    const query = z.object({ asset: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/).optional(), currency: reportingCurrency.optional(),
+      asOf: z.iso.datetime({ offset: true }).optional() }).strict().safeParse(request.query)
+    if (!query.success) return reply.code(422).send({ error: { code: 'invalid_tracking_scope' } })
+    const requested = query.data.asOf ? Date.parse(query.data.asOf) : null
+    if (requested !== null && (requested > Date.now() || requested < Date.now() - 86_400_000)) return reply.code(422).send({ error: { code: 'invalid_tracking_scope' } })
+    return database.transaction(async (tx) => {
+      const built = await buildValuation(tx, portfolioId, request.principalId!, query.data, requested)
+      if (!built) return reply.code(422).send({ error: { code: 'valuation_work_limit' } })
       // A Sample valued at its authorized capture depends only on stored evidence, so it is reusable under its snapshot.
-      if (capturedAt) markReusable(request)
-      reply.header('etag', '"' + revision + '"').header('cache-control', 'private, no-cache')
-      if (request.headers['if-none-match'] === '"' + revision + '"') return reply.code(304).send()
-      return { asOf, valuationClock: capturedAt ? 'authorized_capture' : 'request_time', financialRevision, marketRevision, revision, ...result }
+      if (built.capturedAt) markReusable(request)
+      reply.header('etag', '"' + built.revision + '"').header('cache-control', 'private, no-cache')
+      if (request.headers['if-none-match'] === '"' + built.revision + '"') return reply.code(304).send()
+      return built.response
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
   })
 
   // Readiness of the portfolio's current figures, from the acquisition state of the markets it holds. Shared tracking
   // state only (no other owner's records); a captured Sample is valued at its fixed capture and is always ready.
-  app.get<{ Params: { portfolioId: string } }>(prefix + '/tracking/readiness', { schema: { ...auth, params: portfolioParams } }, async (request, reply) => {
+  app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/tracking/readiness', { schema: { ...auth, params: portfolioParams } }, async (request, reply) => {
     const { portfolioId } = request.params
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
     if (publicDemoCapturedValuation) {
@@ -3651,8 +3681,21 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         return { asOf: sample.demo.dataset.capturedAt, state: 'ready', clock: 'authorized_capture', markets: null, held: null, recovery: null }
       }
     }
+    const query = z.object({ currency: reportingCurrency.optional() }).strict().safeParse(request.query ?? {})
+    if (!query.success) return reply.code(422).send({ error: { code: 'invalid_tracking_scope' } })
     reply.header('cache-control', 'no-store')
-    return { ...await portfolioReadiness(database, portfolioId), clock: 'request_time' }
+    return database.transaction(async (tx) => {
+      const built = await buildValuation(tx, portfolioId, request.principalId!, { currency: query.data.currency }, null)
+      if (!built) return reply.code(422).send({ error: { code: 'valuation_work_limit' } })
+      const { state, input, currency, ratesByAsset, assets } = built
+      const instrumentsEverHeld = [...new Set(input.evidence.flatMap(({ observation }) => observation.instrument
+        && observation.type !== 'mark' ? [observation.instrument] : []))]
+      return { ...await portfolioReadiness(tx, portfolioId, { holdings: state.holdings, cashBuckets: state.cash.length, currency,
+        fxMissing: assets.filter((asset) => ratesByAsset.get(asset) == null),
+        completeValue: built.response.reporting.completeValue != null, instruments: instrumentsEverHeld,
+        assets: [...new Set(input.evidence.map(({ observation }) => observation.asset))] }, new Date(built.response.asOf)),
+      clock: 'request_time', valuationRevision: built.revision }
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
   })
 
   const reconcilePortfolioDemand = async (portfolioId: string, asOf = new Date().toISOString()) => reconcileHoldingDemand(acquisitionDatabase, portfolioId, async (tx) => {
@@ -3686,8 +3729,9 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     const inception = executions.map((row) => row.observation.timestamp).sort()[0]
     if (!inception) return null
     const market = await detectMarketGaps(acquisitionDatabase, executions, asOf)
+    const hourly = await detectHourlyGaps(acquisitionDatabase, executions, asOf)
     const fx = await detectFxGaps(acquisitionDatabase, [...new Set(executions.map((row) => row.observation.asset))], inception, asOf)
-    return { market, fx }
+    return { market, hourly, fx }
   }
 
   return Object.assign(reconcilePortfolioDemand, { detectHistoryGaps })

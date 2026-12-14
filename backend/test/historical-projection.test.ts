@@ -94,8 +94,9 @@ describe('prepared canonical historical projections', () => {
         const carried = project(at(day)).holdings.find((h) => h.instrument === row.instrument && h.account === row.account)!
         if (row.quantity !== '0') expect(row.marketValue).toBeNull()
         expect(carried.mark).toBe(row.mark)
-        expect(['carried_forward_reference', 'stale_carried_reference']).toContain(carried.valuationQualification)
-        if (row.quantity !== '0') expect(carried.marketValue).not.toBeNull()
+        // Carried provisionally for up to 7 days unchecked; beyond that the value is unavailable.
+        expect(['provisional_reference', 'last_known_reference']).toContain(carried.valuationQualification)
+        if (row.quantity !== '0') expect(carried.marketValue === null).toBe(carried.valuationQualification === 'last_known_reference')
         compared++
       }
     }

@@ -65,6 +65,7 @@ import { assertSafeTestDatabaseUrl } from '../scripts/safety.js'
 import type { CoverageEntity, EntityCoverageReport, NormalizedRecord, ProviderCapabilities } from '../src/domain/model.js'
 import type { ServerConfig } from '../src/config.js'
 
+const OPERATOR = 'operator-token-for-tests-0123456789abcdef'
 const OWNER_ID = '00000000-0000-4000-8000-000000000001'
 const OTHER_OWNER_ID = '00000000-0000-4000-8000-000000000002'
 const PORTFOLIO_ID = '00000000-0000-4000-8000-000000000101'
@@ -1004,6 +1005,15 @@ describe('migrations and canonical persistence', () => {
       const saved = await post('/scenarios/denomination-scenarios', { ...mixed, name: 'Demo mixed',
         previewDigest: mixedResult.json().previewDigest })
       expect(saved.statusCode, saved.body).toBe(201)
+      // A saved scenario can be re-expressed in another reporting currency at its own frozen cutoff; nothing saved changes.
+      const savedPath = '/v1/portfolios/' + portfolioId + '/scenarios/denomination-scenarios/' + saved.json().id
+      const inEur = await app.inject({ method: 'GET', url: savedPath + '?currency=EUR', headers })
+      expect(inEur.statusCode, inEur.body).toBe(200)
+      expect(inEur.json()).toMatchObject({ expressedIn: 'EUR', revision: 1 })
+      const asSaved = await app.inject({ method: 'GET', url: savedPath, headers })
+      expect(asSaved.json().expressedIn).toBeUndefined()
+      expect(asSaved.json().revision).toBe(1)
+      expect((await app.inject({ method: 'GET', url: savedPath + '?currency=XYZ', headers })).statusCode).toBe(422)
       const rebasePath = '/scenarios/denomination-scenarios/' + saved.json().id + '/rebase'
       const reviewed = await post(rebasePath, { revision: 1, asOf: '2026-11-26T03:00:00Z' })
       expect(reviewed.statusCode, reviewed.body).toBe(200)
@@ -6048,7 +6058,7 @@ it('lets the public demo acquire through a separate writer while every request s
   const reader = createDatabase({ url: process.env.TEST_DATABASE_URL!, ssl: false }, 1, true)
   const writer = createDatabase({ url: process.env.TEST_DATABASE_URL!, ssl: false }, 1)
   try {
-    const app = await buildApp({ database: reader.database, acquisitionDatabase: writer.database, config, kalshiTransport: transport })
+    const app = await buildApp({ database: reader.database, acquisitionDatabase: writer.database, config: { ...config, operationsToken: OPERATOR }, kalshiTransport: transport })
     openApps.push(app)
     try {
       await app.listen({ host: '127.0.0.1', port: 0 })
@@ -6070,7 +6080,10 @@ it('lets the public demo acquire through a separate writer while every request s
       if (process.env.TEST_DATABASE_MODE === 'postgres') {
         await expect(reader.pool.query('insert into scevia.users (auth_subject) values ($1)', ['visitor'])).rejects.toThrow(/read-only/)
       }
-      const health = await app.inject('/opsz/tracking')
+      // Operations health is served only with the operator token: never to visitors, never to a wrong token.
+      expect((await app.inject('/opsz/tracking')).statusCode).toBe(404)
+      expect((await app.inject({ url: '/opsz/tracking', headers: { authorization: 'Bearer ' + 'x'.repeat(40) } })).statusCode).toBe(404)
+      const health = await app.inject({ url: '/opsz/tracking', headers: { authorization: 'Bearer ' + OPERATOR } })
       expect(health.statusCode, health.body).toBe(200)
       // Startup demand reconciliation removed the fixture's automatic watch (the portfolio holds nothing), so no market
       // is held; the health query itself succeeded through the acquisition pool.

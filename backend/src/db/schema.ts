@@ -760,6 +760,10 @@ export const historyRecoveryJobs = scevia.table('history_recovery_jobs', {
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   completedAt: timestamp('completed_at', { withTimezone: true }),
+  /** How many times detection reopened this range after it was exhausted or failed (bounded, with backoff). */
+  reopens: integer('reopens').default(0).notNull(),
+  /** The coverage policy version the job was last evaluated under; a newer policy re-evaluates it. */
+  policy: integer('policy').default(1).notNull(),
 }, (table) => [uniqueIndex('history_recovery_jobs_dedupe_unique').on(table.dedupeKey),
   index('history_recovery_jobs_due_idx').on(table.status, table.nextAttemptAt)])
 

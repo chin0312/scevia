@@ -3,7 +3,7 @@ import { Pool } from 'pg'
 import { eq } from 'drizzle-orm'
 import { createDatabase, type Database } from '../src/db/client.js'
 import { runMigrations } from '../src/db/migrate.js'
-import { events, fxReferences, historyRecoveryJobs, instruments, marketLifecycleEvidence, marketTracking, markets, sharedMarketObservations } from '../src/db/schema.js'
+import { events, fxReferences, historyRecoveryJobs, instruments, marketLifecycleEvidence, marketTracking, markets, portfolios, sharedMarketObservations, users } from '../src/db/schema.js'
 import { trackedDemoCapture } from '../src/tracking/demand.js'
 import { assertSafeTestDatabaseUrl } from '../scripts/safety.js'
 import { loadConfig } from '../src/config.js'
@@ -12,9 +12,9 @@ import { compactFxReferences, compactMarketObservations } from '../src/fx/retent
 import { loadFx, selectRate } from '../src/fx/reference.js'
 import { analyzePerformance, MAX_ANALYTICS_DAYS } from '../src/analytics/performance.js'
 import { failureCause, quoteDeadline, retryAfter } from '../src/tracking/worker.js'
-import { detectFxGaps, detectMarketGaps, heldIntervals, requiredFxDays, runRecoveryJob, targetBusinessDay } from '../src/tracking/recovery.js'
+import { detectFxGaps, detectHourlyGaps, detectMarketGaps, heldIntervals, RECOVERY_POLICY, reopenForCapabilities, requiredFxDays, runRecoveryJob, targetBusinessDay } from '../src/tracking/recovery.js'
 import type { Evidence } from '../src/accounting/model.js'
-import { marketReadiness, summarizeReadiness } from '../src/tracking/readiness.js'
+import { currentReadiness, historyReadiness, marketReadiness, portfolioReadiness, summarizeReadiness, type HoldingReadinessInput } from '../src/tracking/readiness.js'
 
 const day = 86_400_000
 const at = (iso: string) => Date.parse(iso)
@@ -171,13 +171,63 @@ describe('portfolio readiness', () => {
     // Trading closed: valuation follows settlement evidence, not live quotes.
     expect(marketReadiness({ ...base, lifecycle: 'closed', quoteAt: ago(86_400_000) }, now)).toBe('ready')
   })
-  it('reports the most severe state with counts, including history recovery', () => {
-    expect(summarizeReadiness([base, base], { pending: 0, failed: 0 }, now)).toMatchObject({ state: 'ready', held: 2 })
-    expect(summarizeReadiness([base], { pending: 2, failed: 0 }, now).state).toBe('updating')
-    expect(summarizeReadiness([base], { pending: 0, failed: 1 }, now).state).toBe('recovery_required')
-    const mixed = summarizeReadiness([base, { ...base, quoteAt: ago(10 * 60_000), failures: 1, lastFailureAt: ago(1000) }], { pending: 1, failed: 0 }, now)
+  it('reports the most severe held-market acquisition state with counts', () => {
+    expect(summarizeReadiness([base, base], now)).toMatchObject({ state: 'ready', held: 2 })
+    const mixed = summarizeReadiness([base, { ...base, quoteAt: ago(10 * 60_000), failures: 1, lastFailureAt: ago(1000) }], now)
     expect(mixed).toMatchObject({ state: 'temporary_interruption', markets: { ready: 1, temporary_interruption: 1 } })
-    expect(summarizeReadiness([], { pending: 0, failed: 0 }, now).state).toBe('ready')
+  })
+
+  // Current readiness is judged per held instrument and per required conversion, from the valuation itself.
+  const holding = (over: Partial<HoldingReadinessInput> = {}): HoldingReadinessInput => ({ instrument: 'yes', quantity: '10', pendingQuantity: '0',
+    marketValue: '6', quantityStatus: 'reconstructed_from_declaration', market: base, demanded: true, trackable: true, ...over })
+  const current = (holdings: HoldingReadinessInput[], over: Partial<Parameters<typeof currentReadiness>[0]> = {}) =>
+    currentReadiness({ holdings, cashBuckets: 1, currency: 'USD', fxMissing: [], completeValue: true, ...over }, now)
+  it('is ready only when every held instrument is valued, every conversion exists and demand is registered', () => {
+    expect(current([holding(), holding({ instrument: 'other' })])).toMatchObject({ state: 'ready', held: 2, valued: 2 })
+  })
+  it('does not treat a fresh quote for one outcome as a value for another outcome of the same market', () => {
+    // Both outcomes share the market's fresh tracking row; the NO leg has no qualified mark.
+    const result = current([holding(), holding({ instrument: 'no', marketValue: null })], { completeValue: false })
+    expect(result.state).toBe('updating')
+    expect(result).toMatchObject({ valued: 1, unpriced: { quote_due: 1 } })
+  })
+  it('is not ready when a held conversion to the reporting currency is missing', () => {
+    const result = current([holding()], { currency: 'EUR', fxMissing: ['USDC'], completeValue: false })
+    expect(result).toMatchObject({ state: 'temporary_interruption', fxMissing: ['USDC'] })
+  })
+  it('waits for terminal evidence on a closed market instead of reporting it ready', () => {
+    const result = current([holding({ marketValue: null, market: { ...base, lifecycle: 'closed', quoteAt: ago(3 * day) } })], { completeValue: false })
+    expect(result).toMatchObject({ state: 'updating', unpriced: { awaiting_settlement: 1 } })
+  })
+  it('never treats missing tracking demand as complete tracking', () => {
+    // A valued holding whose market has no automatic watch is still an initial synchronization.
+    expect(current([holding({ demanded: false })]).state).toBe('initial_sync')
+    // An untracked market (no tracking row) with no value.
+    expect(current([holding({ market: null, demanded: false, marketValue: null })], { completeValue: false }))
+      .toMatchObject({ state: 'initial_sync', unpriced: { no_tracking_demand: 1 } })
+    // An imported instrument outside the market catalog can't be tracked: a valued one needs no demand.
+    expect(current([holding({ market: null, demanded: false, trackable: false })]).state).toBe('ready')
+  })
+  it('classifies provider interruptions, persistent failures and unsupported sources', () => {
+    const failing = { ...base, quoteAt: ago(10 * 60_000), failures: 2, lastFailureAt: ago(1000) }
+    expect(current([holding({ marketValue: null, market: failing })], { completeValue: false }).state).toBe('temporary_interruption')
+    expect(current([holding({ marketValue: null, market: { ...failing, quoteAt: ago(45 * 60_000) } })], { completeValue: false }).state).toBe('recovery_required')
+    expect(current([holding({ marketValue: null, market: { ...base, quoteReason: 'unsupported_source' } })], { completeValue: false }).state).toBe('unsupported')
+  })
+  it('reports an empty portfolio as empty, and an incomplete value without a holding cause for review', () => {
+    expect(currentReadiness({ holdings: [], cashBuckets: 0, currency: 'USD', fxMissing: [], completeValue: false }, now).state).toBe('empty')
+    expect(current([holding()], { completeValue: false }).state).toBe('recovery_required')
+  })
+  it('recovers to ready automatically once the missing evidence arrives', () => {
+    const interrupted = current([holding({ marketValue: null, market: { ...base, quoteAt: ago(10 * 60_000), failures: 1, lastFailureAt: ago(1000) } })], { completeValue: false })
+    expect(interrupted.state).toBe('temporary_interruption')
+    expect(current([holding({ market: { ...base, failures: 0 } })]).state).toBe('ready')
+  })
+  it('keeps history coverage separate from current readiness', () => {
+    expect(historyReadiness({ pending: 0, running: 0, failed: 0, exhausted: 0, unsupported: 0 }).state).toBe('complete')
+    expect(historyReadiness({ pending: 2, running: 1, failed: 0, exhausted: 0, unsupported: 0 }).state).toBe('recovering')
+    expect(historyReadiness({ pending: 0, running: 0, failed: 0, exhausted: 1, unsupported: 3 }).state).toBe('limited')
+    expect(historyReadiness({ pending: 1, running: 0, failed: 1, exhausted: 0, unsupported: 0 }).state).toBe('incomplete')
   })
 })
 
@@ -225,6 +275,9 @@ dbDescribe('durable recovery and layered retention', () => {
   })
   afterAll(async () => { await pool.end() })
 
+  // A job inserted by the database (microsecond clock) and claimed in the same millisecond isn't due yet by the
+  // runner's millisecond clock; claim with a clock one second ahead, as the next scheduled pass would.
+  const due = () => new Date(Date.now() + 1000)
   const ecb = (date: string, rate = '1.1') => ({ revision: 'ecb-' + date, base: 'EUR', quote: 'USD', rate, source: 'ecb_euro_reference',
     methodology: 'fiat_reference', observedAt: new Date(date + 'T00:00:00Z'), retrievedAt: new Date(date + 'T15:00:00Z') })
   const seedMarket = async (provider = 'kalshi') => {
@@ -379,6 +432,135 @@ dbDescribe('durable recovery and layered retention', () => {
     expect(await detectMarketGaps(database, held, asOf)).toMatchObject({ unsupported: 1, enqueued: 0 })
   })
 
+  it('recovers the old exhausted-EUR state automatically, without editing job rows (soak regression)', async () => {
+    // A build with the old coverage policy left EUR ranges exhausted although the ECB fixings were later stored.
+    await database.insert(fxReferences).values(['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04'].map((date) => ecb(date)))
+    const old = { kind: 'fx_daily', provider: 'ecb', base: 'EUR', quote: 'USD', status: 'exhausted', attempts: 1, policy: 1, missingDays: 4,
+      lastFailure: 'provider_history_incomplete', completedAt: new Date(), updatedAt: new Date() }
+    await database.insert(historyRecoveryJobs).values({ ...old, dedupeKey: 'old-covered', rangeFrom: new Date('2026-12-01T00:00:00Z'),
+      rangeThrough: new Date('2026-12-04T23:59:59.999Z') })
+    // An old-policy range that is still missing (no EUR/GBP fixings stored).
+    await database.insert(historyRecoveryJobs).values({ ...old, dedupeKey: ['fx', 'EUR', 'GBP', '2026-12-01T00:00:00.000Z', '2026-12-04T00:00:00.000Z'].join('|'),
+      quote: 'GBP', rangeFrom: new Date('2026-12-01T00:00:00Z'), rangeThrough: new Date('2026-12-04T23:59:59.999Z') })
+    const summary = await detectFxGaps(database, [], '2026-12-01T00:00:00Z', '2026-12-05T12:00:00Z')
+    // The covered range completes on the next detection pass: history no longer looks incomplete.
+    expect(summary.settled).toBe(1)
+    expect((await database.select().from(historyRecoveryJobs).where(eq(historyRecoveryJobs.dedupeKey, 'old-covered')))[0])
+      .toMatchObject({ status: 'complete', remainingDays: 0, policy: RECOVERY_POLICY })
+    // The old-policy range that is still missing was reopened at once (no 24-hour wait), and the runner recovers it.
+    const [reopened] = await database.select().from(historyRecoveryJobs).where(eq(historyRecoveryJobs.quote, 'GBP'))
+    expect(reopened).toMatchObject({ status: 'pending', policy: RECOVERY_POLICY, reopens: 0 })
+    const archive = vi.fn(async () => {
+      await database.insert(fxReferences).values(['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04']
+        .map((date) => ({ ...ecb(date, '0.85'), revision: 'gbp-' + date, quote: 'GBP' }))).onConflictDoNothing()
+    })
+    while (await runRecoveryJob(database, { fxArchive: archive }, new AbortController().signal, due())) { /* drain */ }
+    expect((await database.select().from(historyRecoveryJobs).where(eq(historyRecoveryJobs.quote, 'GBP')))[0]).toMatchObject({ status: 'complete' })
+  })
+
+  it('reopens exhausted ranges with bounded backoff, and unsupported ranges once the capability exists', async () => {
+    await detectFxGaps(database, ['USDC'], '2026-12-01T00:00:00Z', '2026-12-03T12:00:00Z')
+    await pool.query("delete from scevia.history_recovery_jobs where base <> 'USDC'")
+    const signal = new AbortController().signal
+    const usdc = async () => (await database.select().from(historyRecoveryJobs).where(eq(historyRecoveryJobs.base, 'USDC')))[0]
+    // No archive configured: unsupported, never retried on its own.
+    while (await runRecoveryJob(database, {}, signal, due())) { /* drain */ }
+    expect((await usdc())).toMatchObject({ status: 'unsupported', lastFailure: 'fx_archive_unavailable' })
+    expect(await reopenForCapabilities(database, { fxArchive: false, marketHistory: true })).toBe(0)
+    // Configured later: reopened and recovered without manual edits.
+    expect(await reopenForCapabilities(database, { fxArchive: true, marketHistory: true })).toBe(1)
+    const empty = vi.fn(async () => {})
+    while (await runRecoveryJob(database, { fxArchive: empty }, signal, due())) { /* drain */ }
+    expect((await usdc())).toMatchObject({ status: 'exhausted', reopens: 0 })
+    // Exhausted: reopened after 1, 2 and 4 days, then left exhausted (a provider that never publishes isn't polled forever).
+    for (const [reopens, days] of [[0, 1], [1, 2], [2, 4]] as const) {
+      await database.update(historyRecoveryJobs).set({ updatedAt: new Date(Date.now() - (days - 0.5) * day) }).where(eq(historyRecoveryJobs.base, 'USDC'))
+      await detectFxGaps(database, ['USDC'], '2026-12-01T00:00:00Z', '2026-12-03T12:00:00Z')
+      expect((await usdc())?.status, 'before backoff ' + reopens).toBe('exhausted')
+      await database.update(historyRecoveryJobs).set({ updatedAt: new Date(Date.now() - (days + 0.5) * day) }).where(eq(historyRecoveryJobs.base, 'USDC'))
+      await detectFxGaps(database, ['USDC'], '2026-12-01T00:00:00Z', '2026-12-03T12:00:00Z')
+      expect(await usdc()).toMatchObject({ status: 'pending', reopens: reopens + 1 })
+      while (await runRecoveryJob(database, { fxArchive: empty }, signal, due())) { /* drain */ }
+      await pool.query("delete from scevia.history_recovery_jobs where base <> 'USDC'")
+    }
+    await database.update(historyRecoveryJobs).set({ updatedAt: new Date(Date.now() - 30 * day) })
+    await detectFxGaps(database, ['USDC'], '2026-12-01T00:00:00Z', '2026-12-03T12:00:00Z')
+    expect((await usdc())).toMatchObject({ status: 'exhausted', reopens: 3 })
+  })
+
+  it('counts only valuation-qualified observations as recovered market history', async () => {
+    const { instrument } = await seedMarket()
+    const rows = evidence([{ type: 'buy', timestamp: '2026-11-01T10:00:00Z', instrument: instrument.id, quantity: '10', price: '0.4' }])
+    // 1 Nov has a quote; 2 Nov has only execution evidence, which never values a holding.
+    await database.insert(sharedMarketObservations).values([observe(instrument.id, '2026-11-01T12:00:00Z', '0.5'),
+      observe(instrument.id, '2026-11-02T12:00:00Z', '0.5', 'historical_execution')])
+    expect(await detectMarketGaps(database, rows, '2026-11-03T12:00:00Z')).toMatchObject({ missingDays: 1, enqueued: 1 })
+    const history = vi.fn(async () => {
+      await database.insert(sharedMarketObservations).values(observe(instrument.id, '2026-11-02T23:00:00Z', '0.52', 'historical_close'))
+      return { nextCursor: null, observations: [], coverage: 'observations_only', truncated: false }
+    })
+    while (await runRecoveryJob(database, { acquireHistory: history }, new AbortController().signal, due())) { /* drain */ }
+    expect((await database.select().from(historyRecoveryJobs))[0]).toMatchObject({ status: 'complete', remainingDays: 0 })
+  })
+
+  it('recovers missing hours of the trailing 48 hours and does not request answered hours again', async () => {
+    const { instrument } = await seedMarket()
+    const asOf = '2026-12-14T12:30:00Z'
+    const rows = evidence([{ type: 'buy', timestamp: '2026-12-10T10:00:00Z', instrument: instrument.id, quantity: '10', price: '0.4' }])
+    // Live quotes every hour except 00:00–08:00 on 14 Dec (the runtime was down).
+    const quoted = Array.from({ length: 48 }, (_, index) => Date.parse('2026-12-12T12:00:00Z') + index * 3_600_000 + 60_000)
+      .filter((time) => time < Date.parse('2026-12-14T00:00:00Z') || time >= Date.parse('2026-12-14T09:00:00Z'))
+    await database.insert(sharedMarketObservations).values(quoted.map((time) => observe(instrument.id, new Date(time).toISOString(), '0.5')))
+    const summary = await detectHourlyGaps(database, rows, asOf)
+    expect(summary).toMatchObject({ series: 1, missingDays: 9, enqueued: 1 })
+    const [job] = await database.select().from(historyRecoveryJobs)
+    expect(job).toMatchObject({ kind: 'market_hourly', rangeFrom: new Date('2026-12-14T00:00:00Z'), rangeThrough: new Date('2026-12-14T08:59:59.999Z') })
+    // The archive publishes closes for the hours that traded; 03:00 had no trade.
+    const history = vi.fn(async (input: { granularity?: string }) => {
+      expect(input.granularity).toBe('hour')
+      await database.insert(sharedMarketObservations).values([0, 1, 2, 4, 5, 6, 7, 8].map((h) =>
+        observe(instrument.id, `2026-12-14T0${h}:59:59Z`, '0.55', 'historical_close')))
+      return { nextCursor: null, observations: [], coverage: 'observations_only', truncated: false }
+    })
+    while (await runRecoveryJob(database, { acquireHistory: history }, new AbortController().signal, due())) { /* drain */ }
+    expect((await database.select().from(historyRecoveryJobs))[0]).toMatchObject({ status: 'complete', remainingDays: 1, lastFailure: 'provider_published_no_close' })
+    // The hour without a published close is checked: detection doesn't ask the provider again.
+    expect(await detectHourlyGaps(database, rows, asOf)).toMatchObject({ missingDays: 0, enqueued: 0 })
+    expect(history).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports readiness from held instruments, tracking demand and every instrument ever held', async () => {
+    const { market, instrument } = await seedMarket()
+    const [no] = await database.insert(instruments).values({ marketId: market.id, externalId: 'M1:no', outcomeName: 'no', outcomeType: 'no', settlementAssetCode: 'USD' }).returning()
+    const closed = await seedMarket('polymarket')
+    const [owner] = await database.insert(users).values({ authSubject: 'readiness-' + Date.now() }).returning()
+    const [portfolio] = await database.insert(portfolios).values({ ownerId: owner!.id, name: 'Readiness' }).returning()
+    const fresh = new Date(Date.now() - 60_000)
+    await database.insert(marketTracking).values({ marketId: market.id, lifecycle: 'open', lastSuccessAt: fresh, quoteAt: fresh, quoteStatus: 'observed' })
+    const valuation = (over: Partial<Parameters<typeof portfolioReadiness>[2]> = {}) => ({ cashBuckets: 1, currency: 'USD', fxMissing: [], completeValue: true,
+      instruments: [instrument.id, no!.id, closed.instrument.id], assets: ['USD'], holdings: [
+        { instrument: instrument.id, quantity: '10', pendingQuantity: '0', marketValue: '5', quantityStatus: 'reconstructed_from_declaration' },
+        { instrument: no!.id, quantity: '4', pendingQuantity: '0', marketValue: '2', quantityStatus: 'reconstructed_from_declaration' }], ...over })
+    // Tracking rows exist and quotes are fresh, but this portfolio never registered demand: not ready.
+    expect((await portfolioReadiness(database, portfolio!.id, valuation())).state).toBe('initial_sync')
+    const { automaticMarketWatches } = await import('../src/db/schema.js')
+    await database.insert(automaticMarketWatches).values({ portfolioId: portfolio!.id, marketId: market.id })
+    expect(await portfolioReadiness(database, portfolio!.id, valuation())).toMatchObject({ state: 'ready', current: { held: 2, valued: 2 },
+      history: { state: 'complete' } })
+    // A fresh market quote doesn't value the NO leg that has no mark.
+    const unpriced = valuation({ completeValue: false, holdings: [valuation().holdings[0]!, { ...valuation().holdings[1]!, marketValue: null }] })
+    expect(await portfolioReadiness(database, portfolio!.id, unpriced)).toMatchObject({ state: 'updating', current: { unpriced: { quote_due: 1 } } })
+    // History: a failed range of an instrument held earlier (no longer held or watched) and a failed FX range.
+    await database.insert(historyRecoveryJobs).values([
+      { dedupeKey: 'closed', kind: 'market_daily', provider: 'polymarket', instrumentId: closed.instrument.id, quote: 'USD', status: 'failed',
+        rangeFrom: new Date('2026-06-01T00:00:00Z'), rangeThrough: new Date('2026-06-02T00:00:00Z'), missingDays: 2 },
+      { dedupeKey: 'fx', kind: 'fx_daily', provider: 'ecb', base: 'EUR', quote: 'USD', status: 'pending',
+        rangeFrom: new Date('2026-06-01T00:00:00Z'), rangeThrough: new Date('2026-06-02T00:00:00Z'), missingDays: 2 }])
+    // Current figures stay ready; history is reported separately as incomplete.
+    expect(await portfolioReadiness(database, portfolio!.id, valuation())).toMatchObject({ state: 'ready',
+      history: { state: 'incomplete', failed: 1, pending: 1 } })
+  })
+
   it('compacts old intraday evidence to durable daily references without changing end-of-day selection', async () => {
     const { instrument } = await seedMarket()
     const now = new Date('2026-12-14T00:00:00Z')
@@ -411,6 +593,22 @@ dbDescribe('durable recovery and layered retention', () => {
     const fx = await database.select().from(fxReferences)
     expect(fx.map((row) => row.revision).sort()).toEqual(['ecb-2026-01-05', 'ecb-2026-01-06', 'k2026-01-05T23:00:00Z', 'k2026-12-13T01:00:00Z', 'k2026-12-13T02:00:00Z'])
   })
+  it('keeps the last qualified observation of each series through compaction', async () => {
+    const { instrument } = await seedMarket()
+    const now = new Date('2026-12-14T00:00:00Z')
+    // A qualified book midpoint early in the day, then only a later row of another method on the same day.
+    await database.insert(sharedMarketObservations).values([
+      observe(instrument.id, '2026-01-05T08:00:00Z', '0.41'), observe(instrument.id, '2026-01-05T10:00:00Z', '0.42'),
+      observe(instrument.id, '2026-01-05T20:00:00Z', '0.70', 'provider_last_trade'),
+      observe(instrument.id, '2026-01-07T10:00:00Z', '0.44')])
+    const marks = async () => (await database.select().from(sharedMarketObservations)).filter((row) => row.method === 'provider_book_midpoint')
+      .map((row) => [row.effectiveAt.toISOString(), row.price]).sort()
+    expect(await compactMarketObservations(database, 30, now)).toBe(1)
+    // The 10:00 midpoint is the day's last of its series and survives even though a later trade print exists.
+    expect(await marks()).toEqual([['2026-01-05T10:00:00.000Z', '0.420000000000000000'], ['2026-01-07T10:00:00.000Z', '0.440000000000000000']])
+    expect((await database.select().from(sharedMarketObservations)).some((row) => row.method === 'provider_last_trade')).toBe(true)
+  })
+
   it('loads reference FX for a multi-year range in bounded segments, resolving every clock against its own evidence', async () => {
     const rows = []
     for (let time = at('2024-01-02T00:00:00Z'); time <= at('2026-12-10T00:00:00Z'); time += 7 * day) {

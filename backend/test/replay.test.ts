@@ -50,6 +50,9 @@ describe('historical hypothetical replay', () => {
       expect.objectContaining({ instrument: second, quantity: '10', value: '3' }),
     ]))
     expect(result.schedule.filter((row) => row.type === 'redemption')).toMatchObject([{ amount: '40', at: at(6) }])
+    // Each operation carries its gross and fee in the reporting currency, and funding its converted capital.
+    expect(result.positions[0]?.operations[0]).toMatchObject({ gross: '20', reporting: { currency: 'USD', gross: '20', fee: '0' } })
+    expect(result.funding.buckets[0]).toMatchObject({ capital: '100', reporting: { currency: 'USD', capital: '100' } })
     expect(result.discrepancies).toHaveLength(0)
     const unsupported = evaluateReplay(values, { ...data, lifecycle: new Map(data.lifecycle).set('ALPHA', [
       { ...resolution, retrievedAt: new Date(at(6)), resolution: null },
@@ -234,6 +237,16 @@ describe('historical hypothetical replay', () => {
     expect(evaluateReplay(values, data, rates.filter((row) => row.base !== 'PUSD'), at(10))).toMatchObject({
       status: 'partial', summary: { ending: null, twr: null },
     })
+  })
+
+  it('reports USD funding in USDC through a qualified USDC/USD reference, like whole-portfolio valuation', () => {
+    const values = config({ ...base, currency: 'USDC', positions: [] })
+    const rates = Array.from({ length: 8 }, (_, index) => index + 1).map((day) => ({ base: 'USDC', quote: 'USD', rate: '0.8',
+      methodology: 'stablecoin_market_reference', revision: 'USDC' + day, source: 'fixture', observedAt: new Date(at(day)), retrievedAt: new Date(at(9)) }))
+    const result = evaluateReplay(values, { catalog: [], lifecycle: new Map(), quotes: [] }, rates, at(10))
+    expect(result.summary).toMatchObject({ currency: 'USDC', starting: '125', ending: '125' })
+    // Without the rate the value is unavailable, never 1:1.
+    expect(evaluateReplay(values, { catalog: [], lifecycle: new Map(), quotes: [] }, [], at(10)).summary.ending).toBeNull()
   })
 
   it('qualifies unknown fee funding and refuses post-close orders even with assumed prices', () => {
