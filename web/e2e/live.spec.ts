@@ -31,7 +31,7 @@ async function backend(page: Page, override: Handler = () => undefined) {
       const fee = basis === 'fee_inclusive_basis'
       const positionKey = (instrument: string) => JSON.stringify(['hyperliquid', fx.ACCOUNT, 'USDC', instrument])
       const rows = dim === 'byPosition' ? [fx.BTC, fx.HYPE].map((row, index) => ({
-        id: positionKey(row.instrument), knownValue: fee ? ['2.5', '5'][index] : ['3.1991', '4.667775'][index], weight: ['0.333333', '0.666667'][index],
+        id: positionKey(row.instrument), knownValue: fee ? ['2.5', '5'][index] : ['3.1991', '4.667775'][index], weight: fee ? ['0.333333', '0.666667'][index] : ['0.406657', '0.593343'][index],
       })) : dim === 'byUnderlyingSubject' ? [{ id: 'subject_nba', knownValue: '7.87', weight: '1',
         positionKeys: [fx.BTC, fx.HYPE].map((m) => positionKey(m.instrument)) }]
         : dim === 'byInstrument' ? (fee ? [{ id: fx.HYPE.instrument, knownValue: '5', weight: '0.666667' }, { id: fx.BTC.instrument, knownValue: '2.5', weight: '0.333333' }] : [{ id: fx.HYPE.instrument, knownValue: '4.667775', weight: '0.593343' }, { id: fx.BTC.instrument, knownValue: '3.1991', weight: '0.406657' }])
