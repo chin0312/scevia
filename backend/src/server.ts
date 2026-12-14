@@ -5,10 +5,16 @@ import { instrumentPool } from './observability/profile.js'
 
 async function start(): Promise<void> {
   const config = loadConfig()
-  const { database, pool } = createDatabase(config, undefined, config.authMode === 'public_demo')
+  const publicDemo = config.authMode === 'public_demo'
+  const { database, pool } = createDatabase(config, undefined, publicDemo)
   instrumentPool(pool)
-  const app = await buildApp({ config, database }).catch(async (error: unknown) => {
+  // Requests in the public demo read through a read-only pool. Authorized background acquisition (tracking, FX,
+  // provider budgets) needs its own small writable pool; no request handler receives it.
+  const acquisition = publicDemo && (config.tracking || config.ecbReferenceAuthorized || config.krakenFxAuthorized
+    || config.coingeckoPusdKey || config.coingeckoJupUsdKey || config.coingeckoBenchmarkKey) ? createDatabase(config, 4) : null
+  const app = await buildApp({ config, database, ...(acquisition ? { acquisitionDatabase: acquisition.database } : {}) }).catch(async (error: unknown) => {
     await pool.end()
+    await acquisition?.pool.end()
     throw error
   })
   let stopping = false
@@ -18,6 +24,7 @@ async function start(): Promise<void> {
     stopping = true
     await app.close()
     await pool.end()
+    await acquisition?.pool.end()
   }
 
   process.once('SIGINT', () => { void shutdown() })

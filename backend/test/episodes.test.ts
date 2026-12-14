@@ -518,6 +518,29 @@ describe('trade-derived results without a cash-account history', () => {
     expect(cumulativeTradingRealized(incomplete, options)).toMatchObject({ amount: null, points: [] })
   })
 
+  it('verifies a trading zero from trading evidence alone, independent of cash history', () => {
+    const openedAt = at(1, 0)
+    const entry = ev(buy('only-entry', at(2, 1), 'A', '10', '0.4'))
+    // Opening cash is not declared and a transfer is unclassified: cash accounting is incomplete, trading is not.
+    const declared = [
+      ev({ id: 'opening-inventory', timestamp: openedAt, type: 'opening_inventory' }, 'manual'),
+      ev({ id: 'history', timestamp: openedAt, type: 'history_complete', coveredThrough: asOf }, 'manual'),
+      ev({ id: 'transfer', timestamp: at(3, 1), type: 'deposit', amount: '5' }, 'manual'),
+    ]
+    const options = { from: openedAt, asOf, translate: identity }
+    const state = replayAccounting([...declared, entry], asOf)
+    expect(state.cash[0]).toMatchObject({ opening: null, historyCoverage: 'opening_state_incompatible' })
+    expect(cumulativeTradingRealized(state, options)).toMatchObject({ amount: '0', missing: 0 })
+    expect(dailyRealized(state, { from: openedAt, through: asOf, translate: identity, tradingOnly: true })[0])
+      .toMatchObject({ reporting: { netRealized: '0', postings: 0 } })
+    // Without a declared opening inventory, trading history is not complete.
+    const noInventory = replayAccounting([declared[1]!, entry], asOf)
+    expect(cumulativeTradingRealized(noInventory, options).amount).toBeNull()
+    // Unresolved trading evidence still prevents a verified zero.
+    const unresolved = replayAccounting([...declared, entry, { ...ev(buy('broken', at(4, 1), 'A', '1', '0.4')), unresolvedReason: 'economic_id_missing' }], asOf)
+    expect(cumulativeTradingRealized(unresolved, options).amount).toBeNull()
+  })
+
   it('uses the same cutoff rate for all recognized postings', () => {
     const { state } = run(trades, asOf)
     const translate = (_asset: string, cutoff: string, value: string | null) => cutoff === asOf && value !== null

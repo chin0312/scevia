@@ -52,6 +52,7 @@ export async function refreshPusd(db: Pick<Database, 'insert'>, key: CoinGeckoAc
   await storeReferences(db, [{ base: 'PUSD', quote: 'USD', rate: formatRate(row.usd), source,
     methodology: 'stablecoin_market_reference', observedAt, retrievedAt,
     tokenIdentity: identity }])
+  return observedAt
 }
 
 /** Current exact-token USD reference for an approved stablecoin. Volume must be reported. */

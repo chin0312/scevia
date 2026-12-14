@@ -213,12 +213,18 @@ function valuation(replay: ValuationReplay, accounts: string[], asset: string, o
   }
 }
 
+/**
+ * Longest analysed period (ten years of daily valuations). Work stays bounded by the replay limits below and by the
+ * checkpointed historical projection, which carries ledger state forward instead of replaying from inception per day.
+ */
+export const MAX_ANALYTICS_DAYS = 10 * 366
+
 export function analyzePerformance(evidence: Evidence[], accounts: string[], asset: string, from: string, through: string, selectedScopes?: AccountIdentity[], requestedCutoffs: string[] = [],
   projectAt?: (cutoff: string) => Replay, options: AccountingOptions = {}) {
   const start = Date.parse(from)
   const end = Date.parse(through)
   const days = Math.floor((end - start) / dayMs) + 1
-  if (days < 1 || days > 366) throw new Error('analytics_range_limit')
+  if (days < 1 || days > MAX_ANALYTICS_DAYS) throw new Error('analytics_range_limit')
   const cache = new Map<string, ReturnType<typeof valuation>>()
   let replayCount = 0
   let replayWork = 0

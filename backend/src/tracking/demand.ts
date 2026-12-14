@@ -69,7 +69,12 @@ export type TrackedDemo = Demo & {
     }; resolutionStatus: 'verified' | 'unverified' | 'conflict' | 'pending'; resolutionObservedAt: string | null; providerSettlementAt: string | null; simulatedPayoutAt: string | null }>
 }
 
-export async function trackedDemoCapture(db: Pick<Database, 'select'>, capture: Demo, cutoff: string): Promise<TrackedDemo> {
+/**
+ * `retrospective`: evaluate a past cutoff with what is known now. Lifecycles only advance (open → closed → resolved), so a
+ * market confirmed at a later check in the same lifecycle it had at the cutoff (per the lifecycle journal) was in that
+ * lifecycle throughout: its lifecycle is confirmed at the cutoff even though the journal only records changes.
+ */
+export async function trackedDemoCapture(db: Pick<Database, 'select'>, capture: Demo, cutoff: string, retrospective = false): Promise<TrackedDemo> {
   const native = await nativeDemoMarkets(db, capture)
   const ids = native.map((item) => item.id)
   const checks = ids.length ? await db.select().from(marketTracking).where(inArray(marketTracking.marketId, ids)) : []
@@ -83,7 +88,9 @@ export async function trackedDemoCapture(db: Pick<Database, 'select'>, capture: 
     const available = observations.filter((row) => !row.conflict)
     const latest = available.at(-1)
     const latestCheck = status?.metadataAt?.toISOString()
-    const checkedAt = latestCheck && latestCheck <= cutoff ? latestCheck : latest?.retrievedAt.toISOString()
+    const confirmedLater = retrospective && !!latestCheck && latestCheck > cutoff && !observations.some((row) => row.conflict)
+      && !!status?.lifecycle && status.lifecycle === (latest?.lifecycle ?? market.lifecycle)
+    const checkedAt = latestCheck && latestCheck <= cutoff ? latestCheck : confirmedLater ? cutoff : latest?.retrievedAt.toISOString()
     const proof = available.find((row) => row.resolution)?.resolution ?? (
       latestCheck && latestCheck <= cutoff && !available.length ? status?.resolution : null)
     const observedAt = available.find((row) => row.resolution)?.retrievedAt.toISOString() ?? (proof ? latestCheck : null)

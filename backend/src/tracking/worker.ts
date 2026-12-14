@@ -2,13 +2,15 @@ import { registerInstrumentMappings } from './instrument-mapping.js'
 import type { PolymarketCollateralReader } from '../providers/polymarket/collateral.js'
 import { conflictingResolution } from './lifecycle.js'
 import { lifecycleRank } from './demand.js'
+import { liveReferenceWindowMs } from './freshness.js'
 import { z } from 'zod'
 import { Decimal } from 'decimal.js'
 import { randomUUID } from 'node:crypto'
-import { and, asc, desc, eq, exists, gt, inArray, isNull, lt, lte, or } from 'drizzle-orm'
+import { and, asc, desc, eq, exists, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm'
 import type { Database } from '../db/client.js'
 import { accountTracking, automaticMarketWatches, events, instruments, marketInstrumentMappings, markets, marketLifecycleEvidence, marketResearch, marketTracking, marketWatches, portfolios, providerAccounts, sharedMarketObservations } from '../db/schema.js'
 import { digest } from '../accounting/decisions.js'
+import { compactMarketObservations } from '../fx/retention.js'
 import type { IngestionService } from '../ingestion/sync.js'
 import type { KalshiMarketDataService } from '../providers/kalshi/market-data.js'
 import type { PolymarketMarketDataService } from '../providers/polymarket/market-data.js'
@@ -38,6 +40,30 @@ type Inputs = {
 const available = (now: Date, row: { nextAttemptAt: typeof marketTracking.nextAttemptAt | typeof accountTracking.nextAttemptAt; leaseUntil: typeof marketTracking.leaseUntil | typeof accountTracking.leaseUntil }) =>
   and(lte(row.nextAttemptAt, now), or(isNull(row.leaseUntil), lte(row.leaseUntil, now)))
 const leaseEnd = (now: Date) => new Date(now.getTime() + 180_000)
+/**
+ * Deadline-aware cadence. A held open market with a qualified quote is polled again at two thirds of its live freshness
+ * window (Hyperliquid books expire after 120 s, other live books after 360 s), so latency, queueing and one retry fit
+ * before the quote expires. Jitter only shortens the interval.
+ */
+export const quoteDeadline = (source: string, interval: number, jitter = Math.random()) =>
+  Math.floor(Math.min(interval, liveReferenceWindowMs(source) * 2 / 3) * (1 - 0.1 * jitter))
+/** Retry after an attempt that produced no qualified quote, by cause. */
+export function retryAfter(reason: string, failures: number, held: boolean, jitter = Math.random()) {
+  const step = 2 ** Math.min(Math.max(failures, 1) - 1, 6)
+  const base = reason === 'rate_limited' ? 60_000 : reason === 'identity_invalid' || reason === 'unsupported_source' ? 3_600_000
+    : reason === 'missing_orderbook' || reason === 'no_recent_trading' ? 60_000 : 30_000
+  const cap = reason === 'identity_invalid' || reason === 'unsupported_source' ? 6 * 3_600_000
+    : reason === 'rate_limited' ? 15 * 60_000 : held ? 10 * 60_000 : 3_600_000
+  return Math.floor(Math.min(cap, base * step) * (1 + 0.15 * jitter))
+}
+/** Cause of a failed acquisition, for retry policy and operator diagnostics. */
+export function failureCause(reason: string) {
+  if (['jupiter_rate_limited', 'provider_budget_exceeded'].includes(reason) || /rate_limit|_429$/.test(reason)) return 'rate_limited'
+  if (['tracking_market_scope', 'tracking_resolution_identity', 'jupiter_market_identity', 'tracking_conflicting_observation'].includes(reason)) return 'identity_invalid'
+  if (['tracking_provider_unavailable', 'tracking_acquisition_source_missing'].includes(reason)) return 'unsupported_source'
+  if (reason === 'worker_deadline_exceeded') return 'timeout'
+  return 'provider_error'
+}
 export const nextTime = (now: Date, interval: number, failures: number, jitter = Math.random()) => {
   const qualified = failures === 0 ? interval * (1 + 0.15 * jitter)
     : Math.min(3_600_000, interval * (1 + 0.15 * jitter) * 2 ** Math.min(failures, 5))
@@ -52,7 +78,12 @@ export class TrackingWorker {
     if (signal.aborted || !providers.length) return false
     const token = randomUUID()
     const job = await this.db.transaction(async (tx) => {
-      const [candidate] = await tx.select({ job: marketTracking, provider: markets.providerCode, native: markets.externalId, event: events.externalId, asset: markets.settlementAssetCode })
+      const held = exists(tx.select({ id: automaticMarketWatches.portfolioId }).from(automaticMarketWatches).innerJoin(portfolios, eq(portfolios.id, automaticMarketWatches.portfolioId)).where(and(eq(automaticMarketWatches.marketId, marketTracking.marketId), isNull(portfolios.archivedAt))))
+      // 1 held quotes approaching expiry, 2 held markets missing a qualified quote, 3 held lifecycle (closed, pending
+      // resolution), 5 watchlists and research interest.
+      const tier = sql<number>`case when ${held} and ${marketTracking.lifecycle} = 'open' and ${marketTracking.quoteStatus} in ('observed', 'partial') and ${marketTracking.quoteFailures} = 0 then 1
+        when ${held} and coalesce(${marketTracking.lifecycle}, 'unknown') not in ('closed', 'resolved') then 2 when ${held} then 3 else 5 end`
+      const [candidate] = await tx.select({ job: marketTracking, provider: markets.providerCode, native: markets.externalId, event: events.externalId, asset: markets.settlementAssetCode, held: sql<boolean>`${held}` })
         .from(marketTracking).innerJoin(markets, eq(markets.id, marketTracking.marketId))
         .innerJoin(events, eq(events.id, markets.eventId))
         .where(and(available(now, marketTracking), inArray(markets.providerCode, providers), isNull(marketTracking.resolution),
@@ -60,7 +91,7 @@ export class TrackingWorker {
             exists(tx.select({ id: automaticMarketWatches.portfolioId }).from(automaticMarketWatches).innerJoin(portfolios, eq(portfolios.id, automaticMarketWatches.portfolioId)).where(and(eq(automaticMarketWatches.marketId, marketTracking.marketId), isNull(portfolios.archivedAt)))),
             exists(tx.select({ id: marketResearch.ownerId }).from(marketResearch).where(and(eq(marketResearch.marketId, marketTracking.marketId),
               gt(marketResearch.expiresAt, now)))))))
-        .orderBy(asc(marketTracking.nextAttemptAt), asc(marketTracking.marketId)).limit(1).for('update', { skipLocked: true })
+        .orderBy(tier, asc(marketTracking.nextAttemptAt), asc(marketTracking.marketId)).limit(1).for('update', { skipLocked: true })
       if (!candidate) return null
       await tx.update(marketTracking).set({ leaseToken: token, leaseUntil: leaseEnd(now), lastAttemptAt: now })
         .where(eq(marketTracking.marketId, candidate.job.marketId))
@@ -100,20 +131,22 @@ export class TrackingWorker {
           const quoteStatus = lifecycle === 'closed' || lifecycle === 'resolved' ? 'inactive'
             : snapshot.lifecycle === 'open' && result.quoteAvailability === 'observed' ? 'observed'
               : snapshot.lifecycle === 'open' && result.quoteAvailability === 'partial' ? 'partial' : 'missing'
-          const interval = lifecycle === 'closed' || lifecycle === 'resolved' ? 3_600_000
-            : job.provider === 'hyperliquid' ? Math.min(90_000, this.input.marketIntervalMs) : this.input.marketIntervalMs
           const hasQuote = monotonic && (quoteStatus === 'observed' || quoteStatus === 'partial')
           const [latest] = hasQuote ? await tx.select({ at: sharedMarketObservations.effectiveAt })
             .from(sharedMarketObservations).innerJoin(instruments, eq(instruments.id, sharedMarketObservations.instrumentId))
             .where(and(eq(instruments.marketId, claimed.marketId), eq(sharedMarketObservations.source, source),
             lte(sharedMarketObservations.retrievedAt, result.quoteRetrievedThrough ?? snapshot.retrievedAt)))
             .orderBy(desc(sharedMarketObservations.effectiveAt)).limit(1) : []
-          await tx.update(marketTracking).set({ failures: 0, lastSuccessAt: new Date(),
+          const freshQuote = Boolean(latest && (!claimed.quoteAt || latest.at > claimed.quoteAt))
+          // Metadata success and quote success are separate: an open market without a new qualified quote stays in recovery.
+          const quote = this.quoteOutcome(lifecycle, freshQuote, quoteStatus, claimed.quoteFailures, job.held, source,
+            result.quoteAvailability === 'unavailable' || quoteStatus === 'missing' ? 'missing_orderbook' : 'partial_quote')
+          await tx.update(marketTracking).set({ failures: 0, lastSuccessAt: new Date(), ...quote.fields,
             ...(monotonic ? { lifecycle, quoteStatus, metadataAt: snapshot.retrievedAt,
-              ...(latest && (!claimed.quoteAt || latest.at > claimed.quoteAt) ? { quoteAt: latest.at } : {}),
+              ...(freshQuote ? { quoteAt: latest!.at } : {}),
               closedAt: claimed.closedAt ?? (lifecycle === 'closed' ? snapshot.retrievedAt : null),
               lifecycleAt: claimed.lifecycle !== lifecycle ? snapshot.retrievedAt : claimed.lifecycleAt } : {}),
-            leaseUntil: null, leaseToken: null, nextAttemptAt: nextTime(new Date(), interval, 0) }).where(key)
+            leaseUntil: null, leaseToken: null, nextAttemptAt: quote.next }).where(key)
         })
         return true
       }
@@ -195,13 +228,15 @@ export class TrackingWorker {
             price: quote.price, observedAt: null, retrievedAt: quote.retrievedAt, effectiveAt: quote.retrievedAt, source,
             revision }).onConflictDoNothing()
         }
-        const interval = effectiveLifecycle === 'open' ? this.input.marketIntervalMs : 3_600_000
-        await tx.update(marketTracking).set({ lifecycle: effectiveLifecycle, failures: 0, lastSuccessAt: new Date(),
+        const source = job.provider === 'kalshi' ? 'kalshi_book' : 'polymarket_clob'
+        const status = effectiveLifecycle !== 'open' ? 'inactive' : eligible.size === 0 ? 'missing' : eligible.size < native.length ? 'partial' : 'observed'
+        const quote = this.quoteOutcome(effectiveLifecycle, Boolean(newest && (!claimed.quoteAt || newest > claimed.quoteAt)), status,
+          claimed.quoteFailures, job.held, source, eligible.size === 0 ? 'missing_orderbook' : 'partial_quote')
+        await tx.update(marketTracking).set({ lifecycle: effectiveLifecycle, failures: 0, lastSuccessAt: new Date(), ...quote.fields,
           ...(monotonic && !conflict ? { metadataAt, closedAt: claimed.closedAt ?? (lifecycle === 'closed' ? metadataAt : null), lifecycleAt: claimed.lifecycle !== lifecycle
             ? metadataAt : claimed.lifecycleAt, resolution: claimed.resolution ?? resolution } : {}),
-          quoteAt: newest, quoteStatus: effectiveLifecycle !== 'open' ? 'inactive'
-            : eligible.size === 0 ? 'missing' : eligible.size < native.length ? 'partial' : 'observed',
-          leaseUntil: null, leaseToken: null, nextAttemptAt: nextTime(new Date(), interval, 0) }).where(key)
+          quoteAt: newest, quoteStatus: status,
+          leaseUntil: null, leaseToken: null, nextAttemptAt: quote.next }).where(key)
       })
     } catch (error) {
       if (signal.aborted) {
@@ -215,11 +250,34 @@ export class TrackingWorker {
       const reason = taskSignal.aborted ? 'worker_deadline_exceeded'
         : error instanceof z.ZodError ? 'invalid_provider_evidence'
           : error instanceof Error && knownReasons.has(error.message) ? error.message : 'acquisition_failed'
+      const cause = failureCause(reason)
+      const open = job.job.lifecycle !== 'closed' && job.job.lifecycle !== 'resolved'
+      const quoteFailures = open ? job.job.quoteFailures + 1 : job.job.quoteFailures
       await this.db.update(marketTracking).set({ failures: consecutiveFailures, leaseToken: null, leaseUntil: null,
-        nextAttemptAt: nextTime(new Date(), this.input.marketIntervalMs, consecutiveFailures) }).where(key)
+        lastFailure: reason, lastFailureAt: new Date(), ...(open ? { quoteFailures, quoteReason: cause } : {}),
+        nextAttemptAt: new Date(Date.now() + retryAfter(cause, consecutiveFailures, job.held)) }).where(key)
       this.input.onMarketFailure?.({ provider: job.provider, marketId: job.job.marketId, reason, consecutiveFailures })
     }
     return true
+  }
+
+  /** Schedules the next attempt from the quote outcome, independently of whether the metadata request succeeded. */
+  private quoteOutcome(lifecycle: string | null, freshQuote: boolean, quoteStatus: string, previousFailures: number, held: boolean,
+    source: string, missingReason: 'missing_orderbook' | 'partial_quote') {
+    const now = Date.now()
+    if (lifecycle === 'closed' || lifecycle === 'resolved') {
+      // Closed to trading or awaiting payout: lifecycle and settlement checks continue until the outcome is verified.
+      return { fields: { quoteFailures: 0, quoteReason: lifecycle === 'closed' ? 'pending_resolution' : 'resolved' },
+        next: new Date(now + (lifecycle === 'closed' ? 15 * 60_000 : 3_600_000)) }
+    }
+    if (lifecycle === 'open' && freshQuote && quoteStatus === 'observed') {
+      return { fields: { quoteFailures: 0, quoteReason: 'observed' }, next: new Date(now + quoteDeadline(source, this.input.marketIntervalMs)) }
+    }
+    const failures = previousFailures + 1
+    const reason = lifecycle === 'open' ? (freshQuote ? 'partial_quote' : missingReason) : 'lifecycle_unverified'
+    return { fields: { quoteFailures: failures, quoteReason: reason },
+      next: new Date(now + Math.min(retryAfter(reason === 'partial_quote' ? 'provider_error' : reason, failures, held),
+        held ? 10 * 60_000 : this.input.marketIntervalMs)) }
   }
 
   async pruneObservations(retentionDays: number, now = new Date()) {
@@ -228,11 +286,9 @@ export class TrackingWorker {
     const leases = await expiredLeases
     for (const lease of leases) await this.db.delete(marketResearch).where(and(eq(marketResearch.ownerId, lease.owner),
       eq(marketResearch.marketId, lease.market), lte(marketResearch.expiresAt, now)))
-    const cutoff = new Date(now.getTime() - retentionDays * 86_400_000)
-    const table = sharedMarketObservations
-    const expired = this.db.select({ id: table.id }).from(table).where(lt(table.retrievedAt, cutoff))
-      .orderBy(asc(table.retrievedAt), asc(table.id)).limit(1000)
-    await this.db.delete(table).where(inArray(table.id, expired))
+    // Layered retention: intraday rows older than the window are compacted to the last original observation per
+    // instrument, asset, source and UTC day. Archival daily series are kept. See fx/retention.ts.
+    return compactMarketObservations(this.db, retentionDays, now)
   }
 
   async account(signal: AbortSignal, now = new Date()) {

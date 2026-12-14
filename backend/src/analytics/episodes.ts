@@ -378,15 +378,21 @@ export function directionalEpisodeStatistics(episodes: Episode[]) {
   }
 }
 
+/**
+ * Whether the trading history of every account in scope is declared complete over [from, through], so that the absence
+ * of a realized posting is a verified zero. This depends only on trading evidence: the complete-history declaration,
+ * the opening inventory at its start, and unresolved evidence that affects positions or trading fees. Opening cash, cash
+ * balances and unclassified transfers belong to cash accounting and don't decide whether trading realized anything.
+ */
 function tradingHistoryCovers(state: State, from: string, through: string, asset?: string | null) {
   const accounts = state.cash.filter((row) => !asset || row.asset === asset)
-  const unresolvedScope = state.discrepancies.some(({ reason, scope }) => scope.type !== 'mark'
-    && reason !== 'same_time_marks_conflict' && (!asset || scope.asset === asset
-      || scope.feeAsset === asset || scope.asset === 'UNKNOWN'))
-  return !unresolvedScope && accounts.length > 0 && accounts.every((row) =>
-    (row.historyCoverage === 'user_declared_complete' || row.historyCoverage === 'simulated_ledger_complete')
-    && row.historyFrom !== null && row.historyFrom <= from
-    && row.historyThrough !== null && row.historyThrough >= through)
+  const tradingIssue = state.discrepancies.some(({ reason, scope }) => scope.type !== 'mark' && reason !== 'same_time_marks_conflict'
+    && (scope.instrument !== null || scope.type === 'opening_inventory' || scope.type === 'unresolved_activity'
+      || reason === 'provider_activity_requires_reconciliation' || reason === 'history_declaration_conflict')
+    && (!asset || scope.asset === asset || scope.feeAsset === asset || scope.asset === 'UNKNOWN'))
+  return !tradingIssue && accounts.length > 0 && accounts.every((row) =>
+    row.historyFrom !== null && row.historyFrom <= from && row.historyThrough !== null && row.historyThrough >= through
+    && row.openingInventoryAt === row.historyFrom)
 }
 
 /** Accumulate recognized trading postings in UTC order. Cash transfers and account-level rewards are excluded. */
@@ -434,6 +440,18 @@ export function cumulativeTradingRealized(state: State, options: { from: string;
   } : null
   return { amount, known, missing, points: hasSeries ? points : [], attribution,
     months: [...months].map(([month, row]) => ({ month, amount: row.missing ? null : row.amount.toFixed() })) }
+}
+
+/** How many held positions a historical point values with a carried (or stale, older than 7 days) reference. */
+export function markQualification(state: State, asset: string | undefined) {
+  let carried = 0, stale = 0
+  for (const holding of state.holdings) {
+    if ((asset && holding.asset !== asset) || !new D(holding.quantity).gt(0)) continue
+    const quality = holding.valuationQualification
+    if (quality === 'carried_forward_reference') carried += 1
+    if (quality === 'stale_carried_reference') stale += 1
+  }
+  return { carried, stale }
 }
 
 export function tradingUnrealized(state: State, asset: string | undefined, at: string, translate: Translate) {

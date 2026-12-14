@@ -17,6 +17,7 @@ import { demoResolutionEvidence } from '../demo/resolutions.js'
 import { kalshiCsvMapping, parseMappedKalshiCsv } from '../accounting/kalshi-csv.js'
 import { registerScenarioRoutes, type RefreshPaperMarket } from './scenarios.js'
 import { methodology, scopedReference, ScenarioError, type ScenarioBaseline, type ScenarioHolding, type FundingBucket } from '../scenarios/engine.js'
+import { detectFxGaps, detectMarketGaps } from '../tracking/recovery.js'
 import { canonicalInstrumentKeys, instrumentKey } from '../analytics/scope.js'
 import { nativeToSimulation, simulationNatives } from '../analytics/simulation-identity.js'
 import { Decimal } from 'decimal.js'
@@ -26,13 +27,14 @@ import { lastTradeMethodology } from '../tracking/last-trade.js'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { Database } from '../db/client.js'
+import { portfolioReadiness } from '../tracking/readiness.js'
 import { financialImportBatches as batches, portfolios, providerAccounts, users, marketTracking, sharedMarketObservations, sourceRecords, fills, instruments, markets, events, reviewedBinaryRules, reviewedSettlementConstraints, portfolioAccountingDecisions as decisions } from '../db/schema.js'
 import { normalizeManualEvent, parseFinancialCsv } from '../accounting/csv.js'
 import { loadProviderEvidence as loadProviderEvidenceRaw } from '../accounting/provider-evidence.js'
 import type { Evidence, PortfolioDecision } from '../accounting/model.js'
 import { applyDecisions, compose, digest, potentialOverlaps, recordKey, replacementDecisions } from '../accounting/decisions.js'
 import { conditionalSettlementResponse, exposureResponse, performanceResponse } from '../analytics/contracts.js'
-import { concentration, analyzePerformance as analyzePerformanceRaw } from '../analytics/performance.js'
+import { MAX_ANALYTICS_DAYS, concentration, analyzePerformance as analyzePerformanceRaw } from '../analytics/performance.js'
 import { analyzeExposure as analyzeExposureRaw, analyzeReportedExposure, jointSettlement, type ReviewedRule } from '../analytics/exposure.js'
 import { settlementRisk } from '../analytics/settlement.js'
 import { prepareAccounting, replayAccounting as replayAccountingRaw } from '../accounting/ledger.js'
@@ -45,7 +47,7 @@ import { reviewedEventsByMarket } from '../tracking/reviewed-classification.js'
 import { keyOf, markReusable, SingleFlight, snapshotClock } from './read-cache.js'
 import { BENCHMARK_LIMIT, BenchmarkUpstreamError, OBSERVATION_TOLERANCE_MS, benchmarkCurrency, benchmarkId, type BenchmarkData } from '../benchmarks/coingecko.js'
 import { compareBenchmarks } from '../benchmarks/compare.js'
-import { cumulativeTradingRealized, dailyRealized, directionalEpisodeStatistics, executionAmount, mondayUtc, episodeMembership, episodeStatistics, executionActivity, executionDates, positionEpisodes, postedExecutions, realizedDayStatistics, realizedPostings, realizedTotal, tradingNetCalendar, tradingUnrealized, type Episode, type Translate, type UnitVerified } from '../analytics/episodes.js'
+import { cumulativeTradingRealized, dailyRealized, directionalEpisodeStatistics, executionAmount, mondayUtc, episodeMembership, episodeStatistics, executionActivity, executionDates, positionEpisodes, postedExecutions, realizedDayStatistics, realizedPostings, realizedTotal, tradingNetCalendar, tradingUnrealized, markQualification, type Episode, type Translate, type UnitVerified } from '../analytics/episodes.js'
 
 const prepareHistoricalProjection = profiled('projection_prepare', prepareHistoricalProjectionRaw)
 const consolidatePerformance = profiled('fx_consolidate', consolidatePerformanceRaw)
@@ -102,7 +104,9 @@ function concurrentWrite(error: unknown): boolean {
 
 export function registerAccountingRoutes(app: FastifyInstance, database: Database, resolvePublic?: (url: string, type: import('../scenarios/public-market.js').PublicSelection['assetIdType'], assetId?: string) => Promise<unknown>,
   stress?: { coingecko: CoinGeckoAccess; budget?: { reserve(provider: string, units?: number): Promise<void> } }, refreshPaperMarket?: RefreshPaperMarket, publicDemoCapturedValuation = false,
-  benchmarks?: BenchmarkData) {
+  benchmarks?: BenchmarkData,
+  /** Background tracking's writable store (demand reconciliation, paper postings). Defaults to the request pool. */
+  acquisitionDatabase: Database = database) {
   const allocationProjections = new Map<string, { expires: number; project: ReturnType<typeof prepareHistoricalProjection> }>()
   async function owned(portfolioId: string, ownerId: string) {
     const [row] = await database.select({ id: portfolios.id }).from(portfolios)
@@ -348,7 +352,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const [last] = await tx.select({ revision: decisions.revision }).from(decisions)
         .where(eq(decisions.portfolioId, portfolioId)).orderBy(desc(decisions.revision)).limit(1)
       const [workspace] = await tx.select({ demo: portfolios.demo, paper: portfolios.paper }).from(portfolios).where(eq(portfolios.id, portfolioId))
-      const demo = workspace?.demo ? await trackedDemoCapture(tx, workspace.demo, cutoff) : null
+      const demo = workspace?.demo ? await trackedDemoCapture(tx, workspace.demo, cutoff, retrospective) : null
       const resolutions = demo ? await demoResolutionEvidence(tx, portfolioId, demo, provider.accounts) : []
       return [confirmed, provider, latest, last?.revision ?? 0, resolutions, demo, workspace?.paper ?? null] as const
     }
@@ -1197,7 +1201,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     const query = parsed.data
     const from = new Date(query.from).toISOString(), asOf = new Date(query.asOf).toISOString()
     const fxAsOf = query.fxAsOf ? new Date(query.fxAsOf).toISOString() : asOf
-    if (from >= asOf || (query.currency && Date.parse(asOf) - Date.parse(from) >= 366 * 86_400_000)) return reply.code(422).send({ error: { code: 'invalid_analytics_range' } })
+    if (from >= asOf || (query.currency && Date.parse(asOf) - Date.parse(from) >= MAX_ANALYTICS_DAYS * 86_400_000)) return reply.code(422).send({ error: { code: 'invalid_analytics_range' } })
     return database.transaction(async (tx) => {
       const input = await loadEvidence(portfolioId, asOf, undefined, tx, undefined, query.accounts?.split(','))
       const accounts = selectAccounts(input, query.accounts, query.venue)
@@ -1541,16 +1545,18 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         const opening = await loadEvidence(portfolioId, from, undefined, tx, undefined, query.accounts?.split(','), undefined, retrospective)
         if (!opening.truncated && !opening.tracking.truncated) {
           const openingScope = analyticalContext(opening, analysis.selected.context.accounts, from, query.asset ?? '', query.venue)
-          openingUnrealized = tradingUnrealized(replayAccounting(openingScope.evidence, from), query.asset, asOf, latestTranslation)
+          // The opening is a historical valuation: the documented carry-forward policy (METHODOLOGY "Missing
+          // observations"), the same one the daily points and the Value and Return charts use.
+          openingUnrealized = tradingUnrealized(replayAccounting(openingScope.evidence, from, false, { carryForward: true }), query.asset, asOf, latestTranslation)
         }
       }
       const unrealizedChange = unrealized !== null && openingUnrealized !== null ? new AnalyticalDecimal(unrealized).minus(openingUnrealized) : null
       const net = tradingAmounts?.amount != null && tradingAmounts.missing === 0 && unrealizedChange !== null
         ? unrealizedChange.plus(tradingAmounts.amount).toFixed() : null
-      const netPoints: Array<{ at: string; amount: string | null }> = []
+      const netPoints: Array<{ at: string; amount: string | null; carried?: number; stale?: number }> = []
       const dayMs = 86_400_000
       if (query.netSeries && latestTranslation && tradingAmounts?.points.length && openingUnrealized !== null
-        && Date.parse(asOf) - Date.parse(from) <= 366 * dayMs) {
+        && Date.parse(asOf) - Date.parse(from) <= MAX_ANALYTICS_DAYS * dayMs) {
         const history = await loadEvidence(portfolioId, asOf, undefined, tx, undefined, query.accounts?.split(','), from, retrospective)
         if (!history.truncated && !history.tracking.truncated) {
           const accounts = analysis.selected.context.accounts
@@ -1560,7 +1566,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           let project = projections.get(projectionKey)
           if (!project) {
             const scope = analyticalContext(history, accounts, asOf, '', query.venue)
-            project = prepareHistoricalProjection(scope.evidence, { carryForward: false })
+            project = prepareHistoricalProjection(scope.evidence, { carryForward: true })
             if (projections.size >= 4) projections.delete(projections.keys().next().value!)
             projections.set(projectionKey, project)
           }
@@ -1568,16 +1574,21 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           let realized = '0'
           let missing = 0
           netPoints.push({ at: from, amount: '0' })
-          for (let endOfDay = (Math.floor(Date.parse(from) / dayMs) + 1) * dayMs - 1; endOfDay < Date.parse(asOf); endOfDay += dayMs) {
-            const at = new Date(endOfDay).toISOString()
+          // Daily closes; a period of up to two days (1D is the trailing 24 hours) uses hourly closes instead.
+          const stepMs = Date.parse(asOf) - Date.parse(from) <= 2 * dayMs ? 3_600_000 : dayMs
+          for (let close = (Math.floor(Date.parse(from) / stepMs) + 1) * stepMs - 1; close < Date.parse(asOf); close += stepMs) {
+            const at = new Date(close).toISOString()
             if (at <= from) continue
             while (tradingAmounts.points[realizedIndex] && tradingAmounts.points[realizedIndex]!.at <= at) {
               const point = tradingAmounts.points[realizedIndex++]!
               realized = point.amount ?? realized
               missing = point.missing
             }
-            const mark = missing ? null : tradingUnrealized(project(at), query.asset, asOf, latestTranslation)
-            netPoints.push({ at, amount: mark === null ? null : new AnalyticalDecimal(mark).minus(openingUnrealized).plus(realized).toFixed() })
+            const projected = project(at)
+            const mark = missing ? null : tradingUnrealized(projected, query.asset, asOf, latestTranslation)
+            const valuation = markQualification(projected, query.asset)
+            netPoints.push({ at, amount: mark === null ? null : new AnalyticalDecimal(mark).minus(openingUnrealized).plus(realized).toFixed(),
+              ...(valuation.carried || valuation.stale ? { carried: valuation.carried, stale: valuation.stale } : {}) })
           }
           netPoints.push({ at: asOf, amount: net })
         }
@@ -1717,7 +1728,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     const from = new Date(query.from).toISOString()
     const start = new Date(Date.parse(from) + 1).toISOString()
     const span = Date.parse(through) - Date.parse(from)
-    if (through > asOf || span <= 0 || span > (query.group === 'year' ? 5 * 366 : 366) * 86_400_000 || Date.parse(asOf) > Date.now()) {
+    if (through > asOf || span <= 0 || span > MAX_ANALYTICS_DAYS * 86_400_000 || Date.parse(asOf) > Date.now()) {
       return reply.code(422).send({ error: { code: 'invalid_calendar_scope' } })
     }
     return database.transaction(async (tx) => {
@@ -1963,7 +1974,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       from: new Date(compareFrom).toISOString(), through: new Date(compareThrough).toISOString(),
     } : null
     if (Boolean(compareFrom) !== Boolean(compareThrough) || comparison
-      && (comparison.from >= comparison.through || comparison.through > asOf || Date.parse(asOf) - Date.parse(comparison.from) > 366 * 86_400_000)) {
+      && (comparison.from >= comparison.through || comparison.through > asOf || Date.parse(asOf) - Date.parse(comparison.from) > MAX_ANALYTICS_DAYS * 86_400_000)) {
       return reply.code(422).send({ error: { code: 'invalid_comparison_period' } })
     }
     const firstCutoff = comparison && comparison.from < from ? comparison.from : from
@@ -2242,7 +2253,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       if (!query.success) return reply.code(422).send({ error: { code: 'invalid_reporting_scope' } })
       const from = new Date(query.data.from).toISOString()
       const asOf = new Date(query.data.asOf).toISOString()
-      if (from >= asOf || Date.parse(asOf) - Date.parse(from) >= 366 * 86_400_000) {
+      if (from >= asOf || Date.parse(asOf) - Date.parse(from) >= MAX_ANALYTICS_DAYS * 86_400_000) {
         return reply.code(422).send({ error: { code: 'invalid_analytics_range' } })
       }
       const comparison = query.data.compareFrom && query.data.compareThrough ? {
@@ -2250,7 +2261,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       } : null
       if (Boolean(query.data.compareFrom) !== Boolean(query.data.compareThrough) || comparison &&
         (comparison.from >= comparison.through || comparison.through > asOf ||
-          Date.parse(asOf) - Date.parse(comparison.from) >= 366 * 86_400_000)) {
+          Date.parse(asOf) - Date.parse(comparison.from) >= MAX_ANALYTICS_DAYS * 86_400_000)) {
         return reply.code(422).send({ error: { code: 'invalid_comparison_period' } })
       }
       return database.transaction(async (tx) => {
@@ -2289,7 +2300,9 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const { portfolioId } = request.params
       if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
       const query = z.object({ from: z.iso.datetime({ offset: true }), asOf: z.iso.datetime({ offset: true }),
-        currency: benchmarkReportingCurrency.optional(), ids: z.string().max(4 * 101) }).strict().safeParse(request.query)
+        currency: benchmarkReportingCurrency.optional(), ids: z.string().max(4 * 101),
+        // A platform (or account) scope compares that scope's own time-weighted return with the benchmarks.
+        venue: analyticsQuery.shape.venue, accounts: analyticsQuery.shape.accounts }).strict().safeParse(request.query)
       const ids = query.success ? query.data.ids.split(',') : []
       if (!query.success || !ids.length || ids.length > BENCHMARK_LIMIT || new Set(ids).size !== ids.length || ids.some((id) => !benchmarkId.safeParse(id).success)) {
         return reply.code(422).send({ error: { code: 'invalid_benchmark_request' } })
@@ -2307,7 +2320,8 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           const [preference] = await tx.select({ currency: users.reportingCurrency, fiatSource: users.fiatReferenceSource, stablecoinSource: users.stablecoinReferenceSource }).from(users)
             .where(eq(users.id, request.principalId!)).limit(1)
           const chosen = benchmarkReportingCurrency.safeParse(query.data.currency ?? preference?.currency ?? 'USD').data ?? 'USD'
-          const portfolio = await evaluateReporting(tx, portfolioId, from, asOf, chosen, 'retrospective', preference)
+          const scope = query.data!.venue || query.data!.accounts ? { venue: query.data!.venue, accounts: query.data!.accounts } : undefined
+          const portfolio = await evaluateReporting(tx, portfolioId, from, asOf, chosen, 'retrospective', preference, scope)
           if (chosen !== 'USDC') return { portfolio, currency: chosen, convertBenchmark: undefined }
           const times = portfolio.history.map((point) => point.asOf)
           const fx = await loadFx(tx, from, asOf, { currency: 'USDC', assets: ['USD'], mode: 'retrospective', cutoffs: fxAnchors(times) })
@@ -2316,7 +2330,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
             convertBenchmark: (price: number, at: string) => convertAmount(String(price), rates.get(at) ?? null) }
         }, { isolationLevel: 'repeatable read', accessMode: 'read only' }))
       } catch (error) {
-        if (error instanceof Error && error.message === 'analytics_replay_limit') return reply.code(422).send({ error: { code: error.message } })
+        if (error instanceof Error && ['analytics_replay_limit', 'invalid_reporting_scope'].includes(error.message)) return reply.code(422).send({ error: { code: error.message } })
         throw error
       }
       // Each asset is read on its own: one asset's provider failure doesn't discard the others.
@@ -2790,7 +2804,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     const start = Date.parse(scope.from)
     const end = Date.parse(scope.asOf)
     const day = 86_400_000
-    if (start > end || end > Date.now() || end - start > 366 * day) return reply.code(422).send({ error: { code: 'invalid_allocation_history_range' } })
+    if (start > end || end > Date.now() || end - start > MAX_ANALYTICS_DAYS * day) return reply.code(422).send({ error: { code: 'invalid_allocation_history_range' } })
     const from = new Date(start).toISOString()
     const asOf = new Date(end).toISOString()
     const cutoffs = [from]
@@ -3541,10 +3555,15 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
   app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/tracking/valuation', { schema: { ...auth, params: portfolioParams } }, async (request, reply) => {
     const { portfolioId } = request.params
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
-    const query = z.object({ asset: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/).optional(), currency: reportingCurrency.optional() }).strict().safeParse(request.query)
+    // `asOf` pins a request-time valuation to an earlier instant (at most a day back), so the same valuation can be read in
+    // another reporting currency while tracking keeps moving. Evidence is selected as known at that instant.
+    const query = z.object({ asset: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/).optional(), currency: reportingCurrency.optional(),
+      asOf: z.iso.datetime({ offset: true }).optional() }).strict().safeParse(request.query)
     if (!query.success) return reply.code(422).send({ error: { code: 'invalid_tracking_scope' } })
+    const requested = query.data.asOf ? Date.parse(query.data.asOf) : null
+    if (requested !== null && (requested > Date.now() || requested < Date.now() - 86_400_000)) return reply.code(422).send({ error: { code: 'invalid_tracking_scope' } })
     return database.transaction(async (tx) => {
-      const now = new Date().toISOString()
+      const now = requested !== null ? new Date(requested).toISOString() : new Date().toISOString()
       const [sample] = publicDemoCapturedValuation ? await tx.select({ demo: portfolios.demo }).from(portfolios)
         .where(and(eq(portfolios.id, portfolioId), eq(portfolios.ownerId, request.principalId!))).limit(1) : []
       const approved = sample?.demo?.dataset
@@ -3621,7 +3640,22 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
   })
 
-  const reconcilePortfolioDemand = async (portfolioId: string, asOf = new Date().toISOString()) => reconcileHoldingDemand(database, portfolioId, async (tx) => {
+  // Readiness of the portfolio's current figures, from the acquisition state of the markets it holds. Shared tracking
+  // state only (no other owner's records); a captured Sample is valued at its fixed capture and is always ready.
+  app.get<{ Params: { portfolioId: string } }>(prefix + '/tracking/readiness', { schema: { ...auth, params: portfolioParams } }, async (request, reply) => {
+    const { portfolioId } = request.params
+    if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
+    if (publicDemoCapturedValuation) {
+      const [sample] = await database.select({ demo: portfolios.demo }).from(portfolios).where(eq(portfolios.id, portfolioId)).limit(1)
+      if (sample?.demo?.dataset?.evidenceKind === 'authorized_capture') {
+        return { asOf: sample.demo.dataset.capturedAt, state: 'ready', clock: 'authorized_capture', markets: null, held: null, recovery: null }
+      }
+    }
+    reply.header('cache-control', 'no-store')
+    return { ...await portfolioReadiness(database, portfolioId), clock: 'request_time' }
+  })
+
+  const reconcilePortfolioDemand = async (portfolioId: string, asOf = new Date().toISOString()) => reconcileHoldingDemand(acquisitionDatabase, portfolioId, async (tx) => {
     const input = await loadEvidence(portfolioId, asOf, undefined, tx)
     const state = replayAccounting(input.evidence.filter((row) => row.observation.type !== 'mark'), asOf)
     if (!input.truncated && !input.tracking.truncated && input.resolutions.some((row) => row.acquisition === 'paper')) {
@@ -3642,6 +3676,20 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     return { instrumentIds: [...new Set([...holdings, ...reported])], demo: input.demoCapture, complete: !input.truncated }
   })
 
-  return reconcilePortfolioDemand
+  // History-gap detection for one portfolio: held days without a qualified market observation, and missing daily FX.
+  // It only enqueues durable recovery work; acquisition happens in the background runner.
+  const detectHistoryGaps = async (portfolioId: string, asOf = new Date().toISOString()) => {
+    const input = await acquisitionDatabase.transaction((tx) => loadEvidence(portfolioId, asOf, undefined, tx),
+      { isolationLevel: 'repeatable read', accessMode: 'read only' })
+    if (input.truncated || input.tracking.truncated) return null
+    const executions = input.evidence.filter((row) => row.observation.type !== 'mark' || row.observation.terminalMarketReference)
+    const inception = executions.map((row) => row.observation.timestamp).sort()[0]
+    if (!inception) return null
+    const market = await detectMarketGaps(acquisitionDatabase, executions, asOf)
+    const fx = await detectFxGaps(acquisitionDatabase, [...new Set(executions.map((row) => row.observation.asset))], inception, asOf)
+    return { market, fx }
+  }
+
+  return Object.assign(reconcilePortfolioDemand, { detectHistoryGaps })
 
 }

@@ -4732,7 +4732,11 @@ it('tracks catalog-backed manual records and derives exact posted exit-fill rese
       reporting: expect.objectContaining({ netRealized: calendar.json().reporting.netRealized }),
     })])
   }
-  expect((await read('/analytics/realized-periods', { ...scope, group: 'month', from: '2024-01-01T00:00:00Z' })).statusCode).toBe(422)
+  // Multi-year periods are processed in bounded segments: three years of months is accepted, beyond ten years is refused.
+  const multiYear = await read('/analytics/realized-periods', { ...scope, group: 'month', from: '2024-01-01T00:00:00Z' })
+  expect(multiYear.statusCode, multiYear.body).toBe(200)
+  expect(multiYear.json().items.at(-1)).toMatchObject({ period: '2026-11' })
+  expect((await read('/analytics/realized-periods', { ...scope, group: 'month', from: '2015-01-01T00:00:00Z' })).statusCode).toBe(422)
   const missing = await read('/analytics/realized-periods', { ...scope, group: 'year', currency: 'GBP' })
   expect(missing.json().items[0]).toMatchObject({ totals: [{ netRealized: '0.005325' }], reporting: { netRealized: null, knownSubtotal: null } })
   expect((await read('/analytics/realized-calendar', { accounts: accountId, asOf: '2026-11-25T06:00:00Z', month: '2026-12' })).statusCode).toBe(422)
@@ -4835,12 +4839,13 @@ it('tracks catalog-backed manual records and derives exact posted exit-fill rese
   expect(afterArchive.json().tradingRealized).toEqual(markedPeriod.json().tradingRealized)
   expect(retrospective.json().tradingRealized).toMatchObject({
     valuationEvidenceMode: 'retrospective', amount: '0.005325', unrealized: '0', unrealizedChange: '-0.411602', net: '-0.406277',
-    netPoints: [
-      { at: '2026-11-25T02:29:00.000Z', amount: '0' },
-      { at: '2026-11-25T06:00:00.000Z', amount: '-0.406277' },
-    ],
     months: [{ month: '2026-11', amount: '0.005325' }],
   })
+  // A period of under two days is drawn at hourly closes; it starts at zero and ends at the headline Net P&L.
+  const hourly = retrospective.json().tradingRealized.netPoints as Array<{ at: string; amount: string | null }>
+  expect(hourly[0]).toEqual({ at: '2026-11-25T02:29:00.000Z', amount: '0' })
+  expect(hourly.at(-1)).toEqual({ at: '2026-11-25T06:00:00.000Z', amount: '-0.406277' })
+  expect(hourly.slice(1, -1).map((point) => point.at)).toEqual(['02', '03', '04', '05'].map((hour) => `2026-11-25T${hour}:59:59.999Z`))
 
   await database.execute(sql`
     insert into scevia.fx_references (base, quote, rate, source, methodology, observed_at, retrieved_at, revision)
@@ -5706,6 +5711,30 @@ it('serves an unauthenticated public demo read-only: reads and stateless computa
   openApps.push(app)
   const listed = await app.inject({ url: '/v1/portfolios' })
   expect(listed.statusCode, listed.body).toBe(200)
+  // A held market resolving within a week yields a notification without any visitor write.
+  const { automaticMarketWatches, operationalNotifications } = await import('../src/db/schema.js')
+  const [soonEvent] = await database.insert(events).values({ providerCode: 'kalshi', externalId: 'KX-SOON-E', name: 'Soon', resolvesAt: new Date(Date.now() + 86_400_000) }).returning()
+  const [soon] = await database.insert(markets).values({ providerCode: 'kalshi', eventId: soonEvent!.id, externalId: 'KX-SOON', title: 'Soon',
+    lifecycle: 'open', settlementAssetCode: 'USD' }).returning()
+  await database.insert(marketTracking).values({ marketId: soon!.id })
+  await database.insert(automaticMarketWatches).values({ portfolioId: PORTFOLIO_ID, marketId: soon!.id })
+  const storedBefore = (await database.select().from(operationalNotifications)).length
+  const inbox = await app.inject('/v1/notifications')
+  expect(inbox.statusCode, inbox.body).toBe(200)
+  const hint = inbox.json().items.find((row: { kind: string; marketId: string }) => row.kind === 'upcoming_resolution_schedule_hint' && row.marketId === soon!.id)
+  expect(hint).toMatchObject({ portfolioId: PORTFOLIO_ID, readAt: null, id: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/) })
+  // The derived identifier is stable across requests, and nothing was persisted.
+  expect((await app.inject('/v1/notifications')).json().items.find((row: { id: string }) => row.id === hint.id)).toBeDefined()
+  expect((await database.select().from(operationalNotifications)).length).toBe(storedBefore)
+  // A request-time valuation can be pinned to an earlier instant within a day, never to the future or further back.
+  const valuationUrl = `/v1/portfolios/${PORTFOLIO_ID}/tracking/valuation?`
+  const pinnedAt = new Date(Date.now() - 60_000).toISOString()
+  const pinnedValuation = await app.inject({ url: valuationUrl + new URLSearchParams({ asOf: pinnedAt }) })
+  expect(pinnedValuation.statusCode, pinnedValuation.body).toBe(200)
+  expect(pinnedValuation.json().asOf).toBe(pinnedAt)
+  for (const asOf of [new Date(Date.now() + 60_000).toISOString(), new Date(Date.now() - 2 * 86_400_000).toISOString()]) {
+    expect((await app.inject({ url: valuationUrl + new URLSearchParams({ asOf }) })).statusCode).toBe(422)
+  }
   for (const [method, url, body] of [['POST', '/v1/portfolios', { name: 'Visitor' }], ['PUT', '/v1/preferences/reporting', { currency: 'EUR' }],
     ['POST', `/v1/portfolios/${PORTFOLIO_ID}/scenarios`, {}], ['POST', '/v1/demo/refresh', {}], ['POST', '/v1/demo', {}], ['POST', '/v1/sample', {}],
     ['POST', '/v1/simulations', {}], ['POST', `/v1/simulations/${PORTFOLIO_ID}/replays`, {}], ['POST', '/v1/notifications/read-all', {}],
@@ -5937,4 +5966,194 @@ it('keeps annual returns, cache entries and cross-year realized weeks scoped to 
     const posting = await read('realized-day', { ...scope, day: day! })
     expect(posting.json().summary.reporting.netRealized).toBe(result)
   }
+})
+
+it('claims held markets by quote deadline before watchlists and keeps quote failures apart from request success', async () => {
+  const { automaticMarketWatches, marketWatches } = await import('../src/db/schema.js')
+  const make = async (ticker: string) => {
+    const [event] = await database.insert(events).values({ providerCode: 'kalshi', externalId: ticker + '-E', name: ticker }).returning()
+    const [market] = await database.insert(markets).values({ providerCode: 'kalshi', eventId: event!.id, externalId: ticker, title: ticker,
+      lifecycle: 'open', settlementAssetCode: 'USD' }).returning()
+    await database.insert(instruments).values(['yes', 'no'].map((side) => ({ marketId: market!.id, externalId: ticker + ':' + side,
+      outcomeName: side, outcomeType: side, settlementAssetCode: 'USD' })))
+    return market!
+  }
+  const watched = await make('KX-WATCH'), failing = await make('KX-FAILING'), qualified = await make('KX-QUALIFIED')
+  const due = new Date(Date.now() - 60_000)
+  // The watchlist market has been due longest; the held markets still go first.
+  await database.insert(marketTracking).values([
+    { marketId: watched.id, nextAttemptAt: new Date(due.getTime() - 600_000) },
+    { marketId: failing.id, nextAttemptAt: due, lifecycle: 'open', quoteStatus: 'missing', quoteFailures: 2 },
+    { marketId: qualified.id, nextAttemptAt: due, lifecycle: 'open', quoteStatus: 'observed', quoteFailures: 0 },
+  ])
+  await database.insert(marketWatches).values({ portfolioId: PORTFOLIO_ID, marketId: watched.id })
+  await database.insert(automaticMarketWatches).values([failing.id, qualified.id].map((marketId) => ({ portfolioId: PORTFOLIO_ID, marketId })))
+  const order: string[] = []
+  const now = () => new Date().toISOString()
+  const lookup = vi.fn(async (ticker: string) => {
+    order.push(ticker)
+    const item = kalshiMarketChoice({ ticker, event_ticker: ticker + '-E', title: ticker, status: 'active', market_type: 'binary',
+      notional_value_dollars: '1' }, now())
+    // Only the qualified market returns a two-sided book; the others answer without a quote.
+    return ticker === 'KX-QUALIFIED' ? { ...item, outcomes: item.outcomes.map((outcome) => ({ ...outcome,
+      quote: { value: '0.5', retrievedAt: now(), observedAt: null, provenance: 'provider_book_midpoint' } })) } : item
+  })
+  const worker = new TrackingWorker(database, { kalshi: { lookup }, accountIds: [], marketIntervalMs: 300_000, accountIntervalMs: 300_000,
+    ingestion: { syncProviderAccount: vi.fn() } })
+  const signal = new AbortController().signal
+  while (await worker.market(signal)) { /* drain due jobs */ }
+  expect(order).toEqual(['KX-QUALIFIED', 'KX-FAILING', 'KX-WATCH'])
+  const rows = new Map((await database.select().from(marketTracking)).map((row) => [row.marketId, row]))
+  const deadline = (id: string) => rows.get(id)!.nextAttemptAt.getTime() - rows.get(id)!.lastAttemptAt!.getTime()
+  // A qualified quote is refreshed before its 360 s freshness window ends (not after the 300 s + jitter cadence).
+  expect(rows.get(qualified.id)).toMatchObject({ failures: 0, quoteFailures: 0, quoteStatus: 'observed' })
+  expect(deadline(qualified.id)).toBeLessThanOrEqual(240_000)
+  // The request succeeded but produced no quote: request failures stay 0, quote failures accumulate with a cause.
+  expect(rows.get(failing.id)).toMatchObject({ failures: 0, quoteFailures: 3, quoteReason: 'missing_orderbook' })
+  expect(rows.get(failing.id)!.lastSuccessAt).toBeInstanceOf(Date)
+  expect(deadline(failing.id)).toBeLessThanOrEqual(Math.floor(240_000 * 1.15))
+  expect(rows.get(watched.id)).toMatchObject({ failures: 0, quoteFailures: 1, quoteReason: 'missing_orderbook' })
+  // A provider failure is classified and retried by cause.
+  lookup.mockRejectedValueOnce(new ProviderAdapterError('jupiter_rate_limited', true))
+  await database.update(marketTracking).set({ nextAttemptAt: due }).where(eq(marketTracking.marketId, qualified.id))
+  await worker.market(signal)
+  const [limited] = await database.select().from(marketTracking).where(eq(marketTracking.marketId, qualified.id))
+  expect(limited).toMatchObject({ failures: 1, quoteReason: 'rate_limited', lastFailure: 'jupiter_rate_limited' })
+  expect(limited!.nextAttemptAt.getTime() - limited!.lastFailureAt!.getTime()).toBeGreaterThanOrEqual(60_000)
+})
+
+it('lets the public demo acquire through a separate writer while every request stays read-only', async () => {
+  const fixture = { ticker: 'KX-DEMO', event_ticker: 'KX-DEMO-E', title: 'Demo fixture', market_type: 'binary', status: 'active',
+    yes_bid_dollars: '0.46', yes_ask_dollars: '0.54', notional_value_dollars: '1' }
+  const [event] = await database.insert(events).values({ providerCode: 'kalshi', externalId: fixture.event_ticker, name: fixture.title }).returning()
+  const [market] = await database.insert(markets).values({ providerCode: 'kalshi', eventId: event!.id, externalId: fixture.ticker,
+    title: fixture.title, lifecycle: 'open', settlementAssetCode: 'USD' }).returning()
+  await database.insert(instruments).values(['yes', 'no'].map((side) => ({ marketId: market!.id, externalId: fixture.ticker + ':' + side,
+    outcomeName: side, outcomeType: side, settlementAssetCode: 'USD' })))
+  const { automaticMarketWatches } = await import('../src/db/schema.js')
+  await database.insert(marketTracking).values({ marketId: market!.id })
+  await database.insert(automaticMarketWatches).values({ portfolioId: PORTFOLIO_ID, marketId: market!.id })
+  const config = loadConfig({ NODE_ENV: 'production', DEPLOYMENT_PROFILE: 'hosted_demo', AUTH_MODE: 'public_demo', PUBLIC_DEMO_PRINCIPAL_ID: OWNER_ID,
+    DATABASE_URL: 'postgresql://fixture@localhost/fixture', DB_SSL: 'true', HOST: '0.0.0.0', CORS_ORIGINS: 'https://scevia.example.test',
+    KALSHI_ENVIRONMENT: 'production', HOSTED_KALSHI_MARKET_DATA_AUTHORIZED: 'YES', HOSTED_MARKET_TRACKING_AUTHORIZED: 'YES', MARKET_TRACKING_RETENTION_DAYS: '30' })
+  const transport = vi.fn(async (url: URL, request: RequestInit) => {
+    expect(request.method).toBe('GET')
+    expect(new Headers(request.headers).has('KALSHI-ACCESS-KEY')).toBe(false)
+    const path = url.pathname.replace('/trade-api/v2', '')
+    if (path === '/markets/KX-DEMO') return Response.json({ market: fixture })
+    if (path === '/markets/KX-DEMO/orderbook') return Response.json({ orderbook_fp: { yes_dollars: [['0.46', '10']], no_dollars: [['0.46', '10']] } })
+    if (path === '/markets') return Response.json({ cursor: '', markets: [fixture] })
+    throw new Error('unexpected provider request ' + path)
+  })
+  const reader = createDatabase({ url: process.env.TEST_DATABASE_URL!, ssl: false }, 1, true)
+  const writer = createDatabase({ url: process.env.TEST_DATABASE_URL!, ssl: false }, 1)
+  try {
+    const app = await buildApp({ database: reader.database, acquisitionDatabase: writer.database, config, kalshiTransport: transport })
+    openApps.push(app)
+    try {
+      await app.listen({ host: '127.0.0.1', port: 0 })
+      await vi.waitFor(async () => {
+        const [job] = await database.select().from(marketTracking).where(eq(marketTracking.marketId, market!.id))
+        // The worker's claim, lease release and outcome were written through the acquisition pool.
+        expect(job).toMatchObject({ failures: 0, leaseToken: null, lifecycle: 'open' })
+        expect(job?.lastSuccessAt).toBeInstanceOf(Date)
+      }, { timeout: 5000 })
+      // Visitors still cannot write, and the request pool itself refuses writes.
+      for (const [method, url, payload] of [['POST', '/v1/portfolios', { name: 'Visitor' }],
+        ['POST', `/v1/portfolios/${PORTFOLIO_ID}/tracking/reconcile`, {}],
+        ['POST', '/v1/market-references/history', { instrumentId: crypto.randomUUID(), from: '2026-11-01T00:00:00Z', through: '2026-11-02T00:00:00Z' }]] as const) {
+        const refused = await app.inject({ method, url, payload })
+        expect(refused.statusCode, url).toBe(403)
+        expect(refused.json().error.code).toBe('read_only_demo')
+      }
+      // PGlite's socket server ignores startup options; PostgreSQL enforces the read-only session itself.
+      if (process.env.TEST_DATABASE_MODE === 'postgres') {
+        await expect(reader.pool.query('insert into scevia.users (auth_subject) values ($1)', ['visitor'])).rejects.toThrow(/read-only/)
+      }
+      const health = await app.inject('/opsz/tracking')
+      expect(health.statusCode, health.body).toBe(200)
+      // Startup demand reconciliation removed the fixture's automatic watch (the portfolio holds nothing), so no market
+      // is held; the health query itself succeeded through the acquisition pool.
+      expect(health.json()).toMatchObject({ tracking: { running: true }, quotes: [] })
+    } finally { await app.close(); openApps.splice(openApps.indexOf(app), 1) }
+    // Notifications for a held market resolving within a week are served on the read-only session (issue #30). A second
+    // app without the tracker keeps the watch in place (demand reconciliation would remove it: nothing is held).
+    if (process.env.TEST_DATABASE_MODE === 'postgres') {
+      const { tracking: _tracking, ...quiet } = config
+      const visitor = await buildApp({ database: reader.database, config: quiet })
+      openApps.push(visitor)
+      try {
+        await database.update(events).set({ resolvesAt: new Date(Date.now() + 86_400_000) }).where(eq(events.id, event!.id))
+        await database.insert(automaticMarketWatches).values({ portfolioId: PORTFOLIO_ID, marketId: market!.id }).onConflictDoNothing()
+        const inbox = await visitor.inject('/v1/notifications')
+        expect(inbox.statusCode, inbox.body).toBe(200)
+        expect(inbox.json().items).toContainEqual(expect.objectContaining({ kind: 'upcoming_resolution_schedule_hint', marketId: market!.id, readAt: null }))
+      } finally { await visitor.close(); openApps.splice(openApps.indexOf(visitor), 1) }
+    }
+  } finally {
+    await reader.pool.end()
+    await writer.pool.end()
+  }
+})
+
+it('keeps a held quote inside its freshness window across an accelerated 12-hour run with outage, rate limit and restart', async () => {
+  const { automaticMarketWatches } = await import('../src/db/schema.js')
+  const ticker = 'KX-SOAK'
+  const [event] = await database.insert(events).values({ providerCode: 'kalshi', externalId: ticker + '-E', name: ticker }).returning()
+  const [market] = await database.insert(markets).values({ providerCode: 'kalshi', eventId: event!.id, externalId: ticker, title: ticker,
+    lifecycle: 'open', settlementAssetCode: 'USD' }).returning()
+  await database.insert(instruments).values(['yes', 'no'].map((side) => ({ marketId: market!.id, externalId: ticker + ':' + side,
+    outcomeName: side, outcomeType: side, settlementAssetCode: 'USD' })))
+  const start = Date.parse('2026-12-01T00:00:00.000Z')
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(start)
+  onTestFinished(() => { vi.useRealTimers() })
+  await database.insert(marketTracking).values({ marketId: market!.id, nextAttemptAt: new Date(start) })
+  await database.insert(automaticMarketWatches).values({ portfolioId: PORTFOLIO_ID, marketId: market!.id })
+  const minute = 60_000
+  // Failure schedule (minutes from start): a provider outage, then a rate-limited hour.
+  const outage = [120, 180] as const, limited = [300, 330] as const
+  const inside = (t: number, [a, b]: readonly [number, number]) => t >= a * minute && t < b * minute
+  let calls = 0
+  const lookup = vi.fn(async () => {
+    calls += 1
+    const elapsed = Date.now() - start
+    if (inside(elapsed, outage)) throw new Error('fixture_provider_outage')
+    if (inside(elapsed, limited)) throw new Error('provider_budget_exceeded')
+    const at = new Date().toISOString()
+    const item = kalshiMarketChoice({ ticker, event_ticker: ticker + '-E', title: ticker, status: 'active', market_type: 'binary', notional_value_dollars: '1' }, at)
+    return { ...item, outcomes: item.outcomes.map((outcome) => ({ ...outcome, quote: { value: '0.5', retrievedAt: at, observedAt: null, provenance: 'provider_book_midpoint' } })) }
+  })
+  const options = { kalshi: { lookup }, accountIds: [], marketIntervalMs: 300_000, accountIntervalMs: 300_000, ingestion: { syncProviderAccount: vi.fn() } }
+  let worker = new TrackingWorker(database, options)
+  const signal = new AbortController().signal
+  const step = 30_000, total = 12 * 60 * minute, restartAt = 480 * minute
+  const freshness: Array<{ t: number; fresh: boolean }> = []
+  for (let t = 0; t <= total; t += step) {
+    vi.setSystemTime(start + t)
+    if (t === restartAt) {
+      // The process dies holding a lease; a new process starts with no in-memory state.
+      await database.update(marketTracking).set({ leaseToken: crypto.randomUUID(), leaseUntil: new Date(start + t + 180_000), nextAttemptAt: new Date(start + t) })
+      worker = new TrackingWorker(database, options)
+    }
+    for (let guard = 0; guard < 5 && await worker.market(signal, new Date(start + t)); guard += 1) { /* drain due work */ }
+    const [row] = await database.select().from(marketTracking).where(eq(marketTracking.marketId, market!.id))
+    freshness.push({ t, fresh: Boolean(row?.quoteAt && start + t - row.quoteAt.getTime() <= 360_000) })
+  }
+  const disturbed = (t: number) => inside(t, [outage[0], outage[1] + 12]) || inside(t, [limited[0], limited[1] + 17])
+    || (t >= restartAt && t < restartAt + 4 * minute)
+  const normal = freshness.filter((row) => !disturbed(row.t))
+  // Outside the injected failures (plus bounded recovery time) the held quote is always within its freshness window.
+  expect(normal.filter((row) => row.fresh).length / normal.length).toBe(1)
+  const recovery = (from: number) => (freshness.find((row) => row.t >= from && row.fresh)?.t ?? Infinity) - from
+  expect(recovery(outage[1] * minute)).toBeLessThanOrEqual(11 * minute)
+  expect(recovery(limited[1] * minute)).toBeLessThanOrEqual(16 * minute)
+  expect(recovery(restartAt)).toBeLessThanOrEqual(4 * minute)
+  // Polling stays at the deadline cadence (about every 4 minutes), not every tick: 12 hours is a few hundred requests.
+  expect(calls).toBeLessThan(260)
+  const [final] = await database.select().from(marketTracking).where(eq(marketTracking.marketId, market!.id))
+  expect(final).toMatchObject({ failures: 0, quoteFailures: 0, quoteStatus: 'observed', leaseToken: null })
+  if (process.env.TRACKING_BENCHMARK === 'YES') process.stdout.write(JSON.stringify({ harness: { calls,
+    freshShare: freshness.filter((row) => row.fresh).length / freshness.length, outageRecoveryMs: recovery(outage[1] * minute),
+    rateLimitRecoveryMs: recovery(limited[1] * minute), restartRecoveryMs: recovery(restartAt) } }) + '\n')
 })

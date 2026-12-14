@@ -77,6 +77,8 @@ export interface ServerConfig extends DatabaseConfig {
   /** Public CoinGecko asset search and price history for portfolio benchmarks (shared, not owner data). */
   coingeckoBenchmarkKey?: CoinGeckoAccess
   fxReferenceRetentionDays?: number
+  /** Bounded automatic FX archive backfill for detected daily gaps (ECB 365-day series, Kraken daily, CoinGecko daily). */
+  fxArchiveAuthorized?: boolean
   polymarketResolutionRpcAuthorized?: boolean
   polymarketStreamAuthorized?: boolean
   nodeEnv: 'development' | 'test' | 'production'
@@ -214,7 +216,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     ...(allows('COINGECKO_PUSD_REFERENCE_AUTHORIZED', 'HOSTED_COINGECKO_PUSD_FX_AUTHORIZED') ? {
       coingeckoPusdKey: authorizedCoinGecko(),
     } : {}),
-    ...(allows('COINGECKO_PUSD_REFERENCE_AUTHORIZED', 'HOSTED_COINGECKO_JUPUSD_FX_AUTHORIZED') ? {
+    ...(allows('COINGECKO_JUPUSD_REFERENCE_AUTHORIZED', 'HOSTED_COINGECKO_JUPUSD_FX_AUTHORIZED') ? {
       coingeckoJupUsdKey: authorizedCoinGecko(),
     } : {}),
     ...(allows('COINGECKO_BENCHMARK_AUTHORIZED', 'HOSTED_COINGECKO_BENCHMARK_AUTHORIZED') ? {
@@ -237,6 +239,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     hyperliquidEvaluationAuthorized: hyperliquid,
     manifoldEvaluationAuthorized: allows('MANIFOLD_INTERNAL_EVALUATION_AUTHORIZED', 'HOSTED_MANIFOLD_MARKET_DATA_AUTHORIZED'),
     krakenFxAuthorized: allows('KRAKEN_USDC_REFERENCE_AUTHORIZED', 'HOSTED_KRAKEN_USDC_FX_AUTHORIZED'),
+    fxArchiveAuthorized: allows('FX_ARCHIVE_AUTHORIZED', 'HOSTED_FX_ARCHIVE_AUTHORIZED'),
     polymarketStreamAuthorized: allows('POLYMARKET_MARKET_STREAM_AUTHORIZED', 'HOSTED_POLYMARKET_MARKET_STREAM_AUTHORIZED'),
     ...((hostedWorker || localDevelopment && env.CONTINUOUS_TRACKING_ENABLED === 'YES') ? { tracking: {
       accountIds: hosted ? [] : z.array(z.uuid()).max(20).parse((env.TRACKED_PROVIDER_ACCOUNT_IDS ?? '').split(',').map((id) => id.trim()).filter(Boolean)),

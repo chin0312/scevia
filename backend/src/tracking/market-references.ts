@@ -20,8 +20,19 @@ import { liveReferenceExpired } from './freshness.js'
 const quotes = sharedMarketObservations
 const iso = z.iso.datetime({ offset: true }).transform((value) => new Date(value).toISOString())
 
+export class HistoryRefusal extends Error {
+  constructor(readonly status: number, readonly code: string) { super(code) }
+}
+const refuse = (status: number, code: string): never => { throw new HistoryRefusal(status, code) }
+export const historyInput = z.object({ instrumentId: z.uuid(), from: iso, through: iso, cursor: z.string().max(6000).optional(),
+  source: z.enum(['native', 'auto', 'predexon', 'prediction']).optional() }).strict()
+export type HistoryInput = z.infer<typeof historyInput>
+export type AcquireHistory = (input: HistoryInput) => Promise<{ nextCursor: string | null; observations: unknown[]; coverage: string; truncated: boolean }>
+
 export function registerMarketReferences(app: FastifyInstance, db: Database,
-  kalshi?: Pick<KalshiMarketDataService, 'historicalPrices'>, polymarket?: Pick<PolymarketMarketDataService, 'priceHistory'>, manifold?: ManifoldMarketData, hyperliquid?: HyperliquidOutcomes, router?: MarketRouter) {
+  kalshi?: Pick<KalshiMarketDataService, 'historicalPrices'>, polymarket?: Pick<PolymarketMarketDataService, 'priceHistory'>, manifold?: ManifoldMarketData, hyperliquid?: HyperliquidOutcomes, router?: MarketRouter,
+  /** Background acquisition's writable store (history-gap recovery). Defaults to the request pool. */
+  acquisitionDb: Database = db) {
   app.post('/market-references/calibration', { bodyLimit: 8192, config: { rateLimit: { max: 5, timeWindow: '1 minute' } } }, async (request, reply) => {
     const input = z.object({ instruments: z.array(z.uuid()).min(1).max(30), forecastAt: iso, resolvedThrough: iso,
       method: z.enum(['historical_close', 'historical_sample']), evidenceMode: z.enum(['retrospective', 'knowledge']).default('retrospective'),
@@ -217,26 +228,24 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
     return { asOf: now.toISOString(), revision, references }
   })
 
-  app.post('/market-references/history', { config: { rateLimit: { max: 12, timeWindow: '1 minute' } } }, async (request, reply) => {
-    const body = z.object({ instrumentId: z.uuid(), from: iso, through: iso, cursor: z.string().max(6000).optional(), source: z.enum(['native', 'auto', 'predexon', 'prediction']).optional() }).strict().safeParse(request.body)
-    if (!body.success) return reply.code(422).send({ error: { code: 'invalid_market_history_scope' } })
-    const { instrumentId, from, through, cursor: requestedCursor, source } = body.data
+  async function acquireHistory(store: Database, input: HistoryInput) {
+    const { instrumentId, from, through, cursor: requestedCursor, source } = input
     if (from >= through || Date.parse(through) > Date.now() || Date.parse(through) - Date.parse(from) > 366 * 86_400_000) {
-      return reply.code(422).send({ error: { code: 'invalid_market_history_scope' } })
+      return refuse(422, 'invalid_market_history_scope')
     }
-    const [selected] = await db.select({ leg: instruments, market: markets, mapping: marketInstrumentMappings }).from(instruments)
+    const [selected] = await store.select({ leg: instruments, market: markets, mapping: marketInstrumentMappings }).from(instruments)
       .innerJoin(markets, eq(markets.id, instruments.marketId))
       .leftJoin(marketInstrumentMappings, eq(marketInstrumentMappings.instrumentId, instruments.id))
       .where(eq(instruments.id, instrumentId)).limit(1)
     const asset = selected?.leg.settlementAssetCode
     if (!selected || !asset || selected.market.settlementAssetCode !== asset || selected.market.externalId.startsWith('simulation:')) {
-      return reply.code(422).send({ error: { code: 'market_history_identity_unverified' } })
+      return refuse(422, 'market_history_identity_unverified')
     }
     const venue = selected.market.providerCode
     const aggregate = (venue === 'polymarket' || venue === 'kalshi') && source !== 'native'
       && (source !== undefined || !(venue === 'kalshi' ? kalshi : polymarket))
     if (aggregate && (!router || !router.enabled(venue, source ?? 'auto'))) {
-      return reply.code(503).send({ error: { code: 'market_history_provider_unavailable' } })
+      return refuse(503, 'market_history_provider_unavailable')
     }
     const cursorScope = digest([instrumentId, from, through, source ?? 'default'])
     const storedCursor = z.object({ scope: z.literal(cursorScope), upstream: z.string().max(4096).nullable(),
@@ -245,11 +254,11 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
     if (requestedCursor?.startsWith('stored:')) {
       try {
         stored = storedCursor.parse(JSON.parse(Buffer.from(requestedCursor.slice(7), 'base64url').toString('utf8')))
-      } catch { return reply.code(422).send({ error: { code: 'invalid_market_history_cursor' } }) }
+      } catch { return refuse(422, 'invalid_market_history_cursor') }
     }
     const cursor = stored ? stored.upstream ?? undefined : requestedCursor
     const revision = digest([instrumentId, from, through, cursor ?? null, source ?? 'default', ...(aggregate ? ['paged-v2'] : [])])
-    const [cached] = await db.select().from(marketHistoryWindows).where(eq(marketHistoryWindows.revision, revision)).limit(1)
+    const [cached] = await store.select().from(marketHistoryWindows).where(eq(marketHistoryWindows.revision, revision)).limit(1)
     const openingFloor = new Date(Date.parse(from) - 7 * 86_400_000)
     const hyperliquidWindow = selected.market.providerCode === 'hyperliquid'
     const pageCursor = z.object({ scope: z.string(), through: z.number().int(),
@@ -258,16 +267,16 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
     if (aggregate && cursor?.startsWith('page:')) {
       try {
         continuation = pageCursor.parse(JSON.parse(Buffer.from(cursor.slice(5), 'base64url').toString('utf8')))
-      } catch { return reply.code(422).send({ error: { code: 'invalid_market_history_cursor' } }) }
+      } catch { return refuse(422, 'invalid_market_history_cursor') }
       if (continuation.scope !== cursorScope || source && source !== 'auto' && source !== continuation.source
         || !router?.enabled(venue, continuation.source)) {
-        return reply.code(422).send({ error: { code: 'invalid_market_history_cursor' } })
+        return refuse(422, 'invalid_market_history_cursor')
       }
     }
     const cursorTime = continuation?.through ?? (cursor && (hyperliquidWindow || aggregate) && /^\d{13}$/.test(cursor) ? Number(cursor) : null)
     if ((hyperliquidWindow || aggregate) && cursor && (cursorTime === null || cursorTime <= Date.parse(from)
       || cursorTime > Date.parse(through) || !continuation && cursorTime === Date.parse(through))) {
-      return reply.code(422).send({ error: { code: 'invalid_market_history_cursor' } })
+      return refuse(422, 'invalid_market_history_cursor')
     }
     const queryThrough = cursorTime ?? Date.parse(through)
     const archiveFrom = Math.max(openingFloor.getTime(), queryThrough - (aggregate ? 7 * 24 : 48) * 3_600_000)
@@ -276,7 +285,7 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
     const lastHourlyClose = Math.floor((queryThrough + 1) / hour) * hour - 1
     const expectedCloses = Math.max(0, Math.floor((lastHourlyClose - queryFrom) / hour) + 1)
     let nextCursor = cached?.nextCursor ?? null
-    if (stored && !cached) return reply.code(422).send({ error: { code: 'invalid_market_history_cursor' } })
+    if (stored && !cached) return refuse(422, 'invalid_market_history_cursor')
     if (!stored && (!cached || Date.now() - cached.retrievedAt.getTime() > 3_600_000)) {
       let points: Array<{ at: string; price: string; methodology?: string }>
       let evidenceSource = selected.market.providerCode + '_historical_reference'
@@ -332,11 +341,14 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
           // Jupiter publishes no market price archive. Its history is the stored executions: the exchange trade feed
           // and chain-verified fills. Upstream Polymarket or Kalshi prices are a different instrument and are not used.
           points = []
-        } else return reply.code(503).send({ error: { code: 'market_history_provider_unavailable' } })
-      } catch { return reply.code(502).send({ error: { code: 'market_history_acquisition_failed' } }) }
+        } else return refuse(503, 'market_history_provider_unavailable')
+      } catch (error) {
+        if (error instanceof HistoryRefusal) throw error
+        return refuse(502, 'market_history_acquisition_failed')
+      }
       const method = ['kalshi', 'hyperliquid'].includes(selected.market.providerCode) ? 'historical_close' : 'historical_sample'
       const retrievedAt = new Date()
-      await db.transaction(async (tx) => {
+      await store.transaction(async (tx) => {
         const rows = points.filter((row) => Date.parse(row.at) >= openingFloor.getTime() && row.at <= through)
           .map((row) => ({ instrumentId, asset, price: row.price, observedAt: new Date(row.at), effectiveAt: new Date(row.at),
             retrievedAt, method: row.methodology ?? method, source: evidenceSource,
@@ -350,10 +362,10 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
     const historical = and(eq(quotes.instrumentId, instrumentId), eq(quotes.asset, asset), or(
       inArray(quotes.method, ['historical_close', 'historical_sample']),
       and(eq(quotes.method, lastTradeMethodology.method), inArray(quotes.source, [...lastTradeMethodology.sources]))))
-    const observations = await db.select().from(quotes).where(and(historical, gte(quotes.effectiveAt, new Date((hyperliquidWindow || aggregate) ? queryFrom : from)), lte(quotes.effectiveAt, new Date((hyperliquidWindow || aggregate) ? queryThrough : through)),
+    const observations = await store.select().from(quotes).where(and(historical, gte(quotes.effectiveAt, new Date((hyperliquidWindow || aggregate) ? queryFrom : from)), lte(quotes.effectiveAt, new Date((hyperliquidWindow || aggregate) ? queryThrough : through)),
       stored ? sql`(${quotes.effectiveAt}, ${quotes.retrievedAt}, ${quotes.revision}) < (${stored.effectiveAt}::timestamptz, ${stored.retrievedAt}::timestamptz, ${stored.revision})` : undefined))
         .orderBy(desc(quotes.effectiveAt), desc(quotes.retrievedAt), desc(quotes.revision)).limit(501)
-    const opening = await db.select().from(quotes).where(and(historical, gte(quotes.effectiveAt, openingFloor), lt(quotes.effectiveAt, new Date(from))))
+    const opening = await store.select().from(quotes).where(and(historical, gte(quotes.effectiveAt, openingFloor), lt(quotes.effectiveAt, new Date(from))))
         .orderBy(desc(quotes.effectiveAt), desc(quotes.retrievedAt), desc(quotes.revision)).limit(1)
     const page = observations.slice(0, 500)
     if (observations.length > 500) {
@@ -376,5 +388,17 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
       ...(venue === 'jupiter' ? { valuation: lastTradeDescription } : {}),
       cached: Boolean(cached && Date.now() - cached.retrievedAt.getTime() <= 3_600_000), nextCursor, observations: page,
       truncated: observations.length > 500 || nextCursor !== null }
+  }
+  app.post('/market-references/history', { config: { rateLimit: { max: 12, timeWindow: '1 minute' } } }, async (request, reply) => {
+    const body = historyInput.safeParse(request.body)
+    if (!body.success) return reply.code(422).send({ error: { code: 'invalid_market_history_scope' } })
+    try { return await acquireHistory(db, body.data) }
+    catch (error) {
+      if (error instanceof HistoryRefusal) return reply.code(error.status).send({ error: { code: error.code } })
+      throw error
+    }
   })
+  // Automatic history-gap recovery reuses the same acquisition, identity checks and provider adapters.
+  return { acquireHistory: (input: HistoryInput) => acquireHistory(acquisitionDb, input) }
+
 }

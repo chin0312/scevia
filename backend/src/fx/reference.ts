@@ -88,11 +88,28 @@ export async function storeReferences(db: Pick<Database, 'insert'>, input: unkno
 
 export const fxAnchors = (times: string[]) => times.flatMap((time) => [new Date(Date.parse(time) - 1).toISOString(), time])
 
+/** Longest range `loadFx` resolves, in years of 366 daily clocks. */
+const maxFxYears = 10
+
 export async function loadFx(db: Pick<Database, 'select' | 'execute'>, from: string, through: string, scope: FxScope): Promise<FxRows> {
   const relevant = [...new Set([...scope.assets, scope.currency, 'EUR', 'USD'])]
   if (scope.assets.every((asset) => asset === scope.currency)) return []
   const day = 86_400_000
   const start = Date.parse(from); const end = Date.parse(through)
+  // A multi-year range is loaded in segments of at most 366 daily clocks, each a bounded query; the selected rows are
+  // merged by revision. Every clock is still resolved against its own evidence (no rate is averaged or interpolated).
+  if (end - start > 366 * day) {
+    if (end - start > maxFxYears * 366 * day) return Object.assign([], { truncated: true })
+    const merged = new Map<string, FxRows[number]>()
+    for (let segment = start; segment < end; segment += 366 * day) {
+      const segmentEnd = Math.min(end, segment + 366 * day)
+      const cutoffs = (scope.cutoffs ?? []).filter((at) => Date.parse(at) > segment && Date.parse(at) <= segmentEnd)
+      const rows = await loadFx(db, new Date(segment).toISOString(), new Date(segmentEnd).toISOString(), { ...scope, cutoffs })
+      if ((rows as { truncated?: boolean }).truncated) return Object.assign([], { truncated: true })
+      for (const row of rows) merged.set(row.revision, row)
+    }
+    return [...merged.values()]
+  }
   const daily: string[] = []
   for (let time = Math.floor(start / day) * day + day - 1; time < end && daily.length <= 366; time += day) {
     if (time > start) daily.push(new Date(time).toISOString())
