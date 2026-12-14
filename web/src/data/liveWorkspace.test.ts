@@ -17,7 +17,8 @@ function backend(override: Route = () => undefined, log: string[] = []) {
     if (path.endsWith('/demo/refresh')) { refreshed = true; return Response.json({ ...fx.demo, refresh: [{ status: 'observed' }, { status: 'partial' }] }) }
     // The authoritative Sample is GET/POST /sample (POST initializes it); /demo is its alias.
     if (path.endsWith('/sample') || path.endsWith('/demo')) return Response.json(method === 'GET' && !refreshed && !log.some((l) => l === 'POST sample' || l === 'POST demo') ? { status: 'initialization_required' } : fx.demo)
-    if (path.endsWith('/tracking/valuation')) return Response.json(fx.valuation(q.get('currency') ?? 'USD', refreshed ? 'm2' : 'm1'))
+    // The Sample valued at its fixed capture: a refresh asks the backend to sweep its markets.
+    if (path.endsWith('/tracking/valuation')) return Response.json({ ...fx.valuation(q.get('currency') ?? 'USD', refreshed ? 'm2' : 'm1'), valuationClock: 'authorized_capture' })
     if (path.endsWith('/analytics/scope')) return Response.json(fx.scope)
     if (path.endsWith('/analytics/denominations')) return Response.json(fx.denominations)
     if (path.endsWith('/analytics/performance')) return Response.json(fx.performance)
@@ -29,6 +30,19 @@ function backend(override: Route = () => undefined, log: string[] = []) {
 const json = (status: number, code: string) => Response.json({ error: { code } }, { status })
 
 describe('live workspace service', () => {
+  it('never sweeps Sample markets on a refresh of a continuously tracked Sample', async () => {
+    const log: string[] = []
+    const tracked = (url: string) => (url.split('?')[0]!.endsWith('/tracking/valuation')
+      ? Response.json({ ...fx.valuation('USD', 'm1'), valuationClock: 'request_time' }) : undefined)
+    const service = liveWorkspaceService(backend(tracked, log))
+    const snap = await service.load('demo')
+    expect(snap.live?.valuation.valuationClock).toBe('request_time')
+    await service.refresh(snap)
+    expect(log.some((l) => l.includes('demo/refresh'))).toBe(false)
+    // The refresh still reads the valuation again.
+    expect(log.filter((l) => l.includes('/tracking/valuation')).length).toBeGreaterThan(1)
+  })
+
   it('initializes and refreshes the authoritative Sample by its backend ID, keeping native values and revisions', async () => {
     const log: string[] = []
     const service = liveWorkspaceService(backend(undefined, log))

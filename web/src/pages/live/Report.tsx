@@ -210,7 +210,7 @@ export function LivePerformanceReport({ rp, pts, cutoff, priorTrading, compare, 
         {start && end && start !== end && views.length > 0 ? <TimeChart label={`${main.series[0].label}, ${short(start)} to ${short(end)}`} series={main.series} bars={bars} includeZero={main.zero}
           domain={[start, end]} yFmt={main.yFmt} hover={hover} onHover={setHover} onSelect={onRange} readout={readout} h={280} />
           : <p className="t3">{view === 'Net P&L' ? 'Net P&L needs market prices and cost basis at both ends of the period.' : 'Trading and valuation history will appear here when available.'}</p>}
-        {rp?.history.some((p) => p.marketQuality?.carried || p.marketQuality?.staleCarried) && <p className="t3">
+        {rp?.history.some((p) => p.marketQuality?.carried || p.marketQuality?.lastObserved) && <p className="t3">
           Some valuations use earlier market prices.
         </p>}
         {start && end && dd.some((p) => p.v != null) && <div className="perf-dd">

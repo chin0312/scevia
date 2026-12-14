@@ -31,7 +31,7 @@ export interface AllocationItem {
   asOf: string; availability: 'known_marked_scope' | 'known_subset' | 'unavailable'; reason: string | null
   denominator: Dec | null; rows: { id: string; knownValue: Dec; weight: number | null; positionKeys?: string[] }[]
   unmarkedPositions: number | null; unavailablePositions: number | null; unmappedPositions: number | null; missingConversions: number | null
-  carriedReferenceCount?: number | null; staleCarriedReferenceCount?: number | null
+  carriedReferenceCount?: number | null; lastObservationCount?: number | null
   /** The backend's concentration of this item's rows (HHI, effective count, top shares), when it returns one. */
   concentration: Concentration | null
 }
@@ -59,7 +59,7 @@ export function readAllocationHistory(raw: unknown): AllocationHistory {
         unmarkedPositions: optNat(o.unmarkedPositions, f + '.unmarkedPositions'), unavailablePositions: optNat(o.unavailablePositions, f + '.unavailablePositions'),
         unmappedPositions: optNat(o.unmappedPositions, f + '.unmappedPositions'), missingConversions: optNat(o.missingConversions, f + '.missingConversions'),
         carriedReferenceCount: optNat(o.carriedReferenceCount, f + '.carriedReferenceCount'),
-        staleCarriedReferenceCount: optNat(o.staleCarriedReferenceCount, f + '.staleCarriedReferenceCount'),
+        lastObservationCount: optNat(o.lastObservationCount, f + '.lastObservationCount'),
         concentration: readConcentration(o.concentration, f + '.concentration') } }) }
 }
 

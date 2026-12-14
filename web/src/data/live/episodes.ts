@@ -60,7 +60,7 @@ export type CalendarUnit = 'day' | 'week' | 'month' | 'year'
 export interface CalendarNet { period: string; from: string; through: string; amount: string | null }
 const calendarUnits: CalendarUnit[] = ['day', 'week', 'month', 'year']
 export interface TradingAttribution { exits: string | null; grossExits: string | null; exitFees: string | null; otherRealized: string | null }
-export interface TradingRealized { attribution: TradingAttribution | null; valuationEvidenceMode: 'knowledge' | 'retrospective' | null; amount: string | null; net: string | null; unrealized: string | null; unrealizedChange: string | null; known: number; missing: number; points: { at: string; amount: string | null }[]; netPoints: { at: string; amount: string | null; carried?: number; stale?: number }[]; months: { month: string; amount: string | null }[]; netCalendar: Partial<Record<CalendarUnit, CalendarNet[]>> }
+export interface TradingRealized { attribution: TradingAttribution | null; valuationEvidenceMode: 'knowledge' | 'retrospective' | null; amount: string | null; net: string | null; unrealized: string | null; unrealizedChange: string | null; known: number; missing: number; points: { at: string; amount: string | null }[]; netPoints: { at: string; amount: string | null; carried?: number; lastObserved?: number }[]; months: { month: string; amount: string | null }[]; netCalendar: Partial<Record<CalendarUnit, CalendarNet[]>> }
 export type DirectionalStatistics = Pick<EpisodeStatistics, 'eligible' | 'profitable' | 'losing' | 'breakeven' | 'winRate' | 'streaks'>
 export interface EpisodesResponse {
   tradingRealized: TradingRealized | null
@@ -175,7 +175,7 @@ export function readEpisodesResponse(raw: unknown): EpisodesResponse {
           ? [{ period: p.period, from: p.from, through: p.through, amount: s(p.amount) }] : [])]
       })),
       netPoints: arr(raw.tradingRealized.netPoints).flatMap((point) => typeof point.at === 'string' ? [{ at: point.at, amount: s(point.amount),
-        ...(typeof point.carried === 'number' && typeof point.stale === 'number' ? { carried: point.carried, stale: point.stale } : {}) }] : []),
+        ...(typeof point.carried === 'number' && typeof point.lastObserved === 'number' ? { carried: point.carried, lastObserved: point.lastObserved } : {}) }] : []),
       points: arr(raw.tradingRealized.points).flatMap((point) => typeof point.at === 'string' ? [{ at: point.at, amount: s(point.amount) }] : []),
     } : null,
     direction: isObj(raw.direction) ? {

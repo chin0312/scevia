@@ -256,7 +256,7 @@ export default function LiveOverview() {
                     {tab === 'Net P&L' ? periodPnl != null ? <HeroFigure value={periodPnl} currency={cur} exact /> : <div className="hero-fig t3" role="status">{scopeForPnl.loading ? '…' : '—'}</div>
                       : heroValue != null ? <HeroFigure value={num(heroValue)!} currency={whole ? cur : asset!} exact />
                       : <div className="hero-fig t3" role="status">{rep.loading ? '…' : '—'}</div>}
-                    {whole && total == null && !rep.loading && missingRefs.length > 0 && <p className="stale" role="status">No qualified {cur} reference for {joinList(missingRefs)}, so the whole portfolio can’t be valued or its P&amp;L measured in {cur}.{live.denominations.ok && <> Native: {live.denominations.value.groups.flatMap((g) => (g.value == null ? [] : [native(g.value, g.asset)])).join(', ')}.</>}{cur !== 'USD' && <> <button type="button" className="link" onClick={() => updateSettings({ reportingCurrency: 'USD' })}>Report in USD</button></>}</p>}
+                    {whole && total == null && !rep.loading && missingRefs.length > 0 && <p className="stale" role="status">No qualified {cur} reference for {joinList(missingRefs)}, so the whole portfolio can’t be valued or its P&amp;L measured in {cur}.{cur !== 'USD' && <> <button type="button" className="link" onClick={() => updateSettings({ reportingCurrency: 'USD' })}>Report in USD</button></>}</p>}
                   </div>
                   <div className="hero-sub">
                     {tab === 'Value' && periodPnl != null && <Delta tone={periodPnl > 0 ? 'gain' : periodPnl < 0 ? 'loss' : 'flat'}>{periodPnl >= 0 ? '▲' : '▼'} {tradingMoney(String(periodPnl))}</Delta>}

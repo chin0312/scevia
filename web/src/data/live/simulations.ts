@@ -80,9 +80,13 @@ export interface ReplayDetail {
   status: string
   missing: { at: string | null; position: string | null; operation: string | null; reason: string }[]
   metrics: Record<string, boolean>
-  funding: { id: string; venue: string; asset: string; capital: Dec | null; closingCash: Dec | null; minimumKnownCash: Dec | null; knownAdditionalCapital: Dec | null; unknown: boolean }[]
+  funding: { id: string; venue: string; asset: string; capital: Dec | null; closingCash: Dec | null; minimumKnownCash: Dec | null; knownAdditionalCapital: Dec | null; unknown: boolean
+    /** The backend's conversion into the replay's reporting currency (absent on results frozen before it was recorded). */
+    reporting: { capital: Dec | null; closingCash: Dec | null } | null }[]
   positions: { id: string; bucket: string; instrumentId: string | null; provider: string | null; outcome: string | null; marketId: string | null
-    window: string | null; operations: { id: string; type: string; at: string | null; quantity: Dec | null; price: Dec | null; gross: Dec | null; fee: Dec | null; feeMode: string | null }[] }[]
+    window: string | null; operations: { id: string; type: string; at: string | null; quantity: Dec | null; price: Dec | null; gross: Dec | null; fee: Dec | null; feeMode: string | null
+      /** Gross and fee in the reporting currency (backend FX at the operation time); null on older frozen results. */
+      reporting: { gross: Dec | null; fee: Dec | null } | null }[] }[]
   history: { asOf: string; value: number | null; known: number | null; drawdown: number | null; quality: string | null }[]
   warnings: { code: string; position: string | null; at: string | null }[]
   range: { from: string | null; through: string | null }
@@ -98,11 +102,13 @@ export function readReplayDetail(r: Obj): ReplayDetail {
     missing: objs(c.missingOperations).map((m) => ({ at: sstr(m.at), position: sstr(m.position), operation: sstr(m.operation), reason: sstr(m.reason) ?? 'unavailable' })),
     metrics: isObj(c.metrics) ? Object.fromEntries(Object.entries(c.metrics).map(([k, v]) => [k, v === true])) : {},
     funding: objs(f.buckets).map((b) => ({ id: sstr(b.id) ?? '', venue: sstr(b.venue) ?? '', asset: sstr(b.asset) ?? '', capital: sdec(b.capital), closingCash: sdec(b.closingCash),
-      minimumKnownCash: sdec(b.minimumKnownCash), knownAdditionalCapital: sdec(b.knownAdditionalCapital), unknown: b.unknown === true })),
+      minimumKnownCash: sdec(b.minimumKnownCash), knownAdditionalCapital: sdec(b.knownAdditionalCapital), unknown: b.unknown === true,
+      reporting: isObj(b.reporting) ? { capital: sdec(b.reporting.capital), closingCash: sdec(b.reporting.closingCash) } : null })),
     positions: objs(r.positions).map((p) => { const id = isObj(p.identity) ? p.identity : {}, w = isObj(p.tradingWindow) ? p.tradingWindow : {}
       return { id: sstr(p.id) ?? '', bucket: sstr(p.bucket) ?? '', instrumentId: sstr(id.instrumentId), provider: sstr(id.provider), outcome: sstr(id.outcome), marketId: sstr(id.marketId), window: sstr(w.status),
         operations: objs(p.operations).map((o) => ({ id: sstr(o.id) ?? '', type: sstr(o.type) ?? '', at: sstr(o.at), quantity: sdec(o.quantity), price: sdec(o.price), gross: sdec(o.gross), fee: sdec(o.fee),
-          feeMode: isObj(o.feeAssumption) ? sstr(o.feeAssumption.mode) : null })) } }),
+          feeMode: isObj(o.feeAssumption) ? sstr(o.feeAssumption.mode) : null,
+          reporting: isObj(o.reporting) ? { gross: sdec(o.reporting.gross), fee: sdec(o.reporting.fee) } : null })) } }),
     history: objs(r.history).flatMap((h) => (sstr(h.asOf) ? [{ asOf: sstr(h.asOf)!, value: snum(h.completeValue), known: snum(h.knownComponentsSubtotal), drawdown: snum(h.drawdown),
       quality: isObj(h.referenceQuality) ? sstr(h.referenceQuality.valuationQuality) : null }] : [])),
     warnings: objs(r.warnings).map((w) => ({ code: sstr(w.code) ?? 'warning', position: sstr(w.position), at: sstr(w.at) })),
@@ -131,12 +137,12 @@ export async function deleteReplay(c: string, id: string, revision: number, t: t
   await backendRequest(`${replays(c)}/${encodeURIComponent(id)}?revision=${revision}`, undefined, t, 'DELETE')
 }
 
-export interface ReplayListItem { id: string; name: string; revision: number; updatedAt: string | null }
+export interface ReplayListItem { id: string; name: string; revision: number; updatedAt: string | null; currency: string | null }
 export async function listReplays(c: string, t: typeof fetch = fetch): Promise<ReplayListItem[]> {
   const v = obj(await backendRequest(replays(c), undefined, t), 'replays')
   if (!Array.isArray(v.items)) throw new ContractError('replays.items')
   return v.items.filter(isObj).flatMap((r) => (typeof r.id === 'string' && typeof r.name === 'string' && typeof r.revision === 'number'
-    ? [{ id: r.id, name: r.name, revision: r.revision, updatedAt: typeof r.updatedAt === 'string' ? r.updatedAt : null }] : []))
+    ? [{ id: r.id, name: r.name, revision: r.revision, updatedAt: typeof r.updatedAt === 'string' ? r.updatedAt : null, currency: typeof r.currency === 'string' ? r.currency : null }] : []))
 }
 export const duplicateReplay = async (c: string, id: string, name: string, t: typeof fetch = fetch) => saved(await backendRequest(`${replays(c)}/${encodeURIComponent(id)}/duplicate`, { name }, t))
 export interface ReplayComparison {

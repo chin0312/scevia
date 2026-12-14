@@ -29,11 +29,11 @@ export const day = (t: string | null, opts: Intl.DateTimeFormatOptions = { month
 export const instant = (t: string | null) => (t && Number.isFinite(Date.parse(t)) ? `${day(t)}, ${new Date(t).toISOString().slice(11, 16)} UTC` : 'Unavailable')
 /** Discloses a chart point valued with carried-forward references (the documented last-observation policy): how many
  *  holdings used a reference past its freshness window, and how many were older than 7 days. Nothing when all current. */
-export function carriedNote(point: { carried?: number; stale?: number }) {
-  const carried = point.carried ?? 0, stale = point.stale ?? 0
-  if (!carried && !stale) return null
-  const plural = (n: number) => `${n} holding${n === 1 ? '' : 's'}`
-  return <div className="t3">{[carried ? `${plural(carried)} at the last reference` : '', stale ? `${plural(stale)} older than 7 days` : ''].filter(Boolean).join(', ')}</div>
+export function carriedNote(point: { carried?: number; lastObserved?: number }) {
+  const carried = point.carried ?? 0, observed = point.lastObserved ?? 0
+  if (!carried && !observed) return null
+  const plural = (n: number) => `${n} position${n === 1 ? '' : 's'}`
+  return <div className="t3">{[observed ? `${plural(observed)} at the last observed price` : '', carried ? `${plural(carried)} at a provisional price while history is recovered` : ''].filter(Boolean).join(', ')}</div>
 }
 /** Chart axis values for an amount in its own asset (the chart names the asset). */
 export const axis = (x: number) => x.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -212,6 +212,7 @@ const REFRESH_STATUS: Record<string, string> = { refresh_pending: 'still being a
 export function LiveNotices({ live, scope }: { live: LivePortfolio; scope?: LiveScope }) {
   const { snapshot } = useActiveWorkspace()
   const out: ReactNode[] = []
+  if (snapshot.reason === 'last_complete_snapshot' && live.heldFrom) out.push(<Callout key="held" tone="warn">Current quotes are interrupted, so these are the last complete figures, valued {instant(live.heldFrom.asOf)}. They update when quotes return.</Callout>)
   if (snapshot.reason === 'refresh_failed') out.push(<Callout key="stale" tone="warn">The last refresh failed. These are the previous backend results, valued {instant(live.valuation.asOf)}.</Callout>)
   if (live.refresh) {
     const r = live.refresh, st = r.statuses

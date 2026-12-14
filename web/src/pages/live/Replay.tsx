@@ -79,11 +79,11 @@ export function ReplayCard({ holdings, asset, asOf, names, markets }: { holdings
   const [mode, setMode] = useState<Mode>('Research')
   const [from, setFrom] = useState(() => new Date(Date.parse(cutoff) - 60 * 86_400_000).toISOString().slice(0, 10))
   const [through, setThrough] = useState(() => cutoff.slice(0, 10))
-  // A replay reports in the workspace's reporting currency unless one settlement asset is chosen explicitly.
+  // A replay reports in the workspace's reporting currency (Manifold play money only in MANA).
   const { currency: reportingCurrency } = useReporting()
-  const [currency, setCurrency] = useState<string>(reportingCurrency)
   const [buckets, setBuckets] = useState<Bucket[]>(() => [{ id: 'b1', venue: Object.entries(VENUE_ASSET).find(([, a]) => a === asset)?.[0] ?? 'polymarket', asset: VENUE_ASSET[Object.entries(VENUE_ASSET).find(([, a]) => a === asset)?.[0] ?? 'polymarket'], capital: '1000' }])
   const [positions, setPositions] = useState<Pos[]>([])
+  const currency = buckets.length && buckets.every((b) => b.asset === 'MANA') ? 'MANA' : reportingCurrency
   const [allowWindow, setAllowWindow] = useState(false)
   const [search, setSearch] = useState(false)
   const toast = useToast()
@@ -154,7 +154,7 @@ export function ReplayCard({ holdings, asset, asOf, names, markets }: { holdings
           <span className="tool">Mode<Seg label="Replay mode" options={['Research', 'Knowledge at the time'] as const} value={mode} onChange={setMode} /></span>
           <label className="tool">From<input className="text-input" type="date" value={from} max={through} onChange={(e) => setFrom(e.target.value)} aria-invalid={!rangeOk} /></label>
           <label className="tool">Through<input className="text-input" type="date" value={through} max={cutoff.slice(0, 10)} onChange={(e) => setThrough(e.target.value)} aria-invalid={!rangeOk} /></label>
-          <label className="tool">Report in<select className="select" value={currency} onChange={(e) => setCurrency(e.target.value)}>{[reportingCurrency, 'USD', ...new Set(buckets.map((b) => b.asset))].filter((x, i, a) => a.indexOf(x) === i).map((c) => <option key={c} value={c}>{c}</option>)}</select></label>
+          <span className="tool t3">Reported in {currency}</span>
         </div>
         <p className="t3">{mode === 'Research' ? 'Research: values use the references recorded for each date, including later corrections.' : 'Knowledge at the time: each date uses only what was published by then.'}</p>
 
@@ -251,11 +251,19 @@ function Summary({ s }: { s: ReplaySummary }) {
 
 const STATUS: Record<string, string> = { evaluated: 'Complete', partial: 'Partly constructed', unfunded: 'Not enough funding' }
 const OP: Record<string, string> = { buy: 'Buy', sell: 'Sell', redeem: 'Redeem', settle: 'Settlement' }
+const isObjLike = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 /** A replay's frozen result: summary, value over time, what couldn't be constructed, funding and every operation. */
 function ReplayResult({ s, d, title }: { s: ReplaySummary; d: ReplayDetail; title: (instrumentId: string | null) => string | null }) {
   const [hover, setHover] = useState<string | null>(null)
   const posTitle = (id: string | null) => { const p = d.positions.find((x) => x.id === id); return title(p?.instrumentId ?? null) ?? (p ? `Position ${p.id}` : 'Replay') }
   const assetOf = (bucket: string) => d.funding.find((b) => b.id === bucket)?.asset ?? s.currency
+  // Results frozen with the backend's conversions show the reporting currency first and the account's own amount
+  // beneath it; an asset already in the reporting currency shows once. Older frozen results keep their native amounts.
+  const converted = d.funding.some((b) => b.reporting) && d.funding.some((b) => b.asset !== s.currency)
+  const inReporting = (value: string | null | undefined, own: string | null, asset: string) => {
+    if (asset === s.currency || value === undefined) return native(own, asset)
+    return <>{value == null ? <span className="t3">No {asset}/{s.currency} rate</span> : native(value, s.currency)}<small className="t3" style={{ display: 'block' }}>{native(own, asset)}</small></>
+  }
   const complete = d.history.filter((h) => h.value != null).length > 1
   const series = complete ? [{ id: 'v', label: 'Value', color: 'var(--color-gain-fg)', points: d.history.map((h) => ({ t: h.asOf, v: h.value })), area: 0.12 }]
     : [{ id: 'k', label: 'Known components', color: 'var(--color-text-tertiary)', dash: '4 3', points: d.history.map((h) => ({ t: h.asOf, v: h.known })) }]
@@ -273,10 +281,13 @@ function ReplayResult({ s, d, title }: { s: ReplaySummary; d: ReplayDetail; titl
     {!complete && d.history.length > 1 && <p className="t3">Some positions have no reference price on these dates, so the dashed line covers only the positions with one.</p>}
     <h4 className="comp-h">Funding</h4>
     <div className="dt-wrap"><table className="dt compact"><thead><tr><th scope="col">Account</th><th scope="col" className="r">Starting capital</th><th scope="col" className="r">Lowest known cash</th><th scope="col" className="r">Closing cash</th></tr></thead>
-      <tbody>{d.funding.map((b) => <tr key={b.id}><td>{venueName(b.venue)} {b.asset}</td><td className="r">{native(b.capital, b.asset)}</td><td className="r">{native(b.minimumKnownCash, b.asset)}</td><td className="r">{b.closingCash == null ? '—' : native(b.closingCash, b.asset)}</td></tr>)}</tbody></table></div>
+      <tbody>{d.funding.map((b) => <tr key={b.id}><td>{venueName(b.venue)} {b.asset}</td>
+        <td className="r">{inReporting(b.reporting?.capital, b.capital, b.asset)}</td><td className="r">{native(b.minimumKnownCash, b.asset)}</td>
+        <td className="r">{b.closingCash == null ? '—' : inReporting(b.reporting?.closingCash, b.closingCash, b.asset)}</td></tr>)}</tbody></table></div>
+    {converted && <p className="t3">Amounts are in {s.currency} at the backend’s reference rate on each date, with each account’s own {[...new Set(d.funding.map((b) => b.asset))].join(', ')} amount beneath. Lowest known cash stays in the account’s own asset.</p>}
     <h4 className="comp-h">Operations</h4>
     <div className="dt-wrap"><table className="dt compact"><thead><tr><th scope="col">Date</th><th scope="col">Position</th><th scope="col">Type</th><th scope="col" className="r">Contracts</th><th scope="col" className="r">Price</th><th scope="col" className="r">Gross</th><th scope="col" className="r">Fee</th></tr></thead>
-      <tbody>{d.positions.flatMap((p) => p.operations.map((o) => <tr key={p.id + o.id}><td className="t2">{o.at ? instant(o.at) : '—'}</td><td>{posTitle(p.id)}</td><td>{OP[o.type] ?? o.type}</td><td className="r tnum">{qty(o.quantity)}</td><td className="r tnum">{o.price == null ? '—' : contract(o.price, pricePlaces(o.price), assetOf(p.bucket))}</td><td className="r tnum">{o.gross == null ? '—' : native(o.gross, assetOf(p.bucket))}</td><td className="r tnum">{o.fee != null ? native(o.fee, assetOf(p.bucket)) : o.feeMode === 'unknown' ? 'Not set' : '—'}</td></tr>))}
+      <tbody>{d.positions.flatMap((p) => p.operations.map((o) => <tr key={p.id + o.id}><td className="t2">{o.at ? instant(o.at) : '—'}</td><td>{posTitle(p.id)}</td><td>{OP[o.type] ?? o.type}</td><td className="r tnum">{qty(o.quantity)}</td><td className="r tnum">{o.price == null ? '—' : contract(o.price, pricePlaces(o.price), assetOf(p.bucket))}</td><td className="r tnum">{o.gross == null ? '—' : inReporting(o.reporting ? o.reporting.gross : undefined, o.gross, assetOf(p.bucket))}</td><td className="r tnum">{o.fee != null ? inReporting(o.reporting ? o.reporting.fee : undefined, o.fee, assetOf(p.bucket)) : o.feeMode === 'unknown' ? 'Not set' : '—'}</td></tr>))}
         {d.positions.every((p) => !p.operations.length) && <tr><td colSpan={7}><div className="empty"><p>No operation could be constructed.</p></div></td></tr>}</tbody></table></div>
     {d.warnings.length > 0 && <details className="rp-support"><summary>Evidence notes ({d.warnings.length})</summary><ul className="plain">{d.warnings.map((w, i) => <li key={i} className="t3">{posTitle(w.position)}{w.at ? `, ${day(w.at)}` : ''}: {reason(w.code)}</li>)}</ul></details>}
   </>
@@ -317,14 +328,23 @@ function SavedReplays({ tick, onChanged }: { tick: number; onChanged: () => void
     ensureCollection().then((c) => listReplays(c)).then((items) => live && setList({ items }), (e) => live && setList({ error: errText(e) }))
     return () => { live = false }
   }, [tick])
-  const [open, setOpen] = useState<{ id: string; v?: SavedReplay; error?: string } | null>(null)
+  const { currency } = useReporting()
+  const [open, setOpen] = useState<{ id: string; v?: SavedReplay; recalculated?: { summary: ReplaySummary; detail: ReplayDetail }; error?: string } | null>(null)
+  const other = (c: string | null) => c != null && c !== 'MANA' && c !== currency
   const [picked, setPicked] = useState<string[]>([])
   const [cmpState, setCmp] = useState<{ ids: string; v?: ReplayComparison; error?: string } | null>(null)
   const [dialog, setDialog] = useState<{ kind: 'rename' | 'duplicate' | 'delete'; r: ReplayListItem } | null>(null)
   const toast = useToast()
   const reopen = async (id: string) => {
     setOpen({ id })
-    try { setOpen({ id, v: await readReplay(await ensureCollection(), id) }) } catch (e) { setOpen({ id, error: errText(e) }) }
+    try {
+      const c = await ensureCollection()
+      const v = await readReplay(c, id)
+      // A result frozen in another currency is recalculated from its saved setup in the current reporting currency.
+      // The frozen result itself is unchanged.
+      const recalculated = other(v.summary.currency) && isObjLike(v.configuration) ? await evaluateReplay(c, { ...v.configuration, currency }) : undefined
+      setOpen({ id, v, recalculated })
+    } catch (e) { setOpen({ id, error: errText(e) }) }
   }
   const compare = async () => {
     const ids = picked.join('|')
@@ -340,19 +360,23 @@ function SavedReplays({ tick, onChanged }: { tick: number; onChanged: () => void
   return <>
     {items.length === 0 ? <div className="empty"><p>No saved replays yet. Replay a setup and save it to keep its frozen result.</p></div> : <div role="list">{items.map((r) => (
       <div role="listitem" className="list-row" key={r.id}>
-        <label className="check"><input type="checkbox" checked={picked.includes(r.id)} disabled={!picked.includes(r.id) && picked.length >= 4} onChange={(e) => setPicked((p) => (e.target.checked ? [...p, r.id] : p.filter((x) => x !== r.id)))} />
-          <span><b>{r.name}</b><small className="t3" style={{ display: 'block' }}>{r.updatedAt ? `Saved ${day(r.updatedAt)}` : 'Saved'} · revision {r.revision}</small></span></label>
+        <label className="check"><input type="checkbox" checked={picked.includes(r.id)} disabled={!picked.includes(r.id) && (picked.length >= 4 || other(r.currency))} onChange={(e) => setPicked((p) => (e.target.checked ? [...p, r.id] : p.filter((x) => x !== r.id)))} />
+          <span><b>{r.name}</b><small className="t3" style={{ display: 'block' }}>{r.updatedAt ? `Saved ${day(r.updatedAt)}` : 'Saved'} · revision {r.revision}{other(r.currency) ? ` · frozen in ${r.currency}, recalculated in ${currency} when reopened` : ''}</small></span></label>
         <span className="row r" style={{ flexWrap: 'wrap' }}>
           <Button size="sm" variant="ghost" onClick={() => void reopen(r.id)}>Reopen</Button>
           <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'rename', r })}>Rename</Button>
           <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'duplicate', r })}>Duplicate</Button>
           <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'delete', r })}>Delete…</Button></span>
       </div>))}</div>}
-    {items.length >= 2 && <div className="row rp-act"><Button size="sm" disabled={picked.length < 2} onClick={() => void compare()}>Compare {picked.length >= 2 ? picked.length : ''} replays</Button><small className="t3">Choose two to four.</small></div>}
+    {items.length >= 2 && <div className="row rp-act"><Button size="sm" disabled={picked.length < 2 || picked.some((id) => other(items.find((x) => x.id === id)?.currency ?? null))} onClick={() => void compare()}>Compare {picked.length >= 2 ? picked.length : ''} replays</Button><small className="t3">Choose two to four saved in {currency}.</small></div>}
     {open && <div className="rp-open">
       {open.error ? <p className="t3 warn-t" role="status">{open.error}</p> : !open.v ? <p className="t3" aria-busy="true">Reopening…</p> : <>
-        <h4 className="comp-h">{open.v.name} <Chip>frozen result, revision {open.v.revision}</Chip></h4>
-        <ReplayResult s={open.v.summary} d={open.v.detail} title={() => null} /></>}
+        {open.recalculated
+          ? <><h4 className="comp-h">{open.v.name} <Chip>recalculated in {currency}</Chip></h4>
+            <p className="t3">Recalculated from the saved setup in {currency}. The saved result (revision {open.v.revision}) is frozen in {open.v.summary.currency} and unchanged.</p>
+            <ReplayResult s={open.recalculated.summary} d={open.recalculated.detail} title={() => null} /></>
+          : <><h4 className="comp-h">{open.v.name} <Chip>frozen result, revision {open.v.revision}</Chip></h4>
+            <ReplayResult s={open.v.summary} d={open.v.detail} title={() => null} /></>}</>}
     </div>}
     {c && (c.error ? <p className="t3 warn-t" role="status">Not compared. {c.error}</p> : !c.v ? <p className="t3" aria-busy="true">Comparing…</p> : <>
       <div className="dt-wrap"><table className="dt compact" aria-label="Replay comparison"><thead><tr><th scope="col">Replay</th><th scope="col" className="r">Start</th><th scope="col" className="r">End</th><th scope="col" className="r">Return</th><th scope="col" className="r">Max drawdown</th></tr></thead>

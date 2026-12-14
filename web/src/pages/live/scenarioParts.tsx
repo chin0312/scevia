@@ -8,6 +8,7 @@ import { Icon } from '../../components/Icon'
 import { useActiveWorkspace } from '../../lib/workspaceContext'
 import { operationId } from '../../data/live/records'
 import { count } from '../../lib/text'
+import { useReporting } from '../../lib/reporting'
 import { BackendError, FAILURE_TEXT, failureKind } from '../../data/liveWorkspace'
 import {
   compareBundles, compareScenarios, confirmRebase, confirmScenarioPaper, deleteBundle, deleteScenario, duplicateBundle, duplicateScenario, evaluateSaved,
@@ -116,12 +117,13 @@ export function SavedScenarios({ root, scratch, tick, name, onChanged, onOpen, a
   const [view, setView] = useState<View | null>(null)
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const toast = useToast()
+  const { currency } = useReporting()
   const done = (text: string) => { toast(text); setDialog(null); setReload((r) => r + 1); onChanged() }
   const open = async (s: SavedScenario) => {
     if (bundle && onOpen) { onOpen(s); return }
     if (bundle) {
       setView({ kind: 'bundle', id: s.id, v: null, error: null })
-      try { const r = await readBundle(root, s.id); setView((x) => (x?.kind === 'bundle' && x.id === s.id ? { ...x, v: r.result } : x)) }
+      try { const r = await readBundle(root, s.id, currency); setView((x) => (x?.kind === 'bundle' && x.id === s.id ? { ...x, v: r.result } : x)) }
       catch (e) { setView((x) => (x?.kind === 'bundle' && x.id === s.id ? { ...x, error: errorText(e) } : x)) }
       return
     }

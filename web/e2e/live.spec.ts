@@ -19,7 +19,9 @@ async function backend(page: Page, override: Handler = () => undefined) {
     if (path === 'demo/refresh') { refreshed = true; return reply({ ...fx.demo, refresh: [{ status: 'observed' }, { status: 'observed' }] }) }
     // The authoritative Sample (GET /sample; /demo is its alias).
     if (path === 'sample' || path === 'demo') return reply(fx.demo)
-    if (path.endsWith('/tracking/valuation')) return reply(fx.valuation(q.get('currency') ?? 'USD', refreshed ? 'm2' : 'm1'))
+    // The Sample valued at its authorized capture: a refresh asks the backend to sweep its markets. (A continuously
+    // tracked Sample, valued at the request time, is never swept.)
+    if (path.endsWith('/tracking/valuation')) return reply({ ...fx.valuation(q.get('currency') ?? 'USD', refreshed ? 'm2' : 'm1'), valuationClock: 'authorized_capture' })
     if (path.endsWith('/analytics/scope')) return reply(fx.scope)
     if (path.endsWith('/analytics/denominations')) return reply(fx.denominations)
     if (path.endsWith('/analytics/performance')) return reply(fx.performance)
@@ -213,7 +215,8 @@ test('reporting currency: backend FX per currency, no figure or zero P&L without
   await page.getByRole('button', { name: 'Done' }).click()
   await expect(page.locator('.hero-fig')).toHaveText('—')
   await expect(page.locator('.hero-card')).toContainText('No qualified GBP reference for USDC, so the whole portfolio can’t be valued or its P&L measured in GBP')
-  await expect(page.locator('.hero-card')).toContainText('99.22 USDC') // native stays
+  // One reporting currency: no native amounts are offered in place of the missing GBP value.
+  await expect(page.locator('.hero-card')).not.toContainText('99.22 USDC')
   // Missing conversion is never a zero result (Issue #18): no P&L figure, no direction.
   for (const label of [/^Realized P&L/, /^Unrealized P&L/]) await expect(page.locator('.tile').filter({ has: page.locator('.l', { hasText: label }) }).locator('.v')).toHaveText('—')
   await expect(page.locator('.hero-card')).not.toContainText('£0.00')

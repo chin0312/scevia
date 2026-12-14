@@ -129,15 +129,32 @@ export function readValuation(raw: unknown): Valuation {
 }
 
 /* ── Readiness (GET /portfolios/:id/tracking/readiness) ── */
-export type Readiness = { state: 'ready' | 'updating' | 'initial_sync' | 'temporary_interruption' | 'recovery_required' | 'unsupported'
-  asOf: string; held: number | null; markets: Record<string, number> | null; recovery: { pending: number; failed: number } | null }
+const READINESS_STATES = ['ready', 'updating', 'initial_sync', 'temporary_interruption', 'recovery_required', 'unsupported', 'empty'] as const
+/** Current figures: judged per held instrument and per required conversion (the headline state). */
+export type CurrentReadiness = { state: Readiness['state']; held: number; valued: number; unpriced: Record<string, number>; undemanded: number
+  currency: string; fxMissing: string[]; completeValue: boolean }
+/** History behind period reports: recovery work for every instrument ever held and the FX paths it needs. */
+export type HistoryReadiness = { state: 'complete' | 'recovering' | 'limited' | 'incomplete'; pending: number; running: number; failed: number
+  exhausted: number; unsupported: number }
+export type Readiness = { state: (typeof READINESS_STATES)[number]
+  asOf: string; held: number | null; markets: Record<string, number> | null; recovery: { pending: number; failed: number } | null
+  current: CurrentReadiness | null; history: HistoryReadiness | null }
 export function readReadiness(raw: unknown): Readiness {
   const v = obj(raw, 'readiness')
   const counts = (x: unknown) => isObj(x) ? Object.fromEntries(Object.entries(x).filter(([, n]) => typeof n === 'number')) as Record<string, number> : null
-  return { state: oneOf(v.state, ['ready', 'updating', 'initial_sync', 'temporary_interruption', 'recovery_required', 'unsupported'] as const, 'readiness.state'),
+  const nat = (x: unknown, f: string) => { if (typeof x !== 'number' || !Number.isInteger(x) || x < 0) throw new ContractError(f); return x }
+  const c = isObj(v.current) ? v.current : null, h = isObj(v.history) ? v.history : null
+  return { state: oneOf(v.state, READINESS_STATES, 'readiness.state'),
     asOf: str(v.asOf, 'readiness.asOf'), held: typeof v.held === 'number' ? v.held : null, markets: counts(v.markets),
     recovery: isObj(v.recovery) && typeof v.recovery.pending === 'number' && typeof v.recovery.failed === 'number'
-      ? { pending: v.recovery.pending, failed: v.recovery.failed } : null }
+      ? { pending: v.recovery.pending, failed: v.recovery.failed } : null,
+    current: c ? { state: oneOf(c.state, READINESS_STATES, 'readiness.current.state'), held: nat(c.held, 'readiness.current.held'),
+      valued: nat(c.valued, 'readiness.current.valued'), unpriced: counts(c.unpriced) ?? {}, undemanded: nat(c.undemanded, 'readiness.current.undemanded'),
+      currency: str(c.currency, 'readiness.current.currency'), fxMissing: arr(c.fxMissing, 'readiness.current.fxMissing').map((x, i) => str(x, `readiness.current.fxMissing[${i}]`)),
+      completeValue: c.completeValue === true } : null,
+    history: h ? { state: oneOf(h.state, ['complete', 'recovering', 'limited', 'incomplete'] as const, 'readiness.history.state'),
+      pending: nat(h.pending, 'readiness.history.pending'), running: nat(h.running, 'readiness.history.running'), failed: nat(h.failed, 'readiness.history.failed'),
+      exhausted: nat(h.exhausted, 'readiness.history.exhausted'), unsupported: nat(h.unsupported, 'readiness.history.unsupported') } : null }
 }
 
 /* ── Scope discovery (GET /portfolios/:id/analytics/scope) ── */

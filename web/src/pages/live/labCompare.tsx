@@ -8,6 +8,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { InfoTip } from '../../components/overlays'
 import { Button, Callout, Seg, cx } from '../../components/ui'
 import { count } from '../../lib/text'
+import { useReporting } from '../../lib/reporting'
 import { compareBundles, listBundles, readBundle, type Evaluation, type SavedScenario, type ScenarioRoot } from '../../data/live/scenarios'
 import { RangeRows, StackBars, type StackSeg } from '../lab/charts'
 import { COLORS } from '../lab/model'
@@ -27,7 +28,7 @@ const SAVED = ['var(--color-data-2)', 'var(--color-data-3)', 'var(--color-data-4
 
 interface Col { key: string; name: string; color: string; M: Metrics; ev: Evaluation; actual?: boolean; entry?: Entry }
 interface Entry { key: string; name: string; color: string; ev: Evaluation; M: Metrics; saved: SavedScenario | null; sub: string; changes: number }
-type Load = { v: Evaluation | null; error: string | null; changes: number; instruments: { id: string; market: string | null; event: string | null; outcome: string | null }[] }
+type Load = { currency: string; v: Evaluation | null; error: string | null; changes: number; instruments: { id: string; market: string | null; event: string | null; outcome: string | null }[] }
 
 /** The rows of the detailed comparison: the Fixture's metrics, read from the backend's figures. */
 const ROWS: { key: string; label: string; tone: 'up' | 'down' | 'neutral'; info: string; get: (M: Metrics, side: 'A' | 'B') => number | null }[] = [
@@ -77,19 +78,22 @@ export function CompareView({ root, others = [], draft, actual, info, onOpen, on
   const pickedKeys = picked ?? [...(draft ? [DRAFT] : []), ...(variants?.length ? variants.slice(0, 2).map((v) => v.key) : saved.slice(0, 2).map((s) => s.id))]
   const [withActual, setWithActual] = useState(true)
   const [preferredBasis, setBasis] = useState<Basis>('Absolute')
-  // Saved scenarios are re-evaluated against their own frozen baselines, once each.
-  const [loads, setLoads] = useState<Record<string, Load>>({})
+  // Saved scenarios are re-evaluated against their own frozen baselines, once each per reporting currency: the
+  // backend re-expresses each in the current currency at its own frozen cutoff, so every column shares it.
+  const { currency } = useReporting()
+  const [allLoads, setLoads] = useState<Record<string, Load>>({})
+  const loads = useMemo(() => Object.fromEntries(Object.entries(allLoads).filter(([, l]) => l.currency === currency)), [allLoads, currency])
   useEffect(() => {
     if (!root) return
     for (const id of pickedKeys) {
       if (id === DRAFT || id.startsWith('variant:') || loads[id]) continue
       const at = saved.find((x) => x.id === id)?.at
       if (!at) continue
-      setLoads((m) => ({ ...m, [id]: { v: null, error: null, changes: 0, instruments: [] } }))
-      readBundle(at, id).then((r) => setLoads((m) => ({ ...m, [id]: { v: mergeEvaluation(r.result), error: null, changes: r.inputs.reduce((t, x) => t + x.operations.length, 0), instruments: r.instruments } })),
-        (e) => setLoads((m) => ({ ...m, [id]: { v: null, error: errorText(e), changes: 0, instruments: [] } })))
+      setLoads((m) => ({ ...m, [id]: { currency, v: null, error: null, changes: 0, instruments: [] } }))
+      readBundle(at, id, currency).then((r) => setLoads((m) => (m[id]?.currency !== currency ? m : { ...m, [id]: { currency, v: mergeEvaluation(r.result), error: null, changes: r.inputs.reduce((t, x) => t + x.operations.length, 0), instruments: r.instruments } })),
+        (e) => setLoads((m) => (m[id]?.currency !== currency ? m : { ...m, [id]: { currency, v: null, error: errorText(e), changes: 0, instruments: [] } })))
     }
-  }, [root?.id, pickedKeys.join(','), list]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [root?.id, pickedKeys.join(','), list, currency]) // eslint-disable-line react-hooks/exhaustive-deps
   // The backend's compatibility check for saved scenarios of this origin compared together (assets and reporting
   // assumptions). Scenarios from another origin start from a different portfolio, which the setup note says.
   const savedPicked = pickedKeys.filter((k) => k !== DRAFT && saved.some((x) => x.id === k && x.at.id === root?.id && x.at.kind === root.kind))
