@@ -3572,33 +3572,46 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const [preference] = await tx.select({ currency: users.reportingCurrency, fiatSource: users.fiatReferenceSource, stablecoinSource: users.stablecoinReferenceSource }).from(users)
         .where(eq(users.id, request.principalId!)).limit(1)
       const currency = query.data.currency ?? preference?.currency ?? 'USD'
-      const rates = await loadFx(tx, asOf, asOf, { assets: state.cash.map((row) => row.asset).concat(query.data.asset ?? []), currency })
+      const mode = capturedAt ? 'retrospective' as const : 'knowledge' as const
+      const fxPreference = { ...preference, mode }
+      const assets = [...new Set([...state.cash.map((row) => row.asset), ...state.holdings.map((row) => row.asset), ...(query.data.asset ? [query.data.asset] : [])])]
+      const rates = await loadFx(tx, asOf, asOf, { assets, currency, mode })
+      const ratesByAsset = new Map(assets.map((asset) => [asset, selectRate(rates, asset, currency, asOf, fxPreference).rate]))
+      const convert = (asset: string, amount: string | null) => convertAmount(amount, ratesByAsset.get(asset) ?? null)
       const scope = (row: { account: string; venue: string; asset: string }) => JSON.stringify([row.venue, row.account, row.asset])
       const selected = new Set(state.cash.map(scope))
       const missingObserved = hasUnrepresentedAccounts(input, asOf) || [...input.positions, ...input.balances].some((row) => !row.asset
         || !selected.has(scope({ ...row, asset: row.asset })))
-      const reporting = reportAmounts(rates, state.cash.map((row) => ({ asset: row.asset, value: row.portfolioValue })), currency, asOf, preference)
+      const reporting = reportAmounts(rates, state.cash.map((row) => ({ asset: row.asset, value: row.portfolioValue })), currency, asOf, fxPreference)
       const qualified = { ...reporting, completeValue: missingObserved ? null : reporting.completeValue,
         coverage: missingObserved || reporting.completeValue === null ? 'partial_or_unavailable' : 'selected_reconstructed_buckets' }
       const known = reportAmounts(rates, state.cash.map((row) => ({ asset: row.asset, value: row.balance }))
         .concat(state.holdings.filter((row) => new Decimal(row.quantity).gt(0)).map((row) => ({ asset: row.asset, value: row.marketValue }))),
-        currency, asOf, preference)
+        currency, asOf, fxPreference)
       const trackedHoldings = state.holdings.filter((row) => new Decimal(row.quantity).gt(0))
       const trackedHoldingsReporting = trackedHoldings.length ? reportAmounts(rates,
-        trackedHoldings.map((row) => ({ asset: row.asset, value: row.quantityStatus === 'partial' ? null : row.marketValue })), currency, asOf, preference) : null
+        trackedHoldings.map((row) => ({ asset: row.asset, value: row.quantityStatus === 'partial' ? null : row.marketValue })), currency, asOf, fxPreference) : null
       const trackedGains = Object.fromEntries((['grossUnrealized', 'netUnrealized', 'grossRealized', 'netRealized'] as const)
         .map((metric) => [metric, state.holdings.length ? reportAmounts(rates,
-          state.holdings.map((row) => ({ asset: row.asset, value: row.trackedPerformance[metric] })), currency, asOf, preference) : null]))
+          state.holdings.map((row) => ({ asset: row.asset, value: row.trackedPerformance[metric] })), currency, asOf, fxPreference) : null]))
       const independentlyObserved = exposure && query.data.asset ? reportAmounts(rates,
-        [{ asset: query.data.asset, value: exposure.reportedExposure.knownCombinedSubtotal }], currency, asOf, preference) : null
-      const result = { status: state.status, cash: state.cash, holdings: state.holdings,
+        [{ asset: query.data.asset, value: exposure.reportedExposure.knownCombinedSubtotal }], currency, asOf, fxPreference) : null
+      const cash = state.cash.map((row) => ({ ...row, reporting: {
+        balance: convert(row.asset, row.balance), portfolioValue: convert(row.asset, row.portfolioValue),
+      } }))
+      const holdings = state.holdings.map((row) => ({ ...row, reporting: {
+        basis: convert(row.asset, row.trackedPerformance.feeInclusiveBasis),
+        value: convert(row.asset, row.quantityStatus === 'partial' ? null : row.marketValue),
+        unrealized: convert(row.asset, row.trackedPerformance.netUnrealized),
+      } }))
+      const result = { status: state.status, cash, holdings,
         reporting: { ...qualified, reconstructedKnownSubtotal: known.knownSubtotal,
           observedSelectedAssetSubtotal: independentlyObserved?.knownSubtotal ?? null,
           trackedHoldings: trackedHoldingsReporting, trackedGains },
         fxRevision: reporting.revision,
         ...(exposure ? { exposure, accountFreshness: input.coverage, demoMarketCoverage: input.demoCapture?.trackingCoverage ?? [] } : {}) }
       const exposureDigest = exposure ? { ...exposure, context: { ...exposure.context, asOf: null } } : null
-      const revision = digest([financialRevision, marketRevision, state.status, state.cash, state.holdings,
+      const revision = digest([financialRevision, marketRevision, state.status, cash, holdings,
         qualified, known.revision, known.knownSubtotal, trackedHoldingsReporting, trackedGains, independentlyObserved, exposureDigest, exposure ? input.coverage : null, exposure ? input.demoCapture?.trackingCoverage : null])
       // A Sample valued at its authorized capture depends only on stored evidence, so it is reusable under its snapshot.
       if (capturedAt) markReusable(request)

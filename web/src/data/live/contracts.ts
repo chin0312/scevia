@@ -45,7 +45,7 @@ function ratioMetric(v: unknown, field: string): RatioMetric {
 }
 
 /* ── Tracking valuation (GET /portfolios/:id/tracking/valuation?currency=) ── */
-export interface CashBucket { venue: string; account: string; asset: string; balance: Dec | null; portfolioValue: Dec | null; openingInventoryAt: string | null }
+export interface CashBucket { venue: string; account: string; asset: string; balance: Dec | null; portfolioValue: Dec | null; openingInventoryAt: string | null; reporting?: { balance: Dec | null; portfolioValue: Dec | null } }
 /** One native amount converted by the backend's FX reference. `availability` is the reference state (identity, available,
     stale, missing, conflict, unsupported, work_limit); a missing rate leaves `reportingValue` null, never converted at 1. */
 export interface ReportingComponent { asset: string; value: Dec | null; reportingValue: Dec | null; rate: Dec | null; availability: string; rateAsOf: string | null; sources: string[]; fallback: boolean; qualification: string | null }
@@ -63,6 +63,7 @@ export interface ValuedHolding {
   marketValue: Dec | null; referenceMarketValue: Dec | null; markStatus: string; valuationQualification: string; quantityStatus: string; basisAvailability: string
   tracked: TrackedPerformance | null
   pendingQuantity?: Dec | null
+  reporting?: { basis: Dec | null; value: Dec | null; unrealized: Dec | null }
 }
 export interface ReportingBlock { currency: string; completeValue: Dec | null; knownSubtotal: Dec | null; components: ReportingComponent[] }
 export interface Valuation {
@@ -102,7 +103,8 @@ export function readValuation(raw: unknown): Valuation {
     cash: arr(v.cash, 'cash').map((c, i) => {
       const o = obj(c, `cash[${i}]`)
       return { venue: str(o.venue, `cash[${i}].venue`), account: str(o.account, `cash[${i}].account`), asset: str(o.asset, `cash[${i}].asset`),
-        balance: optDec(o.balance, `cash[${i}].balance`), portfolioValue: optDec(o.portfolioValue, `cash[${i}].portfolioValue`), openingInventoryAt: optStr(o.openingInventoryAt) }
+        balance: optDec(o.balance, `cash[${i}].balance`), portfolioValue: optDec(o.portfolioValue, `cash[${i}].portfolioValue`), openingInventoryAt: optStr(o.openingInventoryAt),
+        ...(isObj(o.reporting) ? { reporting: { balance: optDec(o.reporting.balance, 'cash.reporting.balance'), portfolioValue: optDec(o.reporting.portfolioValue, 'cash.reporting.portfolioValue') } } : {}) }
     }),
     reporting: {
       currency: str(r.currency, 'reporting.currency'), completeValue: optDec(r.completeValue, 'reporting.completeValue'),
@@ -119,7 +121,9 @@ export function readValuation(raw: unknown): Valuation {
         quantity: dec(h.quantity, f + '.quantity'), pendingQuantity: optDec(h.pendingQuantity, f + '.pendingQuantity'), basis: optDec(h.basis, f + '.basis'), mark: optDec(h.mark, f + '.mark'), markAt: optStr(h.markAt),
         marketValue: optDec(h.marketValue, f + '.marketValue'), referenceMarketValue: optDec(h.referenceMarketValue, f + '.referenceMarketValue'),
         markStatus: optStr(h.markStatus) ?? 'unavailable', valuationQualification: optStr(h.valuationQualification) ?? 'unavailable',
-        quantityStatus: optStr(h.quantityStatus) ?? 'unknown', basisAvailability: optStr(h.basisAvailability) ?? 'unavailable', tracked: readTracked(h.trackedPerformance) }]
+        quantityStatus: optStr(h.quantityStatus) ?? 'unknown', basisAvailability: optStr(h.basisAvailability) ?? 'unavailable', tracked: readTracked(h.trackedPerformance),
+        ...(isObj(h.reporting) ? { reporting: { basis: optDec(h.reporting.basis, f + '.reporting.basis'),
+          value: optDec(h.reporting.value, f + '.reporting.value'), unrealized: optDec(h.reporting.unrealized, f + '.reporting.unrealized') } } : {}) }]
     }),
   }
 }

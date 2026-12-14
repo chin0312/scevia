@@ -641,16 +641,20 @@ describe('migrations and canonical persistence', () => {
     const convertedUrl = url + '?currency=SGD'
     const firstFx = (await app.inject({ method: 'GET', url: convertedUrl, headers })).json()
     expect(firstFx.reporting).toMatchObject({ completeValue: '123.6', fundsTransferable: false })
+    expect(firstFx.cash).toContainEqual(expect.objectContaining({ balance: '96', reporting: { balance: '115.2', portfolioValue: '123.6' } }))
+    expect(firstFx.holdings).toContainEqual(expect.objectContaining({ marketValue: '7', reporting: { value: '8.4', basis: '4.8', unrealized: '3.6' } }))
     await fixtureRate('1.3', 1000)
     const secondFx = (await app.inject({ method: 'GET', url: convertedUrl, headers })).json()
     expect(secondFx).toMatchObject({ reporting: { completeValue: '133.9' }, financialRevision: firstFx.financialRevision,
-      marketRevision: firstFx.marketRevision, cash: firstFx.cash })
+      marketRevision: firstFx.marketRevision })
+    expect(secondFx.cash).toContainEqual(expect.objectContaining({ balance: '96', reporting: { balance: '124.8', portfolioValue: '133.9' } }))
     expect(secondFx.fxRevision).not.toBe(firstFx.fxRevision)
     expect(secondFx.revision).not.toBe(firstFx.revision)
 
     const replayed = (await app.inject({ method: 'GET', url: roots[0] + '/accounting?view=detail', headers })).json()
-    expect(updated.cash).toEqual(replayed.cash)
-    expect(updated.holdings).toEqual(replayed.holdings)
+    const nativeFields = (rows: { reporting: unknown }[]) => rows.map(({ reporting: _reporting, ...row }) => row)
+    expect(nativeFields(updated.cash)).toEqual(replayed.cash)
+    expect(nativeFields(updated.holdings)).toEqual(replayed.holdings)
     const open = (await app.inject({ method: 'GET', url: roots[0] + '/accounting/records', headers })).json()
     const trade = open.items.find((row: { original: { id: string } }) => row.original.id === 'buy')
     const changes = { changes: [{ key: trade.key, action: 'exclude' }] }

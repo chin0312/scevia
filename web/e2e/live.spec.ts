@@ -57,15 +57,15 @@ async function openDemo(page: Page, path = '/overview') {
   await page.locator('main h1').first().waitFor()
 }
 
-test('Overview: backend value in the reporting currency, native amounts, allocation weights and contract prices', async ({ page }) => {
+test('Overview: backend value and cash in the reporting currency, allocation weights and contract prices', async ({ page }) => {
   const calls = await backend(page)
   await openDemo(page)
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Portfolio overview')
   const hero = page.locator('.hero-card')
   await expect(hero.locator('.hero-fig')).toHaveText('$99.21USD') // the backend's converted value, not a fixture rate
-  await expect(page.locator('.tiles')).toContainText('Hyperliquid 91 USDC')
+  await expect(page.locator('.tiles')).toContainText('Hyperliquid $91')
   await page.locator('.tile', { hasText: 'Cash' }).getByRole('button', { name: 'By account' }).click()
-  await expect(page.getByRole('dialog')).toContainText('91.35 USDC') // exact native balance per account
+  await expect(page.getByRole('dialog')).toContainText('$91.34') // converted account balance
   await page.keyboard.press('Escape')
   // Capital committed is the backend's fee-inclusive basis of open positions (allocation history at the cutoff).
   await expect(page.locator('.tile', { hasText: 'Capital committed' }).locator('.v')).toContainText('7.50')
@@ -233,16 +233,22 @@ test('Analytics: the performance report reads the backend; unavailable TWR stays
   for (const id of ['#costs', '#windows', '#periodic', '#more']) await expect(page.locator(id)).toHaveCount(0)
 })
 
-test('Analytics: the attribution bridge comes from the same backend trading results as the headline', async ({ page }) => {
-  await backend(page, (path) => path.endsWith('/analytics/position-episodes') ? { body: {
+test('Analytics: the attribution bridge comes from the same trading results as Analytics and Overview', async ({ page }) => {
+  await backend(page, (path, query) => path.endsWith('/analytics/position-episodes') ? { body: {
+    items: [], activity: { distinctMarkets: 0, distinctEvents: 0, executions: [] },
     tradingRealized: { amount: '0', known: 0, missing: 0, net: '-1.23', unrealized: '-1.23', unrealizedChange: '-1.23',
-      attribution: { exits: '0', grossExits: '0', exitFees: '0', otherRealized: '0' }, points: [] },
+      attribution: { exits: '0', grossExits: '0', exitFees: '0', otherRealized: '0' }, points: [],
+      netPoints: [{ at: query.get('from'), amount: '0' }, { at: query.get('asOf'), amount: '-1.23' }] },
   } } : undefined)
   await openDemo(page, '/analytics')
   const attr = page.locator('#attribution')
   await expect(attr).toContainText('Change in unrealized')
   await expect(page.locator('#highlights .hl-tile').first()).toContainText('−$1.23')
   await expect(attr.getByRole('group', { name: 'Net P&L bridge' }).or(attr.locator('.attr-bridge'))).toContainText('−$1.23')
+  await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Overview' }).click()
+  await page.getByRole('tab', { name: 'Net P&L' }).click()
+  await expect(page.locator('.hero-fig')).toHaveText('−$1.23USD')
+  await expect(page.getByRole('img', { name: 'Cumulative net P&L' })).toBeVisible()
 })
 
 test('Analytics: trade results grouped by the backend, exit fills paged on the server; consolidated reporting', async ({ page }) => {
