@@ -15,7 +15,7 @@ import { HELP } from '../../lib/help'
 import { alignByElapsed, type TimePoint } from '../../lib/timescale'
 import type { DirectionalStatistics, EpisodeStatistics, TradingRealized } from '../../data/live/episodes'
 import type { ReportingPerformance, ReportingPoint } from '../../data/live/research'
-import { day, instant, num, reasonText } from './common'
+import { day, instant, num, reasonText, carriedNote } from './common'
 
 export interface ReportPoint { t: string; value: number | null; pnl: number | null; realized: number | null; fees: number | null; ret: number | null; dd: number | null }
 const sub = (p: ReportingPoint['realized']) => (p.unavailablePositions ? null : num(p.knownSubtotal))
@@ -102,11 +102,16 @@ const spct = (v: number, d = 1) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${(Math.a
 const short = (t: string) => day(t, { month: 'short', day: 'numeric', year: 'numeric' })
 type View = 'Net P&L' | 'Realized P&L' | 'Value' | 'Return'
 
-export function LivePerformanceReport({ rp, pts, cutoff, priorTrading, compare, money, smoney, capital, onRange, custom, onReset, onMonth, benchmark, trading, direction, tradingRealized, earlierDrawdown }: {
+/** A headline amount whose currency is a code (USDC) rather than a symbol: the code is set small so the figure fits. */
+const tileAmount = (text: string) => { const m = /^(.*\S) ([A-Z]{3,5})$/.exec(text); return m ? <>{m[1]}<small> {m[2]}</small></> : text }
+
+export function LivePerformanceReport({ rp, pts, cutoff, priorTrading, compare, money, smoney, capital, onRange, custom, onReset, onMonth, benchmark, trading, direction, tradingRealized, tradingLoading, earlierDrawdown }: {
   rp: ReportingPerformance | null; pts: ReportPoint[]; cutoff: string; priorTrading?: TradingRealized | null; compare: boolean
   money: (n: number) => string; smoney: (n: number) => string; capital: number | null
   custom: boolean; onRange: (from: string, to: string) => void; onReset: () => void
   onMonth?: (m: string) => void; earlierDrawdown?: { value: string; through: string } | null; trading?: EpisodeStatistics | null; direction?: DirectionalStatistics | null; tradingRealized?: TradingRealized | null
+  /** The period's trading results are still being computed: their tiles show a loading state, never a gap. */
+  tradingLoading?: boolean
   /** Benchmark selection and comparison (whole portfolio only); its series join the Return view. */
   benchmark?: BenchmarkView | null
 }) {
@@ -128,6 +133,8 @@ export function LivePerformanceReport({ rp, pts, cutoff, priorTrading, compare, 
   const ret: TimePoint[] = compared ?? reportRet
   const dd: TimePoint[] = pts.map((p) => ({ t: p.t, v: p.dd }))
   const netPnl = num(tradingRealized?.net), realized = num(tradingRealized?.amount), priorNet = num(priorTrading?.net)
+  const tradingPending = !!tradingLoading && !tradingRealized
+  const pendingTile = (label: string) => <div className="hl-tile neutral" aria-busy="true"><div className="l">{label}</div><div className="skeleton" style={{ height: 'var(--space-8)' }} aria-label={`Loading ${label}`} /></div>
   const priorPoints = (priorTrading?.netPoints ?? []).map(({ at, amount }) => ({ t: at, v: num(amount) }))
   const priorLine = compare && view === 'Net P&L' && priorPoints.length > 1 && pnl.length > 1
     ? alignByElapsed(priorPoints, priorPoints[0].t, pnl[0].t) : null
@@ -156,7 +163,8 @@ export function LivePerformanceReport({ rp, pts, cutoff, priorTrading, compare, 
         {view === 'Realized P&L' && <><dt>Realized P&amp;L</dt><dd>{at(realizedPoints, t) == null ? '—' : smoney(at(realizedPoints, t)!)}</dd></>}
         <dt>{compared ? 'Return (comparison)' : 'Return'}</dt><dd>{r == null ? (compared ? 'Not compared' : 'Unavailable') : spct(r, 2)}</dd>
         <dt>Drawdown</dt><dd>{d == null ? 'Unavailable' : spct(d, 2)}</dd>
-      </dl>{view === 'Return' && benchmark ? benchmark.readout(t) : null}</>)
+      </dl>{view === 'Net P&L' && (() => { const point = tradingRealized?.netPoints.find((row) => row.at === t); return point ? carriedNote(point) : null })()}
+      {view === 'Return' && benchmark ? benchmark.readout(t) : null}</>)
   }
   const pctFmt = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${(Math.abs(v) * 100).toFixed(Math.abs(v) < 0.01 ? 2 : 0)}%`
   const main = view === 'Realized P&L'
@@ -173,21 +181,21 @@ export function LivePerformanceReport({ rp, pts, cutoff, priorTrading, compare, 
   return (
     <div className="card perf-report" id="performance-report">
       <div className="perf-summary perf-summary-live hl hl-5" id="highlights">
-        <div className={cx('hl-tile', netPnl == null ? 'neutral' : netPnl >= 0 ? 'good' : 'bad')}>
-          <div className="l">Net P&amp;L</div><div className={cx('v', netPnl == null ? 't3' : netPnl >= 0 ? 'gain' : 'loss')}>{netPnl == null ? '—' : smoney(netPnl)}</div>
+        {tradingPending ? pendingTile('Net P&L') : <div className={cx('hl-tile', netPnl == null ? 'neutral' : netPnl >= 0 ? 'good' : 'bad')}>
+          <div className="l">Net P&amp;L</div><div className={cx('v', netPnl == null ? 't3' : netPnl >= 0 ? 'gain' : 'loss')}>{netPnl == null ? '—' : tileAmount(smoney(netPnl))}</div>
           <div className="f">{netPnl == null ? 'Needs opening and closing results' : compare && priorNet != null ? `${smoney(netPnl - priorNet)} vs. prior` : tradingRealized?.valuationEvidenceMode === 'retrospective' ? 'After fees, using historical prices' : 'After fees'}</div>
-        </div>
+        </div>}
         <div className="hl-tile neutral">
           <div className="l">Time-weighted return</div><div className={cx('v', twrShown == null ? 't3' : twrShown > 0 ? 'gain' : twrShown < 0 ? 'loss' : null)}>{twrShown == null ? '—' : spct(twrShown, 2)}</div>
           <div className="f">{twr != null ? 'Deposits and withdrawals excluded' : twrShown != null && lastRet ? `Through ${short(lastRet.t)}` : reasonText(rp?.twrUnavailableReason ?? null)}</div>
         </div>
         {mdd != null && <div className={cx('hl-tile', (mdd ?? 0) < 0 ? 'bad' : 'neutral')}><div className="l">Maximum drawdown</div><div className={cx('v', (mdd ?? 0) < 0 && 'loss', mdd == null && 't3')}>{mdd == null ? 'Unavailable' : spct(mdd, 2)}</div><div className="f">{earlierDrawdown && rp?.maximumDrawdown == null ? `Through ${short(earlierDrawdown.through)}` : worst ? `${short(worst.peak)} to ${short(worst.trough)}, ${worst.recovered ? `recovered ${short(worst.recovered)}` : 'not yet recovered'}` : mdd == null ? 'The return index doesn’t cover the period' : 'No fall below an earlier peak'}</div></div>}
-        <div className="hl-tile neutral"><div className="l">Realized P&amp;L</div>
-          <div className={cx('v', realized == null ? 't3' : realized > 0 ? 'gain' : realized < 0 ? 'loss' : undefined)}>{realized == null ? '—' : smoney(realized)}</div>
+        {tradingPending ? pendingTile('Realized P&L') : <div className="hl-tile neutral"><div className="l">Realized P&amp;L</div>
+          <div className={cx('v', realized == null ? 't3' : realized > 0 ? 'gain' : realized < 0 ? 'loss' : undefined)}>{realized == null ? '—' : tileAmount(smoney(realized))}</div>
           <div className="f">{realized == null ? 'No measured result' : tradingRealized?.missing ? 'Some amounts need more evidence' : 'After fees'}</div>
-        </div>
+        </div>}
         {tradingRealized?.unrealized != null && <div className="hl-tile neutral"><div className="l">Unrealized P&amp;L</div>
-          <div className={cx('v', num(tradingRealized.unrealized)! < 0 ? 'loss' : num(tradingRealized.unrealized)! > 0 ? 'gain' : undefined)}>{smoney(num(tradingRealized.unrealized)!)}</div>
+          <div className={cx('v', num(tradingRealized.unrealized)! < 0 ? 'loss' : num(tradingRealized.unrealized)! > 0 ? 'gain' : undefined)}>{tileAmount(smoney(num(tradingRealized.unrealized)!))}</div>
           <div className="f">Open positions on {short(cutoff)}</div>
         </div>}
 

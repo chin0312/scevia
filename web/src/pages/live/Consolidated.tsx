@@ -2,6 +2,7 @@
    (every settlement asset converted with its own references at each point). Value, cumulative time-weighted return
    and drawdown come per point from the backend; trailing windows keep the backend's coverage reason. Nothing is
    recomputed here. */
+import { MAX_RANGE_DAYS } from '../../data/liveWorkspace'
 import { useState } from 'react'
 import type { LivePortfolio } from '../../data/liveWorkspace'
 import { readReportingPerformance } from '../../data/live/research'
@@ -20,6 +21,8 @@ export function periodStart(p: Period, asOf: string, start: string | null): stri
   if (p === 'All') return start
   const date = new Date(end)
   if (p === 'YTD') return new Date(Date.UTC(date.getUTCFullYear(), 0, 1)).toISOString()
+  // 1D is the trailing 24 hours, not the calendar day.
+  if (p === '1D') return new Date(end - DAY).toISOString()
   if (p === '1W') return new Date(end - 7 * DAY).toISOString()
   if (p === '1Y') return new Date(end - 365 * DAY).toISOString()
   const originalDay = date.getUTCDate()
@@ -28,10 +31,10 @@ export function periodStart(p: Period, asOf: string, start: string | null): stri
   date.setUTCDate(Math.min(originalDay, lastDay))
   return date.toISOString()
 }
-/** A period the portfolio's history covers and the backend analyses at once (under 366 days). */
+/** A period the portfolio's history covers and the backend analyses (up to ten years). */
 export function periodCovered(p: Period, asOf: string, start: string | null) {
   const f = periodStart(p, asOf, start)
-  return !!f && (!start || f >= start || p === 'All') && Date.parse(asOf) - Date.parse(f) < 366 * DAY
+  return !!f && (!start || f >= start || p === 'All') && Date.parse(asOf) - Date.parse(f) <= MAX_RANGE_DAYS * DAY
 }
 
 export function ConsolidatedPerformance({ live, start, currency }: { live: LivePortfolio; start: string | null; currency: string }) {

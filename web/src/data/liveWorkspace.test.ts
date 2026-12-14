@@ -1,5 +1,5 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
-import { backendReadStats, backendRequest, BackendError, eligiblePeriod, failureKind, liveWorkspaceService, refreshPacing, reportingValuation, resetBackendReads, pinBackendReads, forgetBackendReads, classify } from './liveWorkspace'
+import { backendReadStats, backendRequest, BackendError, eligiblePeriod, failureKind, liveWorkspaceService, refreshPacing, reportingValuation, resetBackendReads, pinBackendReads, forgetBackendReads, classify, MAX_RANGE_DAYS } from './liveWorkspace'
 import { readValuation } from './live/contracts'
 import * as fx from './live/fixtures'
 
@@ -180,8 +180,11 @@ describe('eligible period', () => {
     expect(eligiblePeriod(two, 'USDC')).toEqual({ from: '2026-12-06T10:42:00.000Z', bounded: false })
   })
   it('is bounded to the backend range limit', () => {
-    const old = { ...v, cash: [{ ...v.cash[0], openingInventoryAt: '2024-01-01T00:00:00.000Z' }] }
-    expect(eligiblePeriod(old, 'USDC')).toEqual({ from: '2025-12-06T10:46:52.000Z', bounded: true })
+    // A multi-year history is analysed in full; only beyond the ten-year bound is the start moved.
+    const multiYear = { ...v, cash: [{ ...v.cash[0], openingInventoryAt: '2024-01-01T00:00:00.000Z' }] }
+    expect(eligiblePeriod(multiYear, 'USDC')).toEqual({ from: '2024-01-01T00:00:00.000Z', bounded: false })
+    const old = { ...v, cash: [{ ...v.cash[0], openingInventoryAt: '2010-01-01T00:00:00.000Z' }] }
+    expect(eligiblePeriod(old, 'USDC')).toEqual({ from: new Date(Date.parse(v.asOf) - MAX_RANGE_DAYS * 86_400_000).toISOString(), bounded: true })
   })
   it('is unavailable without an opening or with no elapsed time', () => {
     expect(eligiblePeriod({ ...v, cash: [{ ...v.cash[0], openingInventoryAt: null }] }, 'USDC')).toEqual({ from: null, reason: 'opening_inventory_unknown' })
@@ -198,7 +201,9 @@ describe('reporting currency', () => {
     const eur = await reportingValuation(live, 'EUR', t)
     expect(eur.reporting).toMatchObject({ currency: 'EUR', completeValue: '94.367285' })
     await reportingValuation(live, 'EUR', t)
-    expect(log.slice(before)).toEqual(['GET portfolios/' + fx.PORTFOLIO + '/tracking/valuation?currency=EUR'])
+    // A request-time valuation is read in another currency at its own instant, so both describe the same evidence.
+    const pinned = live.valuation.valuationClock === 'request_time' ? '&asOf=' + encodeURIComponent(live.valuation.asOf) : ''
+    expect(log.slice(before)).toEqual(['GET portfolios/' + fx.PORTFOLIO + '/tracking/valuation?currency=EUR' + pinned])
     const gbp = await reportingValuation(live, 'GBP', t)
     expect(gbp.reporting.completeValue).toBeNull() // no reference: unavailable, never converted at parity
     expect(await reportingValuation(live, 'USD', t)).toBe(live.valuation)

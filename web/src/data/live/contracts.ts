@@ -128,6 +128,18 @@ export function readValuation(raw: unknown): Valuation {
   }
 }
 
+/* ── Readiness (GET /portfolios/:id/tracking/readiness) ── */
+export type Readiness = { state: 'ready' | 'updating' | 'initial_sync' | 'temporary_interruption' | 'recovery_required' | 'unsupported'
+  asOf: string; held: number | null; markets: Record<string, number> | null; recovery: { pending: number; failed: number } | null }
+export function readReadiness(raw: unknown): Readiness {
+  const v = obj(raw, 'readiness')
+  const counts = (x: unknown) => isObj(x) ? Object.fromEntries(Object.entries(x).filter(([, n]) => typeof n === 'number')) as Record<string, number> : null
+  return { state: oneOf(v.state, ['ready', 'updating', 'initial_sync', 'temporary_interruption', 'recovery_required', 'unsupported'] as const, 'readiness.state'),
+    asOf: str(v.asOf, 'readiness.asOf'), held: typeof v.held === 'number' ? v.held : null, markets: counts(v.markets),
+    recovery: isObj(v.recovery) && typeof v.recovery.pending === 'number' && typeof v.recovery.failed === 'number'
+      ? { pending: v.recovery.pending, failed: v.recovery.failed } : null }
+}
+
 /* ── Scope discovery (GET /portfolios/:id/analytics/scope) ── */
 export interface Scope { status: 'available' | 'partial'; accounts: { id: string; venue: string; assets: string[] }[] }
 export function readScope(raw: unknown): Scope {

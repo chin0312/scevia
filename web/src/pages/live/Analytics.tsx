@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
+import { MAX_RANGE_DAYS } from '../../data/liveWorkspace'
 import { SectionRail, useHashScroll, type RailSection } from '../../components/shell'
 import { Button, Delta, PageHead } from '../../components/ui'
 import { PeriodControl, isCustom, type PeriodValue } from '../../components/PeriodControl'
@@ -14,7 +15,7 @@ import { periodStart } from './Consolidated'
 import { LiveAttribution } from './Attribution'
 import { LivePerformanceReport, PerformanceDetails, change, monthsOf, reportPoints, type ReportPoint } from './Report'
 import { useBenchmarks } from './Benchmarks'
-import { ALL_ASSETS, LiveNotices, day, num, reporting, setScopeChoice, useLive, useRead, useScope } from './common'
+import { LiveNotices, day, num, reporting, useLive, useRead, useScope } from './common'
 
 const RAIL: RailSection[] = [
   { id: 'performance', label: 'Performance', icon: 'trend' },
@@ -46,7 +47,7 @@ export default function LiveAnalytics() {
   const range = useMemo(() => {
     if (isCustom(period)) { const from = iso(period.start) < (start ?? '') ? start! : iso(period.start); const to = period.end >= today ? asOf : iso(period.end, true); return { from, to } }
     const from = periodStart(period, asOf, start)
-    const earliest = new Date(Date.parse(asOf) - 365 * 86_400_000).toISOString()
+    const earliest = new Date(Date.parse(asOf) - MAX_RANGE_DAYS * 86_400_000).toISOString()
     const bounded = from && from < earliest ? earliest : from
     return { from: knownInception && start && bounded && bounded < start ? start : bounded, to: asOf }
   }, [period, asOf, start, today, knownInception])
@@ -86,8 +87,8 @@ export default function LiveAnalytics() {
   const capital = r.value && r.value.flowCount === 0 && range.from === start ? num(r.value.openingValue) : null
 
   // Benchmarks follow the report's period and currency; the selection survives a change of period.
-  const benchmark = useBenchmarks({ portfolioId: live.portfolioId, from: range.from, to: range.to, currency, whole: !venue, revision,
-    onRange: (f, t) => setPeriod({ start: f < first ? first : f, end: t > today ? today : t }), onWhole: () => setScopeChoice(live.portfolioId, ALL_ASSETS) })
+  const benchmark = useBenchmarks({ portfolioId: live.portfolioId, from: range.from, to: range.to, currency, venue: venue ?? null, revision,
+    onRange: (f, t) => setPeriod({ start: f < first ? first : f, end: t > today ? today : t }) })
   const tradingAmounts = summary.value?.tradingRealized
   const priorAmounts = priorTrading.value?.tradingRealized
   const netPnl = num(tradingAmounts?.net)
@@ -134,12 +135,12 @@ export default function LiveAnalytics() {
           actions={<>{control}<Button icon="compare" variant={compare ? undefined : 'ghost'} disabled={!prior} title={prior ? undefined : 'Your history doesn’t cover a full prior period'} onClick={() => setCompareOn((c) => !c)}>{!prior ? 'No prior period' : compare ? 'Comparing to prior' : 'Compare to prior'}</Button></>} />
         <LiveNotices live={live} />
         <div className="period-row"><PeriodControl value={period} onChange={setPeriod} bounds={{ start: first, end: today, available, allLabel: undefined }} />
-          {start && <span className="t3 history-from">{period === 'All' && range.from && range.from > start ? 'Trading statistics use all recorded history. Valuation reports cover up to one year.' : `History from ${day(start, { month: 'short', day: 'numeric', year: 'numeric' })}`}</span>}</div>
+          {start && <span className="t3 history-from">{period === 'All' && range.from && range.from > start ? 'Trading statistics use all recorded history. Valuation reports cover up to ten years.' : `History from ${day(start, { month: 'short', day: 'numeric', year: 'numeric' })}`}</span>}</div>
         <section className="anchor section-stack" id="performance" aria-label="Performance">
           {!range.from || range.from >= range.to ? <p className="summary">Portfolio and trading reports appear when there is activity across a period you can review.</p>
             : r.loading && !summary.value ? <div className="card"><div className="card-b"><div className="skeleton" style={{ height: 'var(--space-12)' }} aria-busy="true" aria-label="Loading performance" /></div></div>
             : r.error && !summary.value ? <div className="card"><div className="card-b"><p className="unavailable" role="status">Performance unavailable. {r.error} <button type="button" className="link" onClick={r.retry}>Try again</button></p></div></div>
-            : (r.value || summary.value) && <LivePerformanceReport cutoff={range.to} rp={r.value} earlierDrawdown={earlier.value?.maximumDrawdown != null && drawdownThrough ? { value: earlier.value.maximumDrawdown, through: drawdownThrough } : null} trading={summary.value?.reporting?.statistics} direction={summary.value?.direction} tradingRealized={summary.value?.tradingRealized}
+            : (r.value || summary.value) && <LivePerformanceReport cutoff={range.to} rp={r.value} earlierDrawdown={earlier.value?.maximumDrawdown != null && drawdownThrough ? { value: earlier.value.maximumDrawdown, through: drawdownThrough } : null} trading={summary.value?.reporting?.statistics} direction={summary.value?.direction} tradingRealized={summary.value?.tradingRealized} tradingLoading={summary.loading}
                 pts={pts} priorTrading={priorAmounts} compare={compare} money={money} smoney={smoney} capital={capital}
                 custom={isCustom(period)} onRange={(f, t) => setPeriod({ start: f < first ? first : f, end: t > today ? today : t })} onReset={() => setPeriod(lastPreset.current)}
                 onMonth={(m) => setPeriod({ start: `${m}-01` < first ? first : `${m}-01`, end: (() => { const e = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).toISOString().slice(0, 10); return e > today ? today : e })() })}

@@ -4,6 +4,7 @@
    The default scope is the whole portfolio: aggregate figures are the backend's reporting-currency results
    (consolidated reporting performance with tracked holdings per point, allocation history per instrument, resolved
    positions); rows stay in their own settlement asset and are never summed here. */
+import { MAX_RANGE_DAYS } from '../../data/liveWorkspace'
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { LivePositionDetail } from './PositionDetail'
@@ -27,7 +28,7 @@ import { fmtRatio } from '../../lib/format'
 import { count, joinList } from '../../lib/text'
 import { useSettings } from '../../lib/settings'
 import { useActiveWorkspace } from '../../lib/workspaceContext'
-import { LiveNotices, Unavailable, contract, day, heldTitle, instant, marketTitle, native, num, pricePlaces, reporting, useBareEventNames, useLive, useRead, useReportingValuation, useScope, venueName } from './common'
+import { LiveNotices, Unavailable, carriedNote, contract, day, heldTitle, instant, marketTitle, native, num, pricePlaces, reporting, useBareEventNames, useLive, useRead, useReportingValuation, useScope, venueName } from './common'
 
 const RAIL: RailSection[] = [
   { id: 'summary', label: 'Summary', icon: 'home' },
@@ -87,8 +88,8 @@ export default function LiveOverview() {
   const periodAmounts = (beginsAtInception ? trading : periodTrading).value?.tradingRealized
   // The summary covers the selected period (never a remembered visit): what changed from its start to the cutoff.
   const since = from ?? start ?? v.asOf
-  const reportingFrom = (f: string | null) => f && Date.parse(v.asOf) - Date.parse(f) >= 366 * DAY
-    ? new Date(Date.parse(v.asOf) - 365 * DAY).toISOString() : f
+  const reportingFrom = (f: string | null) => f && Date.parse(v.asOf) - Date.parse(f) > MAX_RANGE_DAYS * DAY
+    ? new Date(Date.parse(v.asOf) - MAX_RANGE_DAYS * DAY).toISOString() : f
   const rpQ = (f: string | null) => (f ? JSON.stringify(['rp', live.portfolioId, v.asOf, f, cur, revision]) : null)
   const consolidated = useRead(rpQ(reportingFrom(from)), () => readReportingPerformance(live.portfolioId, { from: reportingFrom(from)!, asOf: v.asOf, currency: cur }))
   const lifetime = useRead(rpQ(reportingFrom(allFrom)), () => readReportingPerformance(live.portfolioId, { from: reportingFrom(allFrom)!, asOf: v.asOf, currency: cur }))
@@ -269,7 +270,7 @@ export default function LiveOverview() {
               </div>
               <div className="hero-chart">
                 {tab === 'Net P&L' ? pnlPts.filter((point) => point.v !== null).length > 1 ? <TimeChart label="Cumulative net P&L" series={[{ id: 'net', label: 'Net P&L', color: 'var(--color-text-primary)', points: pnlPts }]}
-                    h={200} yFmt={(value) => reporting(value, cur)} readout={(at) => <><div className="t3">{day(at)}</div><b>{tradingMoney(periodAmounts?.netPoints.find((point) => point.at === at)?.amount)}</b></>} />
+                    h={200} yFmt={(value) => reporting(value, cur)} readout={(at) => { const point = periodAmounts?.netPoints.find((row) => row.at === at); return <><div className="t3">{period === '1D' ? instant(at) : day(at)}</div><b>{tradingMoney(point?.amount)}</b>{point && carriedNote(point)}</> }} />
                   : scopeForPnl.loading ? <div className="skeleton" style={{ height: 'var(--space-12)' }} aria-busy="true" aria-label="Loading net P&L" />
                   : scopeForPnl.error ? <p className="t3">Couldn’t load Net P&amp;L. <button type="button" className="link" onClick={scopeForPnl.retry}>Try again</button></p>
                   : <p className="t3">Net P&amp;L needs prices and cost basis at the period boundaries.</p>

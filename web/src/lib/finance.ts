@@ -61,10 +61,10 @@ function pathPrice(id: string, from: string, p0: number, to: string, p1: number,
 }
 export interface SeriesPoint { date: string; deposits: number; netPnl: number; value: number }
 /* ───────────── Periods ───────────── */
-export const PERIODS = ['1W', '1M', '3M', '6M', 'YTD', '1Y', 'All'] as const
+export const PERIODS = ['1D', '1W', '1M', '3M', '6M', 'YTD', '1Y', 'All'] as const
 export type Period = (typeof PERIODS)[number]
 export interface Range { start: string; end: string }
-const DAYS: Partial<Record<Period, number>> = { '1W': 7, '1M': 30, '3M': 91, '6M': 182, '1Y': 365 }
+const DAYS: Partial<Record<Period, number>> = { '1D': 1, '1W': 7, '1M': 30, '3M': 91, '6M': 182, '1Y': 365 }
 const fmtLong = (d: string) => fmtDate(d, { month: 'short', day: 'numeric', year: 'numeric' })
 export interface PeriodStats {
   /** netPnl = realized + unrealizedChange. Fees on fills of open positions are inside unrealizedChange (they are part

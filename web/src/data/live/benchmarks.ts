@@ -66,8 +66,8 @@ export async function searchBenchmarks(q: string, transport: typeof fetch = fetc
   return (isObj(r) && Array.isArray(r.items) ? r.items : []).map(hit).filter((x): x is BenchmarkHit => !!x)
 }
 
-export async function readBenchmarkComparison(portfolioId: string, q: { from: string; asOf: string; currency: string; ids: string[] }, transport: typeof fetch = fetch): Promise<BenchmarkComparison> {
-  const p = new URLSearchParams({ from: q.from, asOf: q.asOf, currency: q.currency, ids: q.ids.join(',') })
+export async function readBenchmarkComparison(portfolioId: string, q: { from: string; asOf: string; currency: string; ids: string[]; venue?: string | null }, transport: typeof fetch = fetch): Promise<BenchmarkComparison> {
+  const p = new URLSearchParams({ from: q.from, asOf: q.asOf, currency: q.currency, ids: q.ids.join(','), ...(q.venue ? { venue: q.venue } : {}) })
   p.sort()
   const path = `portfolios/${encodeURIComponent(portfolioId)}/analytics/benchmark-comparison?${p}`
   const r = await backendRequest(path, undefined, transport)

@@ -31,6 +31,7 @@ import {
 import type { ValuedHolding } from '../../data/live/contracts'
 import { readLiveMarket } from '../../data/live/marketDetail'
 import { contract, day, instant, native, num, pricePlaces, venueName } from './common'
+import { useReporting } from '../../lib/reporting'
 
 /** Contracts to at most four decimals (the backend keeps the exact decimal). */
 const qty = (d: string | null) => { const n = num(d); return n == null ? '—' : n.toLocaleString('en-US', { maximumFractionDigits: 4 }) }
@@ -78,7 +79,9 @@ export function ReplayCard({ holdings, asset, asOf, names, markets }: { holdings
   const [mode, setMode] = useState<Mode>('Research')
   const [from, setFrom] = useState(() => new Date(Date.parse(cutoff) - 60 * 86_400_000).toISOString().slice(0, 10))
   const [through, setThrough] = useState(() => cutoff.slice(0, 10))
-  const [currency, setCurrency] = useState('USD')
+  // A replay reports in the workspace's reporting currency unless one settlement asset is chosen explicitly.
+  const { currency: reportingCurrency } = useReporting()
+  const [currency, setCurrency] = useState<string>(reportingCurrency)
   const [buckets, setBuckets] = useState<Bucket[]>(() => [{ id: 'b1', venue: Object.entries(VENUE_ASSET).find(([, a]) => a === asset)?.[0] ?? 'polymarket', asset: VENUE_ASSET[Object.entries(VENUE_ASSET).find(([, a]) => a === asset)?.[0] ?? 'polymarket'], capital: '1000' }])
   const [positions, setPositions] = useState<Pos[]>([])
   const [allowWindow, setAllowWindow] = useState(false)
@@ -151,7 +154,7 @@ export function ReplayCard({ holdings, asset, asOf, names, markets }: { holdings
           <span className="tool">Mode<Seg label="Replay mode" options={['Research', 'Knowledge at the time'] as const} value={mode} onChange={setMode} /></span>
           <label className="tool">From<input className="text-input" type="date" value={from} max={through} onChange={(e) => setFrom(e.target.value)} aria-invalid={!rangeOk} /></label>
           <label className="tool">Through<input className="text-input" type="date" value={through} max={cutoff.slice(0, 10)} onChange={(e) => setThrough(e.target.value)} aria-invalid={!rangeOk} /></label>
-          <label className="tool">Report in<select className="select" value={currency} onChange={(e) => setCurrency(e.target.value)}>{['USD', ...new Set(buckets.map((b) => b.asset))].filter((x, i, a) => a.indexOf(x) === i).map((c) => <option key={c} value={c}>{c}</option>)}</select></label>
+          <label className="tool">Report in<select className="select" value={currency} onChange={(e) => setCurrency(e.target.value)}>{[reportingCurrency, 'USD', ...new Set(buckets.map((b) => b.asset))].filter((x, i, a) => a.indexOf(x) === i).map((c) => <option key={c} value={c}>{c}</option>)}</select></label>
         </div>
         <p className="t3">{mode === 'Research' ? 'Research: values use the references recorded for each date, including later corrections.' : 'Knowledge at the time: each date uses only what was published by then.'}</p>
 

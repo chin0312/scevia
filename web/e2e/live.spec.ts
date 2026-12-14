@@ -206,7 +206,8 @@ test('reporting currency: backend FX per currency, no figure or zero P&L without
   await page.getByLabel('Reporting currency').selectOption('EUR')
   await page.getByRole('button', { name: 'Done' }).click()
   await expect(page.locator('.hero-fig')).toHaveText('€94.37EUR')
-  expect(calls).toContain(`GET portfolios/${fx.PORTFOLIO}/tracking/valuation?currency=EUR`)
+  // The converted read is pinned to the USD read's instant so both describe the same evidence.
+  expect(calls.some((c) => c.startsWith(`GET portfolios/${fx.PORTFOLIO}/tracking/valuation?currency=EUR`))).toBe(true)
   await page.getByRole('button', { name: 'Settings' }).click()
   await page.getByLabel('Reporting currency').selectOption('GBP')
   await page.getByRole('button', { name: 'Done' }).click()
@@ -246,6 +247,8 @@ test('Analytics: the attribution bridge comes from the same trading results as A
   await expect(page.locator('#highlights .hl-tile').first()).toContainText('−$1.23')
   await expect(attr.getByRole('group', { name: 'Net P&L bridge' }).or(attr.locator('.attr-bridge'))).toContainText('−$1.23')
   await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Overview' }).click()
+  // Analytics has its own Net P&L tab: wait for Overview's hero before choosing its chart.
+  await expect(page.locator('.hero-fig')).toHaveText('$99.21USD')
   await page.getByRole('tab', { name: 'Net P&L' }).click()
   await expect(page.locator('.hero-fig')).toHaveText('−$1.23USD')
   await expect(page.getByRole('img', { name: 'Cumulative net P&L' })).toBeVisible()
@@ -361,7 +364,8 @@ test('Analytics: older history loads only through the annual calendar and drills
   })
   await openDemo(page, '/analytics')
   await page.getByRole('radio', { name: 'All', exact: true }).click()
-  await expect(page.getByText('Trading statistics use all recorded history.', { exact: false })).toBeVisible()
+  // Valuation reports now cover the whole history (segmented up to ten years), so All starts at the first record.
+  await expect(page.getByText('History from Jan 1, 2024', { exact: false })).toBeVisible()
   const calendar = page.locator('#pnl-calendar')
   await expect(calendar.getByRole('radio', { name: 'Daily' })).toBeChecked()
   expect(calls.some((call) => call.includes('/analytics/realized-periods'))).toBe(false)

@@ -27,6 +27,14 @@ export const venueName = (v: string) => VENUE[v] ?? v
 export const day = (t: string | null, opts: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', year: 'numeric' }) => (t && Number.isFinite(Date.parse(t)) ? new Date(t).toLocaleDateString('en-US', { ...opts, timeZone: 'UTC' }) : 'Unavailable')
 /** A backend timestamp with its UTC time ("Dec 6, 2026, 10:46 UTC"). */
 export const instant = (t: string | null) => (t && Number.isFinite(Date.parse(t)) ? `${day(t)}, ${new Date(t).toISOString().slice(11, 16)} UTC` : 'Unavailable')
+/** Discloses a chart point valued with carried-forward references (the documented last-observation policy): how many
+ *  holdings used a reference past its freshness window, and how many were older than 7 days. Nothing when all current. */
+export function carriedNote(point: { carried?: number; stale?: number }) {
+  const carried = point.carried ?? 0, stale = point.stale ?? 0
+  if (!carried && !stale) return null
+  const plural = (n: number) => `${n} holding${n === 1 ? '' : 's'}`
+  return <div className="t3">{[carried ? `${plural(carried)} at the last reference` : '', stale ? `${plural(stale)} older than 7 days` : ''].filter(Boolean).join(', ')}</div>
+}
 /** Chart axis values for an amount in its own asset (the chart names the asset). */
 export const axis = (x: number) => x.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
