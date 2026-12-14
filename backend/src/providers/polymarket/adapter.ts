@@ -5,6 +5,9 @@ import { z } from 'zod'
 import { normalizedRecordSchema, type EntityCoverageReport, type NormalizedRecord, type ProviderCapabilities } from '../../domain/model.js'
 import { ProviderAdapterError, type FetchPageRequest, type ProviderAdapter, type ProviderPage } from '../adapter.js'
 import { decimalString, PolymarketHttpClient, PolymarketRequestError } from './http.js'
+import { PolygonPositionLedger, baseUnits, polygonPositionManager } from './position-ledger.js'
+import { positionTransactionSchema, resolutionEvidence, resolutionEvidenceSchema, verifyPositionTransaction,
+  type PositionTransactionEvidence, type ResolutionEvidence } from './position-evidence.js'
 
 const ADDRESS_PATTERN = /^0x[0-9a-fA-F]{40}$/
 const TOKEN_ID_PATTERN = /^\d{1,100}$/
@@ -12,6 +15,22 @@ const PAGE_SIZE = 100
 /** Trades per page when each transaction's receipt is verified: the receipt reads must fit one page's time budget. */
 const VERIFIED_TRADES_PAGE_SIZE = 25
 const RECEIPT_CONCURRENCY = 8
+/** Activity and resolution rows per page when position conversions and settlements are verified on chain. */
+const VERIFIED_POSITION_PAGE_SIZE = 10
+/** On-chain work per page, so each page stays well inside the page timeout; the rest is read on a later page or pass. */
+const POSITION_CHAIN_BUDGET_MS = 6_000
+/** Time a page keeps after its chain work for metadata reads and returning. */
+const POSITION_CHAIN_MARGIN_MS = 1_500
+const chainBudget = (request: FetchPageRequest) => Math.min(POSITION_CHAIN_BUDGET_MS, (request.deadline ?? Number.POSITIVE_INFINITY) - Date.now() - POSITION_CHAIN_MARGIN_MS)
+const POSITION_CONVERSIONS = new Set(['REDEEM', 'SPLIT', 'MERGE', 'DEPOSIT', 'WITHDRAWAL'])
+/** Activity verification version: 2 adds deposits and withdrawals, so a window saved at 1 is read again once. */
+const ACTIVITY_VERIFICATION = 2
+const RESOLUTION_RETRY = 'again:'
+const RESOLUTION_CLOSED = 'closed:'
+const RESOLUTION_CONCURRENCY = 2
+const RESOLUTION_MIN_BUDGET_MS = 1000
+/** A page to read again; the attempt time keeps the cursor advancing. */
+const retryCursor = (cursor: string | null) => `${RESOLUTION_RETRY}${Date.now()}:${cursor ?? ''}`
 const HISTORY_OVERLAP_SECONDS = 7 * 24 * 60 * 60
 
 const envelopeSchema = z.object({
@@ -26,11 +45,16 @@ const tokenEnvelopeSchema = z.object({
 interface TimeWindow {
   start: number
   end: number
-  /** Trades: the window was read with on-chain fill verification. */
-  verified?: true
+  /** The window was read with on-chain verification, at this version (`true` is version 1). Trades verify fills (1);
+   *  activity verifies conversions (1) and, from version 2, deposits and withdrawals. */
+  verified?: true | number
   /** Trades: the earliest fill time whose verification a later pass must retry (not yet finalized, chain unreadable). */
   hold?: number
 }
+
+const resolvedHoldingSchema = z.object({ ledger: z.enum(['ctf', 'pm']), quantity: z.string().regex(/^\d{1,40}\.\d{6}$/),
+  finalizedBlock: z.string().regex(/^\d{1,20}$/), finalizedBlockHash: z.string().regex(/^0x[0-9a-f]{64}$/), resolution: resolutionEvidenceSchema }).strict()
+type ResolvedHolding = z.infer<typeof resolvedHoldingSchema>
 
 const chainEvidenceSchema: z.ZodType<OrderFillEvidence> = z.union([
   z.object({ status: z.literal('verified'), blockNumber: z.string().regex(/^\d{1,20}$/), blockHash: z.string().regex(/^0x[0-9a-f]{64}$/),
@@ -41,13 +65,17 @@ const chainEvidenceSchema: z.ZodType<OrderFillEvidence> = z.union([
 ])
 
 interface PagePayload {
-  stream: 'positions' | 'closed_positions' | 'trades' | 'activity'
+  stream: 'positions' | 'closed_positions' | 'trades' | 'activity' | 'polygon_resolutions'
   positionStatus?: 'OPEN' | 'CLOSED'
   rows: Record<string, unknown>[]
   tokenRows: Record<string, unknown>[]
   retrievedAt: string
   /** Trades: finalized-receipt evidence of the wallet's order fills, by transaction hash. */
   chain?: Record<string, OrderFillEvidence>
+  /** Activity: verified REDEEM, SPLIT and MERGE transactions, by transaction hash. */
+  positionChain?: Record<string, PositionTransactionEvidence>
+  /** Resolutions: resolved positions the wallet still holds in a finalized block, by token id. */
+  resolutions?: Record<string, ResolvedHolding>
 }
 
 export class PolymarketAdapter implements ProviderAdapter {
@@ -100,8 +128,19 @@ export class PolymarketAdapter implements ProviderAdapter {
     incrementalSync: 'supported',
   }
 
+  private readonly ledger?: PolygonPositionLedger
+
   constructor(private readonly client = new PolymarketHttpClient(), private readonly collateral?: PolymarketCollateralReader) {
     if (collateral) {
+      this.ledger = new PolygonPositionLedger(collateral)
+      // Redemptions and resolutions are settled from the outcome-token ledgers; splits and merges convert collateral.
+      this.capabilities.operations.settlements = 'supported'
+      const activity = this.capabilities.streams.find((stream) => stream.name === 'activity')!
+      activity.auxiliaryEntities = ['settlements']
+      activity.referenceEntities = ['markets']
+      // Before trade history: whether a held position has already resolved decides what's open now.
+      this.capabilities.streams.splice(this.capabilities.streams.findIndex((stream) => stream.name === 'trades'), 0,
+        { name: 'polygon_resolutions', entities: ['settlements'], referenceEntities: ['markets'], strategy: 'full_refresh', snapshotSemantics: {}, current: true })
       this.capabilities.operations.cash_balances = 'supported'
       this.capabilities.streams.unshift({ name: 'polygon_pusd_balance', entities: ['cash_balances'], strategy: 'full_refresh',
         snapshotSemantics: { cash_balances: 'complete' } })
@@ -122,6 +161,7 @@ export class PolymarketAdapter implements ProviderAdapter {
       if (request.streamName === 'positions' || request.streamName === 'closed_positions') return await this.fetchPositions(request)
       if (request.streamName === 'trades') return await this.fetchTrades(request)
       if (request.streamName === 'activity') return await this.fetchActivity(request)
+      if (request.streamName === 'polygon_resolutions' && this.ledger) return await this.fetchResolutions(request)
       throw new ProviderAdapterError('unknown_polymarket_stream', false)
     } catch (error) {
       if (error instanceof ProviderAdapterError) throw error
@@ -135,12 +175,14 @@ export class PolymarketAdapter implements ProviderAdapter {
   normalizePage(page: ProviderPage, streamName: string): NormalizedRecord[] {
     if (streamName === 'polygon_pusd_balance') return z.array(normalizedRecordSchema).parse(page.payload)
     const parsedPayload = z.object({
-      stream: z.enum(['positions', 'closed_positions', 'trades', 'activity']),
+      stream: z.enum(['positions', 'closed_positions', 'trades', 'activity', 'polygon_resolutions']),
       positionStatus: z.enum(['OPEN', 'CLOSED']).optional(),
       rows: z.array(z.record(z.string(), z.unknown())).max(PAGE_SIZE),
       tokenRows: z.array(z.record(z.string(), z.unknown())).max(PAGE_SIZE * 4),
       retrievedAt: z.string().datetime({ offset: true }),
       chain: z.record(z.string().regex(/^0x[0-9a-f]{64}$/), chainEvidenceSchema).optional(),
+      positionChain: z.record(z.string().regex(/^0x[0-9a-f]{64}$/), positionTransactionSchema).optional(),
+      resolutions: z.record(z.string().regex(TOKEN_ID_PATTERN), resolvedHoldingSchema).optional(),
     }).strict().safeParse(page.payload)
     if (!parsedPayload.success || parsedPayload.data.stream !== streamName) {
       throw new ProviderAdapterError('invalid_provider_payload', false)
@@ -150,7 +192,18 @@ export class PolymarketAdapter implements ProviderAdapter {
     let sourceRowsRetained = 0
     let invalidRecords = 0
 
-    if (streamName === 'positions' || streamName === 'closed_positions') {
+    if (streamName === 'polygon_resolutions') {
+      const resolutions = parsedPayload.data.resolutions ?? {}
+      for (const row of rows) {
+        const tokenId = nonEmptyString(row.token_id)
+        const holding = tokenId ? resolutions[tokenId] : undefined
+        const market = holding ? marketFromPosition(row) : null
+        if (!holding || !market || nonEmptyString(row.condition_id)?.toLowerCase() !== holding.resolution.condition) continue
+        records.push(market, resolutionSettlement(holding.resolution, holding.quantity,
+          { source: 'finalized_balance', block: holding.finalizedBlock, blockHash: holding.finalizedBlockHash }, nonEmptyString(row.condition_id)!))
+        sourceRowsRetained += 1
+      }
+    } else if (streamName === 'positions' || streamName === 'closed_positions') {
       for (const row of rows) {
         const historical = streamName === 'closed_positions'
           || parsedPayload.data.positionStatus === 'CLOSED'
@@ -219,8 +272,24 @@ export class PolymarketAdapter implements ProviderAdapter {
         }
       }
     } else {
+      const positionChain = parsedPayload.data.positionChain ?? {}
+      const tokensById = new Map(tokenRows.flatMap((token) => {
+        const tokenId = nonEmptyString(token.token_id)
+        return tokenId ? [[tokenId, token] as const] : []
+      }))
+      const verifiedTransactions = new Map<string, boolean>()
       for (const row of rows) {
         const type = nonEmptyString(row.type)?.toUpperCase().slice(0, 64)
+        const hash = nonEmptyString(row.transaction_hash)?.toLowerCase()
+        const evidence = type && POSITION_CONVERSIONS.has(type) && hash ? positionChain[hash] : undefined
+        if (hash && evidence?.status === 'verified') {
+          if (!verifiedTransactions.has(hash)) {
+            const built = positionRecords(evidence, tokensById)
+            verifiedTransactions.set(hash, built !== null)
+            if (built) records.push(...built)
+          }
+          if (verifiedTransactions.get(hash)) { sourceRowsRetained += 1; continue }
+        }
         if (!type) {
           const unresolved = hasRetainableSourceEvidence(row)
             ? activityFactFromRow(row, 'unresolved', 'activity_type_missing', 'activity', 'UNKNOWN_ACTIVITY')
@@ -309,7 +378,7 @@ export class PolymarketAdapter implements ProviderAdapter {
   }
 
   private async fetchTrades(request: FetchPageRequest): Promise<ProviderPage> {
-    const window = windowForRequest(request, new Date(), !!this.collateral)
+    const window = windowForRequest(request, new Date(), this.collateral ? 1 : 0)
     const query = new URLSearchParams({
       user: request.externalAccountId.toLowerCase(),
       limit: String(this.collateral ? VERIFIED_TRADES_PAGE_SIZE : PAGE_SIZE),
@@ -415,10 +484,10 @@ export class PolymarketAdapter implements ProviderAdapter {
   }
 
   private async fetchActivity(request: FetchPageRequest): Promise<ProviderPage> {
-    const window = windowForRequest(request, new Date(), false)
+    const window = windowForRequest(request, new Date(), this.ledger ? ACTIVITY_VERIFICATION : 0)
     const query = new URLSearchParams({
       user: request.externalAccountId.toLowerCase(),
-      limit: String(PAGE_SIZE),
+      limit: String(this.ledger ? VERIFIED_POSITION_PAGE_SIZE : PAGE_SIZE),
       exclude_deposits_withdrawals: 'false',
       start: String(window.start),
       end: String(window.end),
@@ -427,18 +496,152 @@ export class PolymarketAdapter implements ProviderAdapter {
     const envelope = envelopeSchema.parse(await this.client.getData('activity', query, request.signal))
     const returnedRows = envelope.data ?? []
     const { rows, excludedRecords } = validateAccountRows(returnedRows, request.externalAccountId)
+    const positionChain = this.ledger ? await this.positionEvidence(rows, request) : undefined
+    // Tokens of verified transactions need their market (both outcomes) registered with the settlement or conversion.
+    const tokenRows = positionChain ? await this.tokenPairs(Object.values(positionChain).flatMap((item) => item.status !== 'verified' ? []
+      : item.kind === 'redeem' ? item.legs.map((leg) => leg.resolution.token) : item.kind === 'split' || item.kind === 'merge' ? [item.primary, item.counter] : []), request.signal) : []
+    // A conversion that can't be verified yet holds the next pass's start at or before it, so it is read again.
+    const retry = positionChain ? rows.flatMap((row) => {
+      const type = nonEmptyString(row.type)?.toUpperCase()
+      const hash = nonEmptyString(row.transaction_hash)?.toLowerCase()
+      const time = Number(row.timestamp)
+      return type && POSITION_CONVERSIONS.has(type) && !((type === 'DEPOSIT' || type === 'WITHDRAWAL') && nativeActivityId(row)) && hash && Number.isSafeInteger(time)
+        && (!positionChain[hash] || positionChain[hash]!.status === 'not_finalized') ? [time] : []
+    }) : []
+    const hold = retry.length ? Math.min(window.hold ?? Number.MAX_SAFE_INTEGER, ...retry) : window.hold
     return {
       payload: {
-        stream: 'activity', rows, tokenRows: [], retrievedAt: new Date().toISOString(),
+        stream: 'activity', rows, tokenRows, retrievedAt: new Date().toISOString(), ...(positionChain ? { positionChain } : {}),
       } satisfies PagePayload,
       nextCursor: envelope.pagination?.next_cursor ?? null,
-      checkpoint: JSON.stringify(window),
+      checkpoint: JSON.stringify({ ...window, ...(hold !== undefined ? { hold } : {}) }),
       diagnostics: { upstreamRowsReceived: returnedRows.length, excludedRecords },
       coverage: {
         activity: partialCoverage(excludedRecords > 0 ? 'account_identity_mismatch' : 'provider_activity_id_not_exposed'),
         cash_movements: partialCoverage('provider_cash_asset_identity_unavailable'),
       },
     }
+  }
+
+  /** Finalized-ledger evidence for the page's REDEEM, SPLIT and MERGE transactions, within the page's chain budget. A
+   *  transaction left out (budget, unreadable endpoint) stays unverified and is read again on a later pass. */
+  private async positionEvidence(rows: Record<string, unknown>[], request: FetchPageRequest) {
+    const evidence: Record<string, PositionTransactionEvidence> = {}
+    const transactions = new Map<string, { type: string; conditions: Set<string>; amount?: string }>()
+    for (const row of rows) {
+      const type = nonEmptyString(row.type)?.toUpperCase()
+      const hash = nonEmptyString(row.transaction_hash)?.toLowerCase()
+      if (!type || !POSITION_CONVERSIONS.has(type) || !hash || !/^0x[0-9a-f]{64}$/.test(hash)) continue
+      // A cash row with a provider id keeps that identity; only rows without one are identified by their transaction.
+      if ((type === 'DEPOSIT' || type === 'WITHDRAWAL') && nativeActivityId(row)) continue
+      const item = transactions.get(hash) ?? { type, conditions: new Set<string>() }
+      if (item.type !== type || (item.amount !== undefined && (type === 'DEPOSIT' || type === 'WITHDRAWAL'))) { evidence[hash] = { status: 'failed', reason: 'polygon_conversion_types_mixed' }; continue }
+      if (type === 'DEPOSIT' || type === 'WITHDRAWAL') {
+        const amount = decimalString(row.usdc_size)
+        if (amount !== null) item.amount = amount
+      }
+      const condition = nonEmptyString(row.condition_id)
+      if (condition) item.conditions.add(condition)
+      transactions.set(hash, item)
+    }
+    if (!transactions.size) return evidence
+    const started = Date.now()
+    const budget = chainBudget(request)
+    if (budget <= 0) return evidence
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(budget)])
+    let finalized: { number: bigint; hash: string }
+    try { finalized = await this.ledger!.finalized(signal) } catch { return evidence }
+    // Cash movements need one receipt each; conversions may need the ledger's results, so they're checked after.
+    const cash = (type: string) => type === 'DEPOSIT' || type === 'WITHDRAWAL' ? 0 : 1
+    for (const [hash, item] of [...transactions].sort(([, left], [, right]) => cash(left.type) - cash(right.type))) {
+      if (evidence[hash] || Date.now() - started > budget || signal.aborted) continue
+      try {
+        evidence[hash] = await verifyPositionTransaction(this.ledger!, request.externalAccountId, hash, item.type as 'REDEEM' | 'SPLIT' | 'MERGE' | 'DEPOSIT' | 'WITHDRAWAL',
+          [...item.conditions], finalized, signal, item.amount)
+      } catch { /* unreadable now: read again on a later pass */ }
+    }
+    return evidence
+  }
+
+  /** Resolved positions the wallet still holds: each is settled from its finalized ledger balance and the ledger's
+   *  result. A position whose result isn't stored yet, or that the wallet no longer holds, adds nothing. */
+  private async fetchResolutions(request: FetchPageRequest): Promise<ProviderPage> {
+    // `again:` re-reads a page whose rows weren't all checked within the run's time (or through a transient RPC failure).
+    let cursor = request.cursor
+    while (cursor?.startsWith(RESOLUTION_RETRY)) cursor = /^again:\d*:?(.*)$/s.exec(cursor)?.[1] || null
+    // Two passes: redeemable positions, then closed positions that still leave a balance (a residual share the
+    // provider lists as closed: it's still held, and settles with its market).
+    const closed = cursor?.startsWith(RESOLUTION_CLOSED) ?? false
+    const pageCursor = closed ? cursor!.slice(RESOLUTION_CLOSED.length) || null : cursor
+    const query = new URLSearchParams({ user: request.externalAccountId.toLowerCase(), limit: String(VERIFIED_POSITION_PAGE_SIZE), status: closed ? 'CLOSED' : 'REDEEMABLE',
+      sort_by: 'TIMESTAMP', sort_direction: 'DESC', filter_type: 'TOKENS', filter_amount: '0' })
+    // v2 accepts `include_archived` only for open-lifecycle statuses.
+    if (!closed) query.set('include_archived', 'true')
+    if (request.deadline !== undefined && chainBudget(request) < RESOLUTION_MIN_BUDGET_MS) {
+      // Too little of the run is left to check a row: let the run reach its deadline and resume this page next time.
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, Math.max(0, request.deadline! - Date.now()))
+        request.signal.addEventListener('abort', () => { clearTimeout(timer); resolve() }, { once: true })
+      })
+      return { payload: { stream: 'polygon_resolutions', rows: [], tokenRows: [], retrievedAt: new Date().toISOString(), resolutions: {} } satisfies PagePayload,
+        nextCursor: retryCursor(cursor), checkpoint: null, diagnostics: { upstreamRowsReceived: 0, excludedRecords: 0 },
+        coverage: { settlements: partialCoverage('polygon_resolution_pending') } }
+    }
+    if (pageCursor) query.set('cursor', pageCursor)
+    const envelope = envelopeSchema.parse(await this.client.getData('positions', query, request.signal))
+    const returnedRows = envelope.data ?? []
+    const validated = validateAccountRows(returnedRows, request.externalAccountId)
+    const excludedRecords = validated.excludedRecords
+    const rows = closed ? validated.rows.filter((row) => Number(row.current_size) > 0) : validated.rows
+    const resolutions: Record<string, ResolvedHolding> = {}
+    // Pending: the ledger doesn't (yet) confirm the row. Deferred: not checked yet; the page is read again.
+    let pending = 0
+    let deferred = 0
+    const started = Date.now()
+    const budget = chainBudget(request)
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(Math.max(1, budget))])
+    let finalized: { number: bigint; hash: string } | null = null
+    if (budget > 0) try { finalized = await this.ledger!.finalized(signal) } catch { /* every row is deferred */ }
+    const resolve = async (row: Record<string, unknown>) => {
+      const token = nonEmptyString(row.token_id)
+      const condition = nonEmptyString(row.condition_id)?.toLowerCase()
+      if (!token || !TOKEN_ID_PATTERN.test(token) || !condition) return
+      if (!finalized || Date.now() - started > budget || signal.aborted) { deferred += 1; return }
+      try {
+        // The token's ledger is the one that holds it: a legacy CTF ID can share the V2 module prefix by chance.
+        const balances = await Promise.all((['ctf', 'pm'] as const).map((ledger) => this.ledger!.balance(request.externalAccountId, ledger, token, finalized!, signal)))
+        const held = (['ctf', 'pm'] as const).filter((_, index) => balances[index]! > 0n)
+        if (held.length !== 1) { if (held.length > 1) pending += 1; return }
+        const ledger = held[0]!
+        const resolution = await this.ledger!.resolution(ledger, token, [condition], finalized, signal)
+        // A residual share of an unresolved market is simply still open; a redeemable one must resolve.
+        if (closed && resolution.status === 'unresolved') return
+        const evidence = resolution.status === 'resolved' ? resolutionEvidence(resolution) : null
+        if (!evidence || evidence.condition !== condition) { pending += 1; return }
+        resolutions[token] = { ledger, quantity: baseUnits(balances[ledger === 'ctf' ? 0 : 1]!), finalizedBlock: finalized.number.toString(),
+          finalizedBlockHash: finalized.hash, resolution: evidence }
+      } catch (error) { if (error instanceof ProviderAdapterError && !error.retryable) pending += 1; else deferred += 1 }
+    }
+    for (let index = 0; index < rows.length; index += RESOLUTION_CONCURRENCY) await Promise.all(rows.slice(index, index + RESOLUTION_CONCURRENCY).map(resolve))
+    return {
+      payload: { stream: 'polygon_resolutions', rows, tokenRows: [], retrievedAt: new Date().toISOString(), resolutions } satisfies PagePayload,
+      // A deferred page is read again: the run's deadline ends the stream as partial and the next run resumes here.
+      nextCursor: deferred ? retryCursor(cursor) : envelope.pagination?.next_cursor
+        ? (closed ? RESOLUTION_CLOSED : '') + envelope.pagination.next_cursor : closed ? null : RESOLUTION_CLOSED,
+      checkpoint: null,
+      diagnostics: { upstreamRowsReceived: returnedRows.length, excludedRecords },
+      coverage: { settlements: pending || deferred || excludedRecords
+        ? partialCoverage(excludedRecords ? 'account_identity_mismatch' : 'polygon_resolution_pending')
+        : { status: 'complete', coverageStart: null, coverageEnd: null, sourceAsOf: finalized ? new Date().toISOString() : null, reasonCode: 'polygon_finalized_ledger_results' } },
+    }
+  }
+
+  /** Token metadata for `tokenIds` and their opposite outcomes. */
+  private async tokenPairs(tokenIds: string[], signal: AbortSignal) {
+    const first = await this.fetchTokenRows(uniqueTokenIds(tokenIds), signal)
+    const known = new Set(first.map((row) => nonEmptyString(row.token_id)))
+    const missing = uniqueTokenIds(first.map((row) => row.opposite_token_id)).filter((id) => !known.has(id))
+    return [...first, ...(missing.length ? await this.fetchTokenRows(missing, signal) : [])]
   }
 
   private async fetchTokenRows(tokenIds: string[], signal: AbortSignal): Promise<Record<string, unknown>[]> {
@@ -452,17 +655,19 @@ export class PolymarketAdapter implements ProviderAdapter {
   }
 }
 
-/** The pass's time window. With on-chain verification, a window saved without it is read again from the start once,
- *  which verifies fills stored before (same external ids, updated in place). */
-function windowForRequest(request: FetchPageRequest, now: Date, verifying: boolean): TimeWindow {
+/** The pass's time window. With on-chain verification, a window saved without it (or at an earlier version) is read
+ *  again from the start once, which verifies records stored before (same external ids, updated in place). */
+function windowForRequest(request: FetchPageRequest, now: Date, version: number): TimeWindow {
   const saved = request.checkpoint === null ? null : parseWindow(request.checkpoint)
   if (request.cursor !== null) {
     if (!saved) throw new ProviderAdapterError('polymarket_sync_window_missing', false)
     return saved
   }
   const end = Math.floor(now.getTime() / 1_000)
-  const resume = saved && (!verifying || saved.verified) ? Math.min(saved.end, saved.hold ?? saved.end) : null
-  return { start: resume === null ? 1 : Math.max(1, resume - HISTORY_OVERLAP_SECONDS), end, ...(verifying ? { verified: true as const } : {}) }
+  const savedVersion = saved?.verified === true ? 1 : saved?.verified ?? 0
+  const resume = saved && savedVersion >= version ? Math.min(saved.end, saved.hold ?? saved.end) : null
+  return { start: resume === null ? 1 : Math.max(1, resume - HISTORY_OVERLAP_SECONDS), end,
+    ...(version === 1 ? { verified: true as const } : version > 1 ? { verified: version } : {}) }
 }
 
 function parseWindow(value: string): TimeWindow | null {
@@ -470,7 +675,8 @@ function parseWindow(value: string): TimeWindow | null {
     const parsed = JSON.parse(value) as Record<string, unknown>
     if (typeof parsed.start !== 'number' || typeof parsed.end !== 'number' || parsed.start < 1 || parsed.end < parsed.start) return null
     if (parsed.hold !== undefined && (typeof parsed.hold !== 'number' || !Number.isSafeInteger(parsed.hold) || parsed.hold < 1)) return null
-    return { start: parsed.start, end: parsed.end, ...(parsed.verified === true ? { verified: true as const } : {}),
+    return { start: parsed.start, end: parsed.end, ...(parsed.verified === true ? { verified: true as const }
+      : typeof parsed.verified === 'number' && Number.isSafeInteger(parsed.verified) && parsed.verified > 1 ? { verified: parsed.verified } : {}),
       ...(typeof parsed.hold === 'number' ? { hold: parsed.hold } : {}) }
   } catch {
     return null
@@ -756,6 +962,90 @@ function fillFromProviderRow(
       token_outcome: nonEmptyString(token.outcome),
     },
   }
+}
+
+/** The settlement a resolved position's holder is entitled to, at the block its result was stored. */
+function resolutionSettlement(resolution: ResolutionEvidence, quantity: string,
+  basis: { source: 'redemption_burn' | 'finalized_balance'; block: string; blockHash: string; transactionHash?: string }, externalMarketId: string) {
+  return {
+    kind: 'settlement',
+    externalId: `polymarket-v2:resolution:${resolution.ledger}:${resolution.token}`,
+    externalMarketId,
+    externalInstrumentId: resolution.token,
+    settledAt: resolution.resolvedAt,
+    quantity,
+    payoutAmount: new Decimal(resolution.rate).mul(quantity).toFixed(),
+    assetCode: 'USDC',
+    feeAmount: null,
+    feeStatus: 'unavailable',
+    rawPayload: { chainVerification: { status: 'verified', kind: 'polygon_ledger_resolution', ...resolution,
+      ledgerContract: resolution.ledger === 'pm' ? polygonPositionManager : '0x4d97dcd97ec945f40cf65f87097ace5ea0476045',
+      quantitySource: basis.source, quantityBlock: basis.block, quantityBlockHash: basis.blockHash, ...(basis.transactionHash ? { quantityTransaction: basis.transactionHash } : {}) } },
+  }
+}
+
+/** Markets, settlements, redemptions and conversions of one verified transaction; null when a token's market metadata
+ *  is missing or names a different condition than the ledger, so the provider rows stay unreconciled. */
+function positionRecords(evidence: Extract<PositionTransactionEvidence, { status: 'verified' }>, tokensById: Map<string, Record<string, unknown>>) {
+  const records: Record<string, unknown>[] = []
+  const markets = new Map<string, Record<string, unknown>>()
+  const register = (token: string, condition: string) => {
+    const row = tokensById.get(token)
+    const oppositeId = row ? nonEmptyString(row.opposite_token_id) : null
+    const opposite = oppositeId ? tokensById.get(oppositeId) : undefined
+    const market = row && opposite ? marketFromTokenPair(row, opposite, row) : null
+    const marketId = market ? nonEmptyString(market.externalMarketId) : null
+    if (!market || !marketId || marketId.toLowerCase() !== condition) return null
+    markets.set(marketId, market)
+    return marketId
+  }
+  if (evidence.kind === 'deposit' || evidence.kind === 'withdrawal') {
+    return [{
+      kind: 'cash_movement',
+      externalId: `polymarket-v2:cash:tx:${evidence.transactionHash}`,
+      movementKind: evidence.kind,
+      occurredAt: evidence.occurredAt,
+      signedAmount: evidence.kind === 'deposit' ? evidence.amount : new Decimal(evidence.amount).negated().toFixed(),
+      assetCode: 'USDC',
+      feeAmount: null,
+      feeStatus: 'unavailable',
+      rawPayload: { chain_verification: { status: 'verified', blockNumber: evidence.blockNumber, blockHash: evidence.blockHash, collateral: evidence.collateral, amount: evidence.amount } },
+    }]
+  }
+  if (evidence.kind === 'redeem') {
+    for (const leg of evidence.legs) {
+      const marketId = register(leg.resolution.token, leg.resolution.condition)
+      if (!marketId) return null
+      const settlement = resolutionSettlement(leg.resolution, leg.quantity,
+        { source: 'redemption_burn', block: evidence.blockNumber, blockHash: evidence.blockHash, transactionHash: evidence.transactionHash }, marketId)
+      records.push(settlement)
+      if (new Decimal(leg.payout).isZero()) continue
+      records.push({
+        kind: 'activity_fact',
+        externalId: `polymarket-v2:redemption:${evidence.transactionHash}:${leg.resolution.ledger}:${leg.resolution.token}`,
+        identityKind: 'provider_native', classification: 'unreconciled', resolutionReason: null, sourceEndpoint: 'activity',
+        activityType: 'POLYMARKET_REDEMPTION', occurredAt: evidence.occurredAt, transactionHash: evidence.transactionHash,
+        externalMarketId: marketId, externalInstrumentId: leg.resolution.token, side: null,
+        quantity: leg.quantity, amount: leg.payout, price: leg.resolution.rate, assetCode: 'USDC',
+        rawPayload: { settlement_external_id: settlement.externalId, chain_verification: { status: 'verified', blockNumber: evidence.blockNumber,
+          blockHash: evidence.blockHash, collateral: evidence.collateral, received: evidence.received } },
+      })
+    }
+  } else if ('primary' in evidence) {
+    const marketId = register(evidence.primary, evidence.condition)
+    if (!marketId || register(evidence.counter, evidence.condition) !== marketId) return null
+    records.push({
+      kind: 'activity_fact',
+      externalId: `polymarket-v2:${evidence.kind}:${evidence.transactionHash}:${evidence.condition}`,
+      identityKind: 'provider_native', classification: 'unreconciled', resolutionReason: null, sourceEndpoint: 'activity',
+      activityType: evidence.kind === 'split' ? 'POLYMARKET_SPLIT' : 'POLYMARKET_MERGE', occurredAt: evidence.occurredAt, transactionHash: evidence.transactionHash,
+      externalMarketId: marketId, externalInstrumentId: evidence.primary, side: null,
+      quantity: evidence.quantity, amount: evidence.quantity, price: null, assetCode: 'USDC',
+      rawPayload: { counter_token_id: evidence.counter, chain_verification: { status: 'verified', ledger: evidence.ledger, blockNumber: evidence.blockNumber,
+        blockHash: evidence.blockHash, collateral: evidence.collateral } },
+    })
+  }
+  return [...markets.values(), ...records]
 }
 
 function marketFromTokenPair(

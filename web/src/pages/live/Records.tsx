@@ -32,6 +32,8 @@ import { Modal, useToast } from '../../components/overlays'
 const PAGE = 25
 const SECTIONS = [{ id: 'accounts', label: 'Accounts', icon: 'db' }, { id: 'transactions', label: 'Transactions', icon: 'list' }, { id: 'imports', label: 'Imports', icon: 'download' }] as const
 const SOURCE: Record<string, string> = { provider: 'Provider sync', import: 'CSV import', manual: 'Manual entry', demo: 'Sample' }
+/** A Kalshi account read with its owner's API key: disconnecting deletes the key, so reconnecting takes a new one. */
+const keyBased = (a: FinancialAccount) => a.kind === 'authenticated_account' && a.venue === 'kalshi'
 const ACCOUNT_KIND: Record<string, string> = { file_import: 'Imported or manual', public_wallet: 'Public wallet', authenticated_account: 'Connected account', fixture: 'Fixture' }
 const venueOf = (v: string) => VENUE_OF[v] ?? v
 
@@ -279,11 +281,12 @@ function Accounts({ portfolioId, editable, live }: { portfolioId: string; editab
                 <dt>In figures</dt><dd>{inFigures ? 'Portfolio figures' : 'Records only'}</dd>
               </dl>
               {failed?.id === a.id && <small className="t3 warn-t" role="status">Not changed. {failed.text}</small>}
+              {a.disconnectedAt && keyBased(a) && <small className="t3">To reconnect, add it again with a read-only API key (Add account › Kalshi).</small>}
               <div className="row acct-actions">
                 <Button size="sm" onClick={() => nav(`/portfolio/transactions?account=${encodeURIComponent(a.id)}`)}>Transactions</Button>
                 {editable && pausable(a) && !a.disconnectedAt && !a.pausedAt && syncs && syncLine(sync).retry && <Button size="sm" icon="reset" disabled={busy !== null} onClick={() => void readNow(a)}>{busy === a.id ? 'Reading…' : syncLine(sync).retry === 'read' ? 'Read records' : 'Try again'}</Button>}
                 {editable && pausable(a) && !a.disconnectedAt && <Button size="sm" variant="ghost" disabled={busy === a.id} onClick={() => void pause(a)}>{busy === a.id ? 'Saving…' : a.pausedAt ? 'Resume' : 'Pause'}</Button>}
-                {editable && pausable(a) && <Button size="sm" variant="ghost" disabled={busy === a.id} onClick={() => setConnecting({ a, action: a.disconnectedAt ? 'reconnect' : 'disconnect' })}>{a.disconnectedAt ? 'Reconnect…' : 'Disconnect…'}</Button>}
+                {editable && pausable(a) && !(a.disconnectedAt && keyBased(a)) && <Button size="sm" variant="ghost" disabled={busy === a.id} onClick={() => setConnecting({ a, action: a.disconnectedAt ? 'reconnect' : 'disconnect' })}>{a.disconnectedAt ? 'Reconnect…' : 'Disconnect…'}</Button>}
                 {editable && <Button size="sm" variant="ghost" icon="edit" aria-label={`Rename ${a.label}`} onClick={() => setRenaming(a)} />}
               </div>
             </div>
@@ -293,7 +296,7 @@ function Accounts({ portfolioId, editable, live }: { portfolioId: string; editab
       {connecting && <Modal title={connecting.action === 'disconnect' ? `Disconnect ${connecting.a.label}?` : `Reconnect ${connecting.a.label}?`} onClose={() => setConnecting(null)}
         footer={<><Button variant="ghost" onClick={() => setConnecting(null)}>Cancel</Button><Button variant="primary" disabled={busy === connecting.a.id} onClick={() => void connection(connecting.a, connecting.action)}>{busy === connecting.a.id ? 'Saving…' : connecting.action === 'disconnect' ? 'Disconnect' : 'Reconnect'}</Button></>}>
         <p className="t2">{connecting.action === 'disconnect'
-          ? 'Scevia stops collecting new records from this source. Records already received stay in the portfolio and in every figure. To collect again, reconnect it; resuming alone isn’t enough.'
+          ? `Scevia stops collecting new records from this source.${keyBased(connecting.a) ? ' Its API key is deleted from Scevia.' : ''} Records already received stay in the portfolio and in every figure. To collect again, ${keyBased(connecting.a) ? 'add it again with a read-only API key' : 'reconnect it; resuming alone isn’t enough'}.`
           : 'Scevia resumes collecting records from this source, subject to the venue’s eligibility. Nothing received earlier changes.'}</p>
       </Modal>}
       {renaming && <RenameDialog title="Rename account" label="Account name" max={100} value={renaming.label} onClose={() => setRenaming(null)}

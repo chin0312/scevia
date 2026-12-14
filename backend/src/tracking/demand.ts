@@ -16,6 +16,11 @@ export function trackableMarket(row: { providerCode: string; externalId: string;
     || (row.providerCode === 'jupiter' && jupiterMarketId.safeParse(row.externalId).success && row.settlementAssetCode === 'JUPUSD')
 }
 
+/** A Polymarket market whose collateral isn't established yet (stored from a wallet's records), identified on tracking. */
+export function pendingPolymarketIdentity(row: { providerCode: string; externalId: string; settlementAssetCode: string | null }) {
+  return row.providerCode === 'polymarket' && /^0x[0-9a-f]{64}$/i.test(row.externalId) && row.settlementAssetCode === null
+}
+
 export async function nativeDemoMarkets(db: Pick<Database, 'select'>, demo: Demo) {
   if (demo.dataset.evidenceKind !== 'authorized_capture') return []
   const rows = await db.select({ id: markets.id, providerCode: markets.providerCode, externalId: markets.externalId,
@@ -40,7 +45,8 @@ export async function reconcileHoldingDemand(db: Database, portfolioId: string,
     const rows = instrumentIds.length ? await tx.select({ id: markets.id, providerCode: markets.providerCode, externalId: markets.externalId,
       settlementAssetCode: markets.settlementAssetCode, leg: instruments.externalId }).from(instruments)
       .innerJoin(markets, eq(instruments.marketId, markets.id)).where(inArray(instruments.id, instrumentIds)) : []
-    const ids = new Set(rows.filter(trackableMarket).map((row) => row.id))
+    // A Polymarket market stored from a wallet's own records has no collateral yet; the worker identifies it first.
+    const ids = new Set(rows.filter((row) => trackableMarket(row) || pendingPolymarketIdentity(row)).map((row) => row.id))
     if (demo) {
       const prefix = 'simulation:' + (demo.catalogRevision ?? demo.revision) + ':'
       for (const { id, source } of await nativeDemoMarkets(tx, demo)) {

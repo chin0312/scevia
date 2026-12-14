@@ -9,10 +9,13 @@ import { isSolanaWallet } from '../../lib/solanaKey'
 
 export const WALLET_NAME = { polymarket: 'Polymarket', hyperliquid: 'Hyperliquid', jupiter: 'Jupiter' } as const
 export type WalletVenue = keyof typeof WALLET_NAME
+/** Venues read automatically: public wallets, and Kalshi through the owner's read-only API key. */
+export const VENUE_NAME = { ...WALLET_NAME, kalshi: 'Kalshi' } as const
+export type AutoVenue = keyof typeof VENUE_NAME
 
 type Product = { readOnlyDemo?: boolean; runtime?: { continuousAccountTrackingConfigured?: boolean; accountAcquisition?: { accepted?: unknown; evaluation?: unknown } } }
 type Providers = {
-  items?: { providerCode?: string; accountKinds?: string[]; liveAccess?: string }[]
+  items?: { providerCode?: string; accountKinds?: string[]; liveAccess?: string; accountAccess?: string }[]
   marketData?: { providerCode?: string; actualAccountTracking?: boolean }[]
   jupiterPrediction?: { walletTracking?: string }
 }
@@ -32,11 +35,30 @@ export function connectableWallets(product: unknown, providers: unknown): Wallet
   return [...(poly ? ['polymarket' as const] : []), ...(hyper ? ['hyperliquid' as const] : []), ...(jupiter ? ['jupiter' as const] : [])].filter((v) => offered.has(v))
 }
 
-let cached: Promise<WalletVenue[]> | null = null
+/** Whether owners can connect a Kalshi account with their own read-only API key here (`accountAccess: read_only_key`).
+ *  Never in the public demo. */
+export function kalshiKeyConnection(product: unknown, providers: unknown): boolean {
+  const p = (product ?? {}) as Product, d = (providers ?? {}) as Providers
+  if (p.readOnlyDemo === true) return false
+  return Array.isArray(d.items) && d.items.some((x) => x?.providerCode === 'kalshi' && x.accountAccess === 'read_only_key')
+}
+
+let cached: Promise<{ wallets: WalletVenue[]; kalshiKey: boolean }> | null = null
+const capabilities = (transport: typeof fetch) => (cached ??= Promise.all([backendRequest('product-capabilities', undefined, transport), backendRequest('providers', undefined, transport)])
+  .then(([product, providers]) => ({ wallets: connectableWallets(product, providers), kalshiKey: kalshiKeyConnection(product, providers) }),
+    () => { cached = null; return { wallets: [], kalshiKey: false } }))
 /** Read once per page load; a failed read is retried on the next call and offers nothing meanwhile. */
-export const availableWallets = (transport: typeof fetch = fetch) => (cached ??= Promise.all([backendRequest('product-capabilities', undefined, transport), backendRequest('providers', undefined, transport)])
-  .then(([product, providers]) => connectableWallets(product, providers), () => { cached = null; return [] }))
+export const availableWallets = (transport: typeof fetch = fetch) => capabilities(transport).then((x) => x.wallets)
+export const availableKalshiKey = (transport: typeof fetch = fetch) => capabilities(transport).then((x) => x.kalshiKey)
 export const resetAvailableWallets = () => { cached = null }
+
+/** Connects a Kalshi account with a read-only API key. The backend asks Kalshi to confirm the key can only read before
+ *  storing it sealed; it is never stored in the browser and never returned. */
+export async function registerKalshiKey(portfolioId: string, keyId: string, privateKey: string, label?: string, transport: typeof fetch = fetch): Promise<RegisteredWallet> {
+  const r = await backendRequest(`portfolios/${encodeURIComponent(portfolioId)}/sources/kalshi`, { keyId: keyId.trim(), privateKey, ...(label ? { label } : {}) }, transport) as { id?: unknown; label?: unknown; alreadyRegistered?: unknown }
+  if (typeof r?.id !== 'string') throw new Error('invalid_source_response')
+  return { id: r.id, label: typeof r.label === 'string' ? r.label : 'Kalshi', alreadyRegistered: r.alreadyRegistered === true }
+}
 
 /** A public address in the venue's own format: EVM for Polymarket and Hyperliquid; for Solana a 32-byte public key
  *  on the ed25519 curve (a token or program account can't hold a wallet's positions). The backend checks the same. */

@@ -774,6 +774,20 @@ export const accountTracking = scevia.table('account_tracking', {
   index('account_tracking_due_idx').on(table.nextAttemptAt),
 ])
 
+/** A read-only venue API credential, sealed with the server's credential key (AES-256-GCM, bound to its account and
+ *  source). Deleted when the account is disconnected; never returned by any route. */
+export const providerCredentials = scevia.table('provider_credentials', {
+  accountId: uuid('account_id').primaryKey().references(() => providerAccounts.id, { onDelete: 'cascade' }),
+  keyId: text('key_id').notNull(),
+  keyVersion: integer('key_version').notNull(),
+  nonce: text('nonce').notNull(),
+  sealed: text('sealed').notNull(),
+  tag: text('tag').notNull(),
+  scopes: jsonb('scopes').$type<string[]>().notNull(),
+  verifiedAt: timestamp('verified_at', { withTimezone: true }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+})
+
 export const polymarketReceiptReviews = scevia.table('polymarket_receipt_reviews', {
   accountId: uuid('account_id').notNull().references(() => providerAccounts.id, { onDelete: 'cascade' }),
   transactionHash: text('transaction_hash').notNull(),

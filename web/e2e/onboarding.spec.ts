@@ -138,7 +138,7 @@ test('first-time owner: Add account identifies the account, creates the portfoli
   await page.goto('/overview')
   await page.locator('main').getByRole('button', { name: 'Add account' }).click()
   const dlg = page.getByRole('dialog', { name: 'Add account' })
-  await expect(dlg).toContainText('never asks for a private key, seed phrase or signature')
+  await expect(dlg).toContainText('never asks for a wallet’s private key, seed phrase or signature')
   await expect(dlg.getByRole('button', { name: /Kalshi/ })).toBeVisible()
   await dlg.getByRole('button', { name: /^Polymarket/ }).click()
   const id = page.getByRole('dialog', { name: 'Add a Polymarket account' })

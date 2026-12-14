@@ -51,7 +51,7 @@ import { acquisitionPolicy, governedVenue } from '../providers/acquisition.js'
 
 /** The interactive sync route's run budget, under the server's 10 s `connectionTimeout`. */
 const INTERACTIVE_SYNC_BUDGET_MS = 7_000
-import { TrackingWorker } from '../tracking/worker.js'
+import { CONTINUATION_DELAY_MS, TrackingWorker } from '../tracking/worker.js'
 import { registerDemoRoutes } from '../demo/workspace.js'
 import { PolymarketAdapter } from '../providers/polymarket/adapter.js'
 import { PolymarketCollateralReader } from '../providers/polymarket/collateral.js'
@@ -82,6 +82,7 @@ import {
   positionSnapshots,
   providerActivityFacts,
   providerAccounts,
+  providerCredentials,
   settlements,
   sourceRecords,
   syncRuns,
@@ -90,10 +91,12 @@ import {
   users,
 } from '../db/schema.js'
 import { ProviderAdapterError } from '../providers/adapter.js'
-import { createKalshiLive } from '../providers/kalshi/live.js'
+import { createKalshiLive, kalshiCredentialSourceId } from '../providers/kalshi/live.js'
+import { sealCredential } from '../providers/kalshi/credentials.js'
+import { KalshiClient, kalshiSigner } from '../providers/kalshi/client.js'
 import { ProviderRegistry, createProviderRegistry } from '../providers/registry.js'
 import { PolymarketMarketDataService, PublicMarketError } from '../providers/polymarket/market-data.js'
-import { accountSyncStatus } from '../ingestion/status.js'
+import { CONTINUABLE_ERRORS, accountSyncStatus } from '../ingestion/status.js'
 import { IngestionError, SyncAlreadyRunningError } from '../ingestion/errors.js'
 import { IngestionService } from '../ingestion/sync.js'
 import { matchesDevelopmentBearer } from './auth.js'
@@ -411,7 +414,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const router = new MarketRouter([...(predexon ? [new PredexonMarketSource(predexon)] : []), ...(prediction ? [prediction] : [])])
   const helius = options.config.heliusForecastKey ? new HeliusMintVerifier(options.config.heliusForecastKey) : undefined
   const dflowHelius = options.config.dflowMetadata?.heliusKey ? new HeliusMintVerifier(options.config.dflowMetadata.heliusKey) : undefined
-  const hyperliquidAccounts = hyperliquid && options.config.hyperliquidAccountEvaluationAuthorized
+  const hyperliquidAccounts = hyperliquid && options.config.hyperliquidAccountsAuthorized
     ? new HyperliquidAccountAdapter(options.database, hyperliquid) : undefined
   const jupiterWalletEnabled = !hosted && Boolean(helius || jupiterMarkets)
   const registry = options.registry ?? createProviderRegistry(kalshiLive?.adapter,
@@ -426,6 +429,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const predexonIngestion = predexon && sourceConfig?.predexon?.walletAuthorized
     ? new IngestionService(options.database, new ProviderRegistry([new PredexonInventoryAdapter(options.database, predexon)])) : undefined
   const liveAllowed = options.config.polymarketLiveEnabled === true
+  // Polymarket wallets are offered only with on-chain verification: settlements, redemptions and conversions are
+  // recorded only from the wallet's finalized Polygon ledger.
+  const polymarketAccounts = liveAllowed && (Boolean(polygonRpc) || Boolean(options.registry))
   const marketData = options.marketData ?? new PolymarketMarketDataService()
   const app = Fastify({
     logger: {
@@ -716,9 +722,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     : { enabled: false, reason: solanaTransactions ? 'no_tracked_jupiter_wallets_or_tracking_disabled' : 'not_authorized' },
   budgets: await budget.usage().catch(() => []),
   items: registry.listCapabilities().map((item) => ({ ...item,
-    accountAccess: item.providerCode === 'kalshi' ? kalshiLive?.accountId ? 'credential_verification_required' : 'disabled' : undefined,
+    accountAccess: item.providerCode === 'kalshi' ? kalshiLive?.connection ? 'read_only_key' : kalshiLive?.accountId ? 'credential_verification_required' : 'disabled' : undefined,
     liveAccess: item.providerCode === 'kalshi' ? kalshiLive ? 'authorized' : 'disabled' : item.providerCode === 'jupiter' ? options.config.jupiterForecastKey && helius || jupiterMarkets ? 'enabled' : 'disabled'
-      : item.providerCode === 'polymarket' && liveAllowed ? 'enabled' : 'unavailable' })) }
+      : item.providerCode === 'polymarket' && polymarketAccounts ? 'enabled' : 'unavailable' })) }
   })
 
   app.get<{ Querystring: { q: string; limit: number; page: number } }>('/v1/market-data/search', {
@@ -831,7 +837,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const outcomeWallets = [...(hyperliquidAccounts ? ['hyperliquid'] as const : []), ...(helius || jupiterMarkets ? ['jupiter'] as const : [])]
       .filter((venue) => acquisition.allows(venue))
     const refreshAccounts = () => hosted ? Promise.resolve([] as string[]) : initializeTrackedAccounts(options.database, options.config.devPrincipalId,
-      undefined, liveAllowed && acquisition.allows('polymarket'), kalshiLive?.accountId, outcomeWallets, Boolean(jupiterMarkets))
+      undefined, polymarketAccounts && acquisition.allows('polymarket'), kalshiLive?.accountId, outcomeWallets, Boolean(jupiterMarkets), Boolean(kalshiLive?.connection))
     const accountIds = await refreshAccounts()
     trackingRuntime.accountIds = accountIds
     solanaIngestion = solanaTransactions && jupiterMarkets ? new SolanaWalletIngestion(options.database, solanaTransactions, accountIds) : undefined
@@ -1315,7 +1321,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     privateApi.post('/account-lookup', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (request, reply) => {
       const body = z.object({ venue: z.enum(['polymarket', 'hyperliquid']), query: z.string().trim().min(1).max(300) }).strict().safeParse(request.body)
       if (!body.success) return reply.code(422).send(errorBody(request.id, 'invalid_account_input', 'Enter a username, profile link or address.'))
-      if (options.config.authMode === 'public_demo' || !acquisition.allows(body.data.venue) || (body.data.venue === 'polymarket' ? !liveAllowed : !hyperliquidAccounts)) {
+      if (options.config.authMode === 'public_demo' || !acquisition.allows(body.data.venue) || (body.data.venue === 'polymarket' ? !polymarketAccounts : !hyperliquidAccounts)) {
         return reply.code(422).send(errorBody(request.id, 'account_lookup_unavailable', 'Account tracking for this venue isn’t available here.'))
       }
       try {
@@ -1369,6 +1375,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         if (portfolio.isPaper) return reply.code(422).send(errorBody(request.id, 'paper_connection_forbidden', 'Paper portfolios use virtual funding accounts.'))
         if (portfolio.isDemo) return reply.code(422).send(errorBody(request.id, 'demo_connection_forbidden', 'Demo workspaces only use simulated accounts.'))
         if (refuseUnaccepted('polymarket', request, reply)) return reply
+        if (!polymarketAccounts) return reply.code(422).send(errorBody(request.id, 'provider_adapter_unavailable', 'Polymarket tracking is unavailable.'))
         try {
           registry.get('polymarket')
         } catch (error) {
@@ -1412,6 +1419,66 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         return reply.code(200).send({ ...existing, alreadyRegistered: true })
       },
     )
+
+    // A Kalshi account, connected with the owner's own read-only API key. The key is verified with Kalshi before anything
+    // is stored: only a key whose scopes are read-only, on the primary account, is accepted. The private key is sealed
+    // at rest, never logged, and never returned; disconnecting the account deletes it.
+    privateApi.post<{ Params: PortfolioParams }>('/portfolios/:portfolioId/sources/kalshi', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (request, reply) => {
+      const params = z.object({ portfolioId: z.uuid() }).safeParse(request.params)
+      const body = z.object({ keyId: z.string().trim().regex(/^[A-Za-z0-9_-]{1,128}$/), privateKey: z.string().min(64).max(16_384),
+        label: z.string().trim().min(1).max(100).default('Kalshi') }).strict().safeParse(request.body)
+      if (!params.success) return reply.code(404).send(errorBody(request.id, 'not_found', 'The requested resource was not found.'))
+      if (!body.success) return reply.code(422).send(errorBody(request.id, 'invalid_kalshi_key', 'Enter the API key ID and its private key.'))
+      if (options.config.authMode === 'public_demo' || !kalshiLive?.connection) {
+        return reply.code(422).send(errorBody(request.id, 'kalshi_connection_unavailable', 'Kalshi accounts can’t be connected here.'))
+      }
+      const portfolio = await getOwnedPortfolio(options.database, params.data.portfolioId, request.principalId!)
+      if (!portfolio) return reply.code(404).send(errorBody(request.id, 'not_found', 'The requested resource was not found.'))
+      if (portfolio.archivedAt) return reply.code(409).send(errorBody(request.id, 'portfolio_archived', 'Restore the portfolio before connecting a source.'))
+      if (portfolio.isPaper || portfolio.isDemo) return reply.code(422).send(errorBody(request.id, 'demo_connection_forbidden', 'Only a real portfolio can connect an account.'))
+      const { environment, credentialKey, transport } = kalshiLive.connection
+      const material = Buffer.from(body.data.privateKey.trim() + '\n', 'utf8')
+      try {
+        let sign: (message: string) => string
+        let sourceId: string
+        try {
+          sign = kalshiSigner(material.toString('utf8'))
+          sourceId = kalshiCredentialSourceId(environment, body.data.keyId, material)
+        } catch {
+          return reply.code(422).send(errorBody(request.id, 'invalid_kalshi_key', 'That private key couldn’t be read. Paste the whole key file Kalshi gave you.'))
+        }
+        // Kalshi itself confirms the key and its scopes; nothing is stored unless it is read-only.
+        try {
+          await new KalshiClient(transport, environment, { id: body.data.keyId, sign, primaryOnly: true }).verifyReadOnly(AbortSignal.timeout(8000))
+        } catch (error) {
+          const code = error instanceof ProviderAdapterError ? error.code : 'kalshi_transport_error'
+          if (code === 'kalshi_read_scope_unverified') return reply.code(422).send(errorBody(request.id, code, 'This key can do more than read. Create a read-only key in Kalshi and connect that.'))
+          if (code === 'kalshi_account_scope_unverified') return reply.code(422).send(errorBody(request.id, code, 'This key belongs to a subaccount. Use a read-only key of your main account.'))
+          if (code === 'kalshi_http_401' || code === 'kalshi_http_403') return reply.code(422).send(errorBody(request.id, 'kalshi_key_rejected', 'Kalshi didn’t accept this key. Check the key ID and private key.'))
+          request.log.warn({ code }, 'Kalshi key verification unavailable')
+          return reply.code(503).send(errorBody(request.id, 'kalshi_verification_unavailable', 'Kalshi didn’t answer. Nothing was added; try again.'))
+        }
+        const fields = { id: providerAccounts.id, providerCode: providerAccounts.providerCode, label: providerAccounts.label, kind: providerAccounts.kind, createdAt: providerAccounts.createdAt }
+        const result = await options.database.transaction(async (tx) => {
+          const [created] = await tx.insert(providerAccounts).values({ portfolioId: portfolio.id, providerCode: 'kalshi', externalAccountId: sourceId,
+            label: body.data.label, kind: 'authenticated_account' }).onConflictDoNothing().returning(fields)
+          const account = created ?? (await tx.select(fields).from(providerAccounts).where(and(eq(providerAccounts.portfolioId, portfolio.id),
+            eq(providerAccounts.providerCode, 'kalshi'), eq(providerAccounts.externalAccountId, sourceId))).limit(1))[0]
+          if (!account || account.kind !== 'authenticated_account') throw new Error('provider_account_registration_failed')
+          const sealed = sealCredential(credentialKey, account.id, sourceId, body.data.keyId, material)
+          const values = { keyId: body.data.keyId, ...sealed, scopes: ['read'], verifiedAt: new Date() }
+          await tx.insert(providerCredentials).values({ accountId: account.id, ...values })
+            .onConflictDoUpdate({ target: providerCredentials.accountId, set: values })
+          // Connecting again with a verified key reconnects a disconnected account.
+          if (!created) await tx.update(providerAccounts).set({ disabledAt: null, disconnectedAt: null }).where(eq(providerAccounts.id, account.id))
+          await tx.insert(accountTracking).values(['current', 'history'].map((scope) => ({ accountId: account.id, scope }))).onConflictDoNothing()
+          return { account, created: Boolean(created) }
+        })
+        return reply.code(result.created ? 201 : 200).send({ ...result.account, alreadyRegistered: !result.created })
+      } finally {
+        material.fill(0)
+      }
+    })
 
     privateApi.post<{ Params: PortfolioParams }>('/portfolios/:portfolioId/sources/hyperliquid', async (request, reply) => {
       const params = z.object({ portfolioId: z.uuid() }).safeParse(request.params)
@@ -2148,7 +2215,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         let streams: { name: string; kind: 'current' | 'history' }[] | null = null
         try {
           streams = registry.get(account.providerCode).capabilities.streams.map((stream) => ({ name: stream.name,
-            kind: stream.snapshotSemantics.positions !== undefined || stream.snapshotSemantics.cash_balances !== undefined ? 'current' as const : 'history' as const }))
+            kind: stream.current === true || stream.snapshotSemantics.positions !== undefined || stream.snapshotSemantics.cash_balances !== undefined ? 'current' as const : 'history' as const }))
         } catch { /* adapter not available here: report the stored checkpoints only */ }
         const own = checkpoints.filter((row) => row.account === account.id)
         const scopes = tracked.filter((row) => row.account === account.id)
@@ -2220,7 +2287,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         if (viaPredexon && (account.providerCode !== 'polymarket' || account.kind !== 'public_wallet' || !predexonIngestion
           || request.query.scope === 'history')) return reply.code(422).send(errorBody(request.id, 'provider_live_disabled', 'Predexon inventory synchronization is disabled for this scope.'))
         if ((account.providerCode === 'polymarket' && !viaPredexon && !liveAllowed && !options.registry)
-          || (account.providerCode === 'kalshi' && account.id !== kalshiLive?.accountId
+          || (account.providerCode === 'kalshi' && account.id !== kalshiLive?.accountId && !kalshiLive?.connection
             && !(options.registry && options.config.nodeEnv === 'test'))) {
           return reply.code(422).send(errorBody(request.id, 'provider_live_disabled', 'Live account synchronization is disabled.'))
         }
@@ -2232,8 +2299,14 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           const errors = new Set(result.streams.map((stream) => stream.errorCode))
           const kalshiSetupError = account.providerCode === 'kalshi' && ['kalshi_read_scope_unverified', 'kalshi_account_scope_unverified',
             'kalshi_account_binding_mismatch', 'kalshi_credential_unavailable', 'kalshi_credential_source_mismatch'].find((code) => errors.has(code))
-          if (kalshiSetupError) return reply.code(422).send(errorBody(request.id, kalshiSetupError, 'Check the local Kalshi credential and account binding.'))
+          if (kalshiSetupError) return reply.code(422).send(errorBody(request.id, kalshiSetupError, 'Reconnect this Kalshi account with a read-only API key.'))
           return reply.code(502).send(errorBody(request.id, 'sync_failed', 'All synchronization streams failed.'))
+        }
+        // A read cut by its own budget continues in the background shortly, rather than at the next regular interval.
+        if (!viaPredexon && result.streams.some((stream) => stream.errorCode !== null && CONTINUABLE_ERRORS.has(stream.errorCode))) {
+          await options.database.update(accountTracking).set({ nextAttemptAt: new Date(Date.now() + CONTINUATION_DELAY_MS) })
+            .where(and(eq(accountTracking.accountId, account.id), isNull(accountTracking.leaseToken), gt(accountTracking.nextAttemptAt, new Date(Date.now() + CONTINUATION_DELAY_MS))))
+            .catch(() => undefined)
         }
         return reply.code(200).send(result)
       } catch (error) {

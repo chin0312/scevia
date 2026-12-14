@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { DEMO_ID, DEMO_SUMMARY, type WorkspaceSummary } from '../data/workspace'
-import { accountEvidence, connectableWallets, validAddress, type AccountEvidence } from '../data/live/sources'
+import { accountEvidence, connectableWallets, kalshiKeyConnection, validAddress, type AccountEvidence } from '../data/live/sources'
 import type { Valuation } from '../data/live/contracts'
 import { BackendError } from '../data/liveWorkspace'
 import { NO_WORKSPACE, initialSelection, readAccess } from './workspaceContext'
@@ -49,6 +49,15 @@ describe('connectable public wallets', () => {
     const accepted = { ...product, runtime: { ...product.runtime, accountAcquisition: { accepted: ['jupiter'], evaluation: [] } } }
     expect(connectableWallets(accepted, providers)).toEqual(['jupiter'])
     expect(connectableWallets({ ...product, runtime: { continuousAccountTrackingConfigured: true } }, providers)).toEqual([])
+  })
+  it('offers all three public-wallet venues once accepted, and Kalshi only through a read-only key connection', () => {
+    const accepted = { ...product, runtime: { ...product.runtime, accountAcquisition: { accepted: ['polymarket', 'hyperliquid', 'jupiter'], evaluation: [] } } }
+    expect(connectableWallets(accepted, providers)).toEqual(['polymarket', 'hyperliquid', 'jupiter'])
+    const keyed = { ...providers, items: [...providers.items.slice(0, 1), { providerCode: 'kalshi', liveAccess: 'authorized', accountAccess: 'read_only_key', accountKinds: ['authenticated_account'] }] }
+    expect(kalshiKeyConnection(accepted, keyed)).toBe(true)
+    expect(kalshiKeyConnection(accepted, providers)).toBe(false)
+    expect(kalshiKeyConnection({ ...accepted, readOnlyDemo: true }, keyed)).toBe(false)
+    expect(kalshiKeyConnection(null, null)).toBe(false)
   })
   it('offers nothing in the public demo, without account tracking, or when capabilities are unknown', () => {
     expect(connectableWallets({ ...product, readOnlyDemo: true }, providers)).toEqual([])

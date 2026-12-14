@@ -15,6 +15,8 @@ const balance = z.object({ coin: z.string().regex(token), total: decimal.refine(
 const FILL_PAGE = 2000
 /** Fills per normalized page: with one market record each at most, a page stays within the ingestion record limit. */
 const FILL_CHUNK = 240
+/** How long a full reply is cut into further pages before it's read again. */
+const REPLY_REUSE_MS = 60_000
 const FILL_RETENTION = 10_000
 /** Each incremental pass starts this far before the last fill read, so late-arriving fills are read again. */
 const FILL_OVERLAP_MS = 24 * 3_600_000
@@ -24,16 +26,21 @@ const fill = z.object({
   tid: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   hash: z.string().regex(/^0x[0-9a-fA-F]{64}$/),
   time: z.number().int().positive().max(4_102_444_800_000), fee: decimal.optional(), feeToken: z.string().max(64).optional(),
+  dir: z.string().max(64).optional(),
+  /** The account's position in the outcome before this fill: it orders fills that share a millisecond. */
+  startPosition: decimal.optional(),
 })
 
 export class HyperliquidAccountAdapter implements ProviderAdapter {
+  /** The latest full fill reply per account, for the pages cut from it (Hyperliquid weighs each reply by its size). */
+  private readonly replies = new Map<string, { at: number; start: number; timed: { item: unknown; time: number }[] }>()
   readonly capabilities: ProviderCapabilities = {
     providerCode: 'hyperliquid', displayName: 'Hyperliquid outcome wallet', adapterKind: 'production', accountKinds: ['public_wallet'],
     operations: { positions: 'supported', fills: 'supported', markets: 'unsupported', prices: 'unsupported',
-      activity: 'unsupported', cash_balances: 'unsupported', cash_movements: 'unsupported', settlements: 'unsupported' },
+      activity: 'unsupported', cash_balances: 'unsupported', cash_movements: 'unsupported', settlements: 'supported' },
     streams: [
       { name: 'positions', entities: ['positions'], referenceEntities: ['markets'], strategy: 'full_refresh', snapshotSemantics: { positions: 'incremental' } },
-      { name: 'fills', entities: ['fills'], referenceEntities: ['markets'], strategy: 'provider_checkpoint', snapshotSemantics: {} },
+      { name: 'fills', entities: ['fills', 'settlements'], referenceEntities: ['markets'], strategy: 'provider_checkpoint', snapshotSemantics: {} },
     ],
     pagination: 'supported', incrementalSync: 'supported',
   }
@@ -128,19 +135,36 @@ export class HyperliquidAccountAdapter implements ProviderAdapter {
    */
   private async fills(request: FetchPageRequest): Promise<ProviderPage> {
     const cursor = request.cursor === null ? null : /^t(\d{1,15}):n(\d{1,9}):h(\d{1,15}):s([cw]):x(\d{1,9})$/.exec(request.cursor)
-    const saved = request.checkpoint === null ? null : /^v2:(\d{1,15}):([cw])$/.exec(request.checkpoint)
+    const saved = request.checkpoint === null ? null : /^v3:(\d{1,15}):([cw])$/.exec(request.checkpoint)
     if (request.cursor !== null && !cursor) throw new ProviderAdapterError('hyperliquid_fill_cursor_invalid', false)
     // A pass registers every supported market it meets, so a later pass has nothing earlier to recover. An earlier
-    // checkpoint generation (`v1:`, written before markets were registered from fills) or an unknown one starts a full pass.
+    // checkpoint generation (`v1:`, written before markets were registered from fills; `v2:`, before fills were recorded
+    // as confirmed L1 state with the position each started from) or an unknown one starts a full pass, which updates the
+    // stored fills in place.
     const pass = cursor ? { start: Number(cursor[1]), read: Number(cursor[2]), newest: Number(cursor[3]), from: cursor[4] as 'c' | 'w', unmapped: Number(cursor[5]) }
       : saved ? { start: Math.max(0, Number(saved[1]) - FILL_OVERLAP_MS), read: 0, newest: Number(saved[1]), from: saved[2] as 'c' | 'w', unmapped: 0 }
         : { start: 0, read: 0, newest: 0, from: 'c' as 'c' | 'w', unmapped: 0 }
-    const reply = await this.source.accountFillsByTime(request.externalAccountId, pass.start, request.signal)
+    // A reply holds up to FILL_PAGE fills but a page keeps FILL_CHUNK, so the next page is cut from the same recent reply
+    // while it still holds more than a page from the new start (every millisecond before its last is whole in it).
+    const cached = this.replies.get(request.externalAccountId)
+    const reuse = cached && Date.now() - cached.at < REPLY_REUSE_MS && cached.start <= pass.start
+      ? cached.timed.filter((row) => row.time >= pass.start) : null
+    let reply: unknown[]
+    let timed: { item: unknown; time: number }[]
+    if (reuse && reuse.length > FILL_CHUNK) { timed = reuse; reply = reuse }
+    else {
+      reply = await this.source.accountFillsByTime(request.externalAccountId, pass.start, request.signal)
+      timed = reply.flatMap((item) => {
+        const time = item && typeof item === 'object' && 'time' in item ? item.time : null
+        return typeof time === 'number' && Number.isSafeInteger(time) && time >= pass.start ? [{ item, time }] : []
+      }).sort((left, right) => left.time - right.time)
+      this.replies.delete(request.externalAccountId)
+      if (reply.length >= FILL_PAGE) {
+        if (this.replies.size >= 100) this.replies.delete(this.replies.keys().next().value!)
+        this.replies.set(request.externalAccountId, { at: Date.now(), start: pass.start, timed })
+      }
+    }
     const retrievedAt = new Date().toISOString()
-    const timed = reply.flatMap((item) => {
-      const time = item && typeof item === 'object' && 'time' in item ? item.time : null
-      return typeof time === 'number' && Number.isSafeInteger(time) && time >= pass.start ? [{ item, time }] : []
-    }).sort((left, right) => left.time - right.time)
     // A page keeps whole milliseconds and at most FILL_CHUNK fills (with their markets, within the page record limit);
     // the next page starts at the first millisecond left out. A millisecond holding more than a page is cut, and the
     // rest of it skipped.
@@ -162,15 +186,26 @@ export class HyperliquidAccountAdapter implements ProviderAdapter {
       return record && record.time <= Date.parse(retrievedAt) ? [record] : []
     })
     const { known, markets } = await this.mapInstruments([...new Set(parsed.map((row) => row.coin))], request.signal)
-    const fills: NormalizedRecord[] = parsed.flatMap((row) => {
+    const fills: NormalizedRecord[] = parsed.flatMap((row): NormalizedRecord[] => {
       const market = known.get(row.coin)
       if (!market) return []
+      const occurredAt = new Date(row.time).toISOString()
+      if (row.dir === 'Settlement') {
+        // The venue converts a settled outcome token into USDC at the settlement fraction, as a settlement fill of the
+        // account itself: quantity settled, rate (the fill price) and the payout received with it.
+        if (row.side !== 'A') return []
+        return [{ kind: 'settlement', externalId: `${row.coin}:${row.tid}`, externalMarketId: market, externalInstrumentId: row.coin,
+          settledAt: occurredAt, quantity: row.sz, payoutAmount: new Decimal(row.px).mul(row.sz).toFixed(), assetCode: 'USDC',
+          feeAmount: null, feeStatus: 'unavailable',
+          rawPayload: { source: 'userFillsByTime', ...row, settlementEvidence: { status: 'verified', kind: 'hyperliquid_settlement_fill', rate: new Decimal(row.px).toFixed() } } }]
+      }
       // Only a nonnegative USDC fee is safe to put into the single-denomination normalized fee field.
       const reported = row.feeToken === 'USDC' && row.fee !== undefined && new Decimal(row.fee).gte(0)
       return [{ kind: 'fill', identityKind: 'provider_native', externalId: `${row.coin}:${row.tid}`,
         externalMarketId: market, externalInstrumentId: row.coin, direction: row.side === 'B' ? 'buy' : 'sell',
-        occurredAt: new Date(row.time).toISOString(), quantity: row.sz, price: row.px, settlementAssetCode: 'USDC',
-        feeAmount: reported ? row.fee! : null, feeStatus: reported ? 'reported' : 'unavailable', finality: 'provider_reported',
+        occurredAt, quantity: row.sz, price: row.px, settlementAssetCode: 'USDC',
+        // Read from the L1's committed state (HyperBFT blocks are final once committed), with its transaction hash and trade id.
+        feeAmount: reported ? row.fee! : null, feeStatus: reported ? 'reported' : 'unavailable', finality: 'confirmed',
         rawPayload: { source: 'userFillsByTime', ...row } }]
     })
     const records = [...markets, ...fills]
@@ -185,7 +220,7 @@ export class HyperliquidAccountAdapter implements ProviderAdapter {
     const from = whole ? 'c' : 'w'
     return { payload: records,
       nextCursor: done ? null : `t${next}:n${read}:h${newest}:s${from}:x${unmapped}`,
-      checkpoint: done ? `v2:${newest}:${from}` : request.checkpoint,
+      checkpoint: done ? `v3:${newest}:${from}` : request.checkpoint,
       coverage: { fills: { status: done && whole && unmapped === 0 ? 'complete' : 'partial', sourceAsOf: retrievedAt, coverageStart: null, coverageEnd: retrievedAt,
         reasonCode: !done ? 'hyperliquid_fill_pass_in_progress' : !whole ? 'hyperliquid_fill_history_window'
           : unmapped ? 'hyperliquid_outcome_market_unsupported' : null } },

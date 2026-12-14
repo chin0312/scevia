@@ -91,6 +91,8 @@ export default function LiveOverview() {
   }), [inScope, v.holdings])
   const events = useBareEventNames(held.map((x) => ({ title: x.d?.title ?? null, event: x.d?.event ?? null, venue: x.d?.venue ?? null })))
   const title = (d: InstrumentRow | null) => heldTitle(d?.title, d?.event ? events.get(d.event) : null) ?? 'Unnamed market'
+  // While a scope's exposure (which describes its holdings) is still loading, the title is pending, not unnamed.
+  const describing = (x: Held) => !x.d && !x.scope.exposure.ok && 'code' in x.scope.exposure && x.scope.exposure.code === 'loading_scope'
   const closed = useMemo(() => v.holdings.filter((h) => (!asset || all || h.asset === asset) && (!venue || h.venue === venue) && num(h.quantity) === 0 && h.tracked?.netRealized != null), [v.holdings, asset, all, venue])
   const exposures = inScope.flatMap((sc) => (sc.exposure.ok ? [{ sc, e: sc.exposure.value }] : []))
   const exposureFailures = inScope.filter((sc) => !sc.exposure.ok)
@@ -376,8 +378,8 @@ export default function LiveOverview() {
                   const entry = t?.averageFeeInclusiveBasis ?? t?.averageExecutionPrice ?? null, places = pricePlaces(entry, h.mark)
                   const wpx = (n: number) => `${Math.min((Math.abs(n) / maxPay) * 100, 100)}%`
                   return (
-                    <tr key={h.account + h.instrument} className="clickable" tabIndex={0} aria-label={`${title(d)}: open details`} onClick={() => openHeld(x)} onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) { e.preventDefault(); openHeld(x) } }}>
-                      <td className="mkt"><div className="mk"><PlatformBadge p={h.venue} /><div><b>{title(d)}</b><small>{d?.category ? `${d.category}, ` : ''}{venueName(h.venue)}</small></div></div></td>
+                    <tr key={h.account + h.instrument} className="clickable" tabIndex={0} aria-label={`${describing(x) ? 'Position' : title(d)}: open details`} onClick={() => openHeld(x)} onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) { e.preventDefault(); openHeld(x) } }}>
+                      <td className="mkt"><div className="mk"><PlatformBadge p={h.venue} /><div>{describing(x) ? <span className="skeleton" style={{ display: 'block', height: 16, width: 180 }} aria-label="Loading market" /> : <b>{title(d)}</b>}<small>{d?.category ? `${d.category}, ` : ''}{venueName(h.venue)}</small></div></div></td>
                       <td>{isSide(d?.outcome) ? <SideChip side={d.outcome} /> : <Chip>{d?.outcome ?? '—'}</Chip>}</td>
                       <td className="r">{h.quantity}</td>
                       <td className="r"><span className="t3">{entry == null ? '—' : contract(entry, places, '').trim()}</span> → {h.mark == null ? <span className="t3">No price</span> : contract(h.mark, places, '').trim()}{h.markStatus === 'stale' && <small className="stale" style={{ display: 'block' }}>as of {day(h.markAt, { month: 'short', day: 'numeric' })}</small>}</td>

@@ -9,7 +9,7 @@ import { CONTINUATION_DELAY_MS, nextTime, TrackingWorker } from '../src/tracking
 import { initializeTrackedAccounts } from '../src/tracking/routes.js'
 import { kalshiMarketChoice } from '../src/providers/kalshi/market-data.js'
 import { kalshiCredentialSourceId } from '../src/providers/kalshi/live.js'
-import { generateKeyPairSync } from 'node:crypto'
+import { createHash, generateKeyPairSync } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -19,7 +19,7 @@ import { KalshiMarketDataService } from '../src/providers/kalshi/market-data.js'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { snapshotClock } from '../src/http/read-cache.js'
 import { harness as readCacheHarness, json } from './read-cache-harness.js'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import { Pool } from 'pg'
 import { createDatabase, type Database } from '../src/db/client.js'
 import { runMigrations } from '../src/db/migrate.js'
@@ -170,7 +170,8 @@ describe('migrations and canonical persistence', () => {
     const proxy = '0x' + '12'.repeat(20)
     const client = new PolymarketHttpClient((async () => new Response(JSON.stringify({ profiles: [{ proxyWallet: proxy, name: 'someone', displayUsernamePublic: true }] }),
       { status: 200, headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch)
-    const app = await buildApp({ database, config: { ...testConfig(), polymarketLiveEnabled: true }, identity: new AccountIdentityResolver(client) })
+    // A registry stands in for the Polygon ledger that Polymarket accounts require.
+    const app = await buildApp({ database, config: { ...testConfig(), polymarketLiveEnabled: true }, identity: new AccountIdentityResolver(client), registry: new ProviderRegistry([]) })
     openApps.push(app)
     const before = await database.select().from(providerAccounts)
     const found = await app.inject({ method: 'POST', url: '/v1/account-lookup', headers, payload: lookup })
@@ -190,7 +191,7 @@ describe('migrations and canonical persistence', () => {
     let status = 200
     const resolver = new AccountIdentityResolver(undefined, (async () => new Response(JSON.stringify(role), { status })) as unknown as typeof fetch)
     const app = await buildApp({ database, identity: resolver,
-      config: { ...testConfig(), devPrincipalId: fresh, hyperliquidEvaluationAuthorized: true, hyperliquidAccountEvaluationAuthorized: true } })
+      config: { ...testConfig(), devPrincipalId: fresh, hyperliquidEvaluationAuthorized: true, hyperliquidAccountsAuthorized: true } })
     openApps.push(app)
     const portfolio = (await app.inject({ method: 'POST', url: '/v1/portfolios', headers, payload: { name: 'Registration' } })).json().id
     const register = (walletAddress: string) => app.inject({ method: 'POST', url: `/v1/portfolios/${portfolio}/sources/hyperliquid`, headers, payload: { walletAddress } })
@@ -222,10 +223,10 @@ describe('migrations and canonical persistence', () => {
     const { JupiterPredictionService } = await import('../src/providers/jupiter/prediction.js')
     const resolver = new AccountIdentityResolver(undefined, (async () => new Response('{"role":"user"}')) as unknown as typeof fetch)
     // Every provider is configured; only the acquisition policy differs between these two servers.
-    const providers = { polymarketLiveEnabled: true, hyperliquidEvaluationAuthorized: true, hyperliquidAccountEvaluationAuthorized: true }
+    const providers = { polymarketLiveEnabled: true, hyperliquidEvaluationAuthorized: true, hyperliquidAccountsAuthorized: true }
     const jupiterMarkets = new JupiterPredictionService('fixture', (async () => new Response('{}', { status: 503 })) as unknown as typeof fetch, undefined, 0)
-    const evaluating = await buildApp({ database, identity: resolver, jupiterMarkets, config: { ...testConfig(), ...providers, devPrincipalId: owner } })
-    const ordinary = await buildApp({ database, identity: resolver, jupiterMarkets,
+    const evaluating = await buildApp({ database, identity: resolver, jupiterMarkets, registry: new ProviderRegistry([]), config: { ...testConfig(), ...providers, devPrincipalId: owner } })
+    const ordinary = await buildApp({ database, identity: resolver, jupiterMarkets, registry: new ProviderRegistry([]),
       config: { ...testConfig(), ...providers, devPrincipalId: owner, accountAcquisitionEvaluation: [] } })
     openApps.push(evaluating, ordinary)
     const portfolio = (await ordinary.inject({ method: 'POST', url: '/v1/portfolios', headers, payload: { name: 'Acquisition' } })).json().id
@@ -234,25 +235,27 @@ describe('migrations and canonical persistence', () => {
     const evaluated = await evaluating.inject({ method: 'POST', url: `/v1/portfolios/${portfolio}/sources/hyperliquid`, headers, payload: { walletAddress: hyperliquidWallet } })
     expect(evaluated.statusCode, evaluated.body).toBe(201)
     const capabilities = async (app: typeof ordinary) => (await app.inject({ url: '/v1/product-capabilities', headers })).json().runtime.accountAcquisition
-    expect(await capabilities(evaluating)).toEqual({ accepted: ['jupiter'], evaluation: ['polymarket', 'hyperliquid'] })
-    expect(await capabilities(ordinary)).toEqual({ accepted: ['jupiter'], evaluation: [] })
+    expect(await capabilities(evaluating)).toEqual({ accepted: ['polymarket', 'hyperliquid', 'jupiter'], evaluation: ['polymarket', 'hyperliquid'] })
+    expect(await capabilities(ordinary)).toEqual({ accepted: ['polymarket', 'hyperliquid', 'jupiter'], evaluation: [] })
 
-    // Ordinary users: direct requests can't look up, register or read unaccepted venues.
+    // Each accepted venue is still offered only where its own access is configured: without Polymarket's on-chain
+    // ledger or Hyperliquid account reads, direct requests can't look up, register or read them.
+    const unconfigured = await buildApp({ database, identity: resolver, jupiterMarkets, config: { ...testConfig(), devPrincipalId: owner, accountAcquisitionEvaluation: [] } })
+    openApps.push(unconfigured)
     for (const venue of ['polymarket', 'hyperliquid'] as const) {
-      const lookup = await ordinary.inject({ method: 'POST', url: '/v1/account-lookup', headers, payload: { venue, query: '0x' + '9e'.repeat(20) } })
+      const lookup = await unconfigured.inject({ method: 'POST', url: '/v1/account-lookup', headers, payload: { venue, query: '0x' + '9e'.repeat(20) } })
       expect(lookup.statusCode, venue).toBe(422)
       expect(lookup.json().error.code).toBe('account_lookup_unavailable')
-      const register = await ordinary.inject({ method: 'POST', url: `/v1/portfolios/${portfolio}/sources/${venue}`, headers, payload: { walletAddress: '0x' + '9e'.repeat(20) } })
-      expect(register.statusCode, venue).toBe(403)
-      expect(register.json().error.code).toBe('account_acquisition_not_accepted')
+      const register = await unconfigured.inject({ method: 'POST', url: `/v1/portfolios/${portfolio}/sources/${venue}`, headers, payload: { walletAddress: '0x' + '9e'.repeat(20) } })
+      expect(register.statusCode, venue).toBeGreaterThanOrEqual(400)
+      expect(await database.select().from(providerAccounts).where(eq(providerAccounts.externalAccountId, '0x' + '9e'.repeat(20)))).toHaveLength(0)
     }
-    const sync = await ordinary.inject({ method: 'POST', url: `/v1/provider-accounts/${evaluated.json().id}/sync`, headers, payload: {} })
-    expect(sync.statusCode).toBe(403)
-    expect(sync.json().error.code).toBe('account_acquisition_not_accepted')
-    // Gating new and ongoing acquisition removes nothing: the owner still reads the account and its status.
-    expect((await ordinary.inject({ url: `/v1/portfolios/${portfolio}/sources`, headers })).json().items
+    const sync = await unconfigured.inject({ method: 'POST', url: `/v1/provider-accounts/${evaluated.json().id}/sync`, headers, payload: {} })
+    expect(sync.statusCode).toBeGreaterThanOrEqual(400)
+    // Refusing acquisition removes nothing: the owner still reads the account and its status.
+    expect((await unconfigured.inject({ url: `/v1/portfolios/${portfolio}/sources`, headers })).json().items
       .map((row: { id: string }) => row.id)).toContain(evaluated.json().id)
-    const status = await ordinary.inject({ url: `/v1/portfolios/${portfolio}/account-sync`, headers })
+    const status = await unconfigured.inject({ url: `/v1/portfolios/${portfolio}/account-sync`, headers })
     expect(status.statusCode).toBe(200)
     expect(await database.select().from(providerAccounts).where(eq(providerAccounts.id, evaluated.json().id))).toHaveLength(1)
     // Another owner reads nothing of it.
@@ -267,10 +270,12 @@ describe('migrations and canonical persistence', () => {
 
     // Evaluation never applies to a hosted environment or the public demo, and isn't read outside local development.
     const { acquisitionPolicy } = await import('../src/providers/acquisition.js')
-    expect(acquisitionPolicy({ hosted: true, publicDemo: false, evaluation: ['polymarket', 'hyperliquid'] }).allows('polymarket')).toBe(false)
-    expect(acquisitionPolicy({ hosted: true, publicDemo: false, evaluation: ['hyperliquid'] }).allows('jupiter')).toBe(true)
+    expect(acquisitionPolicy({ hosted: true, publicDemo: false, evaluation: ['polymarket', 'hyperliquid'] }).evaluation).toEqual([])
+    for (const venue of ['polymarket', 'hyperliquid', 'jupiter']) expect(acquisitionPolicy({ hosted: true, publicDemo: false }).allows(venue)).toBe(true)
+    // The public demo acquires nothing, and nothing outside the policy is governed as a public account.
     expect(acquisitionPolicy({ hosted: false, publicDemo: true, evaluation: ['polymarket'] }).allows('jupiter')).toBe(false)
-    expect(acquisitionPolicy({ hosted: false, publicDemo: false, evaluation: ['polymarket'] }).allows('polymarket')).toBe(true)
+    expect(acquisitionPolicy({ hosted: false, publicDemo: true }).allows('polymarket')).toBe(false)
+    expect(acquisitionPolicy({ hosted: false, publicDemo: false }).allows('kalshi')).toBe(false)
     const env = { DATABASE_URL: 'postgresql://localhost/scevia_test', DEV_AUTH_TOKEN: TOKEN, DEV_PRINCIPAL_ID: OWNER_ID, ACCOUNT_ACQUISITION_EVALUATION: 'polymarket,hyperliquid' }
     expect(loadConfig({ ...env, NODE_ENV: 'development', HOST: '127.0.0.1' }).accountAcquisitionEvaluation).toEqual(['polymarket', 'hyperliquid'])
     expect(loadConfig({ ...env, NODE_ENV: 'test', HOST: '127.0.0.1' }).accountAcquisitionEvaluation).toEqual([])
@@ -278,7 +283,7 @@ describe('migrations and canonical persistence', () => {
 
   it('creates a first portfolio and registers its account exactly once when responses are lost and the request repeats', async () => {
     const owner = crypto.randomUUID()
-    const app = await buildApp({ database, config: { ...testConfig(), devPrincipalId: owner, hyperliquidEvaluationAuthorized: true, hyperliquidAccountEvaluationAuthorized: true },
+    const app = await buildApp({ database, config: { ...testConfig(), devPrincipalId: owner, hyperliquidEvaluationAuthorized: true, hyperliquidAccountsAuthorized: true },
       identity: new (await import('../src/providers/identity.js')).AccountIdentityResolver(undefined, (async () => new Response('{"role":"user"}')) as unknown as typeof fetch) })
     openApps.push(app)
     const headers = { authorization: `Bearer ${TOKEN}` }
@@ -1394,6 +1399,71 @@ describe('migrations and canonical persistence', () => {
       expect(result.indicativeUsd?.value ?? null).toBe(value)
       expect(result.conversionAvailability).toBe(value === null ? 'assumption_required' : 'indicative')
     }
+  })
+
+  it('connects a Kalshi account only with a read-only key, seals the key, and forgets it on disconnect', async () => {
+    const { providerCredentials } = await import('../src/db/schema.js')
+    const { openCredential } = await import('../src/providers/kalshi/credentials.js')
+    const { randomBytes } = await import('node:crypto')
+    const credentialKey = randomBytes(32)
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+    const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+    const signedPaths: string[] = []
+    const app = await buildApp({ database, config: { ...testConfig(), nodeEnv: 'development',
+      kalshi: { environment: 'demo', publicAuthorized: true, accountAuthorized: false, connection: { credentialKey } } },
+      kalshiTransport: async (url, init) => {
+        const path = url.pathname.replace('/trade-api/v2', '')
+        const headers = new Headers(init.headers)
+        if (headers.has('kalshi-access-key')) signedPaths.push(path)
+        if (path === '/api_keys') {
+          const key = headers.get('kalshi-access-key')
+          return key === 'unknown-key' ? Response.json({}, { status: 401 })
+            : Response.json({ api_keys: [{ api_key_id: key, scopes: key === 'trading-key' ? ['read', 'write'] : ['read'], subaccount: 0 }] })
+        }
+        if (path === '/portfolio/balance') return Response.json({ balance: 0, updated_ts: Math.floor(Date.now() / 1000) })
+        if (path === '/historical/cutoff') return Response.json({ trades_created_ts: '2026-01-01T00:00:00Z', market_settled_ts: '2026-01-01T00:00:00Z' })
+        return Response.json({ market_positions: [], fills: [], settlements: [], deposits: [], withdrawals: [], credits: [], markets: [], cursor: '' })
+      } })
+    openApps.push(app)
+    const headers = { authorization: `Bearer ${TOKEN}` }
+    const connect = (keyId: string, privateKey = pem) => app.inject({ method: 'POST', url: `/v1/portfolios/${PORTFOLIO_ID}/sources/kalshi`, headers, payload: { keyId, privateKey } })
+    const kalshiAccounts = () => database.select().from(providerAccounts).where(and(eq(providerAccounts.portfolioId, PORTFOLIO_ID), eq(providerAccounts.providerCode, 'kalshi')))
+
+    // Refused before anything is stored: a key that can trade, a key Kalshi doesn't know, and text that isn't a key.
+    expect((await connect('trading-key')).json().error.code).toBe('kalshi_read_scope_unverified')
+    expect((await connect('unknown-key')).json().error.code).toBe('kalshi_key_rejected')
+    expect((await connect('read-key', 'x'.repeat(100))).json().error.code).toBe('invalid_kalshi_key')
+    expect(await kalshiAccounts()).toHaveLength(0)
+    expect(await database.select().from(providerCredentials)).toHaveLength(0)
+
+    const added = await connect('read-key')
+    expect(added.statusCode).toBe(201)
+    expect(added.json()).toMatchObject({ providerCode: 'kalshi', kind: 'authenticated_account', alreadyRegistered: false })
+    expect(JSON.stringify(added.json())).not.toContain('PRIVATE KEY')
+    const [account] = await kalshiAccounts()
+    expect(account!.externalAccountId).toBe(kalshiCredentialSourceId('demo', 'read-key', Buffer.from(pem.trim() + '\n')))
+    const [sealed] = await database.select().from(providerCredentials)
+    expect(sealed).toMatchObject({ accountId: account!.id, keyId: 'read-key', scopes: ['read'] })
+    expect(JSON.stringify(sealed)).not.toContain('PRIVATE KEY')
+    expect(openCredential(credentialKey, account!.id, account!.externalAccountId, sealed!).toString()).toBe(pem.trim() + '\n')
+    // Bound to its account: the sealed key doesn't open for another one, or with another server key.
+    expect(() => openCredential(credentialKey, OTHER_PORTFOLIO_ID, account!.externalAccountId, sealed!)).toThrow()
+    expect(() => openCredential(randomBytes(32), account!.id, account!.externalAccountId, sealed!)).toThrow()
+    expect((await connect('read-key')).json()).toMatchObject({ id: account!.id, alreadyRegistered: true })
+
+    // The connected key signs the account's own reads.
+    const synced = await app.inject({ method: 'POST', url: `/v1/provider-accounts/${account!.id}/sync`, headers, payload: {} })
+    expect(synced.statusCode).toBe(200)
+    expect(signedPaths).toContain('/portfolio/balance')
+
+    // Disconnecting deletes the key and keeps the account and its records; reconnecting takes a new key.
+    const transition = (payload: object) => app.inject({ method: 'PATCH', url: `/v1/portfolios/${PORTFOLIO_ID}/tracking/accounts/${account!.id}`, headers, payload })
+    expect((await transition({ action: 'disconnect' })).json()).toMatchObject({ status: 'disconnected' })
+    expect(await database.select().from(providerCredentials)).toHaveLength(0)
+    expect(await kalshiAccounts()).toHaveLength(1)
+    expect((await transition({ action: 'reconnect' })).json().error.code).toBe('account_disconnected')
+    expect((await connect('read-key')).json()).toMatchObject({ id: account!.id, alreadyRegistered: true })
+    expect((await kalshiAccounts())[0]).toMatchObject({ disabledAt: null, disconnectedAt: null })
   })
 
   it('binds development Kalshi credentials and values signed inventory with a qualified book mark', async () => {
@@ -2727,7 +2797,7 @@ describe('migrations and canonical persistence', () => {
       throw new Error(`Unexpected Polymarket API request: ${url.pathname}`)
     }
     const app = await buildApp({
-      config: testConfig(),
+      config: { ...testConfig(), polymarketLiveEnabled: true },
       database,
       registry: new ProviderRegistry([new PolymarketAdapter(new PolymarketHttpClient(fetcher))]),
     })
@@ -3827,7 +3897,8 @@ describe('provider contracts and API security', () => {
   })
 
   it('creates owned portfolios and registers normalized public-wallet sources idempotently', async () => {
-    const app = await createTestApp()
+    const app = await buildApp({ config: { ...testConfig(), polymarketLiveEnabled: true }, database, registry: new ProviderRegistry([new PolymarketAdapter(new PolymarketHttpClient((async () => Response.json({ data: [] })) as unknown as typeof fetch))]) })
+    openApps.push(app)
     const createdPortfolio = await app.inject({
       method: 'POST',
       url: '/v1/portfolios',
@@ -3864,7 +3935,7 @@ describe('provider contracts and API security', () => {
       payload: { walletAddress },
     })
 
-    expect(registered.statusCode).toBe(201)
+    expect(registered.statusCode, registered.body).toBe(201)
     expect(registered.json()).toMatchObject({ providerCode: 'polymarket', kind: 'public_wallet', alreadyRegistered: false })
     expect(registered.body).not.toContain(walletAddress)
     expect(registered.body).not.toContain(walletAddress.toLowerCase())
@@ -4530,7 +4601,7 @@ it('schedules shared Hyperliquid outcome refresh and ingests bounded registered 
   await ingestion.syncProviderAccount(account!.id, 'history')
   const records = await database.select().from(fills).where(eq(fills.providerAccountId, account!.id))
   expect(records).toHaveLength(1)
-  expect(records[0]).toMatchObject({ instrumentId, finality: 'provider_reported', feeStatus: 'reported' })
+  expect(records[0]).toMatchObject({ instrumentId, finality: 'confirmed', feeStatus: 'reported' })
   // The first pass reads the whole retained history from time 0; the next starts a day before the newest fill.
   expect(accountFillsByTime.mock.calls.map((call) => call[1])).toEqual([0, clock.getTime() - 24 * 3_600_000])
   const [coverage] = await database.select().from(dataCoverage).where(and(eq(dataCoverage.providerAccountId, account!.id), eq(dataCoverage.entityType, 'fills')))
@@ -5735,6 +5806,76 @@ it('persists a delayed Paper entitlement and credits its redemption once due', a
   expect(await read(due)).toMatchObject({ cash: [{ balance: '95', realized: '-5' }], holdings: [{ pending: '0', pendingQuantity: '0' }] })
   expect(await read(proof)).toMatchObject({ cash: [{ balance: '95' }], holdings: [{ pending: '10' }] })
 }, 15000)
+
+it('drops Polymarket activity rows its fills and ledger already record, keeping a trade row without its fill unresolved', async () => {
+  const { loadProviderEvidence } = await import('../src/accounting/provider-evidence.js')
+  const [portfolio] = await database.insert(portfolios).values({ ownerId: OWNER_ID, name: 'Activity overlap' }).returning()
+  const [account] = await database.insert(providerAccounts).values({ portfolioId: portfolio!.id, providerCode: 'polymarket',
+    externalAccountId: '0x' + '4e'.repeat(20), label: 'Wallet', kind: 'public_wallet' }).returning()
+  const [event] = await database.insert(events).values({ providerCode: 'polymarket', externalId: 'polymarket:event:slug:overlap', name: 'Overlap' }).returning()
+  const [market] = await database.insert(markets).values({ providerCode: 'polymarket', eventId: event!.id, externalId: '0x' + 'ef'.repeat(32), title: 'Overlap', lifecycle: 'open' }).returning()
+  const [leg] = await database.insert(instruments).values({ marketId: market!.id, externalId: '5551', outcomeName: 'Yes', outcomeType: 'provider_outcome' }).returning()
+  const source = async (id: string) => (await database.insert(sourceRecords).values({ providerAccountId: account!.id, recordType: 'activity', externalRecordId: id,
+    payload: {}, payloadSha256: createHash('sha256').update(id).digest('hex'), normalizationVersion: 'test', retrievedAt: new Date() }).returning())[0]!
+  const stored = '0x' + 'a1'.repeat(32), missing = '0x' + 'b2'.repeat(32)
+  const at = new Date(Date.now() - 60_000)
+  await database.insert(fills).values({ providerAccountId: account!.id, instrumentId: leg!.id, sourceRecordId: (await source('fill')).id,
+    externalId: `polymarket-v2:tx:${stored}:5551:buy:0.5`, direction: 'buy', occurredAt: at, quantity: '10', price: '0.5', feeStatus: 'unavailable',
+    settlementAssetCode: 'USDC', finality: 'final' })
+  const fact = async (id: string, activityType: string, classification: string, transactionHash: string | null, resolutionReason: string | null) =>
+    database.insert(providerActivityFacts).values({ providerAccountId: account!.id, sourceRecordId: (await source(id)).id, externalId: id, activityType,
+      classification, transactionHash, resolutionReason, externalMarketId: market!.externalId, externalInstrumentId: '5551', occurredAt: at, quantity: '10', amount: '5' } as never)
+  await fact('trade-stored', 'TRADE', 'overlap_candidate', stored, null)
+  await fact('trade-missing', 'TRADE', 'overlap_candidate', missing, null)
+  await fact('closure', 'POSITION_CLOSURE', 'unresolved', null, 'historical_closure_not_current_balance')
+  const { evidence, activityEvidence } = await loadProviderEvidence(database, portfolio!.id, new Date())
+  const unresolved = evidence.filter((row) => row.unresolvedReason === 'provider_activity_requires_reconciliation')
+  expect(unresolved.map((row) => row.providerActivity?.transactionHash)).toEqual([missing])
+  // The rows stay readable as the account's activity.
+  expect(activityEvidence.map((row) => row.externalId).sort()).toEqual(['closure', 'trade-missing', 'trade-stored'])
+})
+
+it('identifies a wallet-stored Polymarket market on the native catalog before quoting it, and refuses a different event', async () => {
+  const condition = '0x' + 'ab'.repeat(32)
+  const [event] = await database.insert(events).values({ providerCode: 'polymarket', externalId: 'polymarket:event:slug:wallet-event', name: 'Wallet event' }).returning()
+  const [market] = await database.insert(markets).values({ providerCode: 'polymarket', eventId: event!.id, externalId: condition,
+    title: 'Will it happen?', lifecycle: 'open' }).returning()
+  const legs = await database.insert(instruments).values(['9001', '9002'].map((externalId) => ({ marketId: market!.id, externalId,
+    outcomeName: externalId === '9001' ? 'Yes' : 'No', outcomeType: 'provider_outcome' }))).returning()
+  const { reconcileHoldingDemand } = await import('../src/tracking/demand.js')
+  await reconcileHoldingDemand(database, PORTFOLIO_ID, async () => ({ instrumentIds: [legs[0]!.id], demo: null, complete: true }))
+  const identity = { support: 'supported' as const, conditionId: condition, generation: 'v1', asset: 'USDC', eventId: '777', eventSlug: 'wallet-event',
+    expectedResolutionAt: '2027-01-01T00:00:00.000Z', negativeRisk: true,
+    outcomes: [{ position: '9001', clobToken: '9001', name: 'Yes' }, { position: '9002', clobToken: '9002', name: 'No' }] }
+  const discoverCondition = vi.fn().mockResolvedValue(identity)
+  const trackingSnapshot = vi.fn().mockResolvedValue({ lifecycle: 'open', tradingOpensAt: null, tradingClosesAt: null,
+    quotes: [{ id: '9001', price: '0.25', retrievedAt: new Date(), asset: 'USDC' }, { id: '9002', price: '0.75', retrievedAt: new Date(), asset: 'USDC' }] })
+  const options = { polymarket: { discoverCondition, trackingSnapshot }, accountIds: [], marketIntervalMs: 60_000, accountIntervalMs: 300_000,
+    ingestion: { syncProviderAccount: vi.fn() } } as unknown as ConstructorParameters<typeof TrackingWorker>[1]
+  const signal = new AbortController().signal
+  expect(await new TrackingWorker(database, options).market(signal)).toBe(true)
+  const [identified] = await database.select().from(markets).where(eq(markets.id, market!.id))
+  expect(identified!.settlementAssetCode).toBe('USDC')
+  const stored = await database.select().from(instruments).where(eq(instruments.marketId, market!.id))
+  expect(stored.map((leg) => [leg.externalId, leg.settlementAssetCode, leg.outcomeType]).sort()).toEqual([['9001', 'USDC', 'yes'], ['9002', 'USDC', 'no']])
+  expect(await database.select().from(marketInstrumentMappings).where(inArray(marketInstrumentMappings.instrumentId, legs.map((leg) => leg.id)))).toHaveLength(2)
+  expect(await database.select().from(sharedMarketObservations).where(inArray(sharedMarketObservations.instrumentId, legs.map((leg) => leg.id)))).toHaveLength(2)
+  const [resolves] = await database.select().from(events).where(eq(events.id, event!.id))
+  expect(resolves!.resolvesAt?.toISOString()).toBe('2027-01-01T00:00:00.000Z')
+
+  // Another event's market with the same shape isn't identified, and stays unquoted.
+  const other = '0x' + 'cd'.repeat(32)
+  const [otherEvent] = await database.insert(events).values({ providerCode: 'polymarket', externalId: 'polymarket:event:slug:another', name: 'Another' }).returning()
+  const [otherMarket] = await database.insert(markets).values({ providerCode: 'polymarket', eventId: otherEvent!.id, externalId: other, title: 'Other', lifecycle: 'open' }).returning()
+  const [otherLeg] = await database.insert(instruments).values({ marketId: otherMarket!.id, externalId: '9101', outcomeName: 'Yes', outcomeType: 'provider_outcome' }).returning()
+  await reconcileHoldingDemand(database, PORTFOLIO_ID, async () => ({ instrumentIds: [legs[0]!.id, otherLeg!.id], demo: null, complete: true }))
+  discoverCondition.mockResolvedValueOnce({ ...identity, conditionId: other, outcomes: [{ position: '9101', clobToken: '9101', name: 'Yes' }, { position: '9102', clobToken: '9102', name: 'No' }] })
+  expect(await new TrackingWorker(database, options).market(signal)).toBe(true)
+  const [unidentified] = await database.select().from(markets).where(eq(markets.id, otherMarket!.id))
+  expect(unidentified!.settlementAssetCode).toBeNull()
+  const [failed] = await database.select().from(marketTracking).where(eq(marketTracking.marketId, otherMarket!.id))
+  expect(failed!.failures).toBe(1)
+})
 
 it('tracks a Jupiter book retrieved after market metadata and sanitizes acquisition failures', async () => {
   const [event] = await database.insert(events).values({ providerCode: 'jupiter', externalId: 'POLY-E-WORKER', name: 'Jupiter worker fixture' }).returning()

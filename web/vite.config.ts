@@ -23,7 +23,8 @@ const readRoutes = new RegExp(`^/(?:portfolios|sample|demo|providers|product-cap
 // settlements, Scenario Lab and Replay drafts (scenario-only results that never change an actual ledger), marking one
 // notification read, identifying a public account (lookup only) and registering a read-only public wallet (Polymarket,
 // Hyperliquid, Jupiter) with its bounded sync.
-// The owner-wide read-all, authenticated (credential) connections and every other delete are not forwarded; the
+// A Kalshi read-only API key is forwarded once to be verified and sealed by the backend. The owner-wide read-all and
+// every other delete are not forwarded; the
 // only deletes are the owner's own saved scenarios and replays, each revision-checked and confirmed in the UI.
 const writeRoutes = new RegExp(`^/(?:sample|demo|demo/refresh|simulations|notifications/${id}/read|market-evidence|market-catalog/resolve`
   + `|market-references/(?:history|aligned|calibration)|portfolios|portfolios/paper`
@@ -33,7 +34,7 @@ const writeRoutes = new RegExp(`^/(?:sample|demo|demo/refresh|simulations|notifi
   + `|${scenarioBase}/${bundle}|${scenarioBase}/${bundle}/compare|${scenarioBase}/${bundle}/${id}/(?:draft|duplicate|delete|instruments|rebase|paper/preview|paper/confirm)`
   + `|portfolios/${id}/analytics/underlying-stress`
   + `|portfolios/${id}/(?:archive|restore|accounting/(?:accounts|manual-records|manual-records/preview|manual-records/confirm|adjustments/preview|adjustments/confirm|paper-settlements)`
-  + `|imports/preview|imports/${id}/confirm|analytics/(?:overlap|conditional-settlement)|sources/(?:polymarket|hyperliquid|jupiter))`
+  + `|imports/preview|imports/${id}/confirm|analytics/(?:overlap|conditional-settlement)|sources/(?:polymarket|hyperliquid|jupiter|kalshi))`
   + `|provider-accounts/${id}/sync|account-lookup)$`)
 // Updates: a portfolio's name, an account's label, a scenario or replay draft, and pausing, resuming, disconnecting or
 // reconnecting tracking of a connected account.

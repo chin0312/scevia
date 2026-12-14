@@ -6,6 +6,8 @@
      address) to the public trading account that holds positions, through the backend's lookup. Several matches are
      listed for the person to choose; none is picked for them. A lookup never proves ownership and never asks for a
      key, seed phrase or signature.
+   - Kalshi is read with the owner's own read-only API key: the backend asks Kalshi to confirm the key can only read
+     before storing it sealed. The key lives in this dialog's memory only until it is sent, and is never shown again.
    - Nothing is saved before "Add account". A new portfolio is created then, once: a retry reuses it, and registering
      an account that is already in the portfolio returns the existing one.
    - Reading records is bounded. Its outcome is stated as it is (synchronized, initial portfolio with history
@@ -15,7 +17,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { FAILURE_TEXT, failureKind, BackendError } from '../data/liveWorkspace'
 import { VENUE_OF } from '../data/live/marketCatalog'
-import { WALLET_NAME, accountEvidence, accountSync, lookupAccount, readPortfolioValuation, registerWallet, syncAccount, validAddress, type AccountCandidate, type AccountEvidence, type AccountSync, type RegisteredWallet, type SyncResult, type WalletVenue } from '../data/live/sources'
+import { VENUE_NAME, WALLET_NAME, accountEvidence, accountSync, availableKalshiKey, lookupAccount, readPortfolioValuation, registerKalshiKey, registerWallet, syncAccount, validAddress, type AccountCandidate, type AccountEvidence, type AccountSync, type AutoVenue, type RegisteredWallet, type SyncResult, type WalletVenue } from '../data/live/sources'
 import type { WorkspaceSummary } from '../data/workspace'
 import { useActiveWorkspace } from '../lib/workspaceContext'
 import { RECORDS_CHANGED } from './AddTransaction'
@@ -24,14 +26,17 @@ import { Modal, useToast } from './overlays'
 import { PlatformBadge } from './PlatformLogo'
 import { Button, Callout, cx } from './ui'
 
-type Method = { kind: 'wallet'; venue: WalletVenue } | { kind: 'csv'; venue: 'kalshi' | null } | { kind: 'manual' }
+type Method = { kind: 'wallet'; venue: WalletVenue } | { kind: 'key'; venue: 'kalshi' } | { kind: 'csv'; venue: 'kalshi' | null } | { kind: 'manual' }
+/** Methods read automatically: a public wallet, or a Kalshi account through its read-only API key. */
+type Auto = Extract<Method, { kind: 'wallet' | 'key' }>
 type Destination = { kind: 'existing'; id: string } | { kind: 'new'; name: string }
 type Phase =
   | { at: 'platform' }
   | { at: 'identify'; method: Extract<Method, { kind: 'wallet' }> }
+  | { at: 'key' }
   | { at: 'confirm'; method: Method; account?: AccountCandidate }
-  | { at: 'working'; method: Extract<Method, { kind: 'wallet' }>; account: AccountCandidate; stage: 'adding' | 'reading'; added?: RegisteredWallet; portfolioId?: string }
-  | { at: 'result'; method: Extract<Method, { kind: 'wallet' }>; account: AccountCandidate; added: RegisteredWallet; portfolioId: string } & ReadOutcome
+  | { at: 'working'; method: Auto; account: AccountCandidate; stage: 'adding' | 'reading'; added?: RegisteredWallet; portfolioId?: string }
+  | { at: 'result'; method: Auto; account: AccountCandidate; added: RegisteredWallet; portfolioId: string } & ReadOutcome
 
 /** What one read produced: the run's own answer, then the backend's authoritative account state and accounting. */
 export interface ReadOutcome { result: SyncResult | null; error: string | null
@@ -51,7 +56,7 @@ const short = (a: string) => a.length > 14 ? `${a.slice(0, 6)}…${a.slice(-4)}`
 const LOOKUP: Partial<Record<WalletVenue, 'polymarket' | 'hyperliquid'>> = { polymarket: 'polymarket', hyperliquid: 'hyperliquid' }
 
 /** How the entered value relates to the account Scevia will track. */
-function roleNote(venue: WalletVenue, c: AccountCandidate): string | null {
+function roleNote(venue: AutoVenue, c: AccountCandidate): string | null {
   if (c.entered === 'login_wallet') return `You entered the login wallet ${short(c.enteredAddress ?? '')}. Positions are held by its trading account, which is what Scevia tracks.`
   if (c.entered === 'agent_wallet') return `You entered an API (agent) wallet ${short(c.enteredAddress ?? '')}. It holds nothing itself; Scevia tracks the account it trades for.`
   if (c.entered === 'subaccount') return `A subaccount${c.masterAddress ? ` of ${short(c.masterAddress)}` : ''}. Only this subaccount is tracked; add the main account separately if you want it too.`
@@ -73,6 +78,11 @@ export function AddAccount({ wallets, current, onClose, onManual }: {
   const { list, create, select, refresh } = useActiveWorkspace()
   const actual = useMemo(() => list.filter((x) => x.mode === 'actual' && !x.archivedAt), [list])
   const [phase, setPhase] = useState<Phase>({ at: 'platform' })
+  const [kalshiKey, setKalshiKey] = useState(false)
+  useEffect(() => { let on = true; void availableKalshiKey().then((x) => on && setKalshiKey(x)); return () => { on = false } }, [])
+  // The Kalshi key, held only until it is sent (or the dialog closes); never in state that outlives this dialog.
+  const credential = useRef<{ keyId: string; privateKey: string } | null>(null)
+  useEffect(() => () => { credential.current = null }, [])
   const [dest, setDest] = useState<Destination>(() => current && current.mode === 'actual' && !current.archivedAt ? { kind: 'existing', id: current.id }
     : actual[0] ? { kind: 'existing', id: actual[0].id } : { kind: 'new', name: DEFAULT_NAME })
   // The portfolio created by this dialog, kept so a retry never creates a second one. Its id is chosen up front and
@@ -125,21 +135,32 @@ export function AddAccount({ wallets, current, onClose, onManual }: {
     if (dest.kind === 'existing' && dest.id === current?.id) void refresh()
     if (alive.current) setPhase({ at: 'result', method: p.method, account: p.account, added: account, portfolioId, result, error, sync, evidence, statusFailed, evidenceFailed })
   }
-  const add = async (method: Extract<Method, { kind: 'wallet' }>, account: AccountCandidate) => {
+  const add = async (method: Auto, account: AccountCandidate) => {
     if (working) return
     const p: Extract<Phase, { at: 'working' }> = { at: 'working', method, account, stage: 'adding' }
     setPhase(p)
     try {
       const portfolio = await portfolioOf()
-      const label = account.displayName ? `${WALLET_NAME[method.venue]} · ${account.displayName}`.slice(0, 100) : undefined
-      const registered = await registerWallet(portfolio.id, method.venue, account.address, label)
+      let registered: RegisteredWallet
+      if (method.kind === 'key') {
+        const key = credential.current
+        if (!key) { setPhase({ at: 'key' }); return }
+        registered = await registerKalshiKey(portfolio.id, key.keyId, key.privateKey, `Kalshi · ${key.keyId.slice(0, 8)}`)
+        credential.current = null
+      } else {
+        const label = account.displayName ? `${WALLET_NAME[method.venue]} · ${account.displayName}`.slice(0, 100) : undefined
+        registered = await registerWallet(portfolio.id, method.venue, account.address, label)
+      }
       if (!added.current.includes(registered.label)) added.current.push(registered.label)
       window.dispatchEvent(new Event(RECORDS_CHANGED))
       await read(p, registered, portfolio.id)
     } catch (e) {
-      if (alive.current) setPhase({ at: 'confirm', method, account })
-      setFailure(identityRefusal(e, method.venue) ?? (e instanceof BackendError && e.code === 'identity_verification_unavailable'
-        ? `${WALLET_NAME[method.venue]} couldn’t confirm this account just now. Try again.` : FAILURE_TEXT[failureKind(e)]))
+      // A refused Kalshi key goes back to the key step, which is the only place a new one can be entered.
+      const refusal = method.kind === 'key' ? kalshiRefusal(e) : identityRefusal(e, method.venue)
+      if (alive.current) setPhase(method.kind === 'key' && refusal ? { at: 'key' } : { at: 'confirm', method, account })
+      if (method.kind === 'key' && refusal) credential.current = null
+      setFailure(refusal ?? (e instanceof BackendError && (e.code === 'identity_verification_unavailable' || e.code === 'kalshi_verification_unavailable')
+        ? `${VENUE_NAME[method.venue]} couldn’t confirm this account just now. Try again.` : FAILURE_TEXT[failureKind(e)]))
     }
   }
   const [failure, setFailure] = useState<string | null>(null)
@@ -156,7 +177,7 @@ export function AddAccount({ wallets, current, onClose, onManual }: {
     } catch (e) { setFailure(FAILURE_TEXT[failureKind(e)]) }
   }
 
-  const title = phase.at === 'platform' ? 'Add account' : phase.at === 'identify' ? `Add a ${WALLET_NAME[phase.method.venue]} account`
+  const title = phase.at === 'platform' ? 'Add account' : phase.at === 'identify' ? `Add a ${WALLET_NAME[phase.method.venue]} account` : phase.at === 'key' ? 'Add a Kalshi account'
     : phase.at === 'confirm' ? 'Confirm account' : phase.at === 'working' ? 'Adding account' : 'Account added'
   const back = (to: Phase) => <Button variant="ghost" disabled={working} onClick={() => { setFailure(null); setPhase(to) }}>Back</Button>
 
@@ -164,16 +185,21 @@ export function AddAccount({ wallets, current, onClose, onManual }: {
     <Modal title={title} onClose={close} width={520}
       footer={phase.at === 'platform' ? <Button variant="ghost" onClick={close}>Cancel</Button>
         : phase.at === 'identify' ? <>{back({ at: 'platform' })}<Button variant="primary" type="submit" onClick={() => document.getElementById('aa-identify-submit')?.click()}>Continue</Button></>
-          : phase.at === 'confirm' ? <>{back(phase.method.kind === 'wallet' ? { at: 'identify', method: phase.method } : { at: 'platform' })}
-            <Button variant="primary" onClick={() => phase.method.kind === 'wallet' ? void add(phase.method, phase.account!) : void records(phase.method)}>
-              {phase.method.kind === 'wallet' ? 'Add account' : phase.method.kind === 'csv' ? 'Continue to import' : 'Continue'}</Button></>
+          : phase.at === 'key' ? <>{back({ at: 'platform' })}<Button variant="primary" type="submit" onClick={() => document.getElementById('aa-key-submit')?.click()}>Continue</Button></>
+          : phase.at === 'confirm' ? <>{back(phase.method.kind === 'wallet' ? { at: 'identify', method: phase.method } : phase.method.kind === 'key' ? { at: 'key' } : { at: 'platform' })}
+            <Button variant="primary" onClick={() => phase.method.kind === 'wallet' || phase.method.kind === 'key' ? void add(phase.method, phase.account!) : void records(phase.method)}>
+              {phase.method.kind === 'wallet' || phase.method.kind === 'key' ? 'Add account' : phase.method.kind === 'csv' ? 'Continue to import' : 'Continue'}</Button></>
             : phase.at === 'working' ? <Button variant="ghost" disabled>Close</Button>
               : <ResultActions phase={phase} retry={() => void read({ at: 'working', method: phase.method, account: phase.account, stage: 'reading' }, phase.added, phase.portfolioId)}
                 again={() => { setFailure(null); setPhase({ at: 'platform' }) }} view={() => { close(); nav('/overview') }} close={close} />}>
-      {phase.at === 'platform' && <PlatformStep wallets={wallets} pick={(m) => setPhase(m.kind === 'wallet' ? { at: 'identify', method: m } : { at: 'confirm', method: m })} />}
+      {phase.at === 'platform' && <PlatformStep wallets={wallets} kalshiKey={kalshiKey} pick={(m) => { setFailure(null); setPhase(m.kind === 'wallet' ? { at: 'identify', method: m } : m.kind === 'key' ? { at: 'key' } : { at: 'confirm', method: m }) }} />}
       {phase.at === 'identify' && <IdentifyStep venue={phase.method.venue} confirm={(account) => setPhase({ at: 'confirm', method: phase.method, account })} />}
+      {phase.at === 'key' && <KalshiKeyStep failure={failure} confirm={(key) => {
+        credential.current = key; setFailure(null)
+        setPhase({ at: 'confirm', method: { kind: 'key', venue: 'kalshi' }, account: { address: key.keyId, displayName: 'Kalshi account', entered: 'trading_account', enteredAddress: null, profile: 'none' } })
+      }} />}
       {phase.at === 'confirm' && <div className="aa-step">
-        {phase.method.kind === 'wallet' && phase.account && <AccountSummary venue={phase.method.venue} account={phase.account} confirming />}
+        {(phase.method.kind === 'wallet' || phase.method.kind === 'key') && phase.account && <AccountSummary venue={phase.method.venue} account={phase.account} confirming />}
         {phase.method.kind === 'csv' && <p className="t2">{phase.method.venue === 'kalshi'
           ? 'Kalshi accounts are added from an activity export. You’ll choose the file, map its columns, and review every row before anything is saved.'
           : 'Import a CSV file in Scevia’s format (the template is on the import page). You’ll review every row before anything is saved.'}</p>}
@@ -186,7 +212,7 @@ export function AddAccount({ wallets, current, onClose, onManual }: {
   )
 }
 
-function PlatformStep({ wallets, pick }: { wallets: WalletVenue[]; pick: (m: Method) => void }) {
+function PlatformStep({ wallets, kalshiKey, pick }: { wallets: WalletVenue[]; kalshiKey: boolean; pick: (m: Method) => void }) {
   const option = (key: string, badge: string | null, name: string, text: string, m: Method, tag?: string) => (
     <li key={key}><button type="button" className="aa-option" onClick={() => pick(m)}>
       {badge ? <PlatformBadge p={badge} size={22} /> : <span className="aa-ic"><Icon name={m.kind === 'manual' ? 'edit' : 'download'} size={16} /></span>}
@@ -195,10 +221,11 @@ function PlatformStep({ wallets, pick }: { wallets: WalletVenue[]; pick: (m: Met
   )
   return (
     <div className="aa-step">
-      <p className="t2">Scevia only reads public records. It never asks for a private key, seed phrase or signature, and can’t trade or move funds.</p>
+      <p className="t2">Scevia only reads. It never asks for a wallet’s private key, seed phrase or signature, and can’t trade or move funds.{kalshiKey ? ' Kalshi is read with a read-only API key you create.' : ''}</p>
       <ul className="aa-options" aria-label="Platform">
         {wallets.map((v) => option(v, VENUE_OF[v] ?? v, WALLET_NAME[v], METHOD_TEXT[v], { kind: 'wallet', venue: v }, 'Automatic'))}
-        {option('kalshi', VENUE_OF.kalshi, 'Kalshi', 'Import an activity export (CSV).', { kind: 'csv', venue: 'kalshi' })}
+        {kalshiKey && option('kalshi-key', VENUE_OF.kalshi, 'Kalshi', 'Read-only API key. Positions, fills, settlements and cash are read automatically.', { kind: 'key', venue: 'kalshi' }, 'Automatic')}
+        {option('kalshi', VENUE_OF.kalshi, kalshiKey ? 'Kalshi export' : 'Kalshi', 'Import an activity export (CSV).', { kind: 'csv', venue: 'kalshi' })}
         {option('csv', null, 'Another venue', 'Import a CSV file using Scevia’s template.', { kind: 'csv', venue: null })}
         {option('manual', null, 'Enter holdings yourself', 'Add positions and transactions by hand.', { kind: 'manual' })}
       </ul>
@@ -218,6 +245,59 @@ export function identityRefusal(e: unknown, venue: WalletVenue): string | null {
     case 'invalid_account_input': case 'invalid_wallet_address': return venue === 'polymarket' ? 'Enter a username, a polymarket.com profile link, or a 0x address.' : `Enter a ${venue === 'jupiter' ? 'Solana' : '0x'} public address.`
     default: return null
   }
+}
+
+/** What the backend refused about a Kalshi key, in words, or null when Kalshi only failed to answer. */
+export function kalshiRefusal(e: unknown): string | null {
+  switch (e instanceof BackendError ? e.code : '') {
+    case 'kalshi_read_scope_unverified': return 'This key can do more than read. In Kalshi, create a key with read-only access and use that one.'
+    case 'kalshi_account_scope_unverified': return 'This key belongs to a subaccount. Use a read-only key of your main Kalshi account.'
+    case 'kalshi_key_rejected': return 'Kalshi didn’t accept this key. Check the key ID and that the private key is the one Kalshi gave you for it.'
+    case 'invalid_kalshi_key': return 'That private key couldn’t be read. Paste the whole key file, including its BEGIN and END lines.'
+    case 'kalshi_connection_unavailable': return 'Kalshi accounts can’t be connected here.'
+    default: return null
+  }
+}
+
+const KALSHI_KEY_ID = /^[A-Za-z0-9_-]{1,128}$/
+const PRIVATE_KEY = /-----BEGIN (?:RSA |EC )?PRIVATE KEY-----[\s\S]+-----END (?:RSA |EC )?PRIVATE KEY-----/
+
+/** The Kalshi API key ID and its private key. Both stay in this form until Continue; nothing is stored in the browser. */
+function KalshiKeyStep({ confirm, failure }: { confirm: (key: { keyId: string; privateKey: string }) => void; failure: string | null }) {
+  const [keyId, setKeyId] = useState('')
+  const [pem, setPem] = useState('')
+  const [fileError, setFileError] = useState<string | null>(null)
+  const picker = useRef<HTMLInputElement>(null)
+  const id = keyId.trim(), key = pem.trim()
+  const idOk = KALSHI_KEY_ID.test(id), keyOk = PRIVATE_KEY.test(key) && key.length <= 16_000
+  const readFile = async (file: File | undefined) => {
+    setFileError(null)
+    if (!file) return
+    if (file.size > 16_000) { setFileError('That file is too large to be a Kalshi private key.'); return }
+    try { setPem(await file.text()) } catch { setFileError('That file couldn’t be read. Paste the key instead.') }
+  }
+  return (
+    <form className="aa-step" autoComplete="off" onSubmit={(e) => { e.preventDefault(); if (idOk && keyOk) confirm({ keyId: id, privateKey: key }) }}>
+      <p className="t2">In Kalshi, open Account &amp; security › API keys and create a key with <b>read-only</b> access. Kalshi gives you a key ID and a private key file.</p>
+      <label className="add-field"><span className="l">API key ID</span>
+        <input data-autofocus className="text-input mono" autoComplete="off" spellCheck={false} maxLength={128} value={keyId} aria-label="API key ID"
+          aria-invalid={!!id && !idOk} onChange={(e) => setKeyId(e.target.value)} /></label>
+      {!!id && !idOk && <small className="loss">Enter the key ID exactly as Kalshi shows it (letters, numbers and dashes).</small>}
+      <label className="add-field"><span className="l">Private key</span>
+        <textarea className="text-input aa-key" autoComplete="off" spellCheck={false} rows={6} maxLength={16_000} value={pem} aria-label="Private key"
+          aria-invalid={!!key && !keyOk} placeholder="-----BEGIN PRIVATE KEY-----" onChange={(e) => setPem(e.target.value)} /></label>
+      <div className="aa-key-file">
+        <input ref={picker} type="file" accept=".pem,.key,.txt,text/plain" hidden tabIndex={-1} onChange={(e) => { void readFile(e.target.files?.[0]); e.target.value = '' }} />
+        <Button size="sm" variant="ghost" type="button" icon="download" onClick={() => picker.current?.click()}>Choose key file…</Button>
+        <small className="t3">The file is read in your browser; nothing is uploaded until you add the account.</small>
+      </div>
+      {fileError && <small className="loss" role="alert">{fileError}</small>}
+      {!!key && !keyOk && <small className="loss">Paste the whole private key, including its BEGIN and END lines.</small>}
+      <p className="t3">Before saving anything, Scevia asks Kalshi to confirm the key can only read; a key that can trade or withdraw is refused. The private key is stored encrypted, never shown again, and deleted when you disconnect the account.</p>
+      {failure && <Callout tone="warn" icon="alert">Nothing was added. {failure}</Callout>}
+      <button id="aa-key-submit" type="submit" hidden disabled={!idOk || !keyOk} />
+    </form>
+  )
 }
 
 /** Resolves the entered value to the trading account. Jupiter has no public directory: its address is checked locally. */
@@ -273,13 +353,15 @@ function IdentifyStep({ venue, confirm }: { venue: WalletVenue; confirm: (a: Acc
   )
 }
 
-function AccountSummary({ venue, account, confirming = false, existing = false }: { venue: WalletVenue; account: AccountCandidate; confirming?: boolean; existing?: boolean }) {
+function AccountSummary({ venue, account, confirming = false, existing = false }: { venue: AutoVenue; account: AccountCandidate; confirming?: boolean; existing?: boolean }) {
   const note = roleNote(venue, account)
   return <>
     <div className="aa-summary"><PlatformBadge p={VENUE_OF[venue] ?? venue} size={26} />
-      <div><b>{account.displayName ?? `${WALLET_NAME[venue]} account`}</b><small className="t3 mono">{account.address}</small></div></div>
+      <div><b>{account.displayName ?? `${VENUE_NAME[venue]} account`}</b><small className="t3 mono">{venue === 'kalshi' ? `API key ${account.address}` : account.address}</small></div></div>
     {confirming && note && <p className="t3">{note}</p>}
-    {confirming && <p className="t3">Read-only. Looking an account up doesn’t verify who owns it; add only your own.</p>}
+    {confirming && (venue === 'kalshi'
+      ? <p className="t3">Read-only. Kalshi confirms the key can only read before anything is saved; a key that can trade or withdraw is refused.</p>
+      : <p className="t3">Read-only. Looking an account up doesn’t verify who owns it; add only your own.</p>)}
     {existing && <p className="t3">Already in this portfolio. Nothing was added twice.</p>}
   </>
 }
@@ -306,7 +388,7 @@ const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? o
 /** The result of adding an account, from authoritative evidence: the backend's stream checkpoints say how far reading
  *  got and whether background tracking continues it; its accounting says what is usable. A stored record count is
  *  never readiness, a partial read is never a complete history, and "continuing" is said only when it is true. */
-export function syncOutcome(venue: WalletVenue, o: ReadOutcome): Outcome {
+export function syncOutcome(venue: AutoVenue, o: ReadOutcome): Outcome {
   const { sync, evidence: e } = o
   // Without the backend's status or figures, the result can't be judged: say so, never "nothing there".
   if (o.statusFailed || o.evidenceFailed) {
@@ -322,13 +404,13 @@ export function syncOutcome(venue: WalletVenue, o: ReadOutcome): Outcome {
   const held = e ? [e.open ? `${plural(e.open, 'open position')}${e.priced < e.open ? e.priced ? ` (${e.priced} with a current price; the rest are shown without a value)` : '' : ''}` : null,
     e.closed ? plural(e.closed, 'closed position') : null, e.cash === 'known' ? 'its cash balance' : null].filter(Boolean).join(', ') : ''
   const limits = [
-    sync?.currentCoverage === 'partial' ? `${WALLET_NAME[venue]} lists only some current positions, so open positions also come from the account’s history.` : null,
+    sync?.currentCoverage === 'partial' ? `${VENUE_NAME[venue]} lists only some current positions, so open positions also come from the account’s history.` : null,
     e?.cash === 'unknown' ? 'Its cash balance isn’t reported, so it stays unknown.' : null,
   ].filter(Boolean).join(' ')
   const tail = limits ? ' ' + limits : ''
   if (valued) {
     if (state === 'complete') return { tone: 'ok', title: 'Portfolio ready', text: `Read ${held}.${sync?.historyCoverage === 'bounded'
-      ? ` ${WALLET_NAME[venue]} provides ${venue === 'hyperliquid' ? 'recent fills only' : 'a limited history'}, so performance covers that period.`
+      ? ` ${VENUE_NAME[venue]} provides ${venue === 'hyperliquid' ? 'recent fills only' : 'a limited history'}, so performance covers that period.`
       : sync?.historyCoverage === 'partial' ? ' Part of the history isn’t covered yet, so performance covers what has been read.' : ''}${tail}`, retry: false, ready: true, complete: true }
     if (reading) return { tone: 'info', title: 'Current portfolio available', text: `Read ${held}. Older history is still being read in the background, so totals and performance cover what has been read so far.${tail}`, retry: false, ready: true, complete: false }
     return { tone: 'warn', title: 'Current portfolio available, history incomplete', text: `Read ${held}. Part of the history couldn’t be read, so totals and performance cover what has been read so far. Try again to continue; nothing is added twice.${tail}`, retry: true, ready: true, complete: false }
@@ -365,7 +447,7 @@ function Progress({ phase }: { phase: Extract<Phase, { at: 'working' | 'result' 
       {stages.map(([label, s]) => <li key={label} className={cx('aa-stage', s)} aria-current={s === 'now' ? 'step' : undefined}>
         <span className="aa-dot">{s === 'done' ? <Icon name="check" size={12} /> : s === 'warn' ? <Icon name="alert" size={12} /> : null}</span>{label}</li>)}
     </ol>
-    {phase.at === 'working' && <p className="t3" role="status" aria-busy="true">{phase.stage === 'adding' ? 'Adding the account…' : `Reading records from ${WALLET_NAME[venue]}. This can take up to a minute.`}</p>}
+    {phase.at === 'working' && <p className="t3" role="status" aria-busy="true">{phase.stage === 'adding' ? 'Adding the account…' : `Reading records from ${VENUE_NAME[venue]}. This can take up to a minute.`}</p>}
     {outcome && <Callout tone={outcome.tone === 'warn' ? 'warn' : 'info'} icon={outcome.tone === 'ok' ? 'check' : undefined}><b>{outcome.title}.</b> {outcome.text}</Callout>}
   </div>
 }

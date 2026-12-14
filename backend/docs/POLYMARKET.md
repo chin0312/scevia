@@ -28,7 +28,25 @@ v2 trade rows carry no trade id or log index. A fill is the sum of one transacti
 
 A verified fill is `final` with its on-chain gross collateral as notional and the fee as reported. Anything else keeps finality `unknown` with a reason in `chain_verification` (`polygon_block_not_finalized`, `polygon_receipt_not_found`, `polygon_fill_quantity_mismatch`, `polygon_v1_fee_settlement_unverified`, `polygon_wallet_fill_not_found`, …). The trades checkpoint holds before any fill awaiting finality, and a window saved before verification existed is read once from the start. Verified trades pages hold 25 rows so receipt reads fit the interactive budget.
 
-Populated evaluation (a third-party public wallet, 2026-12-12): 137 of 137 fills reconcile with the Data API, 135 are final, and the nine open quantities equal the provider's. Redemptions, splits and merges, resolution of unredeemed tokens and marks for wallet markets (collateral generation, NegRisk) are not yet implemented, so the venue stays unoffered ([Onboarding capability matrix](../../docs/ONBOARDING.md#four-platform-capability-matrix-pr-24-2026-12-12)).
+Populated evaluation (a third-party public wallet, 2026-12-12 to 2026-12-14): 137 of 137 fills reconcile with the Data API, 135 are final, and the nine open quantities equal the provider's.
+
+## Verified settlement, conversion and cash
+
+With a Polygon RPC, the activity stream verifies each `REDEEM`, `SPLIT`, `MERGE`, `DEPOSIT` and `WITHDRAWAL` against the wallet's own token and collateral movements in a finalized, canonical receipt (`position-evidence.ts`). The provider's condition ids are only candidates; each is confirmed on chain.
+
+- **Redeem.** Every outcome token that leaves the wallet must be resolved on its ledger (CTF or the NegRisk adapter), and the collateral received must equal exactly the ledger's payout for those quantities. It posts a settlement entitlement and its payout.
+- **Split / merge.** The wallet gains (loses) equal quantities of both outcomes of one condition for exactly that much collateral. Each leg posts at a basis of 0.5 per share; the pair nets to the collateral moved.
+- **Deposit / withdrawal.** Collateral enters (leaves) the wallet with no outcome token moving, and the provider's amount agrees to the share unit. It posts a cash movement in pUSD or USDC.e.
+- **Unredeemed resolved positions.** The resolutions stream reads each held token's finalized balance and the ledger's stored result, and posts the entitlement the holder has. A losing token settles at 0; nothing is redeemed by assumption.
+- Anything that doesn't match exactly stays unreconciled with a reason, and a transaction whose block isn't finalized or that the page's chain budget didn't reach holds the next pass's start, so it is read again. Cash rows are checked before redemptions within a page.
+
+Activity windows record the verification version they were read with (`verified`). A window saved before a version added a capability (version 2 added deposits and withdrawals) is read again from the start once.
+
+**Overlapping activity rows.** The Data API reports every trade again as a `TRADE` activity row and closed positions as `POSITION_CLOSURE` summaries. A `TRADE` row whose transaction and token match a stored fill, and a closure summary of a position the ledger already closed, are not reported as unresolved activity. A `TRADE` row without a stored fill stays unresolved.
+
+**Wallet markets.** A market first seen in a wallet is identified on the native catalog before it is quoted: the worker reads the condition, requires the same condition id, outcome tokens and event (by id, slug or market alias), then records the collateral asset and outcome labels. NegRisk markets are supported (a NegRisk share still pays one unit of collateral). A different event or token set is refused with `tracking_market_identity_unverified`.
+
+Populated evaluation of the same wallet after these changes: 50 settlements (25 redemptions, unredeemed resolved positions), 7 verified splits, all six cash movements verified on chain, and the 12 open holdings marked from CLOB midpoints.
 
 ## Numerical and operational handling
 
@@ -46,7 +64,7 @@ Market upserts use source revision time and identity confidence. Missing values 
 
 Market search accepts `q`, `limit` (1–10) and `page` (1–100). It exposes `providerHasMore`, `totalResults`, `nextPage`, `continuationAvailable`, event enrichment errors and market truncation. Search does not enumerate the whole exchange. Event and market URL resolution accepts HTTPS `polymarket.com` or `www.polymarket.com` `/event/{slug}` and `/market/{slug}` paths and drops known tracking/referral parameters; unknown query parameters, fragments, credentials, other hosts and arbitrary paths are rejected. Calls still target fixed Gamma/CLOB hosts. Event URLs return multiple market candidates when present. CLOB midpoint observations are reference prices with retrieval time and null provider timestamp; price-history points keep provider observation timestamps, reject out-of-range values, and report invalid-point count and completeness.
 
-Settlements, redemptions as accounting events, collateral balances, complete cash history, rebates and fees are not advertised as reconciled capabilities. Redemption, reward, split, merge and other unsupported accounting events remain `unreconciled` facts where `/v2/activity` supplies them. Phase 3 must reconcile those facts with trades, future provider data and any permitted chain evidence before publishing realized performance.
+Rewards, rebates and any activity type not listed under *Verified settlement, conversion and cash* stay `unreconciled` provider facts and never post to the ledger.
 
 ## Local controlled live check
 

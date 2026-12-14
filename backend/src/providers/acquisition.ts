@@ -3,14 +3,16 @@
    interactive synchronization, background tracking enrollment), so a direct API request can't do what the product
    doesn't offer. It never governs reading records already stored: those stay available to their owner.
 
-   - Accepted: venues whose populated-account acquisition has been verified end to end (Jupiter).
+   - Accepted: venues whose populated-account acquisition has been verified end to end (Polymarket, Hyperliquid,
+     Jupiter). Kalshi is connected with a read-only API key and isn't governed here.
    - Evaluation: venues a developer evaluates locally (`ACCOUNT_ACQUISITION_EVALUATION`, parsed only in local
      development). Never in a hosted environment, and never in place of the venue's own access configuration. */
 
 export type AcquisitionVenue = 'polymarket' | 'hyperliquid' | 'jupiter'
 
-/** Polymarket awaits the account-data permission review; Hyperliquid has no approved populated account. */
-export const ACCEPTED_ACCOUNT_ACQUISITION: readonly AcquisitionVenue[] = ['jupiter']
+/** Each venue is still offered only where its own access is configured (Polymarket: live data and a Polygon RPC for
+ *  on-chain verification; Hyperliquid: account reads; Jupiter: Forecast data). */
+export const ACCEPTED_ACCOUNT_ACQUISITION: readonly AcquisitionVenue[] = ['polymarket', 'hyperliquid', 'jupiter']
 
 export interface AcquisitionPolicy {
   accepted: readonly AcquisitionVenue[]

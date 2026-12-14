@@ -196,6 +196,9 @@
 .aa-candidate span, .aa-summary div { display: grid; gap: 2px; min-width: 0; }
 .aa-candidate small, .aa-summary small { font-size: var(--font-size-xs); overflow-wrap: anywhere; }
 .aa-summary { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--color-border-subtle); border-radius: var(--radius-md); }
+.aa-key { height: auto; min-height: calc(var(--space-16) + var(--space-8)); padding: var(--space-2) var(--space-3); resize: vertical; font-family: var(--font-family-mono); font-size: var(--font-size-xs); line-height: var(--line-height-normal); }
+.aa-key:disabled, .aa-step .text-input:disabled { opacity: 0.6; cursor: not-allowed; }
+.aa-key-file { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
 .aa-dest { display: grid; gap: var(--space-3); }
 .aa-dest .add-field small { font-size: var(--font-size-xs); }
 .aa-stages { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); font-size: var(--font-size-sm); }

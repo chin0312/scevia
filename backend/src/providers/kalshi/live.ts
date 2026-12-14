@@ -9,6 +9,7 @@ import { ProviderAdapterError, type FetchPageRequest } from '../adapter.js'
 import { KalshiAdapter } from './adapter.js'
 import { KalshiClient, kalshiSigner, type KalshiTransport } from './client.js'
 import { KalshiMarketDataService } from './market-data.js'
+import { connectedCredential, openCredential } from './credentials.js'
 
 export function kalshiCredentialSourceId(environment: 'demo' | 'production', keyId: string, pem: Buffer) {
   const publicKey = createPublicKey(pem).export({ format: 'der', type: 'spki' })
@@ -26,8 +27,37 @@ export function createKalshiLive(config: ServerConfig, database: Database, trans
   const publicClient = new KalshiClient(transport, environment)
   const cache: { entry?: { fingerprint: string; client: KalshiClient } } = {}
 
+  const connection = settings.connection
+  const connected = new Map<string, { fingerprint: string; client: KalshiClient }>()
+
+  /** An owner-connected key: opened for this request only, and checked against the account's source identity. */
+  async function resolveConnected(request: FetchPageRequest) {
+    const accountId = request.providerAccountId
+    if (!accountId) throw new ProviderAdapterError('kalshi_account_binding_mismatch', false)
+    const row = await connectedCredential(database, accountId, request.externalAccountId)
+    if (!row || !connection) { connected.delete(accountId); throw new ProviderAdapterError('kalshi_credential_unavailable', false) }
+    if (request.streamName === 'markets') return publicClient
+    const material = openCredential(connection.credentialKey, accountId, request.externalAccountId, row)
+    try {
+      if (kalshiCredentialSourceId(environment, row.keyId, material) !== request.externalAccountId) throw new ProviderAdapterError('kalshi_credential_source_mismatch', false)
+      const fingerprint = createHash('sha256').update(row.sealed).digest('hex')
+      const cached = connected.get(accountId)
+      if (cached?.fingerprint === fingerprint) return cached.client
+      const client = new KalshiClient(transport, environment, { id: row.keyId, sign: kalshiSigner(material.toString('utf8')), primaryOnly: true })
+      if (connected.size >= 1000) connected.clear()
+      connected.set(accountId, { fingerprint, client })
+      return client
+    } finally {
+      material.fill(0)
+    }
+  }
+
   async function resolve(request: FetchPageRequest) {
-    if (!binding || request.providerAccountId !== binding.accountId || (!request.externalAccountId.startsWith(sourcePrefix) || !/^[0-9a-f]{64}$/.test(request.externalAccountId.slice(sourcePrefix.length)))) {
+    if (!request.externalAccountId.startsWith(sourcePrefix) || !/^[0-9a-f]{64}$/.test(request.externalAccountId.slice(sourcePrefix.length))) {
+      throw new ProviderAdapterError('kalshi_account_binding_mismatch', false)
+    }
+    if (!binding || request.providerAccountId !== binding.accountId) {
+      if (connection) return resolveConnected(request)
       throw new ProviderAdapterError('kalshi_account_binding_mismatch', false)
     }
     const [account] = await database.select({ id: providerAccounts.id }).from(providerAccounts)
@@ -76,7 +106,9 @@ export function createKalshiLive(config: ServerConfig, database: Database, trans
 
   return {
     marketData: new KalshiMarketDataService(publicClient, environment === 'demo' ? 'demo:' : '', true),
-    adapter: new KalshiAdapter(undefined, settings.accountAuthorized && binding ? resolve : undefined, environment),
+    adapter: new KalshiAdapter(undefined, settings.accountAuthorized && binding || connection ? resolve : undefined, environment),
     accountId: local && settings.accountAuthorized ? binding?.accountId : undefined,
+    /** Owners connect their own read-only keys here. */
+    connection: connection ? { environment, credentialKey: connection.credentialKey, publicClient, transport } : undefined,
   }
 }

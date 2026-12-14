@@ -61,7 +61,7 @@ export class IngestionService {
     const storedAccount = await this.loadSyncAccount(accountId)
     const adapter = this.registry.get(storedAccount.providerCode)
     this.validateStreams(adapter)
-    const current = (stream: ProviderSyncStream) => stream.snapshotSemantics.positions !== undefined || stream.snapshotSemantics.cash_balances !== undefined
+    const current = (stream: ProviderSyncStream) => stream.current === true || stream.snapshotSemantics.positions !== undefined || stream.snapshotSemantics.cash_balances !== undefined
     const selected = adapter.capabilities.streams.filter((stream) => scope === 'all' || (scope === 'current') === current(stream))
     // An interactive (budgeted) run reads current positions and cash first, so a long history can't keep them from a
     // first portfolio; history continues from its checkpoint in later runs. The adapter's order is kept otherwise.
@@ -430,6 +430,7 @@ export class IngestionService {
             cursor: input.cursor,
             checkpoint: input.checkpoint,
             signal: AbortSignal.timeout(timeoutMs),
+            deadline: Date.now() + timeoutMs,
           }),
           timeoutPromise,
         ])

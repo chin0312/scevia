@@ -16,19 +16,77 @@ const word = z.string().regex(/^0x[0-9a-f]{64}$/i)
 const quantity = z.string().regex(/^0x[0-9a-f]{1,16}$/i)
 const address = /^0x[0-9a-f]{40}$/i
 
-export class PolymarketCollateralReader {
-  constructor(private readonly endpoint: URL, private readonly transport: typeof fetch = fetch) {}
+/* Public RPC endpoints throttle bursts. Requests to one endpoint run a few at a time and start a little apart, and a
+   throttled answer (429) waits and tries again, bounded and abort-aware. */
+const RPC_CONCURRENCY = 4
+const RPC_SPACING_MS = 60
+const RPC_THROTTLE_RETRIES = 3
 
-  private async read(method: 'eth_chainId' | 'eth_getBlockByNumber' | 'eth_getTransactionReceipt' | 'eth_call', params: unknown[], signal: AbortSignal,
-    maxBytes = 64_000) {
-    let response: Response
+const pause = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
+  if (signal.aborted) { reject(new ProviderAdapterError('polymarket_polygon_transport_failed', true)); return }
+  const timer = setTimeout(() => { signal.removeEventListener('abort', stop); resolve() }, ms)
+  const stop = () => { clearTimeout(timer); reject(new ProviderAdapterError('polymarket_polygon_transport_failed', true)) }
+  signal.addEventListener('abort', stop, { once: true })
+})
+
+class EndpointPacer {
+  private active = 0
+  private nextStart = 0
+  private readonly waiting: (() => void)[] = []
+
+  async run<T>(signal: AbortSignal, task: () => Promise<T>): Promise<T> {
+    if (this.active >= RPC_CONCURRENCY) {
+      await new Promise<void>((resolve, reject) => {
+        const entry = () => { signal.removeEventListener('abort', stop); resolve() }
+        const stop = () => { const index = this.waiting.indexOf(entry); if (index >= 0) this.waiting.splice(index, 1)
+          reject(new ProviderAdapterError('polymarket_polygon_transport_failed', true)) }
+        this.waiting.push(entry)
+        signal.addEventListener('abort', stop, { once: true })
+      })
+    } else this.active += 1
     try {
-      response = await this.transport(this.endpoint, { method: 'POST', redirect: 'error',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]), headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })
-    } catch {
-      throw new ProviderAdapterError('polymarket_polygon_transport_failed', true)
+      const now = Date.now()
+      const wait = Math.max(0, this.nextStart - now)
+      this.nextStart = Math.max(now, this.nextStart) + RPC_SPACING_MS
+      if (wait) await pause(wait, signal)
+      return await task()
+    } finally {
+      const next = this.waiting.shift()
+      if (next) next(); else this.active -= 1
     }
+  }
+}
+const pacers = new Map<string, EndpointPacer>()
+
+export class PolymarketCollateralReader {
+  private readonly pacer: EndpointPacer
+
+  constructor(private readonly endpoint: URL, private readonly transport: typeof fetch = fetch) {
+    this.pacer = pacers.get(endpoint.origin) ?? new EndpointPacer()
+    pacers.set(endpoint.origin, this.pacer)
+  }
+
+  /** One paced POST to the endpoint; a throttled answer is retried after its `Retry-After` (or a short backoff). */
+  private async post(body: string, signal: AbortSignal): Promise<Response> {
+    for (let attempt = 0; ; attempt += 1) {
+      let response: Response
+      try {
+        response = await this.pacer.run(signal, () => this.transport(this.endpoint, { method: 'POST', redirect: 'error',
+          signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]), headers: { 'Content-Type': 'application/json' }, body }))
+      } catch {
+        throw new ProviderAdapterError('polymarket_polygon_transport_failed', true)
+      }
+      if (response.status !== 429 || attempt >= RPC_THROTTLE_RETRIES) return response
+      void response.body?.cancel().catch(() => {})
+      const after = Number(response.headers.get('retry-after'))
+      await pause(Number.isFinite(after) && after > 0 ? Math.min(after * 1000, 5000) : 400 * 2 ** attempt, signal)
+    }
+  }
+
+  /** One bounded JSON-RPC read against the configured Polygon endpoint (read methods only). */
+  async read(method: 'eth_chainId' | 'eth_getBlockByNumber' | 'eth_getTransactionReceipt' | 'eth_call' | 'eth_getLogs', params: unknown[], signal: AbortSignal,
+    maxBytes = 64_000) {
+    const response = await this.post(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), signal)
     if (!response.ok || !response.body) {
       void response.body?.cancel().catch(() => {})
       throw new ProviderAdapterError('polymarket_polygon_response_unavailable', response.status === 429 || response.status >= 500)
@@ -44,9 +102,15 @@ export class PolymarketCollateralReader {
         if (size > maxBytes) throw new Error('response size')
         chunks.push(value)
       }
-      return z.object({ jsonrpc: z.literal('2.0'), id: z.literal(1), result: z.unknown(), error: z.never().optional() })
-        .parse(JSON.parse(Buffer.concat(chunks, size).toString('utf8'))).result
-    } catch {
+      const body = JSON.parse(Buffer.concat(chunks, size).toString('utf8')) as unknown
+      const failure = z.object({ error: z.object({ code: z.number(), message: z.string() }).passthrough() }).safeParse(body)
+      // A reverted call is an answer (the function or contract didn't exist at that block), unlike other errors.
+      if (method === 'eth_call' && failure.success && (failure.data.error.code === 3 || /revert/i.test(failure.data.error.message))) {
+        throw new ProviderAdapterError('polymarket_polygon_call_reverted', false)
+      }
+      return z.object({ jsonrpc: z.literal('2.0'), id: z.literal(1), result: z.unknown(), error: z.never().optional() }).parse(body).result
+    } catch (error) {
+      if (error instanceof ProviderAdapterError) throw error
       throw new ProviderAdapterError('polymarket_polygon_invalid_response', false)
     } finally {
       void reader.cancel().catch(() => {})
@@ -151,14 +215,7 @@ export class PolymarketCollateralReader {
   }
 
   private async readBatch(calls: readonly (readonly ['eth_getTransactionReceipt' | 'eth_getBlockByNumber', unknown[]])[], signal: AbortSignal) {
-    let response: Response
-    try {
-      response = await this.transport(this.endpoint, { method: 'POST', redirect: 'error',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]), headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(calls.map(([method, params], index) => ({ jsonrpc: '2.0', id: index + 1, method, params }))) })
-    } catch {
-      throw new ProviderAdapterError('polymarket_polygon_transport_failed', true)
-    }
+    const response = await this.post(JSON.stringify(calls.map(([method, params], index) => ({ jsonrpc: '2.0', id: index + 1, method, params }))), signal)
     if (!response.ok) {
       void response.body?.cancel().catch(() => {})
       throw new ProviderAdapterError('polymarket_polygon_batch_unavailable', true)

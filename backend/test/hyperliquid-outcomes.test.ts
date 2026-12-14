@@ -69,4 +69,21 @@ describe('Hyperliquid outcome catalog', () => {
       rules: 'BTC-USDC perpetual mark touches 55000 for 3 seconds by 2027-01-01T00:00:00.000Z',
       link: 'https://app.hyperliquid.xyz/outcomes/out:btc-touches-55000-by-jan-1-at-1200-am-utc-yes' })
   })
+
+  it('lists every account-held outcome, including settled, fallback and contest outcomes, with its named sides', async () => {
+    const { hyperliquidAccountCatalog } = await import('../src/providers/hyperliquid/outcomes.js')
+    const contest = { outcome: 80000, name: 'template:sportsContestWinner', venue: 'skew', quoteToken: 'USDC',
+      sideSpecs: [{ name: 'template:{shortNameA}' }, { name: 'template:{shortNameB}' }],
+      description: 'competition:NBA|participantA:New Orleans Pelicans|participantB:New York Knicks|resolutionDeadline:20270317-0100|shortNameA:NOP|shortNameB:NYK' }
+    const rows = hyperliquidAccountCatalog({ ...meta, outcomes: [...meta.outcomes, contest] })
+    const byId = new Map(rows.map((row) => [row.id, row]))
+    // The reviewed markets are kept as they are; settled and fallback outcomes a wallet may still hold are added.
+    expect(byId.get('11492')).toMatchObject({ eventId: 'q430', title: 'Oklahoma City Thunder' })
+    expect(byId.get('11494')).toMatchObject({ eventId: 'q430', title: 'Boston Celtics' })
+    expect(byId.get('11491')).toMatchObject({ eventId: 'q430', title: 'Other' })
+    expect(byId.get('80000')).toMatchObject({ title: 'New Orleans Pelicans vs New York Knicks', sides: ['NOP', 'NYK'],
+      outcomes: [{ id: '#800000', side: 'yes' }, { id: '#800001', side: 'no' }] })
+    // A template it can't name stays out rather than getting a made-up title.
+    expect(byId.has('70000')).toBe(false)
+  })
 })
