@@ -3,7 +3,7 @@ import { and, asc, desc, eq, inArray, isNull, lte, notInArray } from 'drizzle-or
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { Database } from '../db/client.js'
-import { accountTracking, automaticMarketWatches, instruments, markets, marketLifecycleEvidence, marketTracking, marketWatches, portfolios, providerAccounts, sharedMarketObservations } from '../db/schema.js'
+import { accountTracking, automaticMarketWatches, instruments, markets, marketLifecycleEvidence, marketTracking, marketWatches, portfolios, providerAccounts, providerCredentials, sharedMarketObservations } from '../db/schema.js'
 import { isLiveReferenceSource, liveReferenceExpired } from './freshness.js'
 
 const portfolioParam = z.object({ portfolioId: z.uuid() })
@@ -93,11 +93,14 @@ export function registerTrackingRoutes(app: FastifyInstance, db: Database, recon
       if (!['public_wallet', 'authenticated_account'].includes(account.kind)) return 'unsupported'
       const action = 'action' in body.data ? body.data.action : body.data.paused ? 'pause' : 'resume'
       if (action === 'resume' && account.disconnectedAt) return 'requires_reconnect' as const
+      if (action === 'reconnect' && account.kind === 'authenticated_account' && account.providerCode === 'kalshi') return 'requires_reconnect' as const
       const timestamp = new Date()
       const disconnectedAt = action === 'disconnect' ? account.disconnectedAt ?? timestamp
         : action === 'reconnect' ? null : account.disconnectedAt
       const disabledAt = action === 'pause' || action === 'disconnect' || disconnectedAt ? account.disabledAt ?? timestamp : null
       await tx.update(providerAccounts).set({ disabledAt, disconnectedAt }).where(eq(providerAccounts.id, accountId))
+      // Disconnecting forgets the account's API key; its records stay. Reconnecting a key-based account takes a new key.
+      if (action === 'disconnect') await tx.delete(providerCredentials).where(eq(providerCredentials.accountId, accountId))
       if (!disabledAt) await tx.update(accountTracking).set({ nextAttemptAt: timestamp })
         .where(and(eq(accountTracking.accountId, accountId), isNull(accountTracking.leaseToken)))
       return { accountId, status: disconnectedAt ? 'disconnected' : disabledAt ? 'paused' : 'enabled', disabledAt, disconnectedAt }
@@ -141,15 +144,16 @@ export function registerTrackingRoutes(app: FastifyInstance, db: Database, recon
 }
 
 export async function initializeTrackedAccounts(db: Database, ownerId: string, ids: string[] | undefined, polymarket: boolean, kalshiId?: string,
-  outcomeWallets: readonly ('hyperliquid' | 'jupiter')[] = [], jupiterHistory = false) {
+  outcomeWallets: readonly ('hyperliquid' | 'jupiter')[] = [], jupiterHistory = false, kalshiConnected = false) {
   if (ids?.length === 0) return []
-  const rows = await db.select({ id: providerAccounts.id, provider: providerAccounts.providerCode, kind: providerAccounts.kind })
+  const rows = await db.select({ id: providerAccounts.id, provider: providerAccounts.providerCode, kind: providerAccounts.kind, credential: providerCredentials.accountId })
     .from(providerAccounts).innerJoin(portfolios, eq(portfolios.id, providerAccounts.portfolioId))
+    .leftJoin(providerCredentials, eq(providerCredentials.accountId, providerAccounts.id))
     .where(and(eq(portfolios.ownerId, ownerId), eq(portfolios.simulationOnly, false), isNull(portfolios.demo), isNull(portfolios.archivedAt),
       isNull(providerAccounts.disabledAt), ids ? inArray(providerAccounts.id, ids) : undefined))
     .orderBy(asc(providerAccounts.id))
   const authorized = rows.filter((row) => (row.provider === 'polymarket' && polymarket && row.kind === 'public_wallet')
-    || (row.provider === 'kalshi' && row.id === kalshiId && row.kind === 'authenticated_account')
+    || (row.provider === 'kalshi' && row.kind === 'authenticated_account' && (row.id === kalshiId || kalshiConnected && row.credential !== null))
     || (row.kind === 'public_wallet' && outcomeWallets.some((provider) => row.provider === provider)))
   if (authorized.length) await db.insert(accountTracking)
     .values(authorized.flatMap(({ id: accountId, provider }) =>

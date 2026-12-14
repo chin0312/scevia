@@ -217,11 +217,15 @@ export class JupiterAccountAdapter implements ProviderAdapter {
     const cap = unfinished.length ? Math.min(position.cap ?? Number.MAX_SAFE_INTEGER, ...unfinished) : position.cap
     const top = Math.max(position.top, ...result.events.map((row) => row.id))
     const reachedCheckpoint = result.events.some((row) => row.id <= floor)
-    const done = result.nextStart === null || reachedCheckpoint || position.start + result.received > 20_000
+    // A pass ends at the end of the venue's history, at the previous pass's checkpoint, or at the 20,000-row bound;
+    // only the first two mean everything the venue returns has been read.
+    const truncated = result.nextStart !== null && !reachedCheckpoint && position.start + result.received > 20_000
+    const done = result.nextStart === null || reachedCheckpoint || truncated
     const { records, excluded } = normalizeJupiterHistory(fresh, verification)
     const unique = new Map(records.map((record) => [record.kind + ':' + (record.kind === 'market' ? record.externalMarketId : record.externalId), record]))
-    const coverage: EntityCoverageReport = { status: done ? 'complete' : 'partial', sourceAsOf: result.retrievedAt.toISOString(),
-      coverageStart: null, coverageEnd: result.retrievedAt.toISOString(), reasonCode: done ? null : 'jupiter_history_pass_in_progress' }
+    const coverage: EntityCoverageReport = { status: done && !truncated ? 'complete' : 'partial', sourceAsOf: result.retrievedAt.toISOString(),
+      coverageStart: null, coverageEnd: result.retrievedAt.toISOString(),
+      reasonCode: truncated ? 'jupiter_history_row_limit' : done ? null : 'jupiter_history_pass_in_progress' }
     return { payload: [...unique.values()], nextCursor: done ? null : 's' + result.nextStart + ':t' + top + ':c' + (cap ?? '-'),
       checkpoint: done ? 'v3:' + Math.max(floor, Math.min(top, cap ?? top)) : request.checkpoint, coverage: { fills: coverage, settlements: coverage },
       diagnostics: { upstreamRowsReceived: result.received, sourceRowsRetained: unique.size, excludedRecords: excluded,

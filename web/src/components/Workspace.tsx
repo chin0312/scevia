@@ -16,7 +16,8 @@ import { PLATFORM_NAME } from '../data/labels'
 import { fmtDate } from '../lib/finance'
 import { STATE_LABEL, STATE_TONE, STREAM_LABEL, ago, summaryState } from '../lib/freshness'
 import { accountName } from '../lib/useWorkspace'
-import { hasData, useActiveWorkspace } from '../lib/workspaceContext'
+import { NO_WORKSPACE, hasData, isNoWorkspace, useActiveWorkspace } from '../lib/workspaceContext'
+import { PortfolioStart, useEmptyActual } from './PortfolioStart'
 import { Icon, type IconName } from './Icon'
 import { Menu, Modal, useToast } from './overlays'
 import { Button, Callout, Chip, PlatformBadge, cx } from './ui'
@@ -44,13 +45,14 @@ function useNow() {
 
 /** For narrow screens: the data mode for Sample and Demo portfolios, otherwise the first word of the portfolio's
  *  own name. The full name is the button's accessible name and is shown in the menu. */
-const shortName = (s: WorkspaceSnapshot) => (s.summary.mode === 'actual' ? s.summary.name.split(/\s+/)[0] : MODE_LABEL[s.summary.mode])
+const shortName = (s: WorkspaceSnapshot) => (s.summary.id === NO_WORKSPACE ? (s.status === 'loading' ? 'Loading' : 'None') : s.summary.mode === 'actual' ? s.summary.name.split(/\s+/)[0] : MODE_LABEL[s.summary.mode])
 /** The data mode next to the name when the name itself doesn't say it (names can be changed). */
 const modeTag = (s: WorkspaceSnapshot) => (s.summary.archivedAt ? 'Archived' : s.summary.mode !== 'actual' && !s.summary.name.toLowerCase().includes(MODE_LABEL[s.summary.mode].toLowerCase()) ? MODE_LABEL[s.summary.mode] : null)
 
 export function PortfolioSelector() {
   const nav = useNavigate()
   const { list, snapshot: s, select, create, createPaper, archive, restore } = useActiveWorkspace()
+  const none = s.summary.id === NO_WORKSPACE
   const [creating, setCreating] = useState(false)
   const [creatingPaper, setCreatingPaper] = useState(false)
   const [lifecycle, setLifecycle] = useState<'archive' | 'restore' | null>(null)
@@ -58,7 +60,8 @@ export function PortfolioSelector() {
   // The authoritative Sample comes first in its group; a development fixture is labelled as one.
   const active = list.filter((x) => !x.archivedAt)
   const groups: { label: string; items: typeof list; empty?: string }[] = [
-    { label: 'Portfolios', items: active.filter((x) => x.mode === 'actual'), empty: create ? 'None yet.' : 'Your own portfolios appear here once you have a Scevia account.' },
+    // Groups the visitor can't fill (the public demo) are left out rather than shown with an action that would fail.
+    { label: 'Portfolios', items: active.filter((x) => x.mode === 'actual'), empty: create ? 'None yet.' : undefined },
     { label: 'Paper portfolios', items: active.filter((x) => x.mode === 'paper'), empty: createPaper ? 'None yet.' : undefined },
     { label: active.some((x) => x.mode === 'fixture' && (x.id !== FIXTURE_ID || active.some((y) => y.mode === 'demo'))) ? 'Sample and development fixtures' : 'Sample', items: [...active.filter((x) => x.mode === 'demo'), ...active.filter((x) => x.mode === 'fixture')] },
     { label: 'Archived', items: list.filter((x) => x.archivedAt) },
@@ -78,9 +81,9 @@ export function PortfolioSelector() {
   }
   return (<>
     <Menu label="Portfolio" width={360} trigger={(t) => (
-      <button type="button" className={cx('chip accent chip-btn', s.summary.mode === 'paper' && 'is-paper')} aria-label={`Portfolio: ${s.summary.name}${s.summary.mode === 'paper' ? ' (paper)' : ''}`} {...t}>
+      <button type="button" className={cx('chip accent chip-btn', s.summary.mode === 'paper' && 'is-paper')} aria-label={`Portfolio: ${none && s.status === 'loading' ? 'loading' : s.summary.name}${s.summary.mode === 'paper' ? ' (paper)' : ''}`} {...t}>
         {s.summary.mode === 'paper' && <Icon name="layers" size={12} />}
-        <span className="chip-long"><span className="chip-name" title={s.summary.name}>{s.summary.name}</span>{modeTag(s) && <span className="chip-mode">{modeTag(s)}</span>}</span><span className="chip-short">{shortName(s)}</span>
+        <span className="chip-long"><span className="chip-name" title={s.summary.name}>{none && s.status === 'loading' ? 'Loading…' : s.summary.name}</span>{modeTag(s) && <span className="chip-mode">{modeTag(s)}</span>}</span><span className="chip-short">{shortName(s)}</span>
         {s.valuationAsOf && <span className="chip-date">as of {fmtDate(s.valuationAsOf.slice(0, 10))}</span>}
       </button>)}>
       {(close) => (<>
@@ -91,9 +94,9 @@ export function PortfolioSelector() {
             {g.items.map((w) => item(w, close))}
           </div>
         ))}
-        <div className="menu-sep" />
-        <button type="button" role="menuitem" className="menu-i" disabled={!create} title={create ? undefined : 'Creating portfolios needs a Scevia account'} onClick={() => { close(); setCreating(true) }}><Icon name="plus" />Create portfolio{!create && <small className="t3" style={{ marginLeft: 'auto' }}>needs an account</small>}</button>
-        <button type="button" role="menuitem" className="menu-i" disabled={!createPaper} title={createPaper ? undefined : 'Paper portfolios need the Scevia service'} onClick={() => { close(); setCreatingPaper(true) }}><Icon name="layers" />Create paper portfolio{!createPaper && <small className="t3" style={{ marginLeft: 'auto' }}>needs the Scevia service</small>}</button>
+        {(create || createPaper) && <div className="menu-sep" />}
+        {create && <button type="button" role="menuitem" className="menu-i" onClick={() => { close(); setCreating(true) }}><Icon name="plus" />Create portfolio</button>}
+        {createPaper && <button type="button" role="menuitem" className="menu-i" onClick={() => { close(); setCreatingPaper(true) }}><Icon name="layers" />Create paper portfolio</button>}
         {s.accounts.length > 0 && <>
           <div className="menu-sep" />
           <div className="menu-h">Accounts in {s.summary.name}</div>
@@ -101,9 +104,11 @@ export function PortfolioSelector() {
             <div className="menu-row acct-row" key={a.id}><span className="row"><PlatformBadge p={a.venue} size={18} /><span className="acct-name">{accountName(a.id, s.accounts)}</span></span><small className="t3">{PLATFORM_NAME[a.venue] ?? a.venue} {assetLabel(a.denomination)}</small></div>
           ))}
         </>}
-        <div className="menu-sep" />
-        <div className="menu-h">Manage portfolio</div>
-        {PORTFOLIO_SECTIONS.map((x) => <button key={x.id} type="button" role="menuitem" className="menu-i" onClick={() => { close(); nav(`/portfolio/${x.id}`) }}><Icon name={x.icon} />{x.label}<small className="t3" style={{ marginLeft: 'auto' }}>{x.sub}</small></button>)}
+        {!none && <>
+          <div className="menu-sep" />
+          <div className="menu-h">Manage portfolio</div>
+          {PORTFOLIO_SECTIONS.map((x) => <button key={x.id} type="button" role="menuitem" className="menu-i" onClick={() => { close(); nav(`/portfolio/${x.id}`) }}><Icon name={x.icon} />{x.label}<small className="t3" style={{ marginLeft: 'auto' }}>{x.sub}</small></button>)}
+        </>}
         {canArchive && (s.summary.archivedAt ? restore : archive) && <button type="button" role="menuitem" className="menu-i" onClick={() => { close(); setLifecycle(s.summary.archivedAt ? 'restore' : 'archive') }}><Icon name={s.summary.archivedAt ? 'reset' : 'download'} />{s.summary.archivedAt ? 'Restore portfolio…' : 'Archive portfolio…'}</button>}
       </>)}
     </Menu>
@@ -135,7 +140,7 @@ function ArchiveDialog({ action, name, onClose, run }: { action: 'archive' | 're
 
 /** Paper portfolio: virtual native funding per venue and asset, from an inception date. Amounts are sent exactly as
  *  typed; the backend validates them. One client id per form makes a retry safe. */
-function CreatePaperPortfolio({ onClose, create }: { onClose: () => void; create: (i: PaperInput) => Promise<void> }) {
+export function CreatePaperPortfolio({ onClose, create }: { onClose: () => void; create: (i: PaperInput) => Promise<void> }) {
   const [name, setName] = useState('')
   const [inception, setInception] = useState(() => new Date().toISOString().slice(0, 10))
   const [rows, setRows] = useState<PaperFunding[]>([{ venue: 'kalshi', asset: 'USD', cash: '' }])
@@ -175,7 +180,7 @@ function CreatePaperPortfolio({ onClose, create }: { onClose: () => void; create
 }
 
 /** Name a new portfolio. Its sources (wallets, accounts, CSV files, manual records) are added afterwards. */
-function CreatePortfolio({ onClose, create }: { onClose: () => void; create: (name: string) => Promise<void> }) {
+export function CreatePortfolio({ onClose, create }: { onClose: () => void; create: (name: string) => Promise<unknown> }) {
   const [name, setName] = useState('')
   const [state, setState] = useState<'idle' | 'saving' | 'failed'>('idle')
   const toast = useToast()
@@ -200,6 +205,7 @@ export function DataStatus() {
   const nav = useNavigate()
   const toast = useToast()
   const { snapshot: s, refresh, lastRefresh } = useActiveWorkspace()
+  const empty = useEmptyActual()
   const now = useNow()
   const state = s.status === 'loading' ? 'refreshing' : s.status === 'refreshing' ? 'refreshing' : s.status === 'unavailable' || s.status === 'error' ? 'disconnected' : summaryState(s.streams)
   const busy = s.status === 'loading' || s.status === 'refreshing'
@@ -207,6 +213,8 @@ export function DataStatus() {
   // With no portfolio data (none connected, or the Sample isn't provisioned) there is nothing to report: the status
   // pill is omitted rather than labelled as unavailable. Portfolio pages carry their own recovery.
   if (s.status === 'unavailable' && !s.data && !s.live) return null
+  // An Actual portfolio without records has no data streams to qualify yet; its page says how to add records.
+  if (empty) return null
   const doRefresh = async () => {
     const r = await refresh()
     if (r?.failed) toast('Couldn’t refresh. Showing the last data, not newly checked.', 'info')
@@ -244,10 +252,27 @@ export function DataStatus() {
 export function WorkspaceGate({ children }: { children: ReactNode }) {
   const { snapshot: s, select, list } = useActiveWorkspace()
   const { pathname } = useLocation()
+  const nav = useNavigate()
   // Scenario Lab needs no portfolio: building from scratch and historical replays use virtual capital only.
   if (hasData(s) || pathname.startsWith('/scenario-lab')) return <>{children}</>
+  // No portfolio selected: the start state (create or connect, Paper, the Sample, or research in Scenario Lab).
+  if (isNoWorkspace(s)) return <PortfolioStart />
   if (s.status === 'loading') return <div className="page-loading" aria-busy="true" aria-label={`Loading ${s.summary.name}`}><div className="skeleton" style={{ height: 240 }} /><div className="skeleton" style={{ height: 480 }} /></div>
   const demo = s.summary.mode === 'demo'
+  // The owner's list couldn't be read: an error with a retry, never the start state or another workspace's data.
+  if (s.summary.id === NO_WORKSPACE) return (
+    <main className="ws-state" aria-labelledby="ws-state-h">
+      <div className="ws-state-card">
+        <div className="start-ic"><Icon name="info" size={18} /></div>
+        <h1 id="ws-state-h">Your portfolios couldn’t be loaded</h1>
+        <p className="t2" role="status">{failureText(s.reason)} Nothing has changed in your portfolios.</p>
+        <div className="row" style={{ gap: 'var(--space-2)', flexWrap: 'wrap' }}>
+          <Button variant="primary" icon="reset" onClick={() => select(NO_WORKSPACE)}>Try again</Button>
+          <Button icon="flask" onClick={() => nav('/scenario-lab')}>Research in Scenario Lab</Button>
+        </div>
+      </div>
+    </main>
+  )
   return (
     <main className="ws-state" aria-labelledby="ws-state-h">
       <div className="ws-state-card">

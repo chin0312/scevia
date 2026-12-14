@@ -25,6 +25,9 @@ export function registerOwnerPreferences(app: FastifyInstance, db: Database) {
     return { collection: collection ?? null }
   })
   app.post('/simulations', async (request, reply) => {
+    // A first-time owner can research before creating any portfolio: their owner row is created on demand, as for
+    // POST /portfolios and Paper creation. (The public read-only demo refuses this write before it reaches here.)
+    await db.insert(users).values({ id: request.principalId!, authSubject: 'development:' + request.principalId! }).onConflictDoNothing()
     const id = await ensureSimulationCollection(db, request.principalId!)
     return id ? { collection: { id } } : reply.code(404).send({ error: { code: 'not_found' } })
   })

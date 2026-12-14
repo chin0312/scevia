@@ -8,8 +8,12 @@
    Record decisions (exclude, restore, include, reset a correction) are previewed adjustments: the backend returns a
    frozen revision with the before/after effect, and only that revision is confirmed. */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { NavLink, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { NavLink, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Icon } from '../../components/Icon'
+import { useConnectableWallets } from '../../components/PortfolioStart'
+import { AddAccount } from '../../components/AddAccount'
+import { accountSync, syncAccount, type AccountSync } from '../../data/live/sources'
+import { syncLine } from '../../components/PortfolioStart'
 import { AddTransaction, RECORDS_CHANGED, useHoldingEntry, useTransactionEntry, type TxPreset } from '../../components/AddTransaction'
 import { BackendRecordDetail } from '../../components/PortfolioSidebar'
 import { day, num } from '../../lib/format'
@@ -28,18 +32,32 @@ import { Modal, useToast } from '../../components/overlays'
 const PAGE = 25
 const SECTIONS = [{ id: 'accounts', label: 'Accounts', icon: 'db' }, { id: 'transactions', label: 'Transactions', icon: 'list' }, { id: 'imports', label: 'Imports', icon: 'download' }] as const
 const SOURCE: Record<string, string> = { provider: 'Provider sync', import: 'CSV import', manual: 'Manual entry', demo: 'Sample' }
+/** A Kalshi account read with its owner's API key: disconnecting deletes the key, so reconnecting takes a new one. */
+const keyBased = (a: FinancialAccount) => a.kind === 'authenticated_account' && a.venue === 'kalshi'
 const ACCOUNT_KIND: Record<string, string> = { file_import: 'Imported or manual', public_wallet: 'Public wallet', authenticated_account: 'Connected account', fixture: 'Fixture' }
 const venueOf = (v: string) => VENUE_OF[v] ?? v
 
 export default function LiveRecords() {
   const { section } = useParams()
   const s = SECTIONS.some((x) => x.id === section) ? section! : 'unsupported'
-  const { snapshot, rename } = useActiveWorkspace()
+  const { snapshot, rename, create } = useActiveWorkspace()
   const entry = useTransactionEntry()
   const holding = useHoldingEntry()
   const [adding, setAdding] = useState<TxPreset | null>(null)
   const [renaming, setRenaming] = useState(false)
   const actual = snapshot.summary.mode === 'actual'
+  // Read-only public wallets, only where this environment has authorized them and the owner can add sources.
+  const canAdd = actual && !!create && !snapshot.summary.archivedAt
+  const wallets = useConnectableWallets(canAdd)
+  const [connecting, setConnecting] = useState(false)
+  // Manual entry chosen in Add account for this portfolio arrives as navigation state; it opens once.
+  const location = useLocation()
+  const navigate = useNavigate()
+  useEffect(() => {
+    if ((location.state as { add?: string } | null)?.add !== 'holding' || !holding.ok) return
+    setAdding({ intent: 'holding' })
+    navigate(location.pathname + location.search, { replace: true, state: null })
+  }, [location, navigate, holding.ok])
   const title = SECTIONS.find((x) => x.id === s)?.label ?? 'Portfolio'
   return (
     <div className="shell">
@@ -52,6 +70,7 @@ export default function LiveRecords() {
           <div><div className="caps"><span className="accent">Portfolio</span> · {snapshot.summary.name}</div><h1>{title}</h1></div>
           <div className="actions">
             {actual && rename && <Button variant="ghost" onClick={() => setRenaming(true)}>Rename portfolio…</Button>}
+            {canAdd && <Button variant="ghost" icon="link" onClick={() => setConnecting(true)}>Add account…</Button>}
             {holding.ok && <Button variant="ghost" icon="plus" onClick={() => setAdding({ intent: 'holding' })}>Add holding…</Button>}
             {entry.ok && <Button icon="plus" onClick={() => setAdding({ intent: 'transaction' })}>Record transaction…</Button>}
           </div>
@@ -65,6 +84,7 @@ export default function LiveRecords() {
         {s === 'unsupported' && <Callout icon="info">Data coverage for this portfolio is shown in Overview’s data status. Transactions, Accounts and Imports are available here.</Callout>}
       </main>
       {adding && <AddTransaction preset={adding} onClose={() => setAdding(null)} />}
+      {connecting && <AddAccount wallets={wallets} current={snapshot.summary} onClose={() => setConnecting(false)} onManual={holding.ok ? () => setAdding({ intent: 'holding' }) : undefined} />}
       {renaming && rename && <RenameDialog title="Rename portfolio" label="Portfolio name" max={120} value={snapshot.summary.name} onClose={() => setRenaming(false)}
         save={(name) => rename(snapshot.summary.id, name)} />}
     </div>
@@ -199,6 +219,10 @@ function PaperSettlements({ portfolioId }: { portfolioId: string }) {
 function Accounts({ portfolioId, editable, live }: { portfolioId: string; editable: boolean; live: LivePortfolio | null }) {
   const nav = useNavigate()
   const [res, reload] = useLoad(portfolioId, () => listAccounts(portfolioId))
+  // Each tracked account's latest synchronization (one read). Its failure only hides the status line.
+  const [syncs, setSyncs] = useState<Map<string, AccountSync> | null>(null)
+  const [syncTick, setSyncTick] = useState(0)
+  useEffect(() => { let on = true; accountSync(portfolioId).then((m) => on && setSyncs(m), () => on && setSyncs(null)); return () => { on = false } }, [portfolioId, syncTick])
   const [renaming, setRenaming] = useState<FinancialAccount | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [failed, setFailed] = useState<{ id: string; text: string } | null>(null)
@@ -212,6 +236,15 @@ function Accounts({ portfolioId, editable, live }: { portfolioId: string; editab
       window.dispatchEvent(new Event(RECORDS_CHANGED)); reload()
       setConnecting(null)
     } catch (e) { setFailed({ id: a.id, text: FAILURE_TEXT[failureKind(e)] }); setConnecting(null) } finally { setBusy(null) }
+  }
+  const readNow = async (a: FinancialAccount) => {
+    if (busy) return
+    setBusy(a.id); setFailed(null)
+    try {
+      const r = await syncAccount(a.id)
+      if (r.status === 'failed') setFailed({ id: a.id, text: 'The venue didn’t return this account’s records.' })
+      window.dispatchEvent(new Event(RECORDS_CHANGED))
+    } catch (e) { setFailed({ id: a.id, text: FAILURE_TEXT[failureKind(e)] }) } finally { setBusy(null); setSyncTick((n) => n + 1) }
   }
   const pause = async (a: FinancialAccount) => {
     if (busy) return
@@ -228,11 +261,12 @@ function Accounts({ portfolioId, editable, live }: { portfolioId: string; editab
       <div className="card-b acct-grid" aria-busy={res.state === 'loading'}>
         {res.state === 'loading' && [0, 1, 2].map((i) => <div key={i} className="skeleton" style={{ height: 'var(--space-12)' }} />)}
         {res.state === 'error' && <div className="empty" role="status"><p>Accounts couldn’t be loaded. {res.error}</p><button type="button" className="link" onClick={reload}>Try again</button></div>}
-        {res.state === 'ready' && res.value.length === 0 && <div className="empty"><p>No accounts yet. Record a transaction to create a manual account.</p></div>}
+        {res.state === 'ready' && res.value.length === 0 && <div className="empty"><p>No accounts yet. Record a transaction to create a manual account{editable ? ', import a CSV file, or connect a public wallet where available' : ''}.</p></div>}
         {res.state === 'ready' && res.value.map((a: FinancialAccount) => {
           const cash = live?.valuation.cash.filter((c) => c.account === a.id) ?? []
           const opening = cash.map((c) => c.openingInventoryAt).filter(Boolean).sort()[0] ?? null
           const inFigures = !!live?.scopes.some((sc) => sc.accounts.includes(a.id))
+          const sync = syncs?.get(a.id)
           return (
             <div className="acct-card" key={a.id}>
               <div className="row"><PlatformBadge p={venueOf(a.venue)} size={20} /><b className="acct-name" title={a.label}>{a.label}</b>
@@ -241,15 +275,18 @@ function Accounts({ portfolioId, editable, live }: { portfolioId: string; editab
                 <dt>Venue</dt><dd>{venueName(venueOf(a.venue))}</dd>
                 <dt>Sources</dt><dd>{ACCOUNT_KIND[a.kind] ?? a.kind}</dd>
                 <dt>Tracking</dt><dd>{!pausable(a) ? 'Not tracked' : a.disconnectedAt ? `Disconnected ${day(a.disconnectedAt)}` : a.pausedAt ? `Paused ${day(a.pausedAt)}` : 'Tracking'}</dd>
-                {cash.length > 0 && <><dt>Cash</dt><dd>{cash.map((c) => (c.balance == null ? `Unavailable ${c.asset}` : native(c.balance, c.asset))).join(', ')}</dd></>}
+                {pausable(a) && syncs && <><dt>Records</dt><dd className={cx(syncLine(sync).retry === 'retry' && 'warn-fg')}>{syncLine(sync).text}</dd></>}
+                {cash.some((c) => c.balance != null) && <><dt>Cash</dt><dd>{cash.flatMap((c) => (c.balance == null ? [] : [native(c.balance, c.asset)])).join(', ')}</dd></>}
                 <dt>Opening state</dt><dd className={cx(!opening && 'warn-fg')}>{opening ? `Declared ${day(opening)}` : 'Unknown before first record'}</dd>
                 <dt>In figures</dt><dd>{inFigures ? 'Portfolio figures' : 'Records only'}</dd>
               </dl>
               {failed?.id === a.id && <small className="t3 warn-t" role="status">Not changed. {failed.text}</small>}
+              {a.disconnectedAt && keyBased(a) && <small className="t3">To reconnect, add it again with a read-only API key (Add account › Kalshi).</small>}
               <div className="row acct-actions">
                 <Button size="sm" onClick={() => nav(`/portfolio/transactions?account=${encodeURIComponent(a.id)}`)}>Transactions</Button>
+                {editable && pausable(a) && !a.disconnectedAt && !a.pausedAt && syncs && syncLine(sync).retry && <Button size="sm" icon="reset" disabled={busy !== null} onClick={() => void readNow(a)}>{busy === a.id ? 'Reading…' : syncLine(sync).retry === 'read' ? 'Read records' : 'Try again'}</Button>}
                 {editable && pausable(a) && !a.disconnectedAt && <Button size="sm" variant="ghost" disabled={busy === a.id} onClick={() => void pause(a)}>{busy === a.id ? 'Saving…' : a.pausedAt ? 'Resume' : 'Pause'}</Button>}
-                {editable && pausable(a) && <Button size="sm" variant="ghost" disabled={busy === a.id} onClick={() => setConnecting({ a, action: a.disconnectedAt ? 'reconnect' : 'disconnect' })}>{a.disconnectedAt ? 'Reconnect…' : 'Disconnect…'}</Button>}
+                {editable && pausable(a) && !(a.disconnectedAt && keyBased(a)) && <Button size="sm" variant="ghost" disabled={busy === a.id} onClick={() => setConnecting({ a, action: a.disconnectedAt ? 'reconnect' : 'disconnect' })}>{a.disconnectedAt ? 'Reconnect…' : 'Disconnect…'}</Button>}
                 {editable && <Button size="sm" variant="ghost" icon="edit" aria-label={`Rename ${a.label}`} onClick={() => setRenaming(a)} />}
               </div>
             </div>
@@ -259,7 +296,7 @@ function Accounts({ portfolioId, editable, live }: { portfolioId: string; editab
       {connecting && <Modal title={connecting.action === 'disconnect' ? `Disconnect ${connecting.a.label}?` : `Reconnect ${connecting.a.label}?`} onClose={() => setConnecting(null)}
         footer={<><Button variant="ghost" onClick={() => setConnecting(null)}>Cancel</Button><Button variant="primary" disabled={busy === connecting.a.id} onClick={() => void connection(connecting.a, connecting.action)}>{busy === connecting.a.id ? 'Saving…' : connecting.action === 'disconnect' ? 'Disconnect' : 'Reconnect'}</Button></>}>
         <p className="t2">{connecting.action === 'disconnect'
-          ? 'Scevia stops collecting new records from this source. Records already received stay in the portfolio and in every figure. To collect again, reconnect it; resuming alone isn’t enough.'
+          ? `Scevia stops collecting new records from this source.${keyBased(connecting.a) ? ' Its API key is deleted from Scevia.' : ''} Records already received stay in the portfolio and in every figure. To collect again, ${keyBased(connecting.a) ? 'add it again with a read-only API key' : 'reconnect it; resuming alone isn’t enough'}.`
           : 'Scevia resumes collecting records from this source, subject to the venue’s eligibility. Nothing received earlier changes.'}</p>
       </Modal>}
       {renaming && <RenameDialog title="Rename account" label="Account name" max={100} value={renaming.label} onClose={() => setRenaming(null)}
@@ -267,6 +304,8 @@ function Accounts({ portfolioId, editable, live }: { portfolioId: string; editab
     </Card>
   )
 }
+
+/** The latest synchronization of a tracked account, in words. */
 
 /** A name edit saved by the backend. The dialog stays open with the reason when the save fails. */
 function RenameDialog({ title, label, value, max, save, onClose }: { title: string; label: string; value: string; max: number; save: (v: string) => Promise<void>; onClose: () => void }) {

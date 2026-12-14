@@ -13,6 +13,11 @@ import type { IngestionService } from '../ingestion/sync.js'
 import type { KalshiMarketDataService } from '../providers/kalshi/market-data.js'
 import type { PolymarketMarketDataService } from '../providers/polymarket/market-data.js'
 
+import { CONTINUABLE_ERRORS } from '../ingestion/status.js'
+
+/** How soon a budget-cut run that made progress continues (the account loop itself runs every few seconds). */
+export const CONTINUATION_DELAY_MS = 5_000
+
 export type OutcomeTrackingProvider = 'hyperliquid' | 'manifold' | 'kalshi' | 'polymarket' | 'jupiter'
 type OutcomeRefreshResult = { status: string; marketId?: string; metadata?: unknown; quoteAvailability?: string; quoteRetrievedThrough?: Date | undefined }
 const outcomeTrackingMetadata = z.object({
@@ -47,6 +52,39 @@ export const nextTime = (now: Date, interval: number, failures: number, jitter =
 export class TrackingWorker {
   constructor(private readonly db: Database, private readonly input: Inputs) {}
 
+  /** Establishes a Polymarket market's collateral from the native catalog's exact condition, for a market first stored
+   *  from a wallet's own records (which don't name the collateral). The catalog must name the same event and exactly
+   *  the outcome tokens already stored; anything else leaves the market unidentified (and so unquoted). */
+  private async identifyPolymarket(job: { job: { marketId: string }; native: string; event: string }, signal: AbortSignal) {
+    if (!this.input.polymarket?.discoverCondition) throw new Error('tracking_provider_unavailable')
+    const candidate = await this.input.polymarket.discoverCondition(job.native, signal)
+    signal.throwIfAborted()
+    const aliases = [`polymarket:event:id:${candidate.eventId}`, `polymarket:event:market:${candidate.conditionId}`,
+      ...(candidate.eventSlug ? [`polymarket:event:slug:${candidate.eventSlug}`] : []), candidate.eventId]
+    if (candidate.support !== 'supported' || !candidate.asset || !candidate.generation || candidate.conditionId !== job.native.toLowerCase()
+      || !aliases.includes(job.event)) throw new Error('tracking_market_identity_unverified')
+    const asset = candidate.asset
+    await this.db.transaction(async (tx) => {
+      const legs = await tx.select().from(instruments).where(eq(instruments.marketId, job.job.marketId)).for('update')
+      const positions = candidate.outcomes.map((leg) => leg.position)
+      if (legs.length !== positions.length || legs.some((leg) => !positions.includes(leg.externalId)
+        || leg.settlementAssetCode !== null && leg.settlementAssetCode !== asset)) throw new Error('tracking_market_identity_unverified')
+      for (const outcome of candidate.outcomes) {
+        await tx.update(instruments).set({ settlementAssetCode: asset, outcomeType: outcome.name.toLowerCase(), outcomeName: outcome.name })
+          .where(and(eq(instruments.marketId, job.job.marketId), eq(instruments.externalId, outcome.position)))
+      }
+      const [stored] = await tx.update(markets).set({ settlementAssetCode: asset, updatedAt: new Date() })
+        .where(and(eq(markets.id, job.job.marketId), isNull(markets.settlementAssetCode))).returning({ id: markets.id })
+      if (!stored) throw new Error('tracking_market_identity_unverified')
+      if (candidate.expectedResolutionAt) {
+        await tx.update(events).set({ resolvesAt: new Date(candidate.expectedResolutionAt) })
+          .where(and(eq(events.externalId, job.event), eq(events.providerCode, 'polymarket'), isNull(events.resolvesAt)))
+      }
+      await registerInstrumentMappings(tx, job.job.marketId, asset, candidate.generation!, candidate.outcomes)
+    })
+    return asset
+  }
+
   async market(signal: AbortSignal, now = new Date()) {
     const providers = [...(this.input.kalshi ? ['kalshi'] : []), ...(this.input.polymarket ? ['polymarket'] : []), ...(this.input.outcomes?.providers ?? [])]
     if (signal.aborted || !providers.length) return false
@@ -70,6 +108,9 @@ export class TrackingWorker {
     const taskSignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)])
     const key = and(eq(marketTracking.marketId, job.job.marketId), eq(marketTracking.leaseToken, token))
     try {
+      // A wallet's Polymarket market is first identified on the native catalog: its collateral (and so its quotes'
+      // asset) is established only by the exact condition, event and outcome tokens.
+      if (job.provider === 'polymarket' && !job.asset) job.asset = await this.identifyPolymarket(job, taskSignal)
       const shared = this.input.outcomes?.providers.find((provider) => provider === job.provider)
       if (shared && this.input.outcomes) {
         const coreVenue = shared === 'polymarket' || shared === 'kalshi'
@@ -253,14 +294,22 @@ export class TrackingWorker {
     })
     if (!job) return false
     let success = false
+    let progressed = false
     if (job.scope === 'current' || job.scope === 'history') {
-      try { success = (await this.input.ingestion.syncProviderAccount(job.accountId, job.scope)).status === 'complete' }
-      catch { /* Existing sync runs and checkpoints retain provider details. */ }
+      try {
+        const result = await this.input.ingestion.syncProviderAccount(job.accountId, job.scope)
+        success = result.status === 'complete'
+        // Stopped at its own budget after storing pages, with every unfinished stream resumable: a long history that
+        // is moving forward. It continues shortly from its checkpoint instead of backing off like a failure.
+        progressed = !success && result.streams.some((stream) => stream.pagesRead > 0)
+          && result.streams.every((stream) => stream.status === 'complete' || (stream.errorCode !== null && CONTINUABLE_ERRORS.has(stream.errorCode)))
+      } catch { /* Existing sync runs and checkpoints retain provider details. */ }
     }
-    const failures = success ? 0 : job.failures + 1
+    const failures = success || progressed ? 0 : job.failures + 1
     const interval = this.input.accountIntervalMs * (job.scope === 'history' ? 4 : 1)
     await this.db.update(accountTracking).set({ failures, leaseToken: null, leaseUntil: null,
-      ...(success ? { lastSuccessAt: new Date() } : {}), nextAttemptAt: nextTime(new Date(), interval, failures) })
+      ...(success ? { lastSuccessAt: new Date() } : {}),
+      nextAttemptAt: progressed ? new Date(Date.now() + CONTINUATION_DELAY_MS) : nextTime(new Date(), interval, failures) })
       .where(and(eq(accountTracking.accountId, job.accountId), eq(accountTracking.scope, job.scope), eq(accountTracking.leaseToken, token)))
     return true
   }

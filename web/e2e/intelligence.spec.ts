@@ -21,9 +21,9 @@ test('workspaces: without the Scevia service only the development fixture is lis
   await expect(menu).not.toContainText('Real markets')
   await expect(menu.getByRole('menuitemradio', { name: /Demo/ })).toHaveCount(0)
   await expect(menu.getByRole('menuitem', { name: /Explore Demo/ })).toHaveCount(0)
-  await expect(menu).toContainText('Portfolios')
-  await expect(menu.getByRole('menuitem', { name: /Create portfolio/ })).toBeDisabled()
-  await expect(menu.getByRole('menuitem', { name: /Create paper portfolio/ })).toBeDisabled()
+  // Without the Scevia service nothing can be created, so no create action (disabled or not) is offered.
+  await expect(menu.getByRole('menuitem', { name: /Create portfolio/ })).toHaveCount(0)
+  await expect(menu.getByRole('menuitem', { name: /Create paper portfolio/ })).toHaveCount(0)
   await expect(menu).toContainText('Polymarket USDC')
   await expect(menu).toContainText('Kalshi USD')
   await page.keyboard.press('Escape')

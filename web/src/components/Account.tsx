@@ -12,13 +12,17 @@ import { joinList } from '../lib/text'
 import type { WorkspaceMode } from '../data/workspace'
 
 export function AccountMenu({ onPrivacy }: { onPrivacy: () => void }) {
+  const { access } = useActiveWorkspace()
+  // Identity comes from the environment's authentication (a private workspace) or there is none (the public demo and
+  // the bundled fixture). No sign-in control is shown where none works.
+  const head = access === 'owner' ? { t: 'Private workspace', s: 'Portfolios and records are kept by the Scevia service' }
+    : access === 'public' ? { t: 'Guest', s: 'Public demo. Nothing you do here is saved' }
+    : access === 'unverified' ? { t: 'Workspace', s: 'Access couldn’t be confirmed. Changes are paused' } : { t: 'Guest', s: 'Your workspace is kept in this tab' }
   return (
     <Menu label="Account" width={280} trigger={(t) => <button type="button" className="avatar" aria-label="Account" {...t}><Icon name="user" size={16} /></button>}>
       {(close) => (<>
-        <div className="menu-h"><span>Guest<small>Not signed in. Your workspace is kept in this tab</small></span></div>
+        <div className="menu-h"><span>{head.t}<small>{head.s}</small></span></div>
         <button type="button" role="menuitem" className="menu-i" onClick={() => { close(); onPrivacy() }}><Icon name="shield" />Data &amp; privacy</button>
-        <div className="menu-sep" />
-        <button type="button" role="menuitem" className="menu-i" disabled title="Scevia accounts aren’t available yet"><Icon name="user" />Sign in<small className="t3" style={{ marginLeft: 'auto' }}>not available yet</small></button>
       </>)}
     </Menu>
   )
@@ -40,7 +44,8 @@ export function PrivacyDialog({ onClose }: { onClose: () => void }) {
   const toast = useToast()
   const [confirm, setConfirm] = useState<DataGroup | 'all' | null>(null)
   const total = sceviaKeys().length
-  const { snapshot } = useActiveWorkspace()
+  const { snapshot, access } = useActiveWorkspace()
+  const server = access === 'owner'
   const connected = (snapshot.data?.accounts ?? []).filter((x) => x.kind === 'connected')
   const run = () => {
     if (!confirm) return
@@ -51,17 +56,17 @@ export function PrivacyDialog({ onClose }: { onClose: () => void }) {
   }
   const label = confirm === 'all' ? 'everything Scevia keeps in this tab' : confirm ? DATA_GROUPS[confirm].label.toLowerCase() : ''
   return (
-    <Modal title="Data & privacy" sub={CAPABILITIES.accounts ? undefined : 'Not signed in'} onClose={onClose} width={600}
+    <Modal title="Data & privacy" sub={server ? 'Private workspace' : CAPABILITIES.accounts ? undefined : 'Not signed in'} onClose={onClose} width={600}
       footer={confirm
         ? <><Button variant="ghost" onClick={() => setConfirm(null)}>Cancel</Button><Button variant="primary" onClick={run}>Clear {confirm === 'all' ? 'everything' : DATA_GROUPS[confirm].label.toLowerCase()}</Button></>
         : <><Button variant="ghost" onClick={onClose}>Close</Button><Button onClick={() => setConfirm('all')} disabled={total === 0}>Clear everything…</Button></>}>
       <dl className="kv privacy-state">
         <dt>Selected portfolio</dt><dd>{snapshot.summary.name} ({MODE_DESC[snapshot.summary.mode]})</dd>
         <dt>Connected accounts</dt><dd>{snapshot.summary.mode === 'actual' ? (connected.length ? joinList(connected.map((x) => x.label)) : 'None') : 'None. This portfolio doesn’t use your accounts.'}</dd>
-        <dt>Your files</dt><dd>{CAPABILITIES.readUserFiles ? 'Imported files are kept with this portfolio.' : 'Not read. Only bundled sample files can be imported.'}</dd>
-        <dt>Stored data</dt><dd>{CAPABILITIES.serverStorage ? 'Kept with your Scevia account.' : 'Kept only in this browser tab and removed when it closes. Nothing is sent to a server.'}</dd>
+        <dt>Your files</dt><dd>{server ? 'A CSV file is read only when you import it; its confirmed rows are kept with that portfolio.' : CAPABILITIES.readUserFiles ? 'Imported files are kept with this portfolio.' : 'Not read. Only bundled sample files can be imported.'}</dd>
+        <dt>Stored data</dt><dd>{server ? 'Portfolios, records and saved scenarios are kept by the Scevia service. The preferences below stay in this browser tab.' : CAPABILITIES.serverStorage ? 'Kept with your Scevia account.' : 'Kept only in this browser tab and removed when it closes. Nothing is sent to a server.'}</dd>
       </dl>
-      <p className="t3">{PRODUCT_POLICIES[0]}{CAPABILITIES.accounts ? '' : ' Signing in, cloud sync, export and account deletion aren’t available yet.'}</p>
+      <p className="t3">{PRODUCT_POLICIES[0]}</p>
       <div className="data-groups">
         {(Object.keys(DATA_GROUPS) as DataGroup[]).map((g) => { const n = groupKeys(g).length; return (
           <div key={g} className="src-row"><div><b>{DATA_GROUPS[g].label}</b><small className="t3">{GROUP_DESC[g]}</small></div>

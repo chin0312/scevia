@@ -196,10 +196,13 @@ export class PolymarketMarketDataService {
       ...(marketSlug ? { marketUrl: 'https://polymarket.com/market/' + marketSlug } : {}),
       ...(eventSlug ? { eventUrl: 'https://polymarket.com/event/' + eventSlug } : {}),
       conditionId: conditionId.toLowerCase(), lifecycle, generation, title: stringValue(row.question) ?? stringValue(row.title),
-      eventId: stringValue(event?.id), eventTitle: stringValue(event?.title), expectedResolutionAt: isoDate(row.endDate),
+      eventId: stringValue(event?.id), eventSlug: eventSlug ?? null, eventTitle: stringValue(event?.title), expectedResolutionAt: isoDate(row.endDate),
+      // A negative-risk market is one YES/NO market of an event where at most one resolves YES; each of its shares
+      // still pays one unit of collateral, so it's marked and settled like any binary market.
+      negativeRisk: row.negRisk === true,
       retrievedAt, ...this.reportedTradingWindow(row, lifecycle, retrievedAt),
     }
-    if (!candidate.eventId || !candidate.title || row.negRisk !== false || positions.length !== 2 || clob.length !== 2
+    if (!candidate.eventId || !candidate.title || typeof row.negRisk !== 'boolean' || positions.length !== 2 || clob.length !== 2
       || labels.length !== 2 || new Set(labels.map((label) => label.toLowerCase())).size !== 2
       || !labels.every((label) => ['yes', 'no'].includes(label.toLowerCase()))
       || new Set(positions).size !== 2 || new Set(clob).size !== 2 || ![...positions, ...clob].every((token) => TOKEN_ID_PATTERN.test(token))) {

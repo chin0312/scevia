@@ -111,7 +111,7 @@ The denominations endpoint groups eligible selected values by native asset and p
 ### Jupiter Prediction evidence
 
 Jupiter wallet history enters as provider fills and settlements in JUPUSD.
-- A fill is `final` only after the chain verification described in [Phase 9 Solana](PHASE9_SOLANA.md#general-jupiter-prediction-wallets-and-finalized-solana-ingestion). The replay accepts fill finality only when it is `confirmed` or `final`, so a `provider_reported` fill is reported as `finality_unverified` and never booked.
+- A fill is `final` only after the chain verification described in [Phase 9 Solana](PHASE9_SOLANA.md#general-jupiter-prediction-wallets-and-finalized-solana-ingestion). A Polymarket fill is `final` only when the wallet's own `OrderFilled` logs in a finalized, canonical Polygon block account for exactly its quantity at its price ([Polymarket](POLYMARKET.md#finalized-fill-verification)); its booked notional and fee are the on-chain gross collateral and fee. The replay accepts fill finality only when it is `confirmed` or `final`, so a `provider_reported` fill is reported as `finality_unverified` and never booked.
 - The fee is the whole on-chain friction, so posted cash equals the transferred JUPUSD amount.
 - A verified payout posts a settlement at rate = payout ÷ contracts, plus a redemption receipt (`<id>:receipt`). A rate that does not terminate is reported as `provider_settlement_rate_not_exact`.
 - Lost positions settle at zero.

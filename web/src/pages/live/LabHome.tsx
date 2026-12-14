@@ -38,7 +38,7 @@ export function LabHome({ portfolio, value, cash, positions, events, loading, vb
         <div><h3 id="resume-h">{resume.title}</h3><small className="t3">{resume.detail}</small></div>
         <Button variant="primary" icon="arrowRight" onClick={resume.onResume}>Resume</Button>
       </section>}
-      <div className={cx('start-grid', portfolio && 'three')}>
+      <div className="start-grid three">
         {portfolio && <section className="start-card" aria-labelledby="start-current">
           <div className="start-ic"><Icon name="layers" size={18} /></div>
           <h2 id="start-current">Modify your current portfolio</h2>
@@ -77,7 +77,7 @@ export function LabHome({ portfolio, value, cash, positions, events, loading, vb
           <Button icon="flask" disabled={independent.busy} onClick={independent.onStart}>{independent.busy ? 'Preparing example…' : 'Open research example'}</Button>
           {independent.error && <small className="loss" role="alert">{independent.error}</small>}
         </section>}
-        {portfolio && <section className="start-card" aria-labelledby="start-replay">
+        {(portfolio || independent) && <section className="start-card" aria-labelledby="start-replay">
           <div className="start-ic"><Icon name="clock" size={18} /></div>
           <h2 id="start-replay">Historical Replay</h2>
           <p className="t2">Test hypothetical trades against past markets and their recorded outcomes.</p>

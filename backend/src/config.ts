@@ -45,6 +45,8 @@ export interface KalshiConfig {
   publicAuthorized: boolean
   accountAuthorized: boolean
   binding?: { accountId: string; portfolioId: string; keyId: string; keyFile: string }
+  /** Owners may connect their own read-only API keys (sealed with `credentialKey`). */
+  connection?: { credentialKey: Buffer }
 }
 
 export interface ServerConfig extends DatabaseConfig {
@@ -67,7 +69,10 @@ export interface ServerConfig extends DatabaseConfig {
   heliusForecastKey?: string
   manifoldEvaluationAuthorized?: boolean
   hyperliquidEvaluationAuthorized?: boolean
-  hyperliquidAccountEvaluationAuthorized?: boolean
+  hyperliquidAccountsAuthorized?: boolean
+  /** Local development only: public-wallet venues offered for acquisition evaluation before their acceptance has
+   *  passed (`ACCOUNT_ACQUISITION_EVALUATION=polymarket,hyperliquid`). Never offered to ordinary users. */
+  accountAcquisitionEvaluation?: ('polymarket' | 'hyperliquid' | 'jupiter')[]
   marketAcquisition?: Partial<Record<MarketSource, { key: string; venues: AggregatedVenue[]; walletAuthorized: boolean }>>
   coingeckoForecastKey?: string
   coingeckoHyperliquidKey?: string
@@ -163,6 +168,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     accountAuthorized: localDevelopment && parsed.KALSHI_ACCOUNT_DATA_AUTHORIZED === 'YES',
   }
   if (hosted && kalshi.publicAuthorized && kalshi.environment !== 'production') throw new Error('Hosted Kalshi catalog requires KALSHI_ENVIRONMENT=production')
+  // Owner-connected read-only keys need the server's credential key (32 bytes, base64), kept outside the database.
+  if (kalshi.publicAuthorized && (localDevelopment || hosted && env.HOSTED_KALSHI_ACCOUNT_CONNECTION_AUTHORIZED === 'YES') && env.CREDENTIAL_ENCRYPTION_KEY) {
+    const credentialKey = Buffer.from(env.CREDENTIAL_ENCRYPTION_KEY, 'base64')
+    if (credentialKey.length !== 32) throw new Error('CREDENTIAL_ENCRYPTION_KEY must be 32 bytes, base64-encoded')
+    kalshi.connection = { credentialKey }
+  }
   if (kalshi.accountAuthorized) {
     if (!kalshi.publicAuthorized) throw new Error('Kalshi account ingestion requires separate public catalog authorization')
     kalshi.binding = z.object({
@@ -204,7 +215,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   return {
     ...database,
     marketAcquisition,
-    hyperliquidAccountEvaluationAuthorized: localDevelopment && hyperliquid && env.HYPERLIQUID_ACCOUNT_EVALUATION_AUTHORIZED === 'YES',
+    // Public, keyless account reads: on wherever Hyperliquid market data is; a hosted deployment authorizes them separately.
+    hyperliquidAccountsAuthorized: hyperliquid && (localDevelopment || env.HOSTED_HYPERLIQUID_ACCOUNT_DATA_AUTHORIZED === 'YES'),
+    accountAcquisitionEvaluation: localDevelopment ? (env.ACCOUNT_ACQUISITION_EVALUATION ?? '').split(',').map((v) => v.trim())
+      .filter((v): v is 'polymarket' | 'hyperliquid' | 'jupiter' => ['polymarket', 'hyperliquid', 'jupiter'].includes(v)) : [],
     ...(polymarketPolygonRpc ? { polymarketPolygonRpc,
       polymarketResolutionRpcAuthorized: allows('POLYMARKET_CTF_RESOLUTION_AUTHORIZED', 'HOSTED_POLYMARKET_CTF_RESOLUTION_AUTHORIZED') } : {}),
     kalshi,

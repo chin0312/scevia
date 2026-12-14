@@ -6,7 +6,7 @@ import { parseCatalogLink } from './market-link.js'
 import { acquireAggregatedMarket } from './aggregated-market.js'
 import type { MarketRouter } from '../providers/market-router.js'
 import { AcquisitionError } from '../providers/prediction/client.js'
-import { hyperliquidOutcomeId, OutcomeDefinitionConflict, OutcomeNotListed, type OutcomeBookEvidence, type HyperliquidOutcomes } from '../providers/hyperliquid/outcomes.js'
+import { hyperliquidMarketRecord, hyperliquidOutcomeId, OutcomeDefinitionConflict, OutcomeNotListed, type OutcomeBookEvidence, type HyperliquidOutcomes } from '../providers/hyperliquid/outcomes.js'
 import { manifoldMarketId, manifoldPrice, type ManifoldMarketData } from '../providers/manifold/market-data.js'
 import { underlyingSpotContext, forecastBtcContext } from '../providers/jupiter/underlying.js'
 import { solanaUsdcMint, type HeliusMintVerifier } from '../providers/jupiter/solana.js'
@@ -104,6 +104,9 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
     /** Official pages built from the venue's own identifiers (Jupiter and Hyperliquid publish no link field). */
     let nativeLinks: { market: string; event: string } | null = null
     let kalshiEventLink: string | null = null
+    /** Event ids a wallet's own records may already use for this market's event (Polymarket activity names an event by
+     *  id, slug or, without either, the market); the stored one is kept so the market isn't moved to another event. */
+    let eventAliases: string[] = []
     const aggregate = (input.provider === 'kalshi' || input.provider === 'polymarket') && input.source !== 'native'
       && (forceAggregator || input.source === 'predexon' || input.source === 'prediction' || !(input.provider === 'kalshi' ? kalshi : polymarket))
     if (aggregate && router && (input.provider === 'kalshi' || input.provider === 'polymarket')) {
@@ -143,13 +146,7 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
         ...(row.underlying ? { threshold: row.threshold, underlying: row.underlying, rule: row.underlying + '-USDC perpetual mark touch for three seconds' } : {}) }
       nativeLinks = { market: row.link, event: row.eventLink }
       tradingClosesAt = row.deadline
-      market = normalizedRecordSchema.parse({ kind: 'market', externalEventId: row.eventId, externalMarketId: row.id,
-        eventName: row.eventName, marketTitle: row.title, marketLifecycle: lifecycle, eventLifecycle: 'unknown',
-        settlementAssetCode: 'USDC', rawPayload: {}, sourceUpdatedAt: row.retrievedAt.toISOString(),
-        eventSourceUpdatedAt: row.retrievedAt.toISOString(), eventResolvesAt: row.resolvesAt.toISOString(), eventDescription: null,
-        resolutionRules: row.rules, settlementRules: null,
-        outcomes: row.outcomes.map((leg) => ({ externalId: leg.id, name: leg.side.toUpperCase(), outcomeType: leg.side,
-          payoutAmount: null, settlementAssetCode: 'USDC' })) })
+      market = hyperliquidMarketRecord(row, lifecycle, row.retrievedAt)
       quotes = row.quotes
     } else if (input.provider === 'manifold' && manifold) {
       const row = await manifold.lookup(input.market, signal)
@@ -256,6 +253,8 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
       tradingClosesAt = row.tradingClosesAt ? new Date(row.tradingClosesAt) : null
       generation = row.generation ?? null
       mappings = row.outcomes
+      eventAliases = [`polymarket:event:id:${row.eventId}`, ...(row.eventSlug ? [`polymarket:event:slug:${row.eventSlug}`] : []),
+        `polymarket:event:market:${row.conditionId}`]
       market = normalizedRecordSchema.parse({ kind: 'market', externalEventId: row.eventId, externalMarketId: row.conditionId,
         eventName: row.eventTitle ?? row.eventId, marketTitle: row.title, marketLifecycle: row.lifecycle, eventLifecycle: 'unknown',
         eventDescription: null, resolutionRules: null, settlementRules: null, eventSourceUpdatedAt: row.retrievedAt,
@@ -284,6 +283,7 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
       const [previous] = await tx.select({ id: markets.id, asset: markets.settlementAssetCode, event: events.externalId, rules: events.resolutionRules, lifecycle: markets.lifecycle }).from(markets)
         .innerJoin(events, eq(events.id, markets.eventId)).where(and(eq(markets.providerCode, input.provider),
           eq(markets.externalId, catalog.externalMarketId))).for('update')
+      if (previous && previous.event !== catalog.externalEventId && eventAliases.includes(previous.event)) catalog.externalEventId = previous.event
       if (previous && (previous.asset && previous.asset !== catalog.settlementAssetCode || previous.event !== catalog.externalEventId)) {
         return { status: 'identity_conflict' as const, metadata }
       }

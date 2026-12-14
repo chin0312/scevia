@@ -701,15 +701,17 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     return existing ? reply.code(201).send(existing) : reply.code(409).send({ error: { code: 'manual_account_creation_conflict' } })
   })
 
-  for (const mode of ['direct', 'preview', 'confirm'] as const) app.post<{ Params: { portfolioId: string }; Body: { accountId: string; clientId: string; instrumentId?: string; revision?: string; event: Record<string, unknown> } }>(prefix + '/accounting/manual-records' + (mode === 'direct' ? '' : '/' + mode), {
+  for (const mode of ['direct', 'preview', 'confirm'] as const) app.post<{ Params: { portfolioId: string }; Body: { accountId: string; clientId: string; instrumentId?: string; revision?: string; startsEmpty?: boolean; event: Record<string, unknown> } }>(prefix + '/accounting/manual-records' + (mode === 'direct' ? '' : '/' + mode), {
     bodyLimit: 8192, schema: { ...auth, tags: ['accounting'], summary: 'Add one user-declared record to an imported account',
       params: portfolioParams, body: { type: 'object', additionalProperties: false, required: ['accountId', 'clientId', 'event', ...(mode === 'confirm' ? ['revision'] : [])],
-        properties: { accountId: uuid, clientId: uuid, instrumentId: uuid, ...(mode === 'confirm' ? { revision: { type: 'string', pattern: '^[a-f0-9]{64}$' } } : {}), event: { type: 'object' } } } },
+        properties: { accountId: uuid, clientId: uuid, instrumentId: uuid, startsEmpty: { type: 'boolean' }, ...(mode === 'confirm' ? { revision: { type: 'string', pattern: '^[a-f0-9]{64}$' } } : {}), event: { type: 'object' } } } },
   }, async (request, reply) => {
     const { portfolioId } = request.params
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
     if (await archived(portfolioId)) return reply.code(409).send({ error: { code: 'portfolio_archived' } })
     const { accountId, clientId, instrumentId, event, revision } = request.body
+    // An explicit "this new account starts with zero cash and no positions" declaration, made with its first deposit.
+    const startsEmpty = request.body.startsEmpty === true
     const [account] = await database.select({ venue: providerAccounts.providerCode, externalId: providerAccounts.externalAccountId }).from(providerAccounts)
       .where(and(eq(providerAccounts.portfolioId, portfolioId), eq(providerAccounts.id, accountId), eq(providerAccounts.kind, 'file_import')))
     if (!account) return reply.code(404).send(missing)
@@ -732,32 +734,43 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     }
     catch { return reply.code(422).send({ error: { code: 'invalid_manual_record' } }) }
     const paper = await paperMode(portfolioId)
+    if (startsEmpty && (paper || observation.type !== 'deposit')) return reply.code(422).send({ error: { code: 'opening_declaration_requires_first_deposit' } })
+    // The opening declarations share the deposit's timestamp; the ledger orders them first.
+    const observations = startsEmpty ? [
+      { ...observation, id: observation.id + ':opening_cash', type: 'opening_cash' as const, amount: '0', fee: null, feeAsset: null, sequence: null },
+      { ...observation, id: observation.id + ':opening_inventory', type: 'opening_inventory' as const, amount: null, fee: null, feeAsset: null, sequence: null },
+      observation,
+    ] : [observation]
     if (paper && (account.externalId !== paperBucketIdentity(observation.asset) || observation.timestamp <= paper.inception
       || observation.timestamp > new Date().toISOString() || !['buy', 'sell', 'deposit', 'withdrawal'].includes(observation.type)
       || (['buy', 'sell'].includes(observation.type) && (!instrumentId || observation.fee === null
         || (observation.feeAsset !== null && observation.feeAsset !== observation.asset))))) {
       return reply.code(422).send({ error: { code: 'invalid_paper_transaction' } })
     }
-    const hash = digest(['manual', accountId, clientId])
+    const hash = digest(startsEmpty ? ['manual', accountId, clientId, 'starts_empty'] : ['manual', accountId, clientId])
     const manualPlan = async (read: AccountingRead) => {
       const asOf = new Date().toISOString()
       const input = await loadEvidence(portfolioId, asOf, undefined, read, undefined, [accountId])
       if (input.truncated || input.tracking.truncated || observation.timestamp > asOf) return null
       const evidence = input.evidence.filter(({ observation: row }) => row.account === accountId)
-      const proposal = { batchId: 'manual-preview', row: 2, observation }
+      // Declaring an opening state is only valid for an account that has no records yet.
+      if (startsEmpty && (evidence.some(({ observation: row }) => row.type !== 'mark') || input.records.some((record) => record.adjusted.account === accountId))) return 'not_empty' as const
+      const proposals = observations.map((row, index) => ({ batchId: 'manual-preview', row: index + 2, observation: row }))
+      const proposal = proposals.at(-1)!
       const newMarks = instrumentId ? await sharedTrackingEvidence(read, [proposal], asOf, undefined) : null
       if (newMarks?.truncated) return null
       const added = newMarks?.evidence ?? []
       const financial = [...evidence, ...added].filter(({ observation: row }) => row.type !== 'mark' || row.terminalMarketReference || row.simulatedResolution)
-      return { asOf, evidence, proposal, added, revision: digest([portfolioId, observation, financial.map(({ observation: row, unresolvedReason }) =>
+      return { asOf, evidence, proposals, proposal, added, revision: digest([portfolioId, startsEmpty ? observations : observation, financial.map(({ observation: row, unresolvedReason }) =>
         [row, unresolvedReason ?? null]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))]) }
     }
     if (mode === 'preview') {
       const plan = await database.transaction(manualPlan, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+      if (plan === 'not_empty') return reply.code(409).send({ error: { code: 'account_already_has_records' } })
       if (!plan) return reply.code(422).send({ error: { code: 'manual_preview_unavailable' } })
       const before = replayAccounting(plan.evidence, plan.asOf)
       // The existing opening cash and inventory requirements apply to account totals only.
-      const after = replayAccounting([...plan.evidence, plan.proposal, ...plan.added], plan.asOf)
+      const after = replayAccounting([...plan.evidence, ...plan.proposals, ...plan.added], plan.asOf)
       return { revision: plan.revision, asOf: plan.asOf, observation, before: { cash: before.cash, holdings: before.holdings },
         after: { cash: after.cash, holdings: after.holdings },
         discrepancies: after.discrepancies.filter((row) => row.sources.some((source) => 'batchId' in source && source.batchId === plan.proposal.batchId)) }
@@ -767,8 +780,11 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       if (!workspace || workspace.archivedAt) return 'portfolio_archived' as const
       const [repeat] = await tx.select().from(batches)
         .where(and(eq(batches.portfolioId, portfolioId), eq(batches.contentHash, hash))).limit(1)
-      if (repeat) return digest(repeat.observations[0]) === digest(observation) && !repeat.supersededAt ? repeat : null
-      const plan = mode === 'confirm' || paper ? await manualPlan(tx) : null
+      if (repeat) return digest(repeat.observations) === digest(observations) && !repeat.supersededAt ? repeat : null
+      const planned = mode === 'confirm' || paper || startsEmpty ? await manualPlan(tx) : null
+      if (planned === 'not_empty') return 'not_empty' as const
+      const plan = planned
+      if (startsEmpty && !plan) return null
       if (mode === 'confirm' && plan?.revision !== revision) return null
       if (paper) {
         if (nativeMarketId) {
@@ -792,17 +808,18 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         await persistPaperPostings(tx, portfolioId, plan.evidence, replayAccounting(plan.evidence, plan.asOf), plan.asOf)
       }
       const [created] = await tx.insert(batches).values({ portfolioId, contentHash: hash, associatedAccountId: accountId,
-        observations: [observation], confirmedAt: now, expiresAt: now, manual: true }).returning()
+        observations, confirmedAt: now, expiresAt: now, manual: true }).returning()
       return created
     })
     if (result === 'portfolio_archived') return reply.code(409).send({ error: { code: 'portfolio_archived' } })
+    if (result === 'not_empty') return reply.code(409).send({ error: { code: 'account_already_has_records' } })
     if (typeof result === 'string') return reply.code(422).send({ error: { code: result === 'paper_order' ? 'paper_transactions_must_be_chronological' : result === 'paper_window' ? 'paper_trading_window_unavailable' : 'paper_funding_or_inventory_unavailable' } })
     if (!result) return reply.code(409).send({ error: { code: mode === 'confirm' ? 'manual_preview_stale_or_conflicted' : 'manual_record_conflict_or_limit' } })
     if (instrumentId) {
       try { await reconcilePortfolioDemand(portfolioId) }
       catch { request.log.warn('Manual holding tracking demand will be reconciled by the worker') }
     }
-    return { key: 'import:' + result.id + ':2', batchId: result.id }
+    return { key: 'import:' + result.id + ':' + (observations.length + 1), batchId: result.id }
   })
 
   function filterRecords(input: Awaited<ReturnType<typeof loadEvidence>>, q: z.infer<typeof recordFilter>) {

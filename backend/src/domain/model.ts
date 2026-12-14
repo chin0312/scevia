@@ -20,6 +20,9 @@ export type ProviderSyncStream = {
   auxiliaryEntities?: CoverageEntity[]
   strategy: 'full_refresh' | 'provider_checkpoint'
   snapshotSemantics: Partial<Record<'positions' | 'cash_balances', 'complete' | 'incremental'>>
+  /** Read with the current positions although it carries no snapshot: it settles what is held now (e.g. resolved
+   *  outcomes still in the wallet). */
+  current?: boolean
 }
 
 export interface EntityCoverageReport {

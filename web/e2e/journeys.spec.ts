@@ -1084,7 +1084,7 @@ test('account: guest state is honest; data clearing is grouped, confirmed and le
   await page.getByRole('button', { name: 'Account' }).click()
   const menu = page.getByRole('menu', { name: 'Account' })
   await expect(menu).toContainText('Guest')
-  await expect(menu.getByRole('menuitem', { name: /Sign in/ })).toBeDisabled()
+  await expect(menu.getByRole('menuitem', { name: /Sign in/ })).toHaveCount(0) // no control that doesn't work
   await expect(menu.getByRole('menuitem', { name: /Settings/ })).toHaveCount(0)
   await menu.getByRole('menuitem', { name: 'Data & privacy' }).click()
   const dlg = page.getByRole('dialog', { name: 'Data & privacy' })

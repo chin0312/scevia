@@ -87,12 +87,16 @@ export interface RecordsSeed { accounts: import('./sampleRecords').WorkspaceAcco
 export interface RefreshResult { snapshot: WorkspaceSnapshot; changed: boolean }
 
 export interface WorkspaceService {
+  /** The owner's portfolios. A failure rejects: it is never reported as an empty list. */
   list(): Promise<WorkspaceSummary[]>
+  /** Whether this visitor may create and connect portfolios (`owner`) or only evaluate (`public`, the read-only demo). */
+  access?(): Promise<'owner' | 'public'>
   load(id: string, publish?: (snapshot: WorkspaceSnapshot) => void): Promise<WorkspaceSnapshot>
   /** Ask the source for newer data. `changed` is true only when a revision moved. */
   refresh(current: WorkspaceSnapshot): Promise<RefreshResult>
   /** Create an actual portfolio, when the service can (a backend owner's own portfolio). */
-  create?(name: string): Promise<WorkspaceSummary>
+  /** `id` (client-generated) makes creation idempotent: a retry after a lost response returns the same portfolio. */
+  create?(name: string, id?: string): Promise<WorkspaceSummary>
   /** Rename an owner's actual portfolio (never a Demo or hypothetical one); returns the saved name. */
   rename?(id: string, name: string): Promise<string>
   /** Archive a portfolio the backend allows it for. Records, scenarios and replays are kept; returns the archive time. */

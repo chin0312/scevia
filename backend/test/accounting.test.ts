@@ -158,6 +158,28 @@ describe('weighted-average replay', () => {
     expect(after.cash).toMatchObject([{ balance: '103.4', realized: '3.9', knownFees: '0.1' }])
   })
 
+  it('keeps a declared holding on a terminal market unvalued until settlement evidence, inventing no redemption', () => {
+    const rows = evidence([
+      row('cash', 0, 'opening_cash', { amount: '100' }),
+      row('inventory', 0, 'opening_inventory'),
+      row('open', 1, 'opening_position', { instrument: 'A', quantity: '5', amount: '1.25' }),
+      row('mark', 2, 'mark', { instrument: 'A', price: '0.255' }),
+    ])
+    const terminal = { batchId: 'tracking', row: 0, observation: { ...rows[3]!.observation, id: 'shared-terminal:A', timestamp: time(3),
+      price: null, terminalMarketReference: true as const } }
+    const marked = replayAccounting(rows, time(2))
+    expect(marked.holdings).toMatchObject([{ quantity: '5', basis: '1.25', marketValue: '1.275' }])
+    // The market closed, but no verified outcome or payout is recorded: the holding stays, unvalued, and no cash appears.
+    const closed = replayAccounting([...rows, terminal], time(4))
+    expect(closed.holdings).toMatchObject([{ quantity: '5', basis: '1.25', mark: null, marketValue: null, pending: '0' }])
+    expect(closed.cash).toMatchObject([{ balance: '100' }])
+    expect(closed.events.some((event) => event.type === 'redemption' || event.type === 'settlement')).toBe(false)
+    // Settlement evidence is what moves it: the position closes into a pending entitlement, still with no redemption.
+    const settled = replayAccounting([...rows, terminal, ...evidence([row('resolve', 5, 'settlement', { instrument: 'A', quantity: '5', price: '1' })], 'settle')], time(6))
+    expect(settled.holdings).toMatchObject([{ quantity: '0', pending: '5' }])
+    expect(settled.cash).toMatchObject([{ balance: '100' }])
+  })
+
   it('groups overlaps, excludes conflicting revisions, and preserves unresolved observations', () => {
     const a = row('same', 1, 'deposit', { amount: '12' })
     const conflict = row('same', 1, 'deposit', { amount: '13' })

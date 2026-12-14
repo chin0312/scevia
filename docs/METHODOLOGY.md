@@ -57,6 +57,8 @@ authority; the frontend will consume its holdings, cash and availability fields 
 | Missing marks / opening balances | Not modelled (sample is complete) | Valuation is null; known components are scoped |
 | Evidence decisions | None in the portfolio (see Portfolio › Transactions, a sample) | Include / exclude / duplicate / correct / restore, append-only |
 
+**Opening state of a manual account.** A deposit into a manual account with no declared opening leaves its cash balance unknown (null), never zero. The owner can declare the opening explicitly with the account's first deposit (`startsEmpty` on `/accounting/manual-records`). The backend then stores, in one idempotent batch, an `opening_cash` of 0 and an `opening_inventory` at the deposit's time, followed by the deposit. An account that already has records is refused (409 `account_already_has_records`). No calculation changes: these are the same opening records a CSV import can declare.
+
 ## History
 
 Weekly snapshots from `historyStart`, plus `asOf`.

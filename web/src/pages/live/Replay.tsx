@@ -143,7 +143,7 @@ export function ReplayCard({ holdings, asset, asOf, names, markets }: { holdings
 
   return (
     <Card id="replay">
-      <CardHeader title="Historical replay" sub="What if you had held these positions over a past period. Hypothetical: it never changes this portfolio."
+      <CardHeader title="Historical replay" sub={`What if you had held these positions over a past period. Hypothetical: it never changes ${holdings.length ? 'this portfolio' : 'any portfolio'}.`}
         info="Build it from any catalog market with virtual funding. The backend prices each operation from its own reference history and freezes the result. Fees stay unknown unless you set them, and a missing price leaves that operation out, never guessed."
         right={<Seg label="Replay view" options={readOnly ? ['Build', 'Result'] as const : ['Build', 'Result', 'Saved'] as const} value={tab} onChange={setTab} disabled={(o) => (o === 'Result' && !last ? 'Replay first' : null)} />} />
       {tab === 'Build' && <div className="card-b">
@@ -173,7 +173,7 @@ export function ReplayCard({ holdings, asset, asOf, names, markets }: { holdings
           {fromHoldings.filter((h) => !positions.some((p) => p.instrumentId === canonical!.get(h.instrument))).map((h) =>
             <Button key={h.instrument} size="sm" variant="ghost" onClick={() => addPosition({ instrumentId: canonical!.get(h.instrument)!, title: names(h.instrument), outcome: null, venue: h.venue, asset: h.asset })}>+ {names(h.instrument)}</Button>)}
         </div>
-        {positions.length === 0 ? <div className="empty"><p>Add a market or one of your holdings. Any catalog market can be replayed, including closed ones.</p></div> :
+        {positions.length === 0 ? <div className="empty"><p>Add a market{holdings.length ? ' or one of your holdings' : ''}. Any catalog market can be replayed, including closed ones.</p></div> :
           <div className="dt-wrap"><table className="dt">
             <thead><tr><th scope="col">Market</th><th scope="col">Account</th><th scope="col">Entry</th><th scope="col">Size</th><th scope="col">Price</th><th scope="col">Fee</th><th scope="col">Exit (optional)</th><th scope="col"><span className="sr-only">Remove</span></th></tr></thead>
             <tbody>{positions.map((p) => {

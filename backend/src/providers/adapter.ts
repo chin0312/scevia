@@ -20,6 +20,8 @@ export interface FetchPageRequest {
   cursor: string | null
   checkpoint: string | null
   signal: AbortSignal
+  /** When the page must be returned by (epoch ms), so optional work can stop in time and leave the rest for later. */
+  deadline?: number
 }
 
 export interface ProviderAdapter {
