@@ -65,7 +65,7 @@ function LiveGroup({ top, rowsOf, onClose, back, onPosition }: { top: Extract<Li
             <span><b>{positionTitle(i)}</b><small className="t3" style={{ display: 'block' }}>{venueName(i.venue)}, {i.quantity} contracts</small></span>
             <span className="r tnum">{native(i.knownMarketValue, asset)}</span>
           </button></li>))}</ul>}
-      <p className="t3 dd-note">{count(rows.length, 'position')}. Amounts are the backend’s known marked values{assets.length === 1 ? ` in ${assets[0]}` : ', each in its own settlement asset'}.</p>
+      <p className="t3 dd-note">{count(rows.length, 'position')}. Amounts are known market values{assets.length === 1 ? ` in ${assets[0]}` : ', each in its own settlement asset'}.</p>
     </Drawer>
   )
 }
@@ -75,7 +75,7 @@ const cls = (c: PositionClassification | 'error' | null, k: keyof PositionClassi
 const BackLink = ({ onBack }: { onBack: () => void }) => <button type="button" className="link back-link" onClick={onBack}><Icon name="arrowRight" size={12} className="flip" /> Back</button>
 
 /** Loads the backend's market and event detail for an instrument row. Failures leave the parts unavailable. */
-function useMarketContext(i: InstrumentRow | undefined) {
+export function useMarketContext(i: { market?: string | null; event?: string | null } | undefined) {
   const [market, setMarket] = useState<MarketDetail | 'error' | null>(null)
   const [event, setEvent] = useState<EventDetail | 'error' | null>(null)
   useEffect(() => {
@@ -157,7 +157,18 @@ function PositionCycles({ episodes, asset, asOf, reporting }: { episodes: Episod
 }
 
 const linkState = (d: MarketDetail | EventDetail | 'error' | null, what: string): OfficialLinkState | null =>
-  d === null ? null : d === 'error' ? { status: 'missing', reason: `The backend’s ${what} detail isn’t available.` } : d.official
+  d === null ? null : d === 'error' ? { status: 'missing', reason: `The ${what} details aren’t available.` } : d.official
+
+/** The verified official pages for a market: the market's own page, then its event's; the venue's home page only when
+ *  neither exists. A Jupiter market's separately mapped upstream page follows, labelled as upstream. Nothing is built
+ *  from a title; links come from the backend's navigation and pass `officialLink` validation. */
+export function OfficialActions({ market, event }: { market: MarketDetail | 'error' | null; event: EventDetail | null }) {
+  const ms = linkState(market, 'market'), eventLink = event && event.official.status === 'available' && event.official.link.kind === 'event' ? event.official : null
+  const marketDirect = ms?.status === 'available' && ms.link.kind === 'market'
+  const md = market && market !== 'error' ? market : null
+  const up = md?.upstream, upLink = up?.market ?? up?.event ?? null
+  return <>{(marketDirect || !eventLink) && <OfficialLinkAction state={ms} />}{eventLink && <OfficialLinkAction state={eventLink} />}{upLink && <OfficialLinkAction state={upLink} />}</>
+}
 
 /** Recorded reference history for one instrument over the 30 days before the cutoff. Observations only: nothing is
  *  filled between them, and missing hourly closes are counted. */
@@ -224,7 +235,7 @@ export function LivePositionDetail({ id, exp, asset, onClose, onBack }: { id: st
       { label: 'Lifecycle', value: md?.lifecycle ?? i.lifecycle },
       ...(i.resolvesAt ? [{ label: 'Scheduled resolution', value: day(i.resolvesAt), foot: horizon.label }] : []),
     ] },
-    performance: !t ? 'The backend didn’t return tracked performance for this position.' : { facts: [
+    performance: !t ? 'Performance isn’t available for this position.' : { facts: [
       { label: 'Unrealized, before fees', value: money('grossUnrealized'), tone: signed(t.grossUnrealized) },
       { label: 'Unrealized, after fees', value: money('netUnrealized'), tone: signed(t.netUnrealized) },
       { label: 'Realized, before fees', value: money('grossRealized'), tone: signed(t.grossRealized) },
@@ -272,15 +283,7 @@ export function LivePositionDetail({ id, exp, asset, onClose, onBack }: { id: st
   }
   return (
     <Drawer title={positionTitle(i)} sub={`${md?.event.name && md.event.name !== i.title ? `${md.event.name}, ` : ''}${venueName(i.venue)}${i.category ? `, ${i.category}` : ''}`} onClose={onClose} size="research"
-      actions={(() => {
-        // The most specific verified page wins: the market's, then the event's; the venue's home page only when neither
-        // exists. The event page sits beside a market page because they are different pages.
-        const ms = linkState(market, 'market'), eventLink = ed && ed.official.status === 'available' && ed.official.link.kind === 'event' ? ed.official : null
-        const marketDirect = ms?.status === 'available' && ms.link.kind === 'market'
-        // A Jupiter market's mapped upstream page comes after the execution venue's, labelled as upstream.
-        const up = md?.upstream, upLink = up?.market ?? up?.event ?? null
-        return <>{(marketDirect || !eventLink) && <OfficialLinkAction state={ms} />}{eventLink && <OfficialLinkAction state={eventLink} />}{upLink && <OfficialLinkAction state={upLink} />}</>
-      })()}>
+      actions={<OfficialActions market={market} event={ed ?? null} />}>
       {onBack && <BackLink onBack={onBack} />}
       <PositionDeepDive m={m} />
     </Drawer>

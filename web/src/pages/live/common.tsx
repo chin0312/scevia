@@ -213,7 +213,7 @@ export function LiveNotices({ live, scope }: { live: LivePortfolio; scope?: Live
   const { snapshot } = useActiveWorkspace()
   const out: ReactNode[] = []
   if (snapshot.reason === 'last_complete_snapshot' && live.heldFrom) out.push(<Callout key="held" tone="warn">Current quotes are interrupted, so these are the last complete figures, valued {instant(live.heldFrom.asOf)}. They update when quotes return.</Callout>)
-  if (snapshot.reason === 'refresh_failed') out.push(<Callout key="stale" tone="warn">The last refresh failed. These are the previous backend results, valued {instant(live.valuation.asOf)}.</Callout>)
+  if (snapshot.reason === 'refresh_failed') out.push(<Callout key="stale" tone="warn">The last refresh failed. These are the previous results, valued {instant(live.valuation.asOf)}.</Callout>)
   if (live.refresh) {
     const r = live.refresh, st = r.statuses
     const parts = Object.entries(st).filter(([k]) => k !== 'observed').map(([k, n]) => `${n} ${REFRESH_STATUS[k] ?? k.replaceAll('_', ' ')}`)

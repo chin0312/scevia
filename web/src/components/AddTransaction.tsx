@@ -194,7 +194,7 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
     setPv({ digest: r.digest, loading: true })
     previewManualRecord(r.portfolioId, { accountId: r.account.id, clientId, ...(r.instrumentId ? { instrumentId: r.instrumentId } : {}), event: r.event })
       .then((v) => setPv((c) => (c && c.digest === r.digest ? { digest: r.digest, v } : c)),
-        (e) => setPv((c) => (c && c.digest === r.digest ? { digest: r.digest, error: e instanceof BackendError && PAPER_REFUSAL[e.code] ? PAPER_REFUSAL[e.code] : e instanceof BackendError && e.status === 422 ? 'The backend didn’t accept these values for this market and account.' : FAILURE_TEXT[failureKind(e)] } : c)))
+        (e) => setPv((c) => (c && c.digest === r.digest ? { digest: r.digest, error: e instanceof BackendError && PAPER_REFUSAL[e.code] ? PAPER_REFUSAL[e.code] : e instanceof BackendError && e.status === 422 ? 'These values aren’t valid for this market and account.' : FAILURE_TEXT[failureKind(e)] } : c)))
   }
   const preview0 = pv && reviewed && pv.digest === reviewed.digest && 'v' in pv ? pv.v : null
   const [saving, setSaving] = useState<'idle' | 'saving' | { error: string; conflict?: boolean; stale?: boolean }>('idle')
@@ -277,8 +277,8 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
       const stale = conflict && 'id' in r.account
       setSaving({ conflict, stale,
         error: stale ? 'The account’s records changed after this preview, or this operation was already used for a different record. Nothing was saved. Preview again to see the current effect.'
-          : conflict ? 'The backend already has a different record with this operation, or the portfolio reached its manual-record limit. Nothing new was saved.'
-          : e instanceof BackendError && e.status === 422 ? (PAPER_REFUSAL[e.code] ?? (stage === 'record' ? 'The backend didn’t accept these values for this market and account.' : 'The backend didn’t accept this account.'))
+          : conflict ? 'A different record already uses this operation, or the portfolio reached its manual-record limit. Nothing new was saved.'
+          : e instanceof BackendError && e.status === 422 ? (PAPER_REFUSAL[e.code] ?? (stage === 'record' ? 'These values aren’t valid for this market and account.' : 'This account couldn’t be created.'))
           : unclear ? `${FAILURE_TEXT[failureKind(e)]} It may or may not have been saved. Trying again with the same details won’t add it twice.`
           : FAILURE_TEXT[failureKind(e)] })
       if (stage === 'record') setReload((x) => x + 1) // a newly created account appears in the list for any edit
@@ -317,7 +317,7 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
       {step === 'edit' ? <>
         <div className="row tx-head">
           <Seg label="What to add" options={['Holding', 'Transaction'] as const} value={holding ? 'Holding' : 'Transaction'} onChange={(v) => setIntent(v === 'Holding' ? 'holding' : 'transaction')}
-            disabled={(o) => (o === 'Holding' && !holdingOk ? 'Adding a current holding needs a backend portfolio' : null)} />
+            disabled={(o) => (o === 'Holding' && !holdingOk ? 'Adding a current holding needs a connected portfolio' : null)} />
           {!holding && <Seg label="Transaction type" options={(paper ? TYPES.filter((t) => t === 'buy' || t === 'sell') : TYPES).map((t) => LABEL[t])} value={LABEL[type]} onChange={(v) => setType(TYPES.find((t) => LABEL[t] === v)!)} />}
         </div>
         {trade && (pick ? (
@@ -388,7 +388,7 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
           {!bound.portfolioId && <><dt>Cash effect</dt><dd>{(() => { const c = R.cashEffect({ type: type as RecordType, quantity: pq.ok ? Number(pq.text) : null, price: price ? Number(price) : null, amount: pa.ok ? Number(pa.text) : null, fee: trade ? (feeUnknown || !pf.ok ? null : Number(pf.text)) : null } as FinRecord); return c == null ? 'Unknown until the fee is known' : sfmt(c, 2) })()}</dd></>}
         </dl>
         {reviewed.portfolioId && 'id' in reviewed.account && <BackendPreview pv={pv && pv.digest === reviewed.digest ? pv : null} accountId={reviewed.account.id} instrumentId={reviewed.instrumentId} asset={asset} unit={unit} retry={() => runPreview(reviewed)} />}
-        {reviewed.portfolioId && 'create' in reviewed.account && <Callout icon="info">The account is created when you save, so the backend can’t preview this record first. Its effect appears in Transactions after saving.</Callout>}
+        {reviewed.portfolioId && 'create' in reviewed.account && <Callout icon="info">The account is created when you save, so this record can’t be previewed first. Its effect appears in Transactions after saving.</Callout>}
         {!bound.portfolioId && <Callout icon="shield">Saved to the Sample’s record-management sample. It doesn’t change Overview, Analytics or Risk.</Callout>}
         {typeof saving === 'object' && <Callout tone="warn" icon="alert">{saving.error}</Callout>}
         {trade && pick && pick.source === 'sample' && <Chip tone="warn">Sample market data</Chip>}
@@ -400,8 +400,8 @@ export function AddTransaction({ preset = {}, onClose, onSaved }: { preset?: TxP
 type PvState = { digest: string; v: ManualPreview } | { digest: string; error: string } | { digest: string; loading: true } | null
 /** The backend's before/after for the chosen account: every figure is the backend's, shown as returned. */
 function BackendPreview({ pv, accountId, instrumentId, asset, unit, retry }: { pv: PvState; accountId: string; instrumentId: string | null; asset: string | null; unit: string; retry: () => void }) {
-  if (!pv || 'loading' in pv) return <div className="skeleton" style={{ height: 96 }} aria-label="Loading the backend preview" />
-  if ('error' in pv) return <Callout tone="warn" icon="alert">The backend preview couldn’t be prepared. {pv.error} <button type="button" className="link" onClick={retry}>Try again</button></Callout>
+  if (!pv || 'loading' in pv) return <div className="skeleton" style={{ height: 96 }} aria-label="Loading the preview" />
+  if ('error' in pv) return <Callout tone="warn" icon="alert">The preview couldn’t be prepared. {pv.error} <button type="button" className="link" onClick={retry}>Try again</button></Callout>
   const v = pv.v
   const h = (side: ManualPreview['before']) => side.holdings.find((x) => x.account === accountId && x.instrument === instrumentId) ?? null
   const c = (side: ManualPreview['before']) => side.cash.find((x) => x.account === accountId && x.asset === asset) ?? null
@@ -409,8 +409,8 @@ function BackendPreview({ pv, accountId, instrumentId, asset, unit, retry }: { p
   const val = (x: string | null | undefined) => (x == null ? 'Unavailable' : `${x} ${unit}`)
   const ret = (x: string | null | undefined) => { const n = x == null ? null : Number(x); return n == null || !Number.isFinite(n) ? 'Unavailable' : `${n >= 0 ? '+' : '−'}${Math.abs(n * 100).toFixed(1)}%` }
   return (
-    <div className="tx-preview" aria-label="Backend preview">
-      <h4 className="perf-h">Effect on this account <small className="t3">backend preview</small></h4>
+    <div className="tx-preview" aria-label="Preview">
+      <h4 className="perf-h">Effect on this account <small className="t3">preview</small></h4>
       <dl className="kv">
         {instrumentId && <><dt>Quantity</dt><dd className="tnum">{b?.quantity ?? '0'} → {a?.quantity ?? '0'}</dd>
           <dt>Execution amount</dt><dd className="tnum">{val(a?.grossBasis)}</dd>

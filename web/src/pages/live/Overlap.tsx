@@ -9,7 +9,7 @@ import { allocationPositionKey } from '../../data/live/allocationHistory'
    - Correlation: the backend's aligned reference history and pairwise coefficients. */
 import { useEffect, useMemo, useState } from 'react'
 import { Seg } from '../../components/ui'
-import { DonutLegend, PairedBars, Venn, stableColors, type LegendSlice } from '../../components/research/charts'
+import { DonutLegend, PairedBars, WeightedVenn, stableColors, type LegendSlice } from '../../components/research/charts'
 import { ExposureMatrix, MultiPicker, OverlapDonuts, OverlapExplorer, RepeatedView, type MatrixMeasure, type RepeatedModel } from '../risk/overlap'
 import { Heatmap } from '../../components/research/charts'
 import { readAllocation, type HistoryDimension } from '../../data/live/allocationHistory'
@@ -232,12 +232,8 @@ function ComparePortfolios({ held, portfolioId, asOf, currency: reporting, revis
           <div><span className="t3">Groups held by both</span><b className="ov-big">{common}</b><small className="t3">of {count(rows.length, 'group')}</small></div></div>
         <div className="comp-bar"><Seg label="Comparison view" options={VIEWS} value={view} onChange={setView} /></div>
         {view === 'Overlap' ? <>
-            <Venn a={A.label} b={B.label} label={`Weighted overlap diagram. Shared ${p1(r.ratio)}. Circle areas are schematic.`} values={{
-              a: { count: p1(1 - r.ratio), detail: 'Unmatched weight in A' },
-              both: { count: p1(r.ratio), detail: 'Shared weight' },
-              b: { count: p1(1 - r.ratio), detail: 'Unmatched weight in B' },
-            }} />
-            <p className="t3 comp-denom">Circle areas are schematic. Percentages use each selection’s own total.</p>
+            <WeightedVenn a={A.label} b={B.label} ratio={r.ratio} fmt={p1} />
+            <p className="t3 comp-denom">Each selection is normalized to 100% on its own. The shared area is the weight both hold.</p>
             <OverlapDonuts rows={rows} overlap={r.ratio} a={A.label} b={B.label} />
             {shared.length > 0 && <div>
               <h4 className="comp-h">Largest shared exposures</h4>
@@ -345,16 +341,16 @@ function LiveCorrelation({ held: open, asOf, closed, related }: { held: Held[]; 
       <small className={customIssue ? 'stale' : 't3'} role={customIssue ? 'alert' : undefined}>{customIssue ?? `Whole UTC hours, ${R.frequency} grid.`}</small>
     </div>}
     <MultiPicker items={distinct} chosen={picked} onChange={setChosen} label="Instruments" max={8} />
-    <p className="t3 comp-denom">Correlation of adjacent {transformation === 'price_change' ? 'reference price changes' : 'reference returns'} on a common {R.frequency} grid, from the backend’s recorded history. Each period uses its last actual observation; nothing is carried forward or interpolated. Co-movement isn’t a settlement relationship.{held.length > items.length ? ` ${count(held.length - items.length, 'holding')} without a canonical market instrument can’t be compared.` : ''}</p>
+    <p className="t3 comp-denom">Correlation of adjacent {transformation === 'price_change' ? 'reference price changes' : 'reference returns'} on a common {R.frequency} grid, from recorded history. Each period uses its last actual observation; nothing is carried forward or interpolated. Co-movement isn’t a settlement relationship.{held.length > items.length ? ` ${count(held.length - items.length, 'holding')} without a canonical market instrument can’t be compared.` : ''}</p>
     {picked.length < 2 ? <p className="unavailable">Choose at least two instruments.</p>
       : customIssue ? <p className="unavailable">Correct the custom window to align history.</p>
-      : res?.key === key && res.error ? <p className="unavailable">The backend couldn’t align these instruments ({res.error.replaceAll('_', ' ')}). This research is rate limited; try again in a minute. <button type="button" className="link" onClick={() => { setRes(null); setAttempt((n) => n + 1) }}>Try again</button></p>
+      : res?.key === key && res.error ? <p className="unavailable">These instruments couldn’t be aligned ({res.error.replaceAll('_', ' ')}). This research is rate limited; try again in a minute. <button type="button" className="link" onClick={() => { setRes(null); setAttempt((n) => n + 1) }}>Try again</button></p>
       : !r ? <p className="t3" aria-busy="true">Aligning reference history…</p>
         : strongest.length === 0 ? <p className="t3">The selected prices have too few paired changes for a correlation result.</p>
         : <div className="ov-corr">
         <Heatmap label="Reference-change correlation" rowHead="Instrument" valueLabel="correlation" scale="diverging" minN={CORR_MIN} empty="" unit={unit} compact
           rows={axis} cols={axis.map((a, i) => ({ key: a.key, label: String(i + 1) }))}
-          cell={(a, b) => { if (a === b) return null; const p = pair(a, b); return p ? { value: p.coefficient, n: p.pairedChanges, display: p.coefficient == null ? '·' : coef(p.coefficient), sub: `${p.pairedChanges}`, nText: `${p.pairedChanges} ${unit}${p.reason ? `, ${p.reason.replaceAll('_', ' ')}` : ''}` } : null }} />
+          cell={(a, b) => { if (a === b) return null; const p = pair(a, b); return p ? { value: p.coefficient, n: p.pairedChanges, display: p.coefficient == null ? '–' : coef(p.coefficient), sub: `${p.pairedChanges}`, nText: `${p.pairedChanges} ${unit}${p.reason ? `, ${p.reason.replaceAll('_', ' ')}` : ''}` } : null }} />
         <div><h4 className="comp-h">Strongest co-movement</h4>
           <div role="list">{strongest.map((p) => <div role="listitem" className="list-row" key={`${p.left}|${p.right}`}>
               <span><b>{items.find((x) => x.key === byCanon.get(p.left))?.label}</b><small className="t3" style={{ display: 'block' }}>with {items.find((x) => x.key === byCanon.get(p.right))?.label}, {p.pairedChanges} {unit}{p.coverage === 'missing_changes' ? ', gaps in the grid' : ''}</small></span><span className="r tnum">{coef(p.coefficient!)}</span></div>)}</div>

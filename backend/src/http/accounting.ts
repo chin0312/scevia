@@ -904,11 +904,12 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     }).map((record) => ({ ...record, potentialOverlap: candidates.get(record.key) ?? null }))
   }
 
-  app.get<{ Params: { portfolioId: string }; Querystring: z.infer<typeof recordFilter> & { offset?: number; limit?: number } }>(prefix + '/accounting/records', {
+  app.get<{ Params: { portfolioId: string }; Querystring: z.infer<typeof recordFilter> & { offset?: number; limit?: number; currency?: z.infer<typeof reportingCurrency> } }>(prefix + '/accounting/records', {
     schema: { ...auth, tags: ['accounting'], summary: 'List normalized financial source records and portfolio decisions',
       params: portfolioParams, querystring: { type: 'object', additionalProperties: false,
         properties: z.toJSONSchema(recordFilter.extend({
           limit: z.number().int().min(1).max(100).optional(), offset: z.number().int().min(0).max(100000).optional(),
+          currency: reportingCurrency.optional(),
         })).properties ?? {} } },
   }, async (request, reply) => {
     const { portfolioId } = request.params
@@ -922,8 +923,18 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     const items = records.slice(offset, offset + limit)
     const derived = paper && items.some((row) => row.adjusted.resolutionEvidenceRevision)
       ? new Map(replayAccounting(input.evidence, new Date().toISOString()).ledger.map((row) => [row.eventId, row])) : null
+    // Optional reporting amounts: each record's amount and fee translated at its own timestamp with the owner's reference
+    // sources. A missing reference leaves the amount null; the native values are unchanged.
+    const { currency } = request.query
+    const times = items.map((row) => row.adjusted.timestamp).sort()
+    const convert = currency && items.length ? await database.transaction((tx) => translator(tx, request.principalId!, currency, times[0]!, times.at(-1)!,
+      items.flatMap(({ adjusted }) => adjusted.feeAsset ? [adjusted.asset, adjusted.feeAsset] : [adjusted.asset]), times),
+    { isolationLevel: 'repeatable read', accessMode: 'read only' }) : undefined
+    const reporting = (row: (typeof items)[number]) => convert ? { reporting: { currency: currency!,
+      amount: convert(row.adjusted.asset, row.adjusted.timestamp, row.adjusted.amount ?? null),
+      fee: convert(row.adjusted.feeAsset ?? row.adjusted.asset, row.adjusted.timestamp, row.adjusted.fee ?? null) } } : {}
     return { offset, limit, financialMode: paper ? 'hypothetical_paper' : 'portfolio_evidence', total: records.length,
-      items: !derived ? items : items.map((row) => ({ ...row, ...(row.adjusted.resolutionEvidenceRevision ? {
+      items: items.map((row) => ({ ...row, ...reporting(row), ...(derived && row.adjusted.resolutionEvidenceRevision ? {
         postedEffect: derived.get(JSON.stringify([row.adjusted.venue, row.adjusted.account, row.adjusted.id])) ?? null,
       } : {}) })) }
   })

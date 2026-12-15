@@ -172,7 +172,8 @@ describe('migrations and canonical persistence', () => {
     const evaluated = await request('POST', root + '/evaluate?detail=full', configuration)
     expect(evaluated.statusCode, evaluated.body).toBe(200)
     const preview = evaluated.json()
-    expect(preview.result).toMatchObject({ status: 'evaluated', funding: { status: 'funded', buckets: [{ closingCash: '108', minimumKnownCash: '79' }] },
+    expect(preview.result).toMatchObject({ status: 'evaluated', funding: { status: 'funded', buckets: [{ closingCash: '108', minimumKnownCash: '79', minimumKnownCashAt: at(2),
+      reporting: { currency: 'USD', capital: '100', closingCash: '108', minimumKnownCash: '79', knownAdditionalCapital: '0' } }] },
       summary: { starting: '100', ending: '108', investmentGain: '8', totalReturn: '0.08', twr: '0.08', maximumDrawdown: '-0.06',
         fees: { reportingValue: '2' } } })
     expect(preview.result.history.find((point: { asOf: string }) => point.asOf === at(2))).toMatchObject({
@@ -4750,6 +4751,13 @@ it('tracks catalog-backed manual records and derives exact posted exit-fill rese
   expect(anotherPage.json()).toMatchObject({ pagination: { total: 1 }, items: [] })
   const missingGroup = await read('/analytics/trade-research', { ...scope, currency: 'EUR', groupBy: 'market', groupMissing: 'true' })
   expect(missingGroup.json()).toMatchObject({ totalNetRealized: null, pagination: { total: 0 }, items: [] })
+  // Records in a reporting currency: each amount and fee at its own timestamp; native values are unchanged.
+  const listed = await read('/accounting/records', { account: accountId, currency: 'EUR' })
+  expect(listed.statusCode, listed.body).toBe(200)
+  const byType = new Map(listed.json().items.map((row: { adjusted: { type: string } }) => [row.adjusted.type, row]))
+  expect(byType.get('opening_position')).toMatchObject({ adjusted: { amount: '4.664798', asset: 'USD' }, reporting: { currency: 'EUR', amount: '3.7318384' } })
+  expect(byType.get('sell')).toMatchObject({ adjusted: { fee: '0.2' }, reporting: { currency: 'EUR', fee: '0.16' } })
+  expect((await read('/accounting/records', { account: accountId })).json().items[0]).not.toHaveProperty('reporting')
   const episodes = await read('/analytics/position-episodes', { ...scope, currency: 'EUR' })
   expect(episodes.statusCode, episodes.body).toBe(200)
   expect(episodes.json()).toMatchObject({ reportingCurrency: 'EUR',

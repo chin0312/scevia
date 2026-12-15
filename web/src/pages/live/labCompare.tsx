@@ -12,7 +12,7 @@ import { useReporting } from '../../lib/reporting'
 import { compareBundles, listBundles, readBundle, type Evaluation, type SavedScenario, type ScenarioRoot } from '../../data/live/scenarios'
 import { RangeRows, StackBars, type StackSeg } from '../lab/charts'
 import { COLORS } from '../lab/model'
-import { day, native, outcomeTitle } from './common'
+import { day, native, num, outcomeTitle, venueName } from './common'
 import { readLiveMarket } from '../../data/live/marketDetail'
 import { mergeEvaluation } from './labMulti'
 import { marketIndex, metrics, compareGap, compareBases, onBasis, type Metrics } from './labModel'
@@ -162,13 +162,9 @@ export function CompareView({ root, others = [], draft, actual, info, onOpen, on
     && cols.every((x) => norm(x.M.A.worst, x.M) != null && norm(x.M.A.best, x.M) != null)
   const showDeployment = cols.length > 0 && cols.every(({ M }) => M.A.positionsValue != null && M.A.cash != null
     && M.A.positionsValue >= 0 && M.A.cash >= 0 && M.A.positionsValue + M.A.cash > 0)
-  const showAllocation = cols.length > 0 && cols.every(({ ev }) => {
-    const held = ev.positions.filter((p) => Number(p.quantity) > 0)
-    return held.length > 0 && held.every((p) => p.value != null && !!infoAll(p.instrument)?.category)
-      && held.some((p) => Number(p.value) > 0)
-  })
-
-  const sections = (showRange || showDeployment ? 1 : 0) | (cols.length ? 2 : 0)
+  // Composition is offered whenever a scenario is compared; each dimension and scenario says on its own what it can't show.
+  const showAllocation = cols.length > 0
+  const sections = (showRange || showDeployment ? 1 : 0) | (cols.length ? 2 : 0) | (showAllocation ? 4 : 0)
   useEffect(() => { onSections?.(sections); return () => onSections?.(0) }, [onSections, sections])
 
   if (!root) return <div className="skeleton" style={{ height: 160 }} aria-busy="true" aria-label="Loading scenarios" />
@@ -230,10 +226,7 @@ export function CompareView({ root, others = [], draft, actual, info, onOpen, on
         </div>
       </section>}
     </div>}
-    {showAllocation && <section className="report-sec" id="c-alloc" aria-labelledby="c-alloc-h">
-      <div className="report-h"><div><h3 id="c-alloc-h">Allocation by category</h3><p>% of open-position value at reference marks</p></div></div>
-      <div><CategoryBars cols={cols} info={infoAll} /></div>
-    </section>}
+    {showAllocation && <CompositionSection cols={cols} info={infoAll} />}
 
     <section className="report-sec flush anchor" id="c-table" aria-labelledby="c-table-h">
       <div className="report-h"><div><h3 id="c-table-h">Detailed comparison <InfoTip text="Each scenario against its own start: the same frozen portfolio plus any capital added for it, before its trades. Values are at each scenario’s frozen reference marks." /></h3><p>Change from each scenario’s own start</p></div></div>
@@ -266,7 +259,7 @@ export function CompareView({ root, others = [], draft, actual, info, onOpen, on
                 })}
               </tr>
             ))}
-            {cols.every((x) => x.actual || x.M.normalized != null) && cols.some((x) => !x.actual) && <tr><th scope="row" className="sticky" style={{ fontWeight: 'var(--font-weight-regular)' }}>Value change, % of own start <InfoTip text="The backend’s normalized change: ending value against the starting value plus added capital. Shown only when every scenario is funded and has a positive starting value." /></th>
+            {cols.every((x) => x.actual || x.M.normalized != null) && cols.some((x) => !x.actual) && <tr><th scope="row" className="sticky" style={{ fontWeight: 'var(--font-weight-regular)' }}>Value change, % of own start <InfoTip text="Normalized change: ending value against the starting value plus added capital. Shown only when every scenario is funded and has a positive starting value." /></th>
               {cols.map((x) => <td key={x.key} className={cx('r', x.key === DRAFT && 'is-active')}>{x.actual || x.M.normalized == null ? <span className="t3" aria-label="Not applicable to the start">—</span> : `${x.M.normalized > 0 ? '+' : x.M.normalized < 0 ? '−' : ''}${Math.abs(x.M.normalized * 100).toFixed(2)}%`}</td>)}</tr>}
           </tbody>
         </table>
@@ -290,39 +283,61 @@ function show(key: string, v: number | null, asset: string) {
   return native(String(v), asset)
 }
 
-/** Category allocation per scenario: open-position value at reference marks grouped by each instrument's category. */
-function CategoryBars({ cols, info }: { cols: { key: string; name: string; color: string; ev: Evaluation }[]; info: (id: string) => Info | undefined }) {
-  // Value by category per scenario; a scenario with any unpriced open position has no bar (unavailable, not partial).
-  const groups = cols.map((x) => {
-    const g = new Map<string, number>()
-    for (const p of x.ev.positions) {
-      if (!p.quantity || Number(p.quantity) === 0) continue
-      if (p.value == null) return null
-      const c = info(p.instrument)?.category
-      if (!c) return null
-      g.set(c, (g.get(c) ?? 0) + Number(p.value))
-    }
-    return g
-  })
-  // The palette has six distinct colors: the five largest categories across scenarios keep their own, the rest are "Other".
-  const totals = new Map<string, number>()
-  for (const g of groups) {
-    if (!g) continue
-    const total = [...g.values()].reduce((sum, value) => sum + value, 0)
-    if (total > 0) for (const [k, v] of g) totals.set(k, (totals.get(k) ?? 0) + v / total)
+const COMPOSITION = ['Category', 'Platform', 'Event'] as const
+type CompositionBy = (typeof COMPOSITION)[number]
+type CompCol = { key: string; name: string; color: string; ev: Evaluation }
+/** Open-position value at each scenario's reference marks, grouped by one dimension. Values are the backend
+ *  evaluation's; only the grouping happens here. A scenario with an unpriced open position has no bar (never a partial
+ *  share); a cash-only scenario says so. Positions without a listed category or event keep their own group, so shares
+ *  always add up to the whole. */
+export function compositionGroups(ev: Evaluation, by: CompositionBy, info: (id: string) => Info | undefined): { status: 'ok'; groups: Map<string, { label: string; value: number }> } | { status: 'cash_only' } | { status: 'unpriced'; missing: number } {
+  const open = ev.positions.filter((p) => p.quantity != null && Number(p.quantity) > 0)
+  if (!open.length) return { status: 'cash_only' }
+  const missing = open.filter((p) => num(p.value) == null).length
+  if (missing) return { status: 'unpriced', missing }
+  const groups = new Map<string, { label: string; value: number }>()
+  for (const p of open) {
+    const i = info(p.instrument)
+    const [key, label] = by === 'Category' ? (i?.category ? [`c:${i.category}`, i.category] : ['c:', 'No category'])
+      : by === 'Platform' ? (i?.venue ? [`v:${i.venue}`, venueName(i.venue)] : ['v:', 'Other platforms'])
+      : i?.eventId ? [`e:${i.eventId}`, i.eventName ?? i.title] : [`m:${p.instrument}`, i?.title ?? 'Market']
+    const g = groups.get(key) ?? { label, value: 0 }
+    g.value += num(p.value)!
+    groups.set(key, g)
   }
-  const ranked = [...totals].sort((a, b) => b[1] - a[1]).map(([k]) => k)
+  return { status: 'ok', groups }
+}
+
+function CompositionSection({ cols, info }: { cols: CompCol[]; info: (id: string) => Info | undefined }) {
+  const [by, setBy] = useState<CompositionBy>('Category')
+  const results = cols.map((x) => compositionGroups(x.ev, by, info))
+  // The palette has six distinct colors: the five largest groups across scenarios keep their own, the rest are "Other".
+  const totals = new Map<string, { label: string; share: number }>()
+  for (const r of results) {
+    if (r.status !== 'ok') continue
+    const total = [...r.groups.values()].reduce((t, g) => t + g.value, 0)
+    if (total > 0) for (const [k, g] of r.groups) totals.set(k, { label: g.label, share: (totals.get(k)?.share ?? 0) + g.value / total })
+  }
+  const ranked = [...totals].sort((a, b) => b[1].share - a[1].share)
   const own = ranked.length > DATA.length ? ranked.slice(0, DATA.length - 1) : ranked
-  const cats = new Map(own.map((k, i) => [k, DATA[i]] as const))
-  if (ranked.length > own.length) cats.set('Other', DATA[DATA.length - 1])
+  const colors = new Map(own.map(([k], i) => [k, DATA[i]] as const))
+  const other = ranked.length - own.length
   const rows = cols.map((x, i) => {
-    const g = groups[i], m = new Map<string, number>()
-    for (const [k, v] of g ?? []) { const c = cats.has(k) && k !== 'Other' ? k : 'Other'; m.set(c, (m.get(c) ?? 0) + v) }
-    const segs: StackSeg[] | null = g ? [...cats.keys()].flatMap((k) => (m.get(k) ? [{ key: k, label: k, value: m.get(k)!, color: cats.get(k)! }] : [])) : null
-    return { key: x.key, label: <span className="row"><i className="sw" style={{ background: x.color }} />{x.name}</span>, segs, total: segs ? segs.reduce((t, s) => t + s.value, 0) : null }
+    const r = results[i]
+    const label = <span className="row"><i className="sw" style={{ background: x.color }} />{x.name}</span>
+    if (r.status === 'cash_only') return { key: x.key, label, segs: [], total: 0, note: 'Cash only, no open positions' }
+    if (r.status === 'unpriced') return { key: x.key, label, segs: null, total: null, note: `${count(r.missing, 'open position')} without a reference price` }
+    const segs: StackSeg[] = own.flatMap(([k, g]) => { const v = r.groups.get(k)?.value; return v ? [{ key: k, label: g.label, value: v, color: colors.get(k)! }] : [] })
+    const rest = [...r.groups].filter(([k]) => !colors.has(k)).reduce((t, [, g]) => t + g.value, 0)
+    if (rest) segs.push({ key: 'other', label: 'Other', value: rest, color: DATA[DATA.length - 1] })
+    return { key: x.key, label, segs, total: segs.reduce((t, sg) => t + sg.value, 0) }
   })
-  return <>
-    <StackBars label="Category allocation by scenario" rows={rows} />
-    <div className="legend chart-note">{[...cats].map(([c, color]) => <span key={c}><i style={{ background: color }} />{c === 'Other' ? `Other (${ranked.length - own.length})` : c}</span>)}</div>
-  </>
+  return <section className="report-sec anchor" id="c-alloc" aria-labelledby="c-alloc-h">
+    <div className="report-h"><div><h3 id="c-alloc-h">Composition</h3><p>Share of open-position value at reference marks</p></div>
+      <Seg label="Composition by" options={COMPOSITION} value={by} onChange={setBy} /></div>
+    <div>
+      <StackBars label={`${by} composition by scenario`} rows={rows} />
+      {own.length > 0 && <div className="legend chart-note">{own.map(([k, g]) => <span key={k}><i style={{ background: colors.get(k) }} />{g.label}</span>)}{other > 0 && <span><i style={{ background: DATA[DATA.length - 1] }} />Other ({other})</span>}</div>}
+    </div>
+  </section>
 }

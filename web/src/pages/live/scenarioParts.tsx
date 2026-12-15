@@ -26,7 +26,7 @@ export function errorText(e: unknown) {
   if (/baseline_preview_(expired|unavailable)/.test(code)) return 'The frozen baseline expired. Recapture it to continue.'
   if (code === 'demo_instrument_scope_mismatch') return 'Sample markets stay in the Sample portfolio, and other markets can’t be added to it. Use Build from scratch for catalog markets.'
   if (e instanceof BackendError && e.status === 409) return 'This scenario changed since it was loaded. Reload the list and try again.'
-  if (e instanceof BackendError && e.status === 422) return `The backend refused this request (${code.replaceAll('_', ' ')}).`
+  if (e instanceof BackendError && e.status === 422) return `This request couldn’t be completed (${code.replaceAll('_', ' ')}).`
   return FAILURE_TEXT[failureKind(e)]
 }
 
@@ -364,7 +364,7 @@ export function StressCard({ portfolioId }: { portfolioId: string }) {
             {res.v.mappings === 0 ? <div className="empty"><p>No market in this portfolio settles on {UNDERLYING_LABEL[u]}’s price.</p></div> :
               <div className="dt-wrap"><table className="dt">
                 <thead><tr><th scope="col">Ending price</th><th scope="col" className="r">Lowest payoff</th><th scope="col" className="r">Highest payoff</th><th scope="col" className="r">Lowest, net of cost</th><th scope="col" className="r">Highest, net of cost</th></tr></thead>
-                <tbody>{res.v.scenarios.map((c) => <tr key={c.label}><td>{c.label}{res.prices?.[c.label] ? ` · ${native(res.prices[c.label], 'USD', 0)}` : ''}{c.incomplete.length > 0 && <small className="t3" style={{ display: 'block' }}>Incomplete for {count(c.incomplete.length, 'position')}</small>}</td>
+                <tbody>{res.v.scenarios.map((c) => <tr key={c.label}><td>{c.label}{res.prices?.[c.label] ? ` (${native(res.prices[c.label], 'USD', 0)})` : ''}{c.incomplete.length > 0 && <small className="t3" style={{ display: 'block' }}>Incomplete for {count(c.incomplete.length, 'position')}</small>}</td>
                   <td className="r">{native(c.worst, c.currency)}</td><td className="r">{native(c.best, c.currency)}</td><td className="r">{native(c.worstNetOfBasis, c.currency)}</td><td className="r">{native(c.bestNetOfBasis, c.currency)}</td></tr>)}</tbody>
               </table></div>}
           </>}

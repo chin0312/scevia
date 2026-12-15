@@ -452,7 +452,7 @@ export default function LiveScenarioLab() {
   const RAIL: RailSection[] = stage === 'home' ? [{ id: 'summary', label: 'Start', icon: 'flask' }, ...(ownCollection ? [{ id: 'saved-independent', label: 'Independent scenarios', icon: 'layers' as const }] : []), ...(live ? [{ id: 'saved', label: 'Portfolio scenarios', icon: 'layers' as const }] : [])]
     : stage === 'Build' ? [{ id: 'setup', label: 'Setup', icon: 'sliders' }, { id: 'positions', label: 'Positions', icon: 'list' }, { id: 'build-summary', label: 'Cash & value', icon: 'db' }]
     : stage === 'Analyze' ? analyzeRail(analysis)
-    : [{ id: 'c-pick', label: 'Scenarios to compare', icon: 'layers' }, ...(compareSections & 1 ? [{ id: 'c-charts', label: 'Comparison charts', icon: 'bars' as const }] : []), ...(compareSections & 2 ? [{ id: 'c-table', label: 'Detailed comparison', icon: 'table' as const }] : [])]
+    : [{ id: 'c-pick', label: 'Scenarios to compare', icon: 'layers' }, ...(compareSections & 1 ? [{ id: 'c-charts', label: 'Comparison charts', icon: 'bars' as const }] : []), ...(compareSections & 4 ? [{ id: 'c-alloc', label: 'Composition', icon: 'pie' as const }] : []), ...(compareSections & 2 ? [{ id: 'c-table', label: 'Detailed comparison', icon: 'table' as const }] : [])]
   const rep = useReportingValuation(live)
   const value = num(rep.valuation?.reporting.completeValue), tracked = num(rep.valuation?.reporting.trackedHoldings?.completeValue)
   const openRows = (live?.scopes ?? []).flatMap((sc) => (sc.exposure.ok ? sc.exposure.value.instruments.filter((i) => i.lifecycle === 'open') : []))
@@ -484,7 +484,7 @@ export default function LiveScenarioLab() {
       <main className="lab-main">
         <section className="page-head anchor lab-head" id="summary">
           <div style={{ minWidth: 0 }}>
-            <div className="caps"><span className="accent">Scenario Lab</span> {!readOnly && <span className="t3">{savedKey === draftKey ? 'Saved' : savedKey ? 'Unsaved changes' : 'Not saved'} · </span>}<span className="t3">{scratch ? 'Built from scratch' : 'From this portfolio'}{currency !== 'USD' ? `, in ${currency}` : ''}{baseline ? `, frozen ${instant(baseline.asOf)}` : ''}</span></div>
+            <div className="caps"><span className="accent">Scenario Lab</span> {!readOnly && <span className="t3">{savedKey === draftKey ? 'Saved' : savedKey ? 'Unsaved changes' : 'Not saved'}, </span>}<span className="t3">{scratch ? 'Built from scratch' : 'From this portfolio'}{currency !== 'USD' ? `, in ${currency}` : ''}{baseline ? `, frozen ${instant(baseline.asOf)}` : ''}</span></div>
             {renaming
               ? <input className="inline-edit" aria-label="Scenario name" autoFocus maxLength={120} defaultValue={title} onBlur={(e) => { setTitle(e.target.value.trim() || 'Untitled scenario'); setRenaming(false) }} onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') setRenaming(false) }} />
               : <h1 className="scn-title">{title}<button type="button" className="edit-btn" aria-label="Edit draft name" onClick={() => setRenaming(true)}><Icon name="edit" size={16} /></button></h1>}

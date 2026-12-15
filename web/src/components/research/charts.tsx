@@ -152,6 +152,55 @@ export function Venn({ a, b, values, selected, onSelect, label }: {
   )
 }
 
+/* ---------- Weighted-overlap Venn (proportional) ---------- */
+/** Shared area of two equal circles of radius 1 at centre distance `d`, as a share of one circle's area. */
+export function lensShare(d: number): number {
+  if (d >= 2) return 0
+  if (d <= 0) return 1
+  return (2 * Math.acos(d / 2) - (d / 2) * Math.sqrt(4 - d * d)) / Math.PI
+}
+/** Centre distance (in radii, 0..2) at which the shared area equals `ratio` of either circle. Bisection: the lens
+ *  share falls monotonically with distance. Rounding just outside 0..1 is clamped. */
+export function overlapDistance(ratio: number): number {
+  const t = Math.min(1, Math.max(0, ratio))
+  if (t <= 0) return 2
+  if (t >= 1) return 0
+  let lo = 0, hi = 2
+  for (let k = 0; k < 60; k++) { const mid = (lo + hi) / 2; if (lensShare(mid) > t) lo = mid; else hi = mid }
+  return (lo + hi) / 2
+}
+/** Two equal circles, one per independently normalized selection, whose shared area is the backend's weighted overlap
+ *  (Σ min(weight in A, weight in B)). At 0% the circles are apart, at 100% they coincide. Figures sit outside the circles
+ *  so they never collide; names are in the legend. Takes only a known ratio: an unavailable overlap is never drawn. */
+export function WeightedVenn({ a, b, ratio, fmt }: { a: string; b: string; ratio: number; fmt: (v: number) => string }) {
+  const W = 360, H = 232, R = 66, GAP = 14, cy = 118
+  const t = Math.min(1, Math.max(0, ratio))
+  const d = t <= 0 ? 2 * R + GAP : overlapDistance(t) * R
+  const ca = W / 2 - d / 2, cb = W / 2 + d / 2
+  const unmatched = fmt(1 - t)
+  return (
+    <div className="venn">
+      <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ maxWidth: W }} role="img"
+        aria-label={`Weighted overlap: ${fmt(t)} of each selection is shared. ${unmatched} of A and ${unmatched} of B are unmatched.`}>
+        <defs><clipPath id="wvenn-a"><circle cx={ca} cy={cy} r={R} /></clipPath></defs>
+        <circle cx={ca} cy={cy} r={R} className="venn-c" style={{ fill: 'color-mix(in srgb, var(--color-data-1) 30%, transparent)' }} />
+        <circle cx={cb} cy={cy} r={R} className="venn-c" style={{ fill: 'color-mix(in srgb, var(--color-data-2) 30%, transparent)' }} />
+        {t > 0 && <circle cx={cb} cy={cy} r={R} clipPath="url(#wvenn-a)" className="venn-c" style={{ fill: 'color-mix(in srgb, var(--color-data-3) 55%, transparent)' }} />}
+        <text x={W / 2} y={22} textAnchor="middle" className="venn-n">{fmt(t)} shared</text>
+        <text x={4} y={H - 22} className="venn-k">A</text>
+        <text x={4} y={H - 6} className="venn-s">{unmatched} unmatched</text>
+        <text x={W - 4} y={H - 22} textAnchor="end" className="venn-k">B</text>
+        <text x={W - 4} y={H - 6} textAnchor="end" className="venn-s">{unmatched} unmatched</text>
+      </svg>
+      <dl className="venn-legend">
+        <div><dt><i className="dl-sw" style={{ background: 'var(--color-data-1)' }} />A: {a}</dt><dd className="t3">{unmatched} unmatched</dd></div>
+        <div><dt><i className="dl-sw" style={{ background: 'var(--color-data-3)' }} />Shared</dt><dd className="t3">{fmt(t)} of each</dd></div>
+        <div><dt><i className="dl-sw" style={{ background: 'var(--color-data-2)' }} />B: {b}</dt><dd className="t3">{unmatched} unmatched</dd></div>
+      </dl>
+    </div>
+  )
+}
+
 /* ---------- Paired and diverging bars ---------- */
 export interface PairRow { key: string; label: string; a: number | null; b: number | null }
 /** `paired`: A and B weights side by side on a shared 0..max axis. `diverging`: B − A around zero. Unavailable sides

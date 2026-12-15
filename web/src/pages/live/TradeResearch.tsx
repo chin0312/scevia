@@ -1,7 +1,8 @@
 /* Backend trading research: the same five views and cohort presets as the Sample portfolio, over the backend's exit fills (sales) after
    the period opening. Groups, bands and counts are the backend's (`groupBy`, `secondaryGroupBy`); bands are kept as the
-   backend defines them (four price bands, lower bound included) and never re-derived. Maker/Taker uses the fill role the
-   venue reported and says so when no exit in the period has one. Calibration uses the backend's resolved-positions bands. */
+   backend defines them (four price bands, lower bound included) and never re-derived. Maker/Taker and the Liquidity role
+   grouping appear only when an exit in the selected scope and period has a reported fill role; roles are never inferred.
+   Calibration uses the backend's resolved-positions bands. */
 import { ReliabilityChart, type ReliabilityBin } from '../../components/research/Reliability'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Button, Callout, CardHeader, Chip, Seg, Tabs, Tile, cx } from '../../components/ui'
@@ -11,9 +12,10 @@ import { FAILURE_TEXT, failureKind } from '../../data/liveWorkspace'
 import { RESEARCH_GROUPS, readResolved, readTradeResearch, type CalibrationBand, type CalibrationSet, type ResolvedSummary, type ExitFill, type ResearchGroup, type TradeResearch } from '../../data/live/research'
 import { day, native, num, useApproachingSection, venueName } from './common'
 import { COHORT_PRESETS, type CohortPreset } from '../analytics/researchViews'
-// Maker/Taker groups exits by the fill role the venue reported. With no reported role in the period it shows that the
-// evidence is missing, never a guessed split.
-const PRESETS = COHORT_PRESETS
+/** Presets offered for this scope and period: Maker/Taker only when the backend reports at least one maker or taker exit. */
+export const cohortPresets = (roleSupported: boolean): readonly CohortPreset[] => COHORT_PRESETS.filter((p) => roleSupported || p !== 'Maker/Taker')
+/** Grouping options for Custom cohorts and the matrix; the liquidity role joins them only with reported role evidence. */
+export const groupOptions = (roleSupported: boolean): ResearchGroup[] => [...RESEARCH_GROUPS, ...(roleSupported ? ['liquidityRole' as const] : [])]
 
 export const RESEARCH_VIEWS = ['Trade results', 'Cohorts', 'Scatter', 'Matrix', 'Calibration'] as const
 export type ResearchView = (typeof RESEARCH_VIEWS)[number]
@@ -67,33 +69,35 @@ export function TradeResearchCard({ revision, fxAsOf, portfolioId, asset, venue,
 function TradeResearchViews({ q, ready }: { q: Q; ready: boolean }) {
   const [view, setView] = useState<ResearchView>('Trade results')
   const [preset, setPreset] = useState<CohortPreset>('Entry price')
-  const firstPage = useResearch(q, 'venue', '', 0, PAGE, ready && (view === 'Trade results' || (view === 'Cohorts' && preset === 'Maker/Taker')))
+  // The first page of exits (Trade results, the default view) also carries the period's role coverage, so applicability
+  // needs no extra request. Until it arrives, and when it reports no role, Maker/Taker isn't offered.
+  const firstPage = useResearch(q, 'venue', '', 0, PAGE, ready)
   const roles = firstPage.cur?.v?.liquidityRoleCoverage
   const roleSupported = !!roles && roles.maker + roles.taker > 0
-  const activePreset = preset
+  const presets = cohortPresets(roleSupported)
+  const activePreset = presets.includes(preset) ? preset : 'Entry price'
   const unit = q.unit
   return (
     <>
       <CardHeader title="Trading research" info="Exit win rate counts individual sales with a known net result. Position win rate counts completed position cycles." />
       <div className="card-b res-tabs"><Tabs label="Trading research view" options={RESEARCH_VIEWS} value={view} onChange={setView} /></div>
       {view === 'Cohorts' && <>
-        <div className="card-b res-tools res-presets"><span className="tool">Cohorts<Seg label="Cohort preset" options={PRESETS} value={preset} onChange={setPreset} /></span></div>
-        {activePreset === 'Custom' && <Cohorts key="custom" q={q} />}
+        <div className="card-b res-tools res-presets"><span className="tool">Cohorts<Seg label="Cohort preset" options={presets} value={activePreset} onChange={setPreset} /></span></div>
+        {activePreset === 'Custom' && <Cohorts key={`custom-${roleSupported}`} q={q} roleSupported={roleSupported} />}
         {activePreset === 'Entry price' && <Cohorts key="entry" q={q} fixed={['entryExecutionPriceBand', 'entryBasisBand']} note="Four bands of the average price paid per contract, lower bound included. Entry price excludes fees; entry basis includes them." />}
-        {activePreset === 'Maker/Taker' && firstPage.cur?.v && !roleSupported && <div className="card-b"><p className="t3">No trades in this period have a recorded maker or taker role.</p></div>}
-        {activePreset === 'Maker/Taker' && (!firstPage.cur?.v || roleSupported) && <Cohorts key="role" q={q} fixed={['liquidityRole']} needsRole note="Exit fills grouped by the fill role the venue reported: maker (a resting order was filled) or taker (the order filled against a resting one). Exits without a reported role are their own group." />}
+        {activePreset === 'Maker/Taker' && <Cohorts key="role" q={q} fixed={['liquidityRole']} note="Exits grouped by the fill role the venue reported: maker (a resting order was filled) or taker (the order took a resting one). Exits without a reported role form their own group." />}
         {activePreset === 'YES/NO' && <><Cohorts key="side" q={q} fixed={['outcome']} note="YES and NO exit fills compared directly; each outcome is its own population." /><h4 className="card-b comp-h">Matched entry-price bands</h4><Matrix q={q} asset={unit} fixed={['outcome', 'entryExecutionPriceBand']} /></>}
       </>}
       {view === 'Scatter' && <Scatter q={q} asset={unit} />}
-      {view === 'Matrix' && <Matrix q={q} asset={unit} />}
+      {view === 'Matrix' && <Matrix key={`matrix-${roleSupported}`} q={q} asset={unit} roleSupported={roleSupported} />}
       {view === 'Calibration' && <Calibration q={q} />}
       {view === 'Trade results' && <Results q={q} asset={unit} firstPage={firstPage} />}
     </>
   )
 }
 
-function Cohorts({ q, fixed, note, needsRole }: { q: Q; fixed?: ResearchGroup[]; note?: string; needsRole?: boolean }) {
-  const options = fixed ?? RESEARCH_GROUPS.filter((g) => g !== 'entryBasisBand' && g !== 'entryExecutionPriceBand')
+function Cohorts({ q, fixed, note, roleSupported = false }: { q: Q; fixed?: ResearchGroup[]; note?: string; roleSupported?: boolean }) {
+  const options = fixed ?? groupOptions(roleSupported).filter((g) => g !== 'entryBasisBand' && g !== 'entryExecutionPriceBand')
   const [group, setGroup] = useState<ResearchGroup>(options[0])
   const [metric, setMetric] = useState<'Win rate' | 'Net realized on recorded exits'>('Win rate')
   const [display, setDisplay] = useState<'Chart' | 'Table'>('Chart')
@@ -108,7 +112,6 @@ function Cohorts({ q, fixed, note, needsRole }: { q: Q; fixed?: ResearchGroup[];
     </div>
     {note && <p className="card-b t3 comp-denom">{note}</p>}
     <Loading cur={cur} retry={retry}>{(r) => {
-      if (needsRole && !((r.liquidityRoleCoverage?.maker ?? 0) + (r.liquidityRoleCoverage?.taker ?? 0))) return <div className="card-b"><p className="unavailable" role="status">Venue records need a maker or taker role to group these exits. {count(r.sampleCount, 'exit fill')} without a reported role.</p></div>
       const val = (g: TradeResearch['groups'][number]) => num(metric === 'Win rate' ? g.winRate : g.knownNetRealized)
       const max = Math.max(1e-9, ...r.groups.map((g) => Math.abs(val(g) ?? 0)))
       const signed = metric !== 'Win rate'
@@ -129,7 +132,8 @@ function Cohorts({ q, fixed, note, needsRole }: { q: Q; fixed?: ResearchGroup[];
 }
 
 const MATRIX_METRICS = ['Win rate', 'Known net realized', 'Fills'] as const
-function Matrix({ q, asset, fixed }: { q: Q; asset: string; fixed?: [ResearchGroup, ResearchGroup] }) {
+function Matrix({ q, asset, fixed, roleSupported = false }: { q: Q; asset: string; fixed?: [ResearchGroup, ResearchGroup]; roleSupported?: boolean }) {
+  const groups = groupOptions(roleSupported)
   const [rowsG, setRowsG] = useState<ResearchGroup>(fixed?.[0] ?? 'entryExecutionPriceBand')
   const [colsG, setColsG] = useState<ResearchGroup>(fixed?.[1] ?? 'holdingDurationBand')
   const [metric, setMetric] = useState<(typeof MATRIX_METRICS)[number]>('Win rate')
@@ -138,8 +142,8 @@ function Matrix({ q, asset, fixed }: { q: Q; asset: string; fixed?: [ResearchGro
   return <>
     <div className="card-b res-tools">
       {!fixed && <>
-        <label className="tool">Rows<select className="select" aria-label="Rows" value={rowsG} onChange={(e) => setRowsG(e.target.value as ResearchGroup)}>{RESEARCH_GROUPS.filter((g) => g !== colsG).map((g) => <option key={g} value={g}>{GROUP_LABEL[g]}</option>)}</select></label>
-        <label className="tool">Columns<select className="select" aria-label="Columns" value={colsG} onChange={(e) => setColsG(e.target.value as ResearchGroup)}>{RESEARCH_GROUPS.filter((g) => g !== rowsG).map((g) => <option key={g} value={g}>{GROUP_LABEL[g]}</option>)}</select></label>
+        <label className="tool">Rows<select className="select" aria-label="Rows" value={rowsG} onChange={(e) => setRowsG(e.target.value as ResearchGroup)}>{groups.filter((g) => g !== colsG).map((g) => <option key={g} value={g}>{GROUP_LABEL[g]}</option>)}</select></label>
+        <label className="tool">Columns<select className="select" aria-label="Columns" value={colsG} onChange={(e) => setColsG(e.target.value as ResearchGroup)}>{groups.filter((g) => g !== rowsG).map((g) => <option key={g} value={g}>{GROUP_LABEL[g]}</option>)}</select></label>
       </>}
       <Seg label="Matrix metric" options={MATRIX_METRICS} value={metric} onChange={setMetric} />
     </div>
@@ -152,7 +156,7 @@ function Matrix({ q, asset, fixed }: { q: Q; asset: string; fixed?: [ResearchGro
         cell={(rk, ck) => { const g = r.groups.find((x) => String(x.id) === rk && String(x.secondaryId) === ck); if (!g) return null
           const v = metric === 'Fills' ? g.sampleCount : num(metric === 'Win rate' ? g.winRate : g.knownNetRealized)
           return { value: v, n: metric === 'Fills' ? g.sampleCount : g.eligibleCount, display: v == null ? 'n/a' : metric === 'Fills' ? String(v) : metric === 'Win rate' ? pct(g.winRate) : native(g.knownNetRealized, asset), sub: `${g.eligibleCount} of ${count(g.sampleCount, 'fill')}` } }} />
-        <p className="t3 comp-denom">Groups and counts are the backend’s. {r.cohortBoundaries === 'inclusive_lower_exclusive_upper' ? 'Band boundaries include the lower bound.' : ''}</p></div>
+        <p className="t3 comp-denom">{r.cohortBoundaries === 'inclusive_lower_exclusive_upper' ? 'Band boundaries include the lower bound.' : ''}</p></div>
     }}</Loading>
   </>
 }

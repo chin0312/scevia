@@ -13,7 +13,7 @@ import { exportEpisodes, readPositionEpisodes, readRealizedCalendar, readRealize
 import { BackendError } from '../../data/liveWorkspace'
 import { day, instant, native, num, reporting, useRead, venueName } from './common'
 import { monthsOf, reportPoints } from './Report'
-import { PositionLedger } from './PositionDetail'
+import { OfficialActions, PositionLedger, useMarketContext } from './PositionDetail'
 import { readLivePositionTransactions } from '../../data/live/positionDetail'
 import { PositionDeepDive, type DeepDiveModel, type Fact } from '../../components/PositionDeepDive'
 
@@ -35,7 +35,7 @@ const signedMoney = (fmt: Money): Money => (d) => { const n = num(d); return n =
 const moneyIn = (unit: { asset: string } | { currency: string }): Money => (d) => ('asset' in unit ? native(d, unit.asset) : num(d) == null ? 'Unavailable' : reporting(num(d)!, unit.currency))
 
 export const EVIDENCE_LABEL: Record<AmountEvidence, string> = { provider_reported: 'Reported by the platform', execution_derived: 'Execution quantity × price',
-  user_declared: 'Declared by you', hypothetical: 'Hypothetical execution', unavailable: 'Amount unavailable' }
+  user_declared: 'Declared by you', hypothetical: 'Simulated execution', unavailable: 'Amount unavailable' }
 const EXCLUSION: Record<string, string> = { unresolved_evidence: 'conflicting evidence', opening_boundary_unverified: 'no established opening inventory', complete_set_conversion: 'complete-set conversion',
   acquisition_cost_unavailable: 'unknown acquisition cost', fee_unavailable: 'unknown fees', result_unavailable: 'no recorded result', reporting_reference_missing: 'no reporting-currency reference at close' }
 const CLOSING: Record<string, string> = { exit: 'Sold', settlement: 'Held to settlement', complete_set_conversion: 'Merged' }
@@ -291,6 +291,9 @@ export function EpisodeDrawer({ portfolioId, episode: listed, asOf, onClose }: {
   const full = useRead(`episode:${portfolioId}:${listed.id}:${asOf}:${currency}`, () => readLivePositionTransactions(portfolioId, listed.instrument, listed.account, fetch, asOf, { episode: listed.id, limit: 1, asset: listed.asset, venue: listed.venue, currency })
     .then((r) => r.episodes.find((x) => x.id === listed.id) ?? null))
   const e: Episode = full.value ? { ...listed, events: full.value.events, reporting: full.value.reporting } : { ...listed, reporting: null }
+  // Official pages are read on demand when the detail opens (batched and cached), never per list row.
+  const { market, event } = useMarketContext({ market: listed.market, event: listed.event })
+  const simulated = listed.amountEvidence.includes('hypothetical')
   const lifecycle = full.loading ? <p className="t3 dd-note">Loading lifecycle…</p>
     : full.error ? <Callout tone="warn">Lifecycle could not be loaded. {full.error} <Button size="sm" onClick={full.retry}>Retry</Button></Callout>
     : <Lifecycle events={e.events} asset={e.reporting ? currency : e.asset} reporting={!!e.reporting} />
@@ -316,7 +319,7 @@ export function EpisodeDrawer({ portfolioId, episode: listed, asOf, onClose }: {
     { label: 'Contracts', value: `${e.acquiredQuantity} acquired, ${e.releasedQuantity} released` },
   ]
   const model: DeepDiveModel = {
-    header: <><PlatformBadge p={e.venue} />{e.outcome && <Chip>{e.outcome.toUpperCase()}</Chip>}<Chip>{e.asset}</Chip>{e.amountEvidence.includes('hypothetical') && <Chip tone="info">Hypothetical</Chip>}
+    header: <><PlatformBadge p={e.venue} />{e.outcome && <Chip>{e.outcome.toUpperCase()}</Chip>}<Chip>{e.asset}</Chip>{e.amountEvidence.includes('hypothetical') && <Chip tone="info">Simulated trades</Chip>}
       <span className="spacer" /><span className="t3">{e.status === 'open' ? `${e.quantity} contracts held` : `Closed ${day(e.closedAt)}`}</span></>,
     summary: { facts: summary, body: <><h5 className="caps">Lifecycle</h5>{lifecycle}</> },
     performance: { facts: performance, body: <p className="t3 dd-note">Results of this entry-to-exit cycle only, from the posted ledger. Earlier or later cycles in the same market are separate positions.{e.amountEvidence.length ? ` Amounts: ${e.amountEvidence.map((x) => EVIDENCE_LABEL[x].toLowerCase()).join(', ')}.` : ''}</p> },
@@ -332,7 +335,9 @@ export function EpisodeDrawer({ portfolioId, episode: listed, asOf, onClose }: {
     ], body: <p className="t3 dd-note">The result is recognized when the position settles; the payout itself moves cash and adds no result.</p> },
   }
   return (
-    <Drawer title={episodeTitle(e)} sub={`${e.status === 'open' ? 'Open position' : 'Closed position'} on ${venueName(e.venue)}`} onClose={onClose} size="research">
+    <Drawer title={episodeTitle(e)} sub={`${e.status === 'open' ? 'Open position' : 'Closed position'} on ${venueName(e.venue)}`} onClose={onClose} size="research"
+      actions={<OfficialActions market={market} event={event && event !== 'error' ? event : null} />}>
+      {simulated && <p className="t3 dd-note">Simulated trades on a real market. Market identity and prices come from {venueName(e.venue)}.</p>}
       <PositionDeepDive m={model} />
     </Drawer>
   )
@@ -345,7 +350,7 @@ export function Lifecycle({ events, asset, reporting }: { events: EpisodeEvent[]
     const realized = reporting ? x.reportingRealized : x.realized
     return <li key={x.eventId + k}><span className="tnum t3">{instant(x.at)}</span>
       <span><b>{EVENT_LABEL[x.type] ?? x.type.replaceAll('_', ' ')}</b>{q !== 0 && ` ${q > 0 ? '+' : '−'}${Math.abs(q)} contracts`}{x.price != null && (x.type === 'buy' || x.type === 'sell') ? ` at ${x.price}` : x.type === 'settlement' && x.price != null ? ` at ${x.price} per contract` : ''}
-        {x.evidence === 'hypothetical' && <small className="t3"> hypothetical</small>}</span>
+        {x.evidence === 'hypothetical' && <small className="t3"> simulated</small>}</span>
       <span className={cx('r tnum', tone(realized))}>{realized != null ? signedMoney((d) => native(d, asset))(realized) : ''}</span></li>
   })}</ol>
 }
@@ -389,7 +394,7 @@ function ExecutionChart({ portfolioId, episode: e, asOf }: { portfolioId: string
       {line && <path d={line} className="ref-line" />}
       {isolated.map((o) => <circle key={o.t} cx={X(o.t)} cy={Y(o.price)} r={2.5} className="ref-dot" />)}
       {marks.map((x, k) => {
-        const label = `${EVENT_LABEL[x.type]} ${x.q.replace('-', '')} at ${x.price} on ${instant(x.at)}${x.hypothetical ? ', hypothetical' : ''}`
+        const label = `${EVENT_LABEL[x.type]} ${x.q.replace('-', '')} at ${x.price} on ${instant(x.at)}${x.hypothetical ? ', simulated' : ''}`
         return <path key={k} d={glyph(x.type, X(x.t), Y(x.price), hot === k ? 7 : 5.5)} className={MARK_CLASS[x.type]} tabIndex={0} role="img" aria-label={label}
           onPointerEnter={() => setHot(k)} onPointerLeave={() => setHot(null)} onFocus={() => setHot(k)} onBlur={() => setHot(null)} />
       })}
@@ -397,7 +402,7 @@ function ExecutionChart({ portfolioId, episode: e, asOf }: { portfolioId: string
     <div className="legend-row t3"><span><i className="lg-ref" /> Reference price</span>
       {(['buy', 'sell', 'settlement'] as const).filter((t) => t !== 'settlement' || marks.some((x) => x.type === 'settlement')).map((t) =>
         <span key={t}><svg className="lg-glyph" viewBox="0 0 12 12" aria-hidden="true"><path d={glyph(t, 6, 6, 4.5)} className={MARK_CLASS[t]} /></svg> {EVENT_LABEL[t]}</span>)}</div>
-    <div className="t3 tm-readout" aria-live="polite">{hotMark ? `${EVENT_LABEL[hotMark.type]} ${hotMark.q.replace('-', '')} contracts at ${hotMark.price}, ${instant(hotMark.at)}${hotMark.hypothetical ? ' (hypothetical execution)' : ''}` : 'Markers are recorded executions at their own time and price.'}</div>
+    <div className="t3 tm-readout" aria-live="polite">{hotMark ? `${EVENT_LABEL[hotMark.type]} ${hotMark.q.replace('-', '')} contracts at ${hotMark.price}, ${instant(hotMark.at)}${hotMark.hypothetical ? ' (simulated execution)' : ''}` : 'Markers are recorded executions at their own time and price.'}</div>
     <p className="t3 dd-note">{hist.identity === 'unverified' ? 'This instrument has no verified catalog identity, so no reference history is drawn; executions are shown alone.'
       : obs.length === 0 ? 'No stored reference observations in this window; executions are shown alone.'
         : `${count(obs.length, 'stored observation')}${gaps ? `, ${count(gaps, 'gap')} left open` : ''}. Reference observations support retrospective research. Execution markers use recorded execution prices.${hist.truncated ? ' Showing the first observations of a longer history.' : ''}`}</p>

@@ -22,7 +22,7 @@ export function ReportingPerformanceCard({ portfolioId, asOf, from, currency }: 
   const r = cur?.v
   return (
     <Card id="reporting">
-      <CardHeader title={`All assets in ${currency}`} sub="Consolidated with the backend’s currency references; each asset’s own results are above." />
+      <CardHeader title={`All assets in ${currency}`} sub="Converted to the reporting currency; each asset’s own results are above." />
       <div className="card-b">
         {!from ? <p className="unavailable">Consolidated results need an eligible period opening.</p> : <>
           {!cur && <div className="skeleton" style={{ height: 80 }} />}

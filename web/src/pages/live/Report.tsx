@@ -271,7 +271,7 @@ export function PerformanceDetails({ rp, pts, onRange, statistics }: {
         </div>}
 
       {trailing.length > 0 && <div className="perf-minor" id="trailing">
-        <h4 className="perf-h">Trailing returns <small className="t3">time-weighted{!atCutoff && eligibleEnd ? `, through ${short(eligibleEnd.asOf)}` : ''}</small> <InfoTip text="The backend’s time-weighted return over each window ending at the cutoff (or, when the cutoff isn’t eligible, at the latest eligible point). Not annualized. A window without an exact eligible starting point is unavailable." /></h4>
+        <h4 className="perf-h">Trailing returns <small className="t3">time-weighted{!atCutoff && eligibleEnd ? `, through ${short(eligibleEnd.asOf)}` : ''}</small> <InfoTip text="Time-weighted return over each window ending at the cutoff (or, when the cutoff isn’t eligible, at the latest eligible point). Not annualized. A window without an exact eligible starting point is unavailable." /></h4>
         <div className="dt-wrap"><table className="dt compact" aria-label="Trailing returns"><thead><tr><th scope="col">Window</th><th scope="col">From</th><th scope="col" className="r">Return</th></tr></thead>
           <tbody>{trailing.map((t) => <tr key={t.days}><td>{windowName(t.days)}</td><td className="t2">{t.from ? short(t.from) : '—'}</td><td className={cx('r', t.value >= 0 ? 'gain' : 'loss')}>{spct(t.value, 2)}</td></tr>)}</tbody></table></div>
       </div>}

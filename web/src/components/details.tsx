@@ -234,7 +234,7 @@ function GroupBody({ ids, open, breakdown }: { ids: string[]; open: (d: Detail) 
       <h5 className="caps">By {breakdown.label.toLowerCase()}</h5>
       <ul className="plain-list breakdown-list">{breakdown.rows.map((r) => <li key={r.key} className="list-row"><span>{r.label} <small className="t3">{count(r.count, 'position')}</small></span><span className="r tnum">{r.amount ?? 'Unavailable'}</span><span className="t3 tnum">{r.share == null ? '' : pct(r.share * 100, 1)}</span></li>)}</ul>
     </section>}
-    <PosList ps={ps} open={open} right={(p) => <><b>{fmt(p.value)} <span className="t3">· {pct((p.value / value) * 100, 0)}</span></b><small className="loss">{sfmt(p.ifLose)} if against</small></>} />
+    <PosList ps={ps} open={open} right={(p) => <><b>{fmt(p.value)} <span className="t3">({pct((p.value / value) * 100, 0)})</span></b><small className="loss">{sfmt(p.ifLose)} if against</small></>} />
   </>)
 }
 

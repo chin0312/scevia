@@ -522,7 +522,7 @@ async function recordInDialog(kind: 'holding' | 'buy', query: string): Promise<b
   else { await dlg.getByRole('textbox', { name: 'Execution price', exact: true }).fill('0.25'); await dlg.getByRole('textbox', { name: 'Fee', exact: true }).fill('0') }
   const review = dlg.getByRole('button', { name: /Review|Preview|Continue/ }).last()
   if (await review.isVisible()) await review.click()
-  const preview = dlg.getByLabel('Backend preview'), unpreviewable = dlg.getByText(/account is created when you save, so the backend can’t preview/)
+  const preview = dlg.getByLabel('Preview'), unpreviewable = dlg.getByText(/account is created when you save, so this record can’t be previewed/)
   await expect(preview.or(unpreviewable)).toBeVisible({ timeout: 30_000 })
   const previewed = await preview.isVisible()
   await dlg.getByRole('button', { name: kind === 'holding' ? 'Save holding' : 'Save transaction' }).click()

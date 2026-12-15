@@ -136,6 +136,13 @@ Production acceptance: see `BENCHMARKS.md` (Production acceptance).
 - **Retention.** `MARKET_TRACKING_RETENTION_DAYS` and `FX_REFERENCE_RETENTION_DAYS` set the full-resolution window; older intraday rows are compacted to the last observation per series (instrument, source, method) and day, never deleted wholesale.
 - **Operations health.** `GET /opsz/tracking` is served only with the deployment's `OPERATIONS_TOKEN` as a bearer token (404 otherwise).
 
+### PR #26 acceptance notes
+
+- **Market search in Build from scratch and Replay.** Polymarket and Kalshi text search use the Predexon or Prediction.com catalog. On a hosted profile they need HOSTED_PREDEXON_POLYMARKET_MARKET_DATA_AUTHORIZED and HOSTED_PREDEXON_KALSHI_MARKET_DATA_AUTHORIZED with PREDEXON_API_KEY, or the HOSTED_PREDICTION_* pair with PREDICTION_COM_API_KEY. Without them those two venues answer `provider_disabled`; Jupiter and Hyperliquid search, and adding markets from holdings, still work. Enabling them is an operator decision about the provider terms, not a code change.
+- **One tracker per Jupiter key.** Two runtimes sharing one JUPITER_API_KEY hit Jupiter rate limits and briefly leave a Jupiter quote stale (the product shows a known subtotal, then recovers). Run one tracking runtime per key.
+- **Soak status.** Unattended tracking ran about 16.5 hours in total across release candidates, every sample ready with all 32 holdings valued. No single build has completed 24 hours yet; that run is a production Beta requirement.
+- **Empty archive answers.** Only Kalshi's native candlesticks and Hyperliquid candles can confirm that a period had no trade. An empty answer from Predexon, Prediction.com or Polymarket's sampled history ends as `provider_coverage_unverified` and is retried; it never becomes a carried last observation.
+
 ### PR #24 integration contract
 
 PR #24 consumes these interfaces and must not duplicate them:

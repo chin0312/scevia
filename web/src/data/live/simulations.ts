@@ -82,7 +82,8 @@ export interface ReplayDetail {
   metrics: Record<string, boolean>
   funding: { id: string; venue: string; asset: string; capital: Dec | null; closingCash: Dec | null; minimumKnownCash: Dec | null; knownAdditionalCapital: Dec | null; unknown: boolean
     /** The backend's conversion into the replay's reporting currency (absent on results frozen before it was recorded). */
-    reporting: { capital: Dec | null; closingCash: Dec | null } | null }[]
+    /** `minimumKnownCash` is absent (undefined) in replays frozen before it was translated; they show the account's own amount. */
+    reporting: { capital: Dec | null; closingCash: Dec | null; minimumKnownCash?: Dec | null } | null }[]
   positions: { id: string; bucket: string; instrumentId: string | null; provider: string | null; outcome: string | null; marketId: string | null
     window: string | null; operations: { id: string; type: string; at: string | null; quantity: Dec | null; price: Dec | null; gross: Dec | null; fee: Dec | null; feeMode: string | null
       /** Gross and fee in the reporting currency (backend FX at the operation time); null on older frozen results. */
@@ -103,7 +104,7 @@ export function readReplayDetail(r: Obj): ReplayDetail {
     metrics: isObj(c.metrics) ? Object.fromEntries(Object.entries(c.metrics).map(([k, v]) => [k, v === true])) : {},
     funding: objs(f.buckets).map((b) => ({ id: sstr(b.id) ?? '', venue: sstr(b.venue) ?? '', asset: sstr(b.asset) ?? '', capital: sdec(b.capital), closingCash: sdec(b.closingCash),
       minimumKnownCash: sdec(b.minimumKnownCash), knownAdditionalCapital: sdec(b.knownAdditionalCapital), unknown: b.unknown === true,
-      reporting: isObj(b.reporting) ? { capital: sdec(b.reporting.capital), closingCash: sdec(b.reporting.closingCash) } : null })),
+      reporting: isObj(b.reporting) ? { capital: sdec(b.reporting.capital), closingCash: sdec(b.reporting.closingCash), ...('minimumKnownCash' in b.reporting ? { minimumKnownCash: sdec(b.reporting.minimumKnownCash) } : {}) } : null })),
     positions: objs(r.positions).map((p) => { const id = isObj(p.identity) ? p.identity : {}, w = isObj(p.tradingWindow) ? p.tradingWindow : {}
       return { id: sstr(p.id) ?? '', bucket: sstr(p.bucket) ?? '', instrumentId: sstr(id.instrumentId), provider: sstr(id.provider), outcome: sstr(id.outcome), marketId: sstr(id.marketId), window: sstr(w.status),
         operations: objs(p.operations).map((o) => ({ id: sstr(o.id) ?? '', type: sstr(o.type) ?? '', at: sstr(o.at), quantity: sdec(o.quantity), price: sdec(o.price), gross: sdec(o.gross), fee: sdec(o.fee),

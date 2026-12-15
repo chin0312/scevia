@@ -49,7 +49,7 @@ export default function LiveRecords() {
       </aside>
       <main>
         <section className="page-head anchor" id="summary">
-          <div><div className="caps"><span className="accent">Portfolio</span> · {snapshot.summary.name}</div><h1>{title}</h1></div>
+          <div><div className="caps"><span className="accent">Portfolio</span> {snapshot.summary.name}</div><h1>{title}</h1></div>
           <div className="actions">
             {actual && rename && <Button variant="ghost" onClick={() => setRenaming(true)}>Rename portfolio…</Button>}
             {holding.ok && <Button variant="ghost" icon="plus" onClick={() => setAdding({ intent: 'holding' })}>Add holding…</Button>}
@@ -188,7 +188,7 @@ function PaperSettlements({ portfolioId }: { portfolioId: string }) {
     <Card id="paper-settlements">
       <CardHeader title="Paper settlements" sub="Settle paper positions on markets with a verified resolution" />
       <div className="card-b">
-        <p className="t2">Each paper position on a market the backend has verified as resolved is settled at the verified outcome, as a paper record. Markets without a verified resolution stay open.</p>
+        <p className="t2">Each paper position on a market with a verified resolution is settled at the verified outcome, as a paper record. Markets without a verified resolution stay open.</p>
         <div className="row"><Button size="sm" disabled={state === 'busy'} onClick={() => void run()}>{state === 'busy' ? 'Posting…' : 'Post verified settlements'}</Button>
           {typeof state === 'object' && ('posted' in state ? <span className="t3" role="status">{state.posted ? `${count(state.posted, 'settlement')} posted.` : 'Nothing new to settle.'}</span> : <span className="t3 warn-t" role="status">{state.error}</span>)}</div>
       </div>
@@ -304,7 +304,7 @@ function AdjustDialog({ portfolioId, r, action, title, onClose }: { portfolioId:
   const toast = useToast()
   useEffect(() => {
     let alive = true
-    previewAdjustment(portfolioId, req).then((v) => alive && setPv({ tick, v, error: null }), (e) => alive && setPv({ tick, v: null, error: e instanceof BackendError && e.status === 422 ? 'The backend can’t apply this change to this record.' : FAILURE_TEXT[failureKind(e)] }))
+    previewAdjustment(portfolioId, req).then((v) => alive && setPv({ tick, v, error: null }), (e) => alive && setPv({ tick, v: null, error: e instanceof BackendError && e.status === 422 ? 'This change can’t be applied to this record.' : FAILURE_TEXT[failureKind(e)] }))
     return () => { alive = false }
   }, [portfolioId, req, tick])
   const cur = pv && pv.tick === tick ? pv : null
@@ -389,7 +389,7 @@ function Imports({ portfolioId }: { portfolioId: string }) {
           <label className="add-field"><span className="l">Supplements account</span><select className="select" aria-label="Supplements account" value={account} onChange={(e) => { setAccount(e.target.value); reset() }}>
             <option value="">None (standalone records)</option>{accounts.state === 'ready' && accounts.value.filter((a) => !a.manual).map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}</select></label>
           {active.length > 0 && <label className="add-field"><span className="l">Replaces</span><select className="select" aria-label="Replaces import" value={replaces} onChange={(e) => { setReplaces(e.target.value); reset() }}>
-            <option value="">Nothing (a new import)</option>{active.map((b) => <option key={b.batchId} value={b.batchId}>{b.createdAt ? day(b.createdAt) : 'Import'} · {acctName(b.accountId)}</option>)}</select></label>}
+            <option value="">Nothing (a new import)</option>{active.map((b) => <option key={b.batchId} value={b.batchId}>{b.createdAt ? day(b.createdAt) : 'Import'}, {acctName(b.accountId)}</option>)}</select></label>}
         </div>
         <div className="row"><Button disabled={!file || pv.state === 'loading'} onClick={() => void preview()}>{pv.state === 'loading' ? 'Checking…' : 'Preview import'}</Button></div>
         <div aria-live="polite">

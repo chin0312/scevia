@@ -57,7 +57,7 @@ const errText = (e: unknown) => {
   const code = e instanceof BackendError ? e.code : ''
   if (code === 'missing_trading_window' || code === 'replay_missing_trading_window') return 'A market’s trading window isn’t verified for that date. Allow unverified windows to replay it anyway (the result says so).'
   if (e instanceof BackendError && e.status === 409) return 'This replay changed since it was loaded. Reload the list and try again.'
-  if (code.startsWith('replay_') || (e instanceof BackendError && e.status === 422)) return `The backend refused this replay (${reason(code)}).`
+  if (code.startsWith('replay_') || (e instanceof BackendError && e.status === 422)) return `This replay couldn’t be evaluated (${reason(code)}).`
   return FAILURE_TEXT[failureKind(e)]
 }
 
@@ -147,7 +147,7 @@ export function ReplayCard({ holdings, asset, asOf, names, markets }: { holdings
   return (
     <Card id="replay">
       <CardHeader title="Historical replay" sub="What if you had held these positions over a past period. Hypothetical: it never changes this portfolio."
-        info="Build it from any catalog market with virtual funding. The backend prices each operation from its own reference history and freezes the result. Fees stay unknown unless you set them, and a missing price leaves that operation out, never guessed."
+        info="Build it from any catalog market with virtual funding. Each operation is priced from the market’s recorded history, and the result is frozen. Fees stay unknown unless you set them, and a missing price leaves that operation out, never guessed."
         right={<Seg label="Replay view" options={readOnly ? ['Build', 'Result'] as const : ['Build', 'Result', 'Saved'] as const} value={tab} onChange={setTab} disabled={(o) => (o === 'Result' && !last ? 'Replay first' : null)} />} />
       {tab === 'Build' && <div className="card-b">
         <div className="comp-bar" style={{ flexWrap: 'wrap' }}>
@@ -267,7 +267,7 @@ function ReplayResult({ s, d, title }: { s: ReplaySummary; d: ReplayDetail; titl
   const complete = d.history.filter((h) => h.value != null).length > 1
   const series = complete ? [{ id: 'v', label: 'Value', color: 'var(--color-gain-fg)', points: d.history.map((h) => ({ t: h.asOf, v: h.value })), area: 0.12 }]
     : [{ id: 'k', label: 'Known components', color: 'var(--color-text-tertiary)', dash: '4 3', points: d.history.map((h) => ({ t: h.asOf, v: h.known })) }]
-  const markers = d.positions.flatMap((p) => p.operations.flatMap((o) => (o.at ? [{ t: o.at, label: `${OP[o.type] ?? o.type} · ${posTitle(p.id)}` }] : [])))
+  const markers = d.positions.flatMap((p) => p.operations.flatMap((o) => (o.at ? [{ t: o.at, label: `${OP[o.type] ?? o.type}: ${posTitle(p.id)}` }] : [])))
   return <>
     <div className="row" style={{ gap: 'var(--space-2)', flexWrap: 'wrap' }}><Chip>{STATUS[d.status] ?? d.status}</Chip>{d.range.from && d.range.through && <span className="t3">{day(d.range.from)} to {day(d.range.through)}</span>}</div>
     <Summary s={s} />
@@ -282,9 +282,9 @@ function ReplayResult({ s, d, title }: { s: ReplaySummary; d: ReplayDetail; titl
     <h4 className="comp-h">Funding</h4>
     <div className="dt-wrap"><table className="dt compact"><thead><tr><th scope="col">Account</th><th scope="col" className="r">Starting capital</th><th scope="col" className="r">Lowest known cash</th><th scope="col" className="r">Closing cash</th></tr></thead>
       <tbody>{d.funding.map((b) => <tr key={b.id}><td>{venueName(b.venue)} {b.asset}</td>
-        <td className="r">{inReporting(b.reporting?.capital, b.capital, b.asset)}</td><td className="r">{native(b.minimumKnownCash, b.asset)}</td>
+        <td className="r">{inReporting(b.reporting?.capital, b.capital, b.asset)}</td><td className="r">{inReporting(b.reporting?.minimumKnownCash, b.minimumKnownCash, b.asset)}</td>
         <td className="r">{b.closingCash == null ? '—' : inReporting(b.reporting?.closingCash, b.closingCash, b.asset)}</td></tr>)}</tbody></table></div>
-    {converted && <p className="t3">Amounts are in {s.currency} at the backend’s reference rate on each date, with each account’s own {[...new Set(d.funding.map((b) => b.asset))].join(', ')} amount beneath. Lowest known cash stays in the account’s own asset.</p>}
+    {converted && <p className="t3">Amounts are in {s.currency} at the reference rate on each date, with each account’s own {[...new Set(d.funding.map((b) => b.asset))].join(', ')} amount beneath.</p>}
     <h4 className="comp-h">Operations</h4>
     <div className="dt-wrap"><table className="dt compact"><thead><tr><th scope="col">Date</th><th scope="col">Position</th><th scope="col">Type</th><th scope="col" className="r">Contracts</th><th scope="col" className="r">Price</th><th scope="col" className="r">Gross</th><th scope="col" className="r">Fee</th></tr></thead>
       <tbody>{d.positions.flatMap((p) => p.operations.map((o) => <tr key={p.id + o.id}><td className="t2">{o.at ? instant(o.at) : '—'}</td><td>{posTitle(p.id)}</td><td>{OP[o.type] ?? o.type}</td><td className="r tnum">{qty(o.quantity)}</td><td className="r tnum">{o.price == null ? '—' : contract(o.price, pricePlaces(o.price), assetOf(p.bucket))}</td><td className="r tnum">{o.gross == null ? '—' : inReporting(o.reporting ? o.reporting.gross : undefined, o.gross, assetOf(p.bucket))}</td><td className="r tnum">{o.fee != null ? inReporting(o.reporting ? o.reporting.fee : undefined, o.fee, assetOf(p.bucket)) : o.feeMode === 'unknown' ? 'Not set' : '—'}</td></tr>))}
@@ -361,7 +361,7 @@ function SavedReplays({ tick, onChanged }: { tick: number; onChanged: () => void
     {items.length === 0 ? <div className="empty"><p>No saved replays yet. Replay a setup and save it to keep its frozen result.</p></div> : <div role="list">{items.map((r) => (
       <div role="listitem" className="list-row" key={r.id}>
         <label className="check"><input type="checkbox" checked={picked.includes(r.id)} disabled={!picked.includes(r.id) && (picked.length >= 4 || other(r.currency))} onChange={(e) => setPicked((p) => (e.target.checked ? [...p, r.id] : p.filter((x) => x !== r.id)))} />
-          <span><b>{r.name}</b><small className="t3" style={{ display: 'block' }}>{r.updatedAt ? `Saved ${day(r.updatedAt)}` : 'Saved'} · revision {r.revision}{other(r.currency) ? ` · frozen in ${r.currency}, recalculated in ${currency} when reopened` : ''}</small></span></label>
+          <span><b>{r.name}</b><small className="t3" style={{ display: 'block' }}>{r.updatedAt ? `Saved ${day(r.updatedAt)}` : 'Saved'}, revision {r.revision}{other(r.currency) ? `. Frozen in ${r.currency}, recalculated in ${currency} when reopened` : ''}</small></span></label>
         <span className="row r" style={{ flexWrap: 'wrap' }}>
           <Button size="sm" variant="ghost" onClick={() => void reopen(r.id)}>Reopen</Button>
           <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'rename', r })}>Rename</Button>
@@ -385,7 +385,7 @@ function SavedReplays({ tick, onChanged }: { tick: number; onChanged: () => void
         ? <TimeChart label="Replays indexed to 100 at their start" h={200} includeZero={false} yFmt={(v) => v.toFixed(0)}
             series={c.v.items.map((it, i) => ({ id: it.id, label: it.name, color: palette[i % palette.length], points: it.normalized.map((p) => ({ t: p.asOf, v: p.index })) }))} />
         : null}
-      <p className={c.v.compatible ? 't3 comp-denom' : 'stale'}>{c.v.compatible ? 'Comparable on every dimension the backend checks.' : `Not directly comparable: ${Object.entries(c.v.dimensions).filter(([, ok]) => !ok).map(([k]) => (DIMENSION[k] ?? k).toLowerCase()).join(', ')} differs. Figures are shown side by side, not ranked or charted together.`}</p>
+      <p className={c.v.compatible ? 't3 comp-denom' : 'stale'}>{c.v.compatible ? 'Comparable on every checked dimension.' : `Not directly comparable: ${Object.entries(c.v.dimensions).filter(([, ok]) => !ok).map(([k]) => (DIMENSION[k] ?? k).toLowerCase()).join(', ')} differs. Figures are shown side by side, not ranked or charted together.`}</p>
     </>)}
     {dialog?.kind === 'rename' && <NameModal title="Rename replay" action="Rename" initial={dialog.r.name} onClose={() => setDialog(null)}
       run={async (n) => { await renameReplay(await ensureCollection(), dialog.r.id, dialog.r.revision, n); if (open?.id === dialog.r.id) void reopen(dialog.r.id); finish(`Renamed to ${n}`) }} />}

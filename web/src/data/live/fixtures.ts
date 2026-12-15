@@ -10,8 +10,8 @@ export const PORTFOLIO = '3f6c2a1e-8b4d-4e7a-9c15-2d0b7e6f4a91'
 export const ACCOUNT = 'demo-hyperliquid'
 export const AS_OF = '2026-12-06T10:46:52.000Z'
 export const OPENED = '2026-12-06T10:40:00.000Z'
-export const BTC = { instrument: '6b0e3d4c-1a2f-4c5b-8d7e-9f0a1b2c3d4e', market: '583790', event: 'b7a1c2d3-4e5f-4a6b-8c7d-9e0f1a2b3c4d', outcome: 'Yes', title: 'BTC price touch · Dec 2026' }
-export const HYPE = { instrument: '9c8d7e6f-5a4b-4c3d-8e2f-1a0b9c8d7e6f', market: '538921', event: 'c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f', outcome: 'No', title: 'HYPE price touch · Dec 2026' }
+export const BTC = { instrument: '6b0e3d4c-1a2f-4c5b-8d7e-9f0a1b2c3d4e', market: '583790', event: 'b7a1c2d3-4e5f-4a6b-8c7d-9e0f1a2b3c4d', outcome: 'Yes', title: 'BTC price touch, Dec 2026' }
+export const HYPE = { instrument: '9c8d7e6f-5a4b-4c3d-8e2f-1a0b9c8d7e6f', market: '538921', event: 'c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f', outcome: 'No', title: 'HYPE price touch, Dec 2026' }
 
 const rates: Record<string, { rate: string | null; availability: string; source?: string }> = {
   USD: { rate: '0.99987', availability: 'available', source: 'stablecoin_reference' },

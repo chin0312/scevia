@@ -252,7 +252,7 @@ export function RelationshipsView({ rels, events, onEvent, unclassifiedPairs }: 
             return <td key={b.id} className={cx('rel-c', i === j && 'self', j > i && c?.r.cls !== 'implies' && 'upper')}>
               {show ? <button type="button" className={cx('rel-cell', pick === keyOf(c.r) && 'on')} aria-pressed={pick === keyOf(c.r)} onClick={() => setPick((x) => (x === keyOf(c.r) ? null : keyOf(c.r)))}
                 aria-label={`${a.label} and ${b.label}: ${REL_TEXT[c.r.cls].label}. Show evidence`}><Chip tone={REL_TEXT[c.r.cls].tone}>{c.text}</Chip></button>
-                : i === j || (c && !show) ? '' : <span className="t3" title="No recorded relationship. This isn’t independence.">·</span>}
+                : i === j || (c && !show) ? '' : <span className="t3" title="No recorded relationship. This isn’t independence.">–</span>}
             </td>
           })}</tr>)}</tbody>
       </table></div></div>}</div>
@@ -478,7 +478,7 @@ function Correlation({ venues }: { venues: string[] }) {
     {c.items.length < 2 ? <p className="unavailable">Needs at least two open positions.</p> : <div className="ov-corr">
       <Heatmap label="Mark-change correlation" rowHead="Position" valueLabel="correlation" scale="diverging" minN={CORRELATION_MIN} empty="" unit="common weeks" compact
         rows={rowsAx} cols={colsAx}
-        cell={(r, col) => { const x = c.cell(idx(r), idx(col)); return x ? { value: x.value, n: x.n, display: x.value == null ? '·' : x.value.toFixed(2), sub: `${x.n} wk` } : null }}
+        cell={(r, col) => { const x = c.cell(idx(r), idx(col)); return x ? { value: x.value, n: x.n, display: x.value == null ? '–' : x.value.toFixed(2), sub: `${x.n} wk` } : null }}
         onCell={(r, col) => setPair([idx(r), idx(col)])} />
       <div><h4 className="comp-h">Strongest co-movement</h4>
         {strongest.length === 0 ? <p className="t3">No pair has {CORRELATION_MIN} common weeks yet.</p>

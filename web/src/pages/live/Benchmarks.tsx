@@ -233,7 +233,7 @@ function BenchmarkPicker({ selected, max, onPick, onClose }: { selected: string[
             <button type="button" role="listitem" key={h.id} className={cx('bm-hit', on && 'on')} disabled={on} onClick={() => onPick(h)}
               aria-label={`${h.name}, ${h.symbol}, CoinGecko ID ${h.id}${on ? ', already selected' : ''}`}>
               <span><b>{h.name}</b> <span className="t2">{h.symbol}</span></span>
-              <small className="t3">{h.id}{h.marketCapRank ? ` · #${h.marketCapRank}` : ''}{on ? ' · Selected' : ''}</small>
+              <small className="t3">{h.id}{h.marketCapRank ? `, rank ${h.marketCapRank}` : ''}{on ? ', selected' : ''}</small>
             </button>)
         })}
       </div>

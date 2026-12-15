@@ -136,7 +136,7 @@ type Backend = { state: 'idle' | 'loading'; reload: () => void } | { state: 'err
 /** The backend portfolio's latest transactions (economic time, newest first). Records are read page by page (50) until
  *  `limit` transactions are found or 4 pages were read, so market marks and support records can't hide the latest
  *  transactions. `count` is the number of transactions when every record was read, else null. */
-export function useBackendRecords(portfolioId: string | null, limit = RECENT, scopes: LiveScope[] = []): Backend {
+export function useBackendRecords(portfolioId: string | null, limit = RECENT, scopes: LiveScope[] = [], scope: { venue?: string | null; currency?: string } = {}): Backend {
   // The instrument → market map from what the workspace already read; read when the records arrive, not a dependency.
   const scopesRef = useRef(scopes)
   useEffect(() => { scopesRef.current = scopes })
@@ -155,7 +155,7 @@ export function useBackendRecords(portfolioId: string | null, limit = RECENT, sc
       const found: BackendRecord[] = []
       let offset = 0, total = Infinity, pages = 0
       while (found.length < limit && offset < total && pages < 4) {
-        const p = await listRecords(portfolioId, { offset, limit: 50 })
+        const p = await listRecords(portfolioId, { offset, limit: 50, ...(scope.venue ? { venue: scope.venue } : {}), ...(scope.currency ? { currency: scope.currency } : {}) })
         total = p.total; offset += p.items.length; pages++
         found.push(...p.items.filter((r) => TRANSACTION_TYPES.has(r.values.type)))
         if (!p.items.length) break
@@ -165,11 +165,12 @@ export function useBackendRecords(portfolioId: string | null, limit = RECENT, sc
       const known = marketsFromScopes(scopesRef.current)
       const titles = await describeInstruments(items.flatMap((r) => (r.values.instrument ? [r.values.instrument] : [])), fetch, { portfolioId, accountOf: (i) => items.find((r) => r.values.instrument === i)?.values.account ?? null, marketOf: (i) => known.get(i) ?? null }).catch(() => new Map<string, InstrumentInfo>())
       return { items, exhausted, count: exhausted ? found.length : null, titles }
-    })().then((v) => alive && setS({ id: portfolioId, v }), (e) => alive && setS({ id: portfolioId, v: { error: FAILURE_TEXT[failureKind(e)] } }))
+    })().then((v) => alive && setS({ id: JSON.stringify([portfolioId, scope.venue ?? null, scope.currency ?? null]), v }), (e) => alive && setS({ id: JSON.stringify([portfolioId, scope.venue ?? null, scope.currency ?? null]), v: { error: FAILURE_TEXT[failureKind(e)] } }))
     return () => { alive = false }
-  }, [portfolioId, limit, tick])
-  // Results of another portfolio are never shown.
-  if (!portfolioId || s.id !== portfolioId || !s.v) return { state: portfolioId ? 'loading' : 'idle', reload }
+  }, [portfolioId, limit, tick, scope.venue, scope.currency]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Results of another portfolio or scope are never shown.
+  const id = JSON.stringify([portfolioId, scope.venue ?? null, scope.currency ?? null])
+  if (!portfolioId || s.id !== id || !s.v) return { state: portfolioId ? 'loading' : 'idle', reload }
   return 'error' in s.v ? { state: 'error', error: s.v.error, reload } : { state: 'ready', ...s.v, reload }
 }
 

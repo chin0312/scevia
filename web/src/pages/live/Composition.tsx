@@ -39,13 +39,13 @@ const BASIS_LABEL: Record<Basis, string> = { value: 'Market value', gross: 'Gros
 const BASIS_QUERY: Record<Basis, HistoryBasis> = { value: 'marked_value', gross: 'gross_acquisition_notional', cost: 'fee_inclusive_basis', count: 'position_count' }
 const BASIS_DENOMINATOR: Record<Basis, string> = { value: 'Known marked value of open positions', gross: 'Known gross acquisition cost of open positions', cost: 'Known cost basis, including fees, of open positions', count: 'Open positions' }
 const HIST_BASES: { id: HistoryBasis; label: string; note: string }[] = [
-  { id: 'marked_value', label: 'Market value', note: 'The backend’s marked value of open positions at each cutoff.' },
+  { id: 'marked_value', label: 'Market value', note: 'Market value of open positions at each cutoff.' },
   { id: 'gross_acquisition_notional', label: 'Gross cost', note: 'Gross acquisition cost of the positions open at each cutoff, before fees.' },
   { id: 'fee_inclusive_basis', label: 'Cost with fees', note: 'Acquisition cost including fees, of the positions open at each cutoff.' },
   { id: 'position_count', label: 'Positions', note: 'The number of open positions in each group at each cutoff.' },
   { id: 'cash_inclusive', label: 'Value with cash', note: 'Marked value with cash balances as their own group, a separate view from position-only allocation.' },
 ]
-const NEEDS_METADATA = 'needs backend classification'
+const NEEDS_METADATA = 'needs a classification'
 /** Where each dimension's current groups come from: the exposure response, a one-cutoff allocation snapshot, or nowhere. */
 const EXPOSURE_DIM: Partial<Record<Dimension, AllocationDimension>> = { category: 'byCategory', platform: 'byVenue', account: 'byAccount' }
 const SNAPSHOT_DIM: Partial<Record<Dimension, HistoryDimension>> = { category: 'byCategory', underlying: 'byUnderlyingSubject', region: 'byRegion', platform: 'byVenue', outcome: 'byOutcome',
@@ -103,8 +103,8 @@ export function LiveComposition({ exp, asset, portfolioId, asOf, from }: { exp: 
         note: [exp.unmarkedPositions == null ? 'Unmarked position count unavailable.' : exp.unmarkedPositions ? `${count(exp.unmarkedPositions, 'position')} without a mark excluded.` : '', fromExposure.coverage.unmappedHoldings ? `${count(fromExposure.coverage.unmappedHoldings, 'holding')} without ${DIMENSION_LABEL[dim].toLowerCase()} metadata (${native(fromExposure.coverage.unmappedKnownValue, asset)}).` : ''].filter(Boolean).join(' ') || null, unavailable: null }
     }
     if (dim === 'horizon') {
-      if (basis === 'cost') return { ...none, unavailable: 'The backend groups the resolution schedule by marked value only.' }
-      if (!exp.timeline) return { ...none, unavailable: 'The backend didn’t return the resolution schedule.' }
+      if (basis === 'cost') return { ...none, unavailable: 'The resolution schedule is grouped by market value only.' }
+      if (!exp.timeline) return { ...none, unavailable: 'The resolution schedule isn’t available.' }
       const bs = exp.timeline.buckets.filter((b) => b.positions > 0), total = bs.reduce((a, b) => a + (num(b.knownValue) ?? 0), 0)
       // The buckets are the backend's; their shares are of the bucketed total, shown only when every bucket is marked.
       const marked = bs.every((b) => !b.unavailableMarks)
@@ -165,14 +165,14 @@ export function LiveComposition({ exp, asset, portfolioId, asOf, from }: { exp: 
       onOpen={(k) => setOpen((o) => (o === k ? null : k))}
       fmtAmount={(v) => native(String(v), asset)}
       tree={{ hierarchies: HIERARCHIES, hierarchy: hier, onHierarchy: setHier, root: basis === 'value' ? root : null, onLeaf: (n) => n.leafId && setDeep(n.leafId),
-        unavailable: basis === 'cost' ? 'The treemap uses the backend’s marked values; cost basis is shown in the donut and bars.' : exp && !root ? 'The backend didn’t return the allocation this hierarchy needs.' : null }}
+        unavailable: basis === 'cost' ? 'The treemap uses market value; cost basis is in the donut and bars.' : exp && !root ? 'The allocation for this view isn’t available.' : null }}
       history={{ dims: HIST_DIMS.map((d) => ({ id: d, label: DIMENSION_LABEL[d] })), dim: histDim, onDim: (d) => setHistDim(d as Dimension), fmt: hFmt, data: historyData,
         controls: <>
           <Seg label="History basis" options={HIST_BASES.map((b) => b.id)} value={hBasis} onChange={setHBasis} render={(o) => HIST_BASES.find((b) => b.id === o)!.label} />
           <Seg label="History currency" options={['native', 'reporting'] as const} value={hBasis === 'position_count' ? 'native' : hUnit} onChange={setHUnit} disabled={(o) => (o === 'reporting' && hBasis === 'position_count' ? 'Position counts have no currency' : null)} render={(o) => (o === 'native' ? `${asset} only` : `All assets in ${reporting}`)} />
         </>,
         loading: !!hist && 'loading' in hist, unavailable: !from ? 'Allocation history needs an eligible period opening.' : hist?.error ? `Allocation history couldn’t be loaded. ${hist.error}` : null,
-        note: <>{HIST_BASES.find((b) => b.id === hBasis)!.note} Each cutoff uses the positions held then and the latest reviewed classifications.{historyData && hist?.v?.items.some((it) => (it.carriedReferenceCount ?? 0) + (it.lastObservationCount ?? 0) > 0) ? ' Some estimates carry forward earlier prices.' : ''} Shares are the backend’s, of its stated denominator; they aren’t rescaled to 100%.{historyCoverage ? ` ${historyCoverage}` : ''}</> }} />
+        note: <>{HIST_BASES.find((b) => b.id === hBasis)!.note} Each cutoff uses the positions held then and the latest reviewed classifications.{historyData && hist?.v?.items.some((it) => (it.carriedReferenceCount ?? 0) + (it.lastObservationCount ?? 0) > 0) ? ' Some estimates carry forward earlier prices.' : ''} Shares use the stated denominator and aren’t rescaled to 100%.{historyCoverage ? ` ${historyCoverage}` : ''}</> }} />
     {deep && exp && <LivePositionDetail id={deep} exp={exp} asset={asset} onClose={() => setDeep(null)} />}
     {exp && open && <Card id="composition-positions" flush>
       <CardHeader title={`Positions in ${view.rows?.find((r) => r.key === open)?.label ?? 'this group'}`} sub={`${count(drill.length, 'position')}, ${BASIS_LABEL[basis].toLowerCase()}`} right={<button type="button" className="link" onClick={() => setOpen(null)}>Close</button>} />
@@ -215,10 +215,10 @@ export function TrackedAttributionCard({ perf, exp, asset }: { perf: Performance
   const missing = ranked?.filter((r) => r.value == null).length ?? 0
   return (
     <Card id="attribution">
-      <CardHeader title="Attribution" sub="Change in tracked results over the period" info="Opening and ending results of the selected tracked inventory, from the backend. A change is unavailable when either end is; it’s never assumed to be zero. Group subtotals and their position counts are the backend’s. Realized results are cumulative from the first selected record." />
+      <CardHeader title="Attribution" sub="Change in tracked results over the period" info="Opening and ending results of the selected positions. A change is unavailable when either end is; it’s never assumed to be zero. Realized results are cumulative from the first selected record." />
       <div className="card-b">
-        {!perf ? <p className="unavailable">Needs the backend’s performance result.</p>
-          : rows.length === 0 && !perf.trackedGroups ? <p className="unavailable">The backend didn’t return attribution for this period.</p> : <>
+        {!perf ? <p className="unavailable">Performance isn’t available for this period.</p>
+          : rows.length === 0 && !perf.trackedGroups ? <p className="unavailable">No attribution for this period.</p> : <>
           {t && <dl className="conc-stats">
             {TRACKED_METRICS.map((m) => { const x = t[m]; return <div key={m}><dt>{METRIC_LABEL[m]}</dt><dd>{x ? native(x.knownSubtotal, asset) : 'Unavailable'}{x?.unavailablePositions ? <small className="t3" style={{ display: 'block' }}>{count(x.unavailablePositions, 'position')} unavailable</small> : null}</dd></div> })}
           </dl>}
@@ -226,7 +226,7 @@ export function TrackedAttributionCard({ perf, exp, asset }: { perf: Performance
             <Tabs label="Attribute by" options={ATTR_DIMS} value={dim} onChange={setDim} />
             <Seg label="Attribution metric" options={TRACKED_METRICS.map((m) => METRIC_LABEL[m])} value={METRIC_LABEL[metric]} onChange={(l) => setMetric(TRACKED_METRICS.find((m) => METRIC_LABEL[m] === l)!)} />
           </div>
-          {!ranked ? <p className="unavailable">The backend didn’t group attribution by {dim.toLowerCase()}.</p>
+          {!ranked ? <p className="unavailable">Attribution isn’t available by {dim.toLowerCase()}.</p>
             : ranked.length === 0 ? <p className="unavailable">No {dim.toLowerCase()} rows for this period.</p> : <>
             <ul className="ab-list" aria-label={`${METRIC_LABEL[metric]} by ${dim.toLowerCase()}, ranked`}>
               {ranked.filter((r) => r.value != null).slice(0, 12).map((r) => <li key={r.key} className="ab-row">
@@ -338,11 +338,11 @@ export function AllAssetsComposition({ scopes, portfolioId, asOf, from, through 
       onOpen={(k) => setOpen((o) => (o === k ? null : k))}
       fmtAmount={(v) => amount(v)}
       tree={{ hierarchies: HIERARCHIES, hierarchy: hier, onHierarchy: setHier, root: basis === 'value' ? root : null, onLeaf: (n) => n.leafId && openLeaf(n.leafId),
-        unavailable: basis !== 'value' ? 'The treemap sizes positions by the backend’s marked value; other bases are shown in the donut and bars.' : !root && parents && !('loading' in parents) && leaves && !('loading' in leaves) ? 'Choose another hierarchy to view recorded market values.' : null }}
+        unavailable: basis !== 'value' ? 'The treemap sizes positions by market value; other bases are in the donut and bars.' : !root && parents && !('loading' in parents) && leaves && !('loading' in leaves) ? 'Choose another hierarchy to view recorded market values.' : null }}
       history={{ dims: HIST_DIMS.map((d) => ({ id: d, label: DIMENSION_LABEL[d] })), dim: histDim, onDim: (d) => setHistDim(d as Dimension), fmt: (v) => (counted(hBasis) ? count(v, 'position') : money(v)), data: historyData,
         controls: <Seg label="History basis" options={HIST_BASES.filter((b) => b.id !== 'cash_inclusive').map((b) => b.id)} value={hBasis} onChange={setHBasis} render={(o) => HIST_BASES.find((b) => b.id === o)!.label} />,
         loading: !!hist && 'loading' in hist, unavailable: !from ? 'Allocation history needs an eligible period opening.' : hist?.error ? `Allocation history couldn’t be loaded. ${hist.error}` : null,
-        note: <>{HIST_BASES.find((b) => b.id === hBasis)!.note} {counted(hBasis) ? '' : `Converted by the backend into ${currency} at each cutoff. `}Each cutoff uses the positions held then and the latest reviewed classifications.{historyData && hist?.v?.items.some((it) => (it.carriedReferenceCount ?? 0) + (it.lastObservationCount ?? 0) > 0) ? ' Some estimates carry forward earlier prices.' : ''}</> }} />
+        note: <>{HIST_BASES.find((b) => b.id === hBasis)!.note} {counted(hBasis) ? '' : `Converted to ${currency} at each cutoff. `}Each cutoff uses the positions held then and the latest reviewed classifications.{historyData && hist?.v?.items.some((it) => (it.carriedReferenceCount ?? 0) + (it.lastObservationCount ?? 0) > 0) ? ' Some estimates carry forward earlier prices.' : ''}</> }} />
     {deep && deepExp && <LivePositionDetail id={deep.id} exp={deepExp} asset={deep.asset} onClose={() => setDeep(null)} />}
     {open && <Card id="composition-positions" flush>
       <CardHeader title={`Positions in ${view.rows?.find((r) => r.key === open)?.label ?? 'this group'}`} sub={`${count(drill.length, 'position')}, each in its own settlement asset`} right={<button type="button" className="link" onClick={() => setOpen(null)}>Close</button>} />

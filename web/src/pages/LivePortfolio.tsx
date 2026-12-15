@@ -33,7 +33,7 @@ function Evidence({ section, live, name }: { section: 'Overview' | 'Analytics' |
       </div>
       <Card><CardHeader title="Native balances" /><DataTable headings={['Venue', 'Cash', 'Portfolio value']}
         values={valuation.cash.map((row) => [row.venue, native(row.balance, row.asset), native(row.portfolioValue, row.asset)])} /></Card>
-      {scopes.map(({ asset, exposure }) => <Card key={asset}><CardHeader title={`Holdings · ${asset}`} />
+      {scopes.map(({ asset, exposure }) => <Card key={asset}><CardHeader title={`Holdings in ${asset}`} />
         {exposure.ok ? <DataTable headings={['Market', 'Venue', 'Outcome', 'Quantity', 'Mark', 'Market value']}
           values={exposure.value.instruments.map((row) => [row.title ?? 'Unmapped instrument', row.venue, row.outcome ?? 'Unavailable', row.quantity,
             row.markStatus === 'stale' ? 'Stale reference' : contract(row.mark, pricePlaces(row.mark), asset), native(row.knownMarketValue, asset)])} />
@@ -41,7 +41,7 @@ function Evidence({ section, live, name }: { section: 'Overview' | 'Analytics' |
       <MarketDiscovery />
     </>}
     {section === 'Analytics' && scopes.map(({ asset, performance }) => <Card key={asset}>
-      <CardHeader title={`Performance · ${asset}`} sub="Canonical financial evidence" />
+      <CardHeader title={`Performance in ${asset}`} sub="Canonical financial evidence" />
       {performance.ok ? <>
         <div className="tiles">
           <Tile label="Time-weighted return" value={fmtRatio(performance.value.twr.value)} />
@@ -51,7 +51,7 @@ function Evidence({ section, live, name }: { section: 'Overview' | 'Analytics' |
           [instant(point.asOf), native(point.value, asset), point.quality.replaceAll('_', ' ')])} />
       </> : <div className="card-b"><Unavailable r={performance} what="Performance" /></div>}
     </Card>)}
-    {section === 'Risk' && scopes.map(({ asset, exposure }) => <Card key={asset}><CardHeader title={`Exposure · ${asset}`} />
+    {section === 'Risk' && scopes.map(({ asset, exposure }) => <Card key={asset}><CardHeader title={`Exposure in ${asset}`} />
       {exposure.ok ? <>
         <DataTable headings={['Instrument', 'Best bid', 'Best ask', 'Visible bid value (indicative)']}
           values={(exposure.value.liquidity?.rows ?? []).map((row) => { const p = pricePlaces(row.bestBid, row.bestAsk)

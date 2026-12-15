@@ -299,10 +299,12 @@ test('Analytics: trade results grouped by the backend, exit fills paged on the s
   await expect(research).toContainText('3 of 5 verified settlements')
   await expect(research).toContainText('excluded, not counted as losses')
   expect(calls.some((c) => c.includes('resolved-positions?') && c.includes('side=no'))).toBe(true)
-  // Maker/Taker uses the fill role the venue reported; with no reported role it says so instead of guessing a split.
+  // Maker/Taker needs a fill role the venue reported. With no reported role in scope it isn't offered (no guessed split),
+  // and the Liquidity role grouping is absent from Custom cohorts and the matrix.
   await research.getByRole('tab', { name: 'Cohorts' }).click()
-  await preset.getByRole('radio', { name: 'Maker/Taker' }).click()
-  await expect(research).toContainText('No trades in this period have a recorded maker or taker role.')
+  await expect(preset.getByRole('radio', { name: 'Maker/Taker' })).toHaveCount(0)
+  await preset.getByRole('radio', { name: 'Custom' }).click()
+  await expect(research.getByLabel('Group by').locator('option', { hasText: 'Liquidity role' })).toHaveCount(0)
   await preset.getByRole('radio', { name: 'Entry price' }).click()
   // Trade results: the fills themselves, paged on the server.
   await research.getByRole('tab', { name: 'Trade results' }).click()
@@ -522,7 +524,7 @@ test('refresh: a failed refresh keeps the previous backend result, labelled as n
   await expect(page.locator('.hero-fig')).toHaveText('$99.21USD')
   await page.getByRole('button', { name: /^Data status/ }).click()
   await page.getByRole('menuitem', { name: 'Refresh now' }).click()
-  await expect(page.locator('.live-notes')).toContainText('The last refresh failed. These are the previous backend results')
+  await expect(page.locator('.live-notes')).toContainText('The last refresh failed. These are the previous results')
   await expect(page.locator('.hero-fig')).toHaveText('$99.21USD')
 })
 
@@ -661,7 +663,7 @@ test('manual record: the backend previews the effect, confirm is bound to that r
   await dlg.getByLabel('Account', { exact: true }).selectOption(MANUAL.id)
   await dlg.getByLabel('Amount').fill('25')
   await dlg.getByRole('button', { name: 'Review' }).click()
-  await expect(dlg.getByLabel('Backend preview')).toContainText('10 → 35')
+  await expect(dlg.getByLabel('Preview')).toContainText('10 → 35')
   await dlg.getByRole('button', { name: 'Save transaction' }).click()
   await expect(dlg).toContainText('Nothing was saved')
   await dlg.getByRole('button', { name: 'Preview again' }).click()
@@ -846,8 +848,12 @@ test('Scenario Lab: a frozen backend baseline, an explicit change with an unknow
   await expect(pick.getByText(/^Start, /).first()).toBeVisible()
   await expect(page.getByLabel('Value at reference marks, absolute')).toContainText(/Trim HYPE\s*100 USD/)
   await expect(page.getByRole('heading', { name: 'Capital deployment' })).toBeVisible()
-  // The frozen fixture has no category evidence for every held instrument.
-  await expect(page.getByRole('heading', { name: 'Allocation by category' })).toHaveCount(0)
+  // Composition stays available when a category is missing: those positions keep their own group.
+  await expect(page.getByRole('heading', { name: 'Composition' })).toBeVisible()
+  await expect(page.getByRole('group', { name: 'Category composition by scenario' })).toBeVisible()
+  await page.getByRole('radio', { name: 'Platform' }).check()
+  await expect(page.getByRole('group', { name: 'Platform composition by scenario' })).toBeVisible()
+  await page.getByRole('radio', { name: 'Category' }).check()
   await expect(page.getByRole('heading', { name: /Detailed comparison/ })).toBeVisible()
   await page.getByRole('radio', { name: '% of own start' }).check()
   await expect(page.getByLabel('Value at reference marks, % of own start')).toContainText('−0.3%')
