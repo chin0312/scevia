@@ -51,6 +51,8 @@ function LiveRatesInUse({ live, open }: { live: LivePortfolio; open: boolean }) 
   const legs = [...new Map(valuation.reporting.components.filter((c) => c.availability !== 'identity' && c.asset !== currency)
     .map((c) => [c.asset, c] as const)).values()]
   const missing = legs.filter((c) => c.rate == null)
+  // Attributed only when a rate shown here actually came from CoinGecko (e.g. pUSD or JUPUSD references).
+  const coingecko = legs.some((c) => c.rate != null && c.sources.some((s) => s.startsWith('coingecko_')))
   if (legs.length === 0) return <small className="t3">Every holding is already in {assetLabel(currency)}.</small>
   return (<>
     {missing.length > 0 && <ul className="set-warn" role="status">{missing.map((c) => <li key={c.asset} className="stale">{`Partial total: no ${assetLabel(c.asset)} to ${assetLabel(currency)} rate`}</li>)}</ul>}
@@ -60,6 +62,7 @@ function LiveRatesInUse({ live, open }: { live: LivePortfolio; open: boolean }) 
         {legs.filter((c) => c.rate != null).map((c) => <li key={c.asset}><span>{assetLabel(c.asset)} to {assetLabel(currency)}</span>
           <span>{phrase(Number(c.rate).toFixed(4), c.sources.map(liveSource).join(' and ') || null, c.fallback && 'fallback source', c.rateAsOf && date(c.rateAsOf))}</span></li>)}
       </ul>
+      {coingecko && <p className="t3 bm-attr">Data provided by <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">CoinGecko</a></p>}
     </details>
   </>)
 }
