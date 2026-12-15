@@ -407,6 +407,10 @@ describe('migrations and canonical persistence', () => {
     const known = await single()
     expect(known.statusCode, known.body).toBe(200)
     const current = await app.inject({ method: 'GET', url: prefix + '/tracking/valuation', headers })
+    // A runtime without the tracking worker says so: nothing here keeps quotes current, so a client may sweep.
+    const readiness = await app.inject({ method: 'GET', url: prefix + '/tracking/readiness', headers })
+    expect(readiness.statusCode, readiness.body).toBe(200)
+    expect(readiness.json()).toMatchObject({ clock: 'request_time', tracker: { running: false } })
     await database.insert(providerAccounts).values({ portfolioId: PORTFOLIO_ID, providerCode: 'polymarket', label: 'Unsynchronized',
       kind: 'public_wallet', externalAccountId: '0x' + 'c'.repeat(40) })
     const partial = await app.inject({ method: 'GET', url: prefix + '/tracking/valuation', headers })
@@ -6088,6 +6092,13 @@ it('lets the public demo acquire through a separate writer while every request s
       // Startup demand reconciliation removed the fixture's automatic watch (the portfolio holds nothing), so no market
       // is held; the health query itself succeeded through the acquisition pool.
       expect(health.json()).toMatchObject({ tracking: { running: true }, quotes: [] })
+      // Readiness tells clients the worker keeps quotes current, so they don't sweep on a refresh. (PGlite's socket
+      // server serves one connection, held by the running worker here, so the request pool is read on PostgreSQL.)
+      if (process.env.TEST_DATABASE_MODE === 'postgres') {
+        const readiness = await app.inject(`/v1/portfolios/${PORTFOLIO_ID}/tracking/readiness`)
+        expect(readiness.statusCode, readiness.body).toBe(200)
+        expect(readiness.json()).toMatchObject({ clock: 'request_time', tracker: { running: true } })
+      }
     } finally { await app.close(); openApps.splice(openApps.indexOf(app), 1) }
     // Notifications for a held market resolving within a week are served on the read-only session (issue #30). A second
     // app without the tracker keeps the watch in place (demand reconciliation would remove it: nothing is held).

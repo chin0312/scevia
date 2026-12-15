@@ -546,10 +546,12 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
 
 /** Whether a refresh asks the backend to sweep the Sample's markets. A request-time valuation alone does not show that
  *  anything keeps the quotes current (a backend without the tracking worker also values at the request time), so the
- *  sweep is skipped only when the backend's readiness reports every held quote current. */
+ *  sweep is skipped only when the backend reports its tracking worker running. A backend that doesn't report it is
+ *  trusted only when every held quote is current. */
 export function needsSweep(current: WorkspaceSnapshot): boolean {
-  const live = current.live
-  return !(live?.valuation.valuationClock === 'request_time' && live.readiness?.current?.state === 'ready')
+  const live = current.live, r = live?.readiness
+  if (live?.valuation.valuationClock !== 'request_time' || !r) return true
+  return !(r.trackerRunning ?? r.current?.state === 'ready')
 }
 
 /** Causes that a provider or rate source will clear on its own: the records are unchanged and only quotes are missing. */

@@ -106,7 +106,9 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
   stress?: { coingecko: CoinGeckoAccess; budget?: { reserve(provider: string, units?: number): Promise<void> } }, refreshPaperMarket?: RefreshPaperMarket, publicDemoCapturedValuation = false,
   benchmarks?: BenchmarkData,
   /** Background tracking's writable store (demand reconciliation, paper postings). Defaults to the request pool. */
-  acquisitionDatabase: Database = database) {
+  acquisitionDatabase: Database = database,
+  /** Whether this runtime's tracking worker is running (keeps held quotes current without a client-triggered sweep). */
+  trackerRunning: () => boolean = () => false) {
   const allocationProjections = new Map<string, { expires: number; project: ReturnType<typeof prepareHistoricalProjection> }>()
   async function owned(portfolioId: string, ownerId: string) {
     const [row] = await database.select({ id: portfolios.id }).from(portfolios)
@@ -3694,7 +3696,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         fxMissing: assets.filter((asset) => ratesByAsset.get(asset) == null),
         completeValue: built.response.reporting.completeValue != null, instruments: instrumentsEverHeld,
         assets: [...new Set(input.evidence.map(({ observation }) => observation.asset))] }, new Date(built.response.asOf)),
-      clock: 'request_time', valuationRevision: built.revision }
+      clock: 'request_time', valuationRevision: built.revision, tracker: { running: trackerRunning() } }
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
   })
 

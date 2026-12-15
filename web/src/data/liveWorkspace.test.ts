@@ -30,16 +30,34 @@ function backend(override: Route = () => undefined, log: string[] = []) {
 const json = (status: number, code: string) => Response.json({ error: { code } }, { status })
 
 describe('live workspace service', () => {
-  const readinessBody = (state: string, current: Record<string, unknown>) => ({ asOf: fx.AS_OF, state, clock: 'request_time', held: 32,
+  const readinessBody = (state: string, current: Record<string, unknown>, tracker?: { running: boolean }) => ({ asOf: fx.AS_OF, state, clock: 'request_time', held: 32, ...(tracker ? { tracker } : {}),
     markets: { ready: state === 'ready' ? 32 : 0, updating: 0, initial_sync: state === 'ready' ? 0 : 32, temporary_interruption: 0, recovery_required: 0, unsupported: 0 },
     recovery: { pending: 0, failed: 0 }, history: null,
     current: { state, held: 32, valued: state === 'ready' ? 32 : 0, unpriced: state === 'ready' ? {} : { not_yet_acquired: 32 }, undemanded: 0, currency: 'USD', fxMissing: [], completeValue: state === 'ready', ...current } })
-  const requestTime = (state: string) => (url: string) => {
+  const requestTime = (state: string, tracker?: { running: boolean }) => (url: string) => {
     const path = url.split('?')[0]!
     if (path.endsWith('/tracking/valuation')) return Response.json({ ...fx.valuation('USD', 'm1'), valuationClock: 'request_time' })
-    if (path.endsWith('/tracking/readiness')) return Response.json(readinessBody(state, {}))
+    if (path.endsWith('/tracking/readiness')) return Response.json(readinessBody(state, {}, tracker))
     return undefined
   }
+
+  it('never sweeps when the backend reports its tracking worker running, even while a quote is due', async () => {
+    const log: string[] = []
+    const service = liveWorkspaceService(backend(requestTime('updating', { running: true }), log))
+    const snap = await service.load('demo')
+    expect(snap.live?.readiness?.trackerRunning).toBe(true)
+    await service.refresh(snap)
+    expect(log.some((l) => l.includes('demo/refresh'))).toBe(false)
+  })
+
+  it('sweeps when the backend reports no running tracker, even if every quote is current now', async () => {
+    const log: string[] = []
+    const service = liveWorkspaceService(backend(requestTime('ready', { running: false }), log))
+    const snap = await service.load('demo')
+    expect(snap.live?.readiness?.trackerRunning).toBe(false)
+    await service.refresh(snap)
+    expect(log.some((l) => l.includes('demo/refresh'))).toBe(true)
+  })
 
   it('never sweeps Sample markets on a refresh when the backend reports every held quote current', async () => {
     const log: string[] = []

@@ -1202,7 +1202,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         if (error instanceof PublicMarketError || error instanceof ProviderAdapterError) throw new ScenarioError(error.code)
         throw error
       }
-    } : undefined, options.config.coingeckoUnderlyingKey ? { coingecko: { proKey: options.config.coingeckoUnderlyingKey }, budget } : undefined, refreshMarketEvidence, options.config.authMode === 'public_demo' && options.config.publicDemoCapturedValuation, benchmarks, writer)
+    } : undefined, options.config.coingeckoUnderlyingKey ? { coingecko: { proKey: options.config.coingeckoUnderlyingKey }, budget } : undefined, refreshMarketEvidence, options.config.authMode === 'public_demo' && options.config.publicDemoCapturedValuation, benchmarks, writer, () => trackingRuntime.running)
     if (options.config.coingeckoUnderlyingKey) registerUnderlyingMappings(privateApi, options.database)
     registerReviewedEventClassifications(privateApi, options.database)
 

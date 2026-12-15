@@ -138,7 +138,9 @@ export type HistoryReadiness = { state: 'complete' | 'recovering' | 'limited' | 
   exhausted: number; unsupported: number }
 export type Readiness = { state: (typeof READINESS_STATES)[number]
   asOf: string; held: number | null; markets: Record<string, number> | null; recovery: { pending: number; failed: number } | null
-  current: CurrentReadiness | null; history: HistoryReadiness | null }
+  current: CurrentReadiness | null; history: HistoryReadiness | null
+  /** Whether the backend's tracking worker is running (it keeps held quotes current); null when not reported. */
+  trackerRunning: boolean | null }
 export function readReadiness(raw: unknown): Readiness {
   const v = obj(raw, 'readiness')
   const counts = (x: unknown) => isObj(x) ? Object.fromEntries(Object.entries(x).filter(([, n]) => typeof n === 'number')) as Record<string, number> : null
@@ -154,7 +156,8 @@ export function readReadiness(raw: unknown): Readiness {
       completeValue: c.completeValue === true } : null,
     history: h ? { state: oneOf(h.state, ['complete', 'recovering', 'limited', 'incomplete'] as const, 'readiness.history.state'),
       pending: nat(h.pending, 'readiness.history.pending'), running: nat(h.running, 'readiness.history.running'), failed: nat(h.failed, 'readiness.history.failed'),
-      exhausted: nat(h.exhausted, 'readiness.history.exhausted'), unsupported: nat(h.unsupported, 'readiness.history.unsupported') } : null }
+      exhausted: nat(h.exhausted, 'readiness.history.exhausted'), unsupported: nat(h.unsupported, 'readiness.history.unsupported') } : null,
+    trackerRunning: isObj(v.tracker) && typeof v.tracker.running === 'boolean' ? v.tracker.running : null }
 }
 
 /* ── Scope discovery (GET /portfolios/:id/analytics/scope) ── */
