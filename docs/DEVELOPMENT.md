@@ -6,6 +6,8 @@ _Last updated: 2026-11-25_
 
 ## Current state
 
+> **Current release (15 Dec 2026):** `main` includes the portfolio intelligence and continuous tracking release (PR #26, `7f53554`), and the public read-only demo serves it (its tracker readiness endpoint answered on 15 Dec). Read-only personal account connection is in development (PR #24) and not released. The notes below predate that release where dated earlier.
+
 - **Public release:** the Scenario Lab release (`0dc72c2`, PR #16) is live on the public read-only demo as of 2026-12-10. Configuration, Sample reconciliation and acceptance are recorded in `backend/docs/DEPLOYMENT_READINESS.md` and `backend/docs/PERFORMANCE.md`. Secure public beta and personal portfolio connectivity are not complete.
 
 - **Frontend:** all four modules are built (Overview, Analytics, Risk, Scenario Lab). It is a dark-only design system enforced by lint.

@@ -14,68 +14,101 @@
 
 [Open Scevia](https://scevia-production.up.railway.app/)
 
-Explore the labelled **Sample portfolio** and independent research workflows without connecting an account. The public demo is read-only and uses genuine captured market evidence with hypothetical Sample transactions. It does not custody funds or execute trades. Personal portfolios, connections and persistent workspaces require an authorized environment; public self-service account onboarding is not available in the demo.
+The public demo is **read-only**. It opens a labelled **Sample portfolio**: 32 positions on real Polymarket, Kalshi, Jupiter and Hyperliquid markets, valued from genuine, continuously tracked market evidence. The Sample's **trades are simulated** (labelled "Simulated trades on real markets") and are not anyone's account activity. Scenario Lab and Historical Replay work without an account. The demo doesn't custody funds, execute trades, save changes or connect personal accounts.
 
 ## About Scevia
 
-Scevia is a cross-platform portfolio intelligence and research workspace for prediction markets. It brings portfolio tracking, performance analysis, cross-market exposure and hypothetical research together while keeping source evidence, currency, freshness and calculation limits visible.
+Scevia is a portfolio intelligence and research workspace for prediction markets. It brings tracking, performance analysis, cross-market risk and hypothetical research together across venues, while keeping source evidence, currency, freshness and calculation limits visible.
 
-Provider connections are read-only. In authorized workspaces, users can also maintain manual, imported and Paper records. Scevia does not place orders, custody assets, forecast outcomes or recommend trades. In live mode, the backend calculates financial results from recorded transactions, market references and FX evidence; unavailable information remains qualified rather than filled with an assumed value.
+Scevia is read-only. It never places orders, custodies assets, forecasts outcomes or recommends trades. The backend calculates every financial result from recorded transactions, market references and FX evidence; a missing value stays unavailable rather than being filled with zero.
+
+**What is real and what isn't**
+
+| | Status |
+|---|---|
+| Markets, prices, order books, lifecycle and settlement evidence | Real, from the venues' own interfaces and verified sources |
+| Sample portfolio trades | Simulated, labelled in the product |
+| Scenario Lab and Historical Replay | Hypothetical by design, never orders |
+| Personal account connection | **Under development.** Read-only connection of personal Polymarket, Hyperliquid, Jupiter and Kalshi accounts is being built and verified ([PR #24](https://github.com/chin0312/scevia/pull/24)); it isn't released in the public demo |
 
 ## Core Features
 
 ### Overview
 
-See supported portfolio value, holdings, accounts, cash, transactions, realized and unrealized P&L, allocation and upcoming resolutions. Market-reference freshness and incomplete coverage are shown with the figures.
+Portfolio value and net P&L over time, holdings, cash by account, realized and unrealized P&L, allocation, upcoming resolutions and recent transactions, in USD, EUR or GBP. Every figure shows its data freshness, and the tracker reports whether current quotes are complete.
 
 ### Analytics
 
-Review flow-adjusted performance, returns, drawdowns, period comparisons, composition, historical allocation, attribution and trading research, including cohorts, trade distributions and calibration where evidence permits. Where enabled, compare portfolio time-weighted returns with up to four external asset price series. Research results depend on eligible records and sample size.
+Flow-adjusted time-weighted returns, drawdowns, daily, weekly and monthly realized P&L calendars, and period comparisons. Also: closed-position lifecycle with a Position DeepDive and transaction inspection, trading statistics (win rate, profit factor, streaks), P&L attribution, trading cohorts and scatter analysis, composition and historical allocation, calibration and weighted overlap. **Benchmark comparison:** compare the portfolio with up to four crypto or tokenized assets from CoinGecko.
 
 ### Risk
 
-Inspect concentration and exposure by event, category, platform, account and other supported dimensions; review overlap, qualified event relationships, observed liquidity, aligned historical correlation and conditional settlement outcomes. In portfolio Risk, only reviewed settlement evidence constrains feasible outcomes; hypothetical constraints apply only inside their scenario. These calculations describe exposures and assumptions; they are not probability forecasts.
+Concentration by event, category, platform and account; exposure overlap; resolution calendar; settlement analysis with a downside ladder and outcome payoffs; liquidity and aligned historical correlation. Only reviewed settlement evidence constrains feasible outcomes. These figures describe exposure, not probabilities.
 
 ### Scenario Lab
 
-Build portfolio-based or independent hypothetical portfolios, then Build, Analyze and Compare them with explicit funding, price and fee assumptions. Supported environments can save scenarios and convert eligible scenarios to Paper portfolios. Historical Replay is available when the required market history exists. Scenario results are hypothetical and never place orders.
+Modify the current portfolio, build a hypothetical one from scratch with virtual funds, or run a Historical Replay against past markets and their recorded outcomes. Analyze and compare scenarios, including multi-venue bundles, with explicit funding, price and fee assumptions. Results are hypothetical and never place orders.
 
-### Product screenshots
+### Screenshots
 
-The existing captures below show the labelled Sample portfolio. Their values are sample data and are not the current hosted market references.
+Production public demo, 15 December 2026. The Sample portfolio's trades are simulated; market prices and benchmark prices are real.
 
 <p align="center">
-  <img src="docs/review/scenario-workspace/after-overview-1440.jpg" alt="Overview for a labelled Sample portfolio; sample values, not current live prices" width="49%" />
-  <img src="docs/review/intelligence/analytics-returns-1440.jpg" alt="Analytics returns view for a labelled Sample portfolio; sample values" width="49%" />
+  <img src="docs/screenshots/readme/1-overview.jpg" alt="Overview of the Sample portfolio across Polymarket, Kalshi, Jupiter and Hyperliquid" width="49%" />
+  <img src="docs/screenshots/readme/2-analytics-benchmarks.jpg" alt="Analytics Performance comparing the portfolio return with Bitcoin, Ethereum and Solana, with statistics and CoinGecko attribution" width="49%" />
+  <img src="docs/screenshots/readme/3-risk.jpg" alt="Risk: capital committed, event concentration and concentration profile" width="49%" />
+  <img src="docs/screenshots/readme/4-scenario-lab.jpg" alt="Scenario Lab start: modify the portfolio, build from scratch or run a Historical Replay" width="49%" />
 </p>
 
-## Market Data and Integrations
+## Supported Venues and Data Sources
 
-Scevia supports market-data workflows for **Polymarket**, **Kalshi**, **Jupiter Prediction** and **Hyperliquid outcome markets**. Coverage varies by provider, market family and evidence source; current references, history, liquidity and account tracking are not available for every market or venue.
+| Venue | Market data in Scevia |
+|---|---|
+| **Polymarket** | Markets, CLOB midpoints and books, Polygon settlement evidence |
+| **Kalshi** | Markets, order books, settlements |
+| **Jupiter Prediction** (Solana) | Markets, books, Solana on-chain evidence through Helius |
+| **Hyperliquid** outcome markets | Outcome markets and books |
 
-Market venues and data-acquisition providers are distinct. Scevia uses native venue interfaces and configured acquisition providers such as Predexon and Prediction.com where their specific capabilities are enabled. Helius supplies Solana account and transaction evidence; it is not a prediction-market price source. CoinGecko supplies external asset references and benchmarks, not prediction-contract prices or settlement outcomes. The backend preserves source, venue, native identity, denomination and observation time so these data roles are not conflated.
+Coverage varies by market family and evidence source. Venues and data providers are kept distinct: Helius supplies Solana transaction evidence, not prices; CoinGecko supplies benchmark asset prices and some stablecoin FX references, not prediction-contract prices, executions or settlement outcomes. Every observation keeps its source, venue, native identity, denomination and time.
 
-Account tracking is provider-specific. Some workflows use public wallet records, supported account APIs, imports or manual records; Scevia does not claim universal automatic account reconciliation. Provider capabilities and configuration determine which operations are available.
+## What Was Built Between December 1 and 15, 2026
 
-## How Solana Is Used
+Scevia existed before December. Between 24 and 27 November 2026 it had a frontend prototype with a design system, and a backend foundation: accounting and CSV import, analytics and event risk, a scenario engine, a historical replay engine, and initial Polymarket and Kalshi read-only integrations. The work below was built between 5 and 15 December; the Git history has no commits from 1 to 4 December.
 
-Scevia includes Jupiter prediction-market discovery and account-data workflows, with Solana identity and transaction evidence for supported instruments. Eligible position and transaction acquisition depends on the account type, exact market mapping and configured source capabilities; no signing key or trade permission is requested.
+- **5–6 December: multi-venue architecture and research workspace.** A provider-aware venue registry with data-driven presentation and canonical market identity. Jupiter Prediction and Solana evidence (Helius, chain-verified fills and payouts), Hyperliquid outcome books and JUPUSD FX references. A time-aware chart base with an integrated Performance report; P&L attribution, trading cohorts, scatter analysis and cohort matrices; Risk concentration and settlement analysis.
+- **6 December: authoritative backend pages.** The frontend reads the backend's portfolio endpoints, with unified pages, responsive layout and consistent interactions.
+- **7–8 December: four-venue portfolio intelligence.** Polymarket, Kalshi, Jupiter and Hyperliquid in one portfolio, with consolidated multi-currency reporting. Portfolio management and record workflows; Composition Explorer, weighted overlap, calibration, correlation and trading research. Backend-powered Scenario Lab and Historical Replay with virtual funding, Paper portfolios, and a validated four-venue Sample.
+- **9–10 December: public read-only deployment.** Railway hosting with an enforced read-only demo. Hosted performance and reliability: shared caching, request coalescing, compression, batching and progressive loading. Multi-venue scenario evaluation, comparison and independent research examples.
+- **10 December: CoinGecko portfolio benchmarking (new).** The feature built for the CoinGecko track. Searchable CoinGecko asset identities and up to four benchmarks; portfolio time-weighted return aligned with asset price returns; excess return, drawdown and volatility; coverage-aware comparison that suggests a common period when history is missing.
+- **10–15 December: portfolio intelligence and continuous tracking.** Closed-position lifecycle, expanded trading statistics, daily and weekly realized P&L, Position DeepDive and transaction inspection. Continuous market and FX tracking with freshness monitoring and automatic recovery. Reporting-currency consistency, longer historical analysis, accurate weighted-overlap visualization and usability polish.
+- **15 December: submission readiness.** CoinGecko attribution on every surface that shows CoinGecko data.
 
-JUPUSD balances remain in their native denomination; consolidated reporting converts them only when an eligible FX reference is available. Solana-derived positions and history can participate in the same portfolio accounting, analytics and research as supported markets on other venues. The Jupiter and Solana adapters are in [`backend/src/providers/jupiter`](backend/src/providers/jupiter) and [`backend/src/providers/solana`](backend/src/providers/solana).
-
-This is prediction-market portfolio analysis, not perpetual-futures trading or an execution interface. Solana market observations, collateral FX and verified on-chain evidence remain separate kinds of evidence.
+Dates follow the commit history (UTC+8). Details and records: [`docs/HACKATHONS.md`](docs/HACKATHONS.md).
 
 ## How CoinGecko API Is Used
 
-CoinGecko supports several parts of Scevia: searchable external portfolio benchmarks, historical asset-price context, eligible stablecoin and collateral FX references, and underlying-asset context where supported. Benchmarking is one optional capability within Analytics → Performance, not the purpose of the whole product.
+**Portfolio benchmarking (built 10 December 2026).** In Analytics → Performance, users compare the portfolio with up to four assets at once:
 
-In the Performance report, users can select up to four assets by CoinGecko ID, so shared tickers remain distinct. Scevia compares the portfolio's backend-calculated time-weighted return with each asset's price return over aligned dates and reporting currency. It reports excess return, drawdown and volatility only when the observations and duration support those calculations. These are price returns, not total returns; tokenized securities remain distinct from their underlying assets. Missing observations are gaps, not interpolated prices.
+- **Search and identity:** assets are chosen by CoinGecko ID (`/search`, `/coins/markets` for suggestions, `/coins/{id}` for identity and categories), so shared tickers stay distinct and tokenized securities are labelled.
+- **Historical prices:** `/coins/{id}/market_chart/range` in bounded windows, in the reporting currency.
+- **Comparison:** the portfolio's backend-calculated time-weighted return against each asset's price return over aligned dates, with excess return, maximum drawdown and annualized volatility where the observations support them. Missing observations are gaps, never interpolated; the product suggests a common period instead.
 
-The API key stays server-side. Search and history acquisition are bounded and cached, and the product displays required attribution. CoinGecko spot prices do not substitute for prediction-market contract prices or settlement evidence. **Data provided by [CoinGecko](https://www.coingecko.com/en/api).** See [`backend/docs/BENCHMARKS.md`](backend/docs/BENCHMARKS.md) for endpoint usage, methodology, provider budgets, authorization gates and reconciliation.
+Scevia endpoints: `GET /v1/benchmarks/search` and `GET /v1/portfolios/:id/analytics/benchmark-comparison`. Methodology: [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md#benchmark-comparison); endpoints, caching, budgets and acceptance: [`backend/docs/BENCHMARKS.md`](backend/docs/BENCHMARKS.md).
 
-The searchable benchmark comparison was added as a distinct feature on 10–11 December 2026 in [PR #25](https://github.com/chin0312/scevia/pull/25); the rest of Scevia's portfolio and research workspace predates that feature. See [`docs/HACKATHONS.md`](docs/HACKATHONS.md) for the dated development and competition record.
+**Stablecoin and collateral FX.** Where eligible, CoinGecko token prices supply the pUSD (Polygon) and JUPUSD (Solana) to USD references used for consolidated reporting. Settings › Rates in use shows each rate's source.
 
-The production capability endpoint reported CoinGecko benchmarks enabled for up to four assets when checked on 11 December 2026. Hosted availability remains controlled by the server-side authorization setting and may change independently of this README.
+**Credentials and budgets.** The API key stays on the server. Search and history are cached and run within request budgets, and each use is enabled by its own server-side authorization setting. CoinGecko prices are never used as prediction-contract prices, executions or settlement outcomes.
+
+Data provided by [CoinGecko](https://www.coingecko.com/en/api).
+
+## How Solana Is Used
+
+- **Jupiter Prediction:** market discovery, books and outcome identity for Jupiter's prediction markets, keyed by their Solana market and outcome-token identities.
+- **Verified on-chain evidence:** Solana transactions read through Helius verify fills, payouts and lost positions at finalized commitment.
+- **Cross-platform analysis:** Jupiter positions take part in the same accounting, analytics, risk and scenarios as Polymarket, Kalshi and Hyperliquid positions (Jupiter positions are part of the public Sample).
+- **JUPUSD:** balances stay in their native denomination and are converted for reporting only with an eligible, qualified FX reference.
+
+Implemented in [`backend/src/providers/jupiter`](backend/src/providers/jupiter) and [`backend/src/providers/solana`](backend/src/providers/solana). Connecting a personal Solana wallet is under development and not available in the public demo; Scevia never asks for a key or signature. This is prediction-market portfolio analysis, not perpetual-futures trading or execution.
 
 ## Architecture and Tech Stack
 
@@ -132,6 +165,7 @@ For the authorized captured Sample and its PostgreSQL evidence, follow [`docs/DE
 - [Design principles](DESIGN.md) and [component inventory](design-system/components.md)
 - [Calculation methodology](docs/METHODOLOGY.md)
 - [Current development status and limitations](docs/DEVELOPMENT.md)
+- [Continuous tracking](backend/docs/CONTINUOUS_TRACKING.md)
 - [CoinGecko benchmark integration](backend/docs/BENCHMARKS.md)
 - [Local Sample runbook](docs/DEMO_RUNBOOK.md)
 - [Backend API and development setup](backend/README.md)
