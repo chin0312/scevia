@@ -39,7 +39,7 @@ let searchRetries = 0
 const pageErrors: string[] = []
 /** The page's own backend answers for the figures journeys compare against (latest per route). */
 const bodies = new Map<string, any>() // eslint-disable-line @typescript-eslint/no-explicit-any
-const KEEP = /tracking\/valuation|analytics\/performance|analytics\/reporting-performance|analytics\/overlap|accounting\/position-detail|accounting\/records$|analytics\/trade-research$|scenarios\/evaluate$|replays\/evaluate$/
+const KEEP = /tracking\/valuation|analytics\/performance|analytics\/reporting-performance|analytics\/overlap|accounting\/position-detail|accounting\/records$|analytics\/trade-research$|scenarios\/evaluate$|replays\/evaluate$|analytics\/settlement$/
 /** Every reporting-performance answer with its query (the page asks for several cutoffs and periods). */
 const reports: { asOf: string; from: string; body: any }[] = [] // eslint-disable-line @typescript-eslint/no-explicit-any
 /** Allocation-history and aligned-history answers with their queries. */
@@ -720,7 +720,7 @@ journey(24, 'Construct an independent Historical Replay', 'POST simulations/:c/r
   // Fund first: an added position joins the funding for its venue.
   await rp.getByLabel('Funding 1 venue').selectOption('hyperliquid')
   await rp.getByLabel(/Funding 1 starting capital/).fill('500')
-  const hold = rp.getByRole('button', { name: /^\+ BTC-USDC/ }).first()
+  const hold = rp.getByRole('button', { name: /^\+ BTC touches/ }).first()
   await expect(hold).toBeVisible({ timeout: 30_000 })
   await hold.click()
   await expect(rp.getByLabel(/^Funding \d venue/)).toHaveCount(1)
@@ -764,7 +764,7 @@ journey(25, 'Evaluate, save, reopen and compare frozen Replays', 'POST replays, 
   await row.getByRole('checkbox').check(); await copy.getByRole('checkbox').check()
   await rp.getByRole('button', { name: /^Compare 2 replays/ }).click()
   await expect(rp.getByRole('table', { name: 'Replay comparison' })).toBeVisible({ timeout: 20_000 })
-  await rowAction(copyName, 'Delete…')
+  await copy.getByRole('button', { name: 'Delete…' }).click()
   await page.getByRole('dialog').getByRole('button', { name: 'Delete replay' }).click()
   await expect(copy).toBeHidden({ timeout: 20_000 })
   const names = (await api<{ items: { name: string }[] }>('GET', `simulations/${state.collection}/replays`)).body.items.map((x) => x.name)
@@ -839,8 +839,11 @@ journey(32, 'One platform scope shared across pages', 'GET analytics/exposure, a
   await expect(scope().getByRole('radio', { checked: true })).toHaveText(/^All\s*\d*$/)
   // Platform-first: All and the four venues, each with its official mark and its open-position count.
   for (const v of ['Polymarket', 'Kalshi', 'Jupiter', 'Hyperliquid']) await expect(scopeRadio(v).locator('svg')).toHaveCount(1)
-  const assets = new Set((await main().locator('#holdings table tbody tr').allInnerTexts()).flatMap((t) => t.match(/\b(USDC|JUPUSD|USD)\b/g) ?? []))
-  expect([...assets].sort()).toEqual(['JUPUSD', 'USD', 'USDC'])
+  // One reporting currency: every row is valued in it, and the rows span all four venues.
+  const rows = await main().locator('#holdings table tbody tr').allInnerTexts()
+  const venues = new Set(rows.flatMap((t) => t.match(/\b(Polymarket|Kalshi|Jupiter|Hyperliquid)\b/g) ?? []))
+  expect([...venues].sort()).toEqual(['Hyperliquid', 'Jupiter', 'Kalshi', 'Polymarket'])
+  for (const t of rows) expect(t).not.toMatch(/\b(USDC|JUPUSD|PUSD)\b/)
   const n = Number((await scopeRadio('Hyperliquid').innerText()).match(/(\d+)\s*$/)![1])
   await scopeRadio('Hyperliquid').click()
   await expect(main().locator('#holdings table tbody tr')).toHaveCount(n)
@@ -852,7 +855,7 @@ journey(32, 'One platform scope shared across pages', 'GET analytics/exposure, a
   await scopeRadio('All').click()
   await go('Overview')
   await expect(main().locator('#holdings table tbody tr')).toHaveCount(state.holdings!)
-  return { status: 'pass', evidence: 'genuine', assertion: `all ${state.holdings} holdings across four venues and three assets; Hyperliquid chosen on Overview (${n} holdings, no Polymarket USDC) carries to Risk, and back to All` }
+  return { status: 'pass', evidence: 'genuine', assertion: `all ${state.holdings} holdings across four venues in one reporting currency; Hyperliquid chosen on Overview (${n} holdings, no Polymarket USDC) carries to Risk, and back to All` }
 })
 
 journey(33, 'Recently closed positions and activity', 'GET tracking/valuation, accounting/records', async () => {
@@ -880,9 +883,14 @@ journey(34, 'Whole-portfolio event concentration in USD', 'GET analytics/allocat
   const shown = await tile(main(), 'Largest single event').innerText()
   expect(shown).toBe((Number(top.weight) * 100).toFixed(1) + '%')
   await expect(main().locator('#conc .conc-stats')).toContainText(`Effective events${Number(conc.effectiveExposures).toFixed(1)}`)
-  // Settlement stays per asset: the card offers one settlement asset at a time, never a cross-asset payout.
-  for (const x of ['JUPUSD', 'USD', 'USDC']) await expect(main().locator('#settlement').getByRole('radiogroup', { name: 'Settlement asset' }).getByRole('radio', { name: x, exact: true })).toBeVisible()
-  return { status: 'pass', evidence: 'genuine', assertion: `largest event ${shown} and ${Number(conc.effectiveExposures).toFixed(1)} effective events equal the backend's USD concentration; settlement per asset` }
+  // Whole-portfolio settlement follows the backend: outcomes only when every position's outcome rule applies,
+  // otherwise an explanation and no partial portfolio payout.
+  const settle = bodies.get('analytics/settlement|')
+  expect(settle?.result?.status, 'the page read the whole-portfolio settlement').toBeTruthy()
+  const exact = settle.result.status === 'exact'
+  await expect(main().locator('#settlement')).toHaveCount(exact ? 1 : 0)
+  await expect(main().locator('#settlement-area').getByText(/^Portfolio settlement needs outcome rules/)).toHaveCount(exact ? 0 : 1)
+  return { status: 'pass', evidence: 'genuine', assertion: `largest event ${shown} and ${Number(conc.effectiveExposures).toFixed(1)} effective events equal the backend's USD concentration; settlement ${exact ? 'outcomes shown (backend exact)' : `narrowed with an explanation (backend ${settle.result.reason})`}` }
 })
 
 journey(35, 'Archival correlation of a held and a closed outcome', 'POST market-references/aligned (custom window)', async () => {
@@ -892,7 +900,7 @@ journey(35, 'Archival correlation of a held and a closed outcome', 'POST market-
   await card.getByRole('radio', { name: 'Custom window' }).click()
   await card.getByLabel('From (UTC)').fill('2026-12-04T10:00')
   await card.getByLabel('Through (UTC)').fill('2026-12-06T16:00')
-  const want = [/perpetual mark touches 55000 .*\(YES\)/, /Bitcoin dip to \$40,000 .*\(YES\)/]
+  const want = [/BTC touches 55,000 .*\(YES\)/, /Bitcoin dip to \$40,000 .*\(YES\)/]
   const labels = card.locator('label:has(input[type=checkbox])')
   await expect(labels.filter({ hasText: 'closed position' }).first()).toBeVisible({ timeout: 20_000 })
   for (let i = 0; i < await labels.count(); i++) {

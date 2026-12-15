@@ -29,7 +29,7 @@ export const historyInput = z.object({ instrumentId: z.uuid(), from: iso, throug
   /** Archive resolution: daily closes (default) or hourly closes for the trailing-48-hour hourly analysis. */
   granularity: z.enum(['day', 'hour']).optional() }).strict()
 export type HistoryInput = z.infer<typeof historyInput>
-export type AcquireHistory = (input: HistoryInput) => Promise<{ nextCursor: string | null; observations: unknown[]; coverage: string; truncated: boolean }>
+export type AcquireHistory = (input: HistoryInput) => Promise<{ nextCursor: string | null; observations: unknown[]; coverage: string; truncated: boolean; archiveAnswersEmptyHours?: boolean }>
 
 export function registerMarketReferences(app: FastifyInstance, db: Database,
   kalshi?: Pick<KalshiMarketDataService, 'historicalPrices'>, polymarket?: Pick<PolymarketMarketDataService, 'priceHistory'>, manifold?: ManifoldMarketData, hyperliquid?: HyperliquidOutcomes, router?: MarketRouter,
@@ -381,6 +381,9 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
         retrievedAt: last.retrievedAt.toISOString(), revision: last.revision,
       })).toString('base64url')
     }
+    // Only archives that publish a close for every traded hour (Kalshi native candlesticks, Hyperliquid candles) answer
+    // for an hour without one. An aggregator page or a sampled price history can be empty because of a coverage gap.
+    const archiveAnswersEmptyHours = !aggregate && (venue === 'kalshi' || venue === 'hyperliquid')
     const missingHourlyCloses = hyperliquidWindow ? Array.from({ length: expectedCloses },
       (_, index) => new Date(lastHourlyClose - index * hour).toISOString())
       .filter((at) => !page.some((point) => point.effectiveAt.toISOString() === at)) : []
@@ -392,6 +395,7 @@ export function registerMarketReferences(app: FastifyInstance, db: Database,
         queriedRange: { from: new Date(archiveFrom), through: new Date(queryThrough) },
         partialCoverage: aggregate || nextCursor !== null || missingHourlyCloses.length > 0, missingHourlyCloses } : {}),
       ...(venue === 'jupiter' ? { valuation: lastTradeDescription } : {}),
+      archiveAnswersEmptyHours,
       cached: Boolean(cached && Date.now() - cached.retrievedAt.getTime() <= 3_600_000), nextCursor, observations: page,
       truncated: observations.length > 500 || nextCursor !== null }
   }

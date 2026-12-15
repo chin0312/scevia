@@ -2,7 +2,7 @@
    leaves the test: a fake transport answers by route and records what was sent. */
 import { describe, expect, it } from 'vitest'
 import { backendMarketCatalog, idVenue } from './marketCatalog'
-import { clearInstrumentCache, describeInstruments } from './instruments'
+import { clearInstrumentCache, describeInstruments, portfolioInstrumentMarkets } from './instruments'
 import { addManualRecord, confirmManualRecord, listAccounts, listRecords, previewManualRecord, readRecord } from './records'
 import { liveWorkspaceService } from '../liveWorkspace'
 
@@ -195,6 +195,18 @@ describe('instrument descriptions', () => {
     const got2 = await describeInstruments([B], transport, { portfolioId: 'p', accountOf: () => ACC, marketOf: (id) => (id === B ? M : null) })
     expect(got2.get(B)).toMatchObject({ title: 'BTC touches 55000', outcome: 'NO' })
     expect(sent.slice(before).some((x) => x.path.includes('instrument-catalog'))).toBe(false)
+  })
+
+  it('resolves instruments held earlier through the portfolio catalog when the workspace read no attribution', async () => {
+    clearInstrumentCache()
+    const M = '44444444-4444-4444-8444-444444444444', K = '77777777-7777-4777-8777-777777777777'
+    const { transport, sent } = fake({ 'portfolios/p/accounting/instrument-catalog': { body: { items: [{ instrumentId: A, marketId: M }] } } })
+    const got = await portfolioInstrumentMarkets('p', [A, B, C], new Map([[B, K]]), '2026-12-15T00:00:00Z', transport)
+    // B comes from what the workspace read; A from the catalog; C has no catalog market and is left out (never guessed).
+    expect([...got]).toEqual([[B, K], [A, M]])
+    const reads = sent.filter((x) => x.path.startsWith('portfolios/p/accounting/instrument-catalog'))
+    expect(reads).toHaveLength(1)
+    expect(reads[0].path).not.toContain(B)
   })
 })
 

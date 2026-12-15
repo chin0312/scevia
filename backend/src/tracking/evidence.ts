@@ -1,5 +1,5 @@
 import { lifecycleAt } from './lifecycle.js'
-import { and, or, desc, eq, gt, inArray, lte, notInArray, sql } from 'drizzle-orm'
+import { and, or, desc, eq, gt, inArray, isNull, lte, ne, notInArray, sql } from 'drizzle-orm'
 import { Decimal } from 'decimal.js'
 import { canonicalInstrumentKeys, instrumentKey } from '../analytics/scope.js'
 import type { Evidence } from '../accounting/model.js'
@@ -183,6 +183,8 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
       status: historyRecoveryJobs.status, completedAt: historyRecoveryJobs.completedAt }).from(historyRecoveryJobs)
       .where(and(inArray(historyRecoveryJobs.instrumentId, [...scoped.keys()]), inArray(historyRecoveryJobs.kind, ['market_daily', 'market_hourly']),
         inArray(historyRecoveryJobs.status, ['complete', 'exhausted']), lte(historyRecoveryJobs.rangeFrom, new Date(cutoff)),
+        // An empty answer from a source whose archive can't vouch for its coverage is not a check.
+        or(isNull(historyRecoveryJobs.lastFailure), ne(historyRecoveryJobs.lastFailure, 'provider_coverage_unverified')),
         retrospective ? undefined : lte(historyRecoveryJobs.completedAt, new Date(cutoff)))).limit(20_000)
     for (const check of checks) {
       for (const scope of scoped.get(check.instrument!)?.values() ?? []) {

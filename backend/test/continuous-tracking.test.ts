@@ -5,6 +5,7 @@ import { createDatabase, type Database } from '../src/db/client.js'
 import { runMigrations } from '../src/db/migrate.js'
 import { events, fxReferences, historyRecoveryJobs, instruments, marketLifecycleEvidence, marketTracking, markets, portfolios, sharedMarketObservations, users } from '../src/db/schema.js'
 import { trackedDemoCapture } from '../src/tracking/demand.js'
+import { sharedTrackingEvidence } from '../src/tracking/evidence.js'
 import { assertSafeTestDatabaseUrl } from '../scripts/safety.js'
 import { loadConfig } from '../src/config.js'
 import { FxCollector, fxCadence, type FxSource } from '../src/fx/collector.js'
@@ -520,13 +521,35 @@ dbDescribe('durable recovery and layered retention', () => {
       expect(input.granularity).toBe('hour')
       await database.insert(sharedMarketObservations).values([0, 1, 2, 4, 5, 6, 7, 8].map((h) =>
         observe(instrument.id, `2026-12-14T0${h}:59:59Z`, '0.55', 'historical_close')))
-      return { nextCursor: null, observations: [], coverage: 'observations_only', truncated: false }
+      return { nextCursor: null, observations: [], coverage: 'observations_only', truncated: false, archiveAnswersEmptyHours: true }
     })
     while (await runRecoveryJob(database, { acquireHistory: history }, new AbortController().signal, due())) { /* drain */ }
     expect((await database.select().from(historyRecoveryJobs))[0]).toMatchObject({ status: 'complete', remainingDays: 1, lastFailure: 'provider_published_no_close' })
     // The hour without a published close is checked: detection doesn't ask the provider again.
     expect(await detectHourlyGaps(database, rows, asOf)).toMatchObject({ missingDays: 0, enqueued: 0 })
     expect(history).toHaveBeenCalledTimes(1)
+  })
+
+  it('never reads an empty answer from a source without complete hourly archive semantics as an hour without trading', async () => {
+    const { instrument } = await seedMarket()
+    const asOf = '2026-12-14T12:30:00Z'
+    const rows = evidence([{ type: 'buy', timestamp: '2026-12-10T10:00:00Z', instrument: instrument.id, canonicalInstrumentId: instrument.id, quantity: '10', price: '0.4' }])
+    const quoted = Array.from({ length: 48 }, (_, index) => Date.parse('2026-12-12T12:00:00Z') + index * 3_600_000 + 60_000)
+      .filter((time) => time < Date.parse('2026-12-14T00:00:00Z') || time >= Date.parse('2026-12-14T09:00:00Z'))
+    await database.insert(sharedMarketObservations).values(quoted.map((time) => observe(instrument.id, new Date(time).toISOString(), '0.5')))
+    expect(await detectHourlyGaps(database, rows, asOf)).toMatchObject({ missingDays: 9, enqueued: 1 })
+    // An aggregator page (or a sampled price history) that is empty may be a coverage gap, not proof of no trading.
+    const history = vi.fn(async () => ({ nextCursor: null, observations: [], coverage: 'unavailable', truncated: false, archiveAnswersEmptyHours: false }))
+    while (await runRecoveryJob(database, { acquireHistory: history }, new AbortController().signal, due())) { /* drain */ }
+    expect((await database.select().from(historyRecoveryJobs))[0]).toMatchObject({ status: 'exhausted', remainingDays: 9, lastFailure: 'provider_coverage_unverified' })
+    // The hours stay missing (never "checked"), so they remain provisional and are asked for again after the backoff.
+    expect(await detectHourlyGaps(database, rows, asOf)).toMatchObject({ missingDays: 9 })
+    const checks = async () => (await sharedTrackingEvidence(database, rows, asOf, undefined, null, [], true)).evidence
+      .filter((row) => 'marketReference' in row && row.marketReference?.method === 'archive_checked')
+    expect(await checks()).toHaveLength(0)
+    // The same empty range from an archive that publishes every traded hour is a check.
+    await database.update(historyRecoveryJobs).set({ lastFailure: 'provider_published_no_close', status: 'complete' })
+    expect(await checks()).toHaveLength(1)
   })
 
   it('reports readiness from held instruments, tracking demand and every instrument ever held', async () => {

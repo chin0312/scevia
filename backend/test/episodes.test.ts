@@ -465,6 +465,61 @@ it('reconciles signed net P&L by UTC date and period, including missing adjacent
   expect(result.year?.map((row) => [row.period, row.amount])).toEqual([['2025', '0.19'], ['2026', '-0.1']])
 })
 
+describe('intraday realized points', () => {
+  const identity = (_asset: string, _at: string, value: string | null) => value
+  const t = (day: number, hour: number, minute = 0) => `2026-11-${String(day).padStart(2, '0')}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00.000Z`
+  const trades = [
+    ev(buy('a-open', t(2, 1), 'A', '100', '0.4')),
+    ev(buy('b-open', t(2, 2), 'B', '100', '0.5')),
+    ev(buy('c-open', t(2, 3), 'C', '100', '0.25')),
+    ev(sell('a-part', t(3, 22, 15), 'A', '40', '0.6')), // partial exit before midnight: +8
+    ev(sell('a-rest', t(4, 0, 45), 'A', '60', '0.6')), // full exit after midnight: +12
+    ev(sell('b-one', t(4, 9), 'B', '50', '0.7')), // two postings in one hour of one day: +10, +5
+    ev(sell('b-two', t(4, 9, 30), 'B', '50', '0.6')),
+    ev({ id: 'c-settle', timestamp: t(4, 14), type: 'settlement', instrument: 'C', quantity: '100', price: '1' }), // +75
+  ]
+  const from = t(3, 18), asOf = t(4, 18)
+
+  it('stamps each realized posting at its own time while daily points keep end-of-day stamps', () => {
+    const { state } = run(trades, asOf)
+    const result = cumulativeTradingRealized(state, { from, asOf, translate: identity })
+    expect(result.amount).toBe('110')
+    expect(result.intraday).toEqual([
+      { at: from, amount: '0', missing: 0 },
+      { at: t(3, 22, 15), amount: '8', missing: 0 },
+      { at: t(4, 0, 45), amount: '20', missing: 0 },
+      { at: t(4, 9), amount: '30', missing: 0 },
+      { at: t(4, 9, 30), amount: '35', missing: 0 },
+      { at: t(4, 14), amount: '110', missing: 0 },
+      { at: asOf, amount: '110', missing: 0 },
+    ])
+    expect(result.points).toEqual([
+      { at: from, amount: '0', missing: 0 },
+      { at: '2026-11-03T23:59:59.999Z', amount: '8', missing: 0 },
+      { at: asOf, amount: '110', missing: 0 },
+    ])
+    // Daily, weekly and monthly aggregation is unchanged.
+    expect(result.months).toEqual([{ month: '2026-11', amount: '110' }])
+  })
+
+  it('carries an untranslatable posting as missing from its own time', () => {
+    const { state } = run(trades, asOf)
+    const translate = (asset: string, at: string, value: string | null) => value === '5' ? null : identity(asset, at, value)
+    const result = cumulativeTradingRealized(state, { from, asOf, translate })
+    expect(result).toMatchObject({ amount: '105', missing: 1 })
+    expect(result.intraday.slice(3, 6)).toEqual([
+      { at: t(4, 9), amount: '30', missing: 0 },
+      { at: t(4, 9, 30), amount: '30', missing: 1 },
+      { at: t(4, 14), amount: '105', missing: 1 },
+    ])
+  })
+
+  it('has no intraday series when there is no daily series', () => {
+    const { state } = run([ev(buy('only', t(2, 1), 'A', '10', '0.4'))], asOf)
+    expect(cumulativeTradingRealized(state, { from, asOf, translate: identity })).toMatchObject({ points: [], intraday: [] })
+  })
+})
+
 describe('trade-derived results without a cash-account history', () => {
   const trades = [
     ev(buy('a-open', at(2, 1), 'A', '100', '0.4')),
@@ -506,7 +561,8 @@ describe('trade-derived results without a cash-account history', () => {
     for (const trades of [[], [entry]]) {
       const complete = replayAccounting([...declared, ...trades], asOf)
       expect(cumulativeTradingRealized(complete, options)).toEqual({
-        amount: '0', known: 0, missing: 0, attribution: { exits: '0', grossExits: '0', exitFees: '0', otherRealized: '0' }, points: [{ at: openedAt, amount: '0', missing: 0 }, { at: asOf, amount: '0', missing: 0 }], months: [],
+        amount: '0', known: 0, missing: 0, attribution: { exits: '0', grossExits: '0', exitFees: '0', otherRealized: '0' }, points: [{ at: openedAt, amount: '0', missing: 0 }, { at: asOf, amount: '0', missing: 0 }],
+        intraday: [{ at: openedAt, amount: '0', missing: 0 }, { at: asOf, amount: '0', missing: 0 }], months: [],
       })
       expect(cumulativeTradingRealized(complete, { ...options, from: '2026-10-31T00:00:00.000Z' }).amount).toBeNull()
     }

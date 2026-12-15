@@ -22,7 +22,7 @@ import type { Exposure, InstrumentRow } from '../../data/live/contracts'
 import { allocationPositionKey, readAllocation } from '../../data/live/allocationHistory'
 import { LiveOverlap, type ClosedRef, type ComparablePortfolio } from './Overlap'
 import { readJointSettlement } from '../../data/live/settlement'
-import { marketsFromScopes } from '../../data/live/instruments'
+import { marketsFromScopes, portfolioInstrumentMarkets } from '../../data/live/instruments'
 import { useActiveWorkspace } from '../../lib/workspaceContext'
 import { LiveNotices, Unavailable, contract, day, heldTitle, instant, marketTitle, num, pricePlaces, reporting, useBareEventNames, useLive, useRead, useReportingValuation, useScope, venueName } from './common'
 
@@ -222,8 +222,12 @@ export default function LiveRisk() {
   const BUCKETS: [string, (d: number | null) => boolean][] = [['Within 30 days', (d) => d != null && d <= 30], ['31 to 90 days', (d) => d != null && d > 30 && d <= 90], ['91 to 365 days', (d) => d != null && d > 90 && d <= 365], ['Later', (d) => d != null && d > 365], ['No date', (d) => d == null]]
   const buckets = BUCKETS.map(([label, f]) => { const es = events.filter((e) => f(e.days)); return { label, es, cost: es.reduce((a, e) => a + (e.cost ?? 0), 0), incomplete: es.some((e) => e.cost === null), n: es.length } })
   const bTotal = buckets.reduce((a, b) => a + b.cost, 0)
-  const closed = useMemo((): ClosedRef[] => { const m = marketsFromScopes(live.scopes)
-    return live.valuation.holdings.flatMap((h) => ((!venue || h.venue === venue) && num(h.quantity) === 0 && m.get(h.instrument) ? [{ instrument: h.instrument, market: m.get(h.instrument)!, venue: h.venue }] : [])) }, [live, venue])
+  // Positions held earlier in scope, with their catalog markets (from the workspace's reads, else the portfolio's catalog).
+  const closedHeld = useMemo(() => live.valuation.holdings.filter((h) => (!venue || h.venue === venue) && num(h.quantity) === 0), [live, venue])
+  const closedMarkets = useRead(closedHeld.length ? JSON.stringify(['closed-markets', live.portfolioId, asOf, closedHeld.map((h) => h.instrument)]) : null,
+    () => portfolioInstrumentMarkets(live.portfolioId, closedHeld.map((h) => h.instrument), marketsFromScopes(live.scopes), asOf))
+  const closed = useMemo((): ClosedRef[] => { const m = closedMarkets.value
+    return m ? closedHeld.flatMap((h) => (m.get(h.instrument) ? [{ instrument: h.instrument, market: m.get(h.instrument)!, venue: h.venue }] : [])) : [] }, [closedHeld, closedMarkets.value])
   // Overlap spans every settlement asset of the selection, in the reporting currency.
   const overlapScopes = useMemo(() => live.scopes.flatMap((s) => (s.exposure.ok ? [{ asset: s.asset, exp: s.exposure.value }] : [])), [live])
   const failed = shown.filter((s) => !s.exposure.ok)

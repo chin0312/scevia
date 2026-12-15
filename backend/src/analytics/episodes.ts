@@ -399,10 +399,12 @@ function tradingHistoryCovers(state: State, from: string, through: string, asset
 export function cumulativeTradingRealized(state: State, options: { from: string; asOf: string; asset?: string | undefined; translate: Translate }) {
   let exitNet = zero(), exitGross: Dec | null = zero()
   const daily = new Map<string, { amount: InstanceType<typeof D>; known: number; missing: number }>()
+  const timed: { at: string; value: string | null }[] = []
   for (const posting of realizedPostings(state, { from: new Date(Date.parse(options.from) + 1).toISOString(), through: options.asOf, asset: options.asset, tradingOnly: true })) {
     if (posting.kind === 'execution') continue
     const row = daily.get(posting.day) ?? { amount: new D(0), known: 0, missing: 0 }
     const value = options.translate(posting.leg.asset, options.asOf, posting.realized)
+    timed.push({ at: posting.event.timestamp, value })
     if (value === null) row.missing++
     else {
       row.amount = row.amount.plus(value)
@@ -434,11 +436,23 @@ export function cumulativeTradingRealized(state: State, options: { from: string;
   const amount = known || verifiedNoRealization ? total.toFixed() : null
   const hasSeries = daily.size > 0 || verifiedNoRealization
   if (hasSeries && points.at(-1)?.at !== options.asOf) points.push({ at: options.asOf, amount, missing })
+  // The same cumulative total at each realized posting's own timestamp, for intraday (hourly) series: a sale at noon
+  // is realized at noon, not at the end of its UTC day.
+  const intraday: typeof points = hasSeries ? [{ at: options.from, amount: '0', missing: 0 }] : []
+  if (hasSeries) {
+    let running = new D(0), seen = 0, absent = 0
+    for (const row of timed.sort((left, right) => left.at.localeCompare(right.at))) {
+      if (row.value === null) absent++
+      else { running = running.plus(row.value); seen++ }
+      intraday.push({ at: row.at, amount: seen ? running.toFixed() : null, missing: absent })
+    }
+    if (intraday.at(-1)?.at !== options.asOf) intraday.push({ at: options.asOf, amount, missing })
+  }
   const attribution = amount !== null && !missing ? {
     exits: exitNet.toFixed(), grossExits: exitGross?.toFixed() ?? null,
     exitFees: exitGross?.minus(exitNet).toFixed() ?? null, otherRealized: total.minus(exitNet).toFixed(),
   } : null
-  return { amount, known, missing, points: hasSeries ? points : [], attribution,
+  return { amount, known, missing, points: hasSeries ? points : [], intraday, attribution,
     months: [...months].map(([month, row]) => ({ month, amount: row.missing ? null : row.amount.toFixed() })) }
 }
 

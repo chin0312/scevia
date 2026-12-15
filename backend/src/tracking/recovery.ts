@@ -432,6 +432,7 @@ export async function runRecoveryJob(db: Database, deps: { acquireHistory?: Acqu
   }
   try {
     let cursor = job.cursor ?? undefined
+    let archiveAnswered = true
     if (market) {
       if (!deps.acquireHistory) throw new HistoryRefusal(503, 'market_history_unconfigured')
       // Bounded pages per claim; a continuation is persisted so a restart resumes where it left off.
@@ -439,6 +440,7 @@ export async function runRecoveryJob(db: Database, deps: { acquireHistory?: Acqu
         const result = await deps.acquireHistory({ instrumentId: job.instrumentId!, from: new Date(job.rangeFrom.getTime() - 1).toISOString(),
           through: new Date(Math.min(job.rangeThrough.getTime(), Date.now() - 1000)).toISOString(), ...(cursor ? { cursor } : {}),
           ...(hourly ? { granularity: 'hour' as const } : {}) })
+        archiveAnswered &&= result.archiveAnswersEmptyHours === true
         const next = result.nextCursor && !result.nextCursor.startsWith('stored:') ? result.nextCursor : null
         cursor = next ?? undefined
         if (!next) break
@@ -451,12 +453,16 @@ export async function runRecoveryJob(db: Database, deps: { acquireHistory?: Acqu
     }
     const after = await countDays()
     const remaining = required.length - after
-    // An hourly archive answers for its whole range: an hour without a published close is an hour without trading, so
-    // the range is checked (complete), with the hours that had no close recorded.
-    const done = remaining === 0 || hourly && !cursor
+    // An hourly archive that publishes a close for every traded hour answers for its whole range: an hour without one
+    // is an hour without trading, so the range is checked (complete). Any other source's empty answer (an aggregator
+    // page, a sampled price history) proves nothing: the range stays exhausted as `provider_coverage_unverified`,
+    // retried with backoff, and is never an archive check for the carry-forward policy (tracking/evidence.ts).
+    const answered = hourly && !cursor && archiveAnswered
+    const done = remaining === 0 || answered
     await db.update(historyRecoveryJobs).set({ observationsBefore: before, observationsAfter: after, remainingDays: remaining,
       cursor: cursor ?? null, leaseToken: null, leaseUntil: null, updatedAt: new Date(), failures: 0, policy: RECOVERY_POLICY,
-      lastFailure: remaining === 0 ? null : hourly && !cursor ? 'provider_published_no_close' : cursor ? null : 'provider_history_incomplete',
+      lastFailure: remaining === 0 ? null : answered ? 'provider_published_no_close' : cursor ? null
+        : market && !archiveAnswered ? 'provider_coverage_unverified' : 'provider_history_incomplete',
       ...(done ? { status: 'complete', completedAt: new Date() } : cursor ? { status: 'pending', nextAttemptAt: new Date() }
         : { status: 'exhausted', completedAt: new Date() }) }).where(mine)
     return true

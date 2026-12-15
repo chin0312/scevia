@@ -1578,13 +1578,15 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           let realized = '0'
           let missing = 0
           netPoints.push({ at: from, amount: '0' })
-          // Daily closes; a period of up to two days (1D is the trailing 24 hours) uses hourly closes instead.
+          // Daily closes; a period of up to two days (1D is the trailing 24 hours) uses hourly closes instead, with
+          // realized postings recognized at their own timestamps rather than at the end of their UTC day.
           const stepMs = Date.parse(asOf) - Date.parse(from) <= 2 * dayMs ? 3_600_000 : dayMs
+          const realizedPoints = stepMs < dayMs ? tradingAmounts.intraday : tradingAmounts.points
           for (let close = (Math.floor(Date.parse(from) / stepMs) + 1) * stepMs - 1; close < Date.parse(asOf); close += stepMs) {
             const at = new Date(close).toISOString()
             if (at <= from) continue
-            while (tradingAmounts.points[realizedIndex] && tradingAmounts.points[realizedIndex]!.at <= at) {
-              const point = tradingAmounts.points[realizedIndex++]!
+            while (realizedPoints[realizedIndex] && realizedPoints[realizedIndex]!.at <= at) {
+              const point = realizedPoints[realizedIndex++]!
               realized = point.amount ?? realized
               missing = point.missing
             }
@@ -1613,9 +1615,10 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
             instrument: posting.leg.instrument ?? null, asset: posting.leg.asset, realized: posting.realized,
             reporting: latestTranslation(posting.leg.asset, asOf, posting.realized) })),
       } : null
+      const omitIntraday = ({ intraday: _intraday, ...rest }: NonNullable<typeof tradingAmounts>) => rest
       const tradingRealized = tradingAmounts && {
         ...(reconciliation ? { reconciliation } : {}),
-        ...tradingAmounts, valuationEvidenceMode: retrospective ? 'retrospective' : 'knowledge',
+        ...omitIntraday(tradingAmounts), valuationEvidenceMode: retrospective ? 'retrospective' : 'knowledge',
         unrealized, unrealizedChange: unrealizedChange?.toFixed() ?? null, net, netPoints, netCalendar: tradingNetCalendar(netPoints),
       }
       const direction = directionalEpisodeStatistics(closed)

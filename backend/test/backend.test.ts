@@ -1157,6 +1157,41 @@ describe('migrations and canonical persistence', () => {
     }
   })
 
+  it('recognizes realized P&L at the posting time in an hourly Net P&L series', async () => {
+    const app = await createTestApp()
+    const headers = { authorization: `Bearer ${TOKEN}` }
+    const portfolio = await app.inject({ method: 'POST', url: '/v1/portfolios', headers, payload: { name: 'Intraday net' } })
+    const base = '/v1/portfolios/' + portfolio.json().id
+    // Basis $40 (100 at 0.40), worth $50 at the period start, sold at noon for $60: realized +20, unrealized −10, net +10.
+    const csv = ['venue,account,id,timestamp,sequence,type,instrument,asset,quantity,price,amount,fee,fee_asset',
+      'independent,local,cash,2026-11-24T00:00:00Z,,opening_cash,,USD,,,100,,',
+      'independent,local,inventory,2026-11-24T00:00:00Z,,opening_inventory,,USD,,,,,',
+      'independent,local,entry,2026-11-24T10:00:00Z,,buy,intraday:yes,USD,100,0.40,,0,',
+      'independent,local,mark,2026-11-24T17:00:00Z,,mark,intraday:yes,USD,,0.50,,,',
+      'independent,local,exit-1,2026-11-25T12:00:00Z,,sell,intraday:yes,USD,40,0.60,,0,',
+      'independent,local,exit-2,2026-11-25T12:30:00Z,,sell,intraday:yes,USD,60,0.60,,0,'].join('\n')
+    const preview = await app.inject({ method: 'POST', url: base + '/imports/preview', headers, payload: { csv } })
+    expect(preview.statusCode, preview.body).toBe(200)
+    const { batchId, reviewRevision } = preview.json()
+    expect((await app.inject({ method: 'POST', url: base + '/imports/' + batchId + '/confirm?reviewRevision=' + reviewRevision, headers })).statusCode).toBe(200)
+    // A trailing 24 hours that crosses UTC midnight.
+    const query = new URLSearchParams({ from: '2026-11-24T18:00:00.000Z', asOf: '2026-11-25T18:00:00.000Z', asset: 'USD', currency: 'USD', translation: 'cutoff',
+      view: 'summary', valuationEvidenceMode: 'retrospective', netSeries: 'daily' })
+    const response = await app.inject({ method: 'GET', url: base + '/analytics/position-episodes?' + query, headers })
+    expect(response.statusCode, response.body).toBe(200)
+    const trading = response.json().tradingRealized
+    expect(trading).toMatchObject({ amount: '20', unrealizedChange: '-10', net: '10' })
+    const points = trading.netPoints as Array<{ at: string; amount: string | null }>
+    const value = (at: string) => points.find((point) => point.at === at)?.amount
+    expect(points).toHaveLength(26)
+    expect(value('2026-11-24T23:59:59.999Z')).toBe('0')
+    expect(value('2026-11-25T11:59:59.999Z')).toBe('0')
+    // Both exits (one partial) land in the 12:00 hour: realized +20 against the −10 unrealized change, never −10 alone.
+    expect(value('2026-11-25T12:59:59.999Z')).toBe('10')
+    expect(value('2026-11-25T17:59:59.999Z')).toBe('10')
+    expect(points.at(-1)).toEqual({ at: '2026-11-25T18:00:00.000Z', amount: trading.net })
+  })
+
   it('requires only reporting rates for the native buckets present', async () => {
     const app = await createTestApp()
     const headers = { authorization: `Bearer ${TOKEN}` }
