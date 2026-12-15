@@ -46,3 +46,57 @@ for (const [w, h] of SIZES) test(`menus and dialogs fit the viewport at ${w}×${
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k'); await page.waitForTimeout(300); await checkDialog(page, `${w} search`, out)
   expect(out).toEqual([])
 })
+
+/* A menu keeps the side it opened on: scrolling the page with it open re-caps its height but never flips it, so an
+   item doesn't jump away from the pointer, or from a scroll that brings it into view (which could otherwise loop). */
+test('an open menu never flips sides while the page scrolls', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.goto('/scenario-lab'); await page.locator('main h1').first().waitFor()
+  await page.getByRole('button', { name: 'Modify current portfolio' }).click(); await page.keyboard.press('Enter')
+  const t = page.locator('main').getByRole('button', { name: 'New scenario' }).first()
+  await t.waitFor()
+  // A viewport that ends just under the trigger: the menu has more room above, so it opens upwards.
+  const bottom = await t.evaluate((el) => el.getBoundingClientRect().bottom)
+  await page.setViewportSize({ width: 1280, height: Math.ceil(bottom + 24) })
+  await t.click()
+  const m = page.locator('[role="menu"]').first()
+  await expect(m).toBeVisible()
+  const side = () => m.evaluate((el) => ((el as HTMLElement).style.top === 'auto' ? 'above' : 'below'))
+  expect(await side()).toBe('above')
+  // Scrolling the trigger towards the top leaves more room below; the menu stays where it opened.
+  for (const dy of [40, 80, 40]) {
+    await page.evaluate((y) => window.scrollBy(0, y), dy)
+    await page.waitForTimeout(50)
+    expect(await side(), 'the menu stays above its trigger after scrolling').toBe('above')
+  }
+  await page.keyboard.press('Escape')
+})
+
+/* A table row's menu is never clipped by the table's scroll wrapper: on the last row every item can be seen and
+   reached, and the keyboard works inside it (a row's own key handling doesn't swallow it). */
+test('the last table row’s menu is fully visible and keyboard-operable', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/overview'); await page.locator('main h1').first().waitFor()
+  const triggers = page.locator('main .dt-wrap [aria-haspopup="menu"]')
+  await expect(triggers.first()).toBeAttached({ timeout: 20_000 })
+  const last = triggers.last()
+  await last.scrollIntoViewIfNeeded()
+  await last.locator('xpath=ancestor::tr[1]').hover() // a row's actions show on hover or focus
+  await last.click()
+  const m = page.locator('[role="menu"]').first()
+  await expect(m).toBeVisible()
+  const hidden = await m.evaluate((el) => [...el.querySelectorAll<HTMLElement>('[role="menuitem"]')].filter((it) => {
+    const r = it.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+    return !it.contains(hit)
+  }).map((it) => it.innerText))
+  expect(hidden, 'menu items covered or clipped').toEqual([])
+  const names = await m.locator('[role="menuitem"]').allInnerTexts()
+  await expect(m.locator('[role="menuitem"]').first()).toBeFocused()
+  if (names.length > 1) {
+    await page.keyboard.press('ArrowDown')
+    await expect(m.locator('[role="menuitem"]').nth(1)).toBeFocused()
+  }
+  await page.keyboard.press('Escape')
+  await expect(m).toBeHidden()
+  await expect(last).toBeFocused()
+})

@@ -81,39 +81,64 @@ export function Menu({ trigger, children, align = 'right', width = 260, label }:
   const wrap = useRef<HTMLDivElement>(null), menu = useRef<HTMLDivElement>(null), btn = useRef<HTMLButtonElement>(null)
   const id = useId()
   const close = useCallback((refocus = true) => { setOpen(false); if (refocus) btn.current?.focus({ preventScroll: true }) }, [])
+  const items = () => [...(menu.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled]), [role="menuitemradio"]:not([disabled])') ?? [])]
+  /** Esc closes and refocuses the trigger, Tab closes, arrows move between items. */
+  const onKey = (e: { key: string; preventDefault: () => void }) => {
+    if (e.key === 'Escape') { e.preventDefault(); close() }
+    if (e.key === 'Tab') close(false)
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      const els = items(), i = els.indexOf(document.activeElement as HTMLElement)
+      els[(i + (e.key === 'ArrowDown' ? 1 : -1) + els.length) % els.length]?.focus()
+    }
+  }
   useEffect(() => {
     if (!open) return
-    const items = () => [...(menu.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled]), [role="menuitemradio"]:not([disabled])') ?? [])]
     items()[0]?.focus({ preventScroll: true }) // opening a menu never scrolls the page away from its trigger
-    const onDown = (e: MouseEvent) => { if (wrap.current && !wrap.current.contains(e.target as Node)) close(false) }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.preventDefault(); close() }
-      if (e.key === 'Tab') close(false)
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        e.preventDefault()
-        const els = items(), i = els.indexOf(document.activeElement as HTMLElement)
-        els[(i + (e.key === 'ArrowDown' ? 1 : -1) + els.length) % els.length]?.focus()
-      }
-    }
+    const onDown = (e: MouseEvent) => { if (wrap.current && !wrap.current.contains(e.target as Node) && !menu.current?.contains(e.target as Node)) close(false) }
     document.addEventListener('mousedown', onDown)
     document.addEventListener('keydown', onKey)
     return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey) }
-  }, [open, close])
+  }, [open, close]) // eslint-disable-line react-hooks/exhaustive-deps
   // Placement inside the viewport: below the trigger, or above it when there is more room there; the height is
   // capped to the room available (the menu scrolls) and a menu that would cross a side edge is shifted back in.
-  const [place, setPlace] = useState<{ up: boolean; maxH: number; dx: number } | null>(null)
+  // The side is chosen once when the menu opens: scrolling or resizing re-caps the height on that side but never
+  // flips the menu, so an item never jumps away from the pointer (or from a scroll that brings it into view).
+  // A trigger inside a table's scroll wrapper (`.dt-wrap`) would have its menu clipped by that wrapper (the last rows'
+  // menus could not be seen or reached), so that menu is portalled to its layer (or the page) and placed against the
+  // trigger with fixed coordinates. Every other menu stays anchored in place.
+  const [place, setPlace] = useState<{ up: boolean; maxH: number; dx: number; fixed?: { left: number; top: number | null; bottom: number | null } } | null>(null)
+  const [floatHost, setFloatHost] = useState<HTMLElement | null>(null)
+  const toggle = () => {
+    if (!open) {
+      const b = btn.current
+      setFloatHost(b?.closest('.dt-wrap') ? b.closest<HTMLElement>('.layer') ?? document.body : null)
+      setPlace(null)
+    }
+    setOpen((o) => !o)
+  }
   useLayoutEffect(() => {
     if (!open) return
+    let side: boolean | null = null
     const fit = () => {
       const t = btn.current?.getBoundingClientRect(), m = menu.current
       if (!t || !m) return
       const vh = window.innerHeight, vw = window.innerWidth
+      if (floatHost) {
+        const below = vh - t.bottom - MENU_GAP - MENU_EDGE, above = t.top - MENU_GAP - MENU_EDGE
+        const up = side ??= m.scrollHeight > below && above > below
+        const width = m.offsetWidth
+        const left = Math.min(Math.max(MENU_EDGE, align === 'right' ? t.right - width : t.left), vw - MENU_EDGE - width)
+        setPlace({ up, maxH: Math.max(120, Math.floor(up ? above : below)), dx: 0,
+          fixed: { left, top: up ? null : t.bottom + MENU_GAP, bottom: up ? vh - t.top + MENU_GAP : null } })
+        return
+      }
       const r = m.getBoundingClientRect()
       // A menu anchored to its trigger may open upwards; one anchored elsewhere (the top bar's on phones) only
       // shortens, measured from where it actually starts.
       const anchored = m.offsetParent === wrap.current, isUp = m.style.top === 'auto'
       const below = anchored && isUp ? vh - t.bottom - MENU_GAP - MENU_EDGE : vh - r.top - MENU_EDGE, above = t.top - MENU_GAP - MENU_EDGE
-      const up = anchored && m.scrollHeight > below && above > below
+      const up = side ??= anchored && m.scrollHeight > below && above > below
       // Measured from layout (offsets), not the painted box: the opening animation scales the menu, and the shift
       // below is applied with the independent `translate` property so the animation's `transform` never overrides it.
       const parent = m.offsetParent instanceof HTMLElement ? m.offsetParent.getBoundingClientRect().left : 0
@@ -128,9 +153,12 @@ export function Menu({ trigger, children, align = 'right', width = 260, label }:
   }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="menu-wrap" ref={wrap}>
-      {trigger({ 'aria-expanded': open, 'aria-haspopup': 'menu', 'aria-controls': id, onClick: () => setOpen((o) => !o), ref: btn })}
-      {open && <div className="menu" id={id} role="menu" aria-label={label} ref={menu}
+      {trigger({ 'aria-expanded': open, 'aria-haspopup': 'menu', 'aria-controls': id, onClick: toggle, ref: btn })}
+      {open && !floatHost && <div className="menu" id={id} role="menu" aria-label={label} ref={menu}
         style={{ [align]: 0, width: `min(${width}px, calc(100vw - 16px))`, ...(place ? { maxHeight: place.maxH, translate: place.dx ? `${place.dx}px 0` : undefined, ...(place.up ? { top: 'auto', bottom: 'calc(100% + var(--space-2))' } : {}) } : {}) }}>{children(() => close())}</div>}
+      {open && floatHost && createPortal(<div className="menu menu-float" id={id} role="menu" aria-label={label} ref={menu}
+        onKeyDown={(e) => { e.stopPropagation(); onKey(e) }}
+        style={{ width: `min(${width}px, calc(100vw - 16px))`, ...(place?.fixed ? { maxHeight: place.maxH, left: place.fixed.left, top: place.fixed.top ?? 'auto', bottom: place.fixed.bottom ?? 'auto' } : { left: 0, top: 0, opacity: 0 }) }}>{children(() => close())}</div>, floatHost)}
     </div>
   )
 }

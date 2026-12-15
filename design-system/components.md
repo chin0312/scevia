@@ -118,7 +118,7 @@ Smaller screens reflow instead of shrinking. **Page columns follow the width of 
 - **InsightCard** `.insight`: pattern headline + plain explanation + sample size + one link. Must show `n =`. Don't use it when n < 5.
 
 ## Interactive layer (`web/src/components/`, styles in `web/src/styles/app.css`)
-- **Menu** `Menu` (`.menu`): dropdown anchored to a trigger. Trigger gets `aria-expanded`; items must be `role="menuitem"`; arrow keys move, Esc closes and refocuses the trigger. Use for help, notifications, settings, account, "Add position". Don't use for page navigation.
+- **Menu** `Menu` (`.menu`): dropdown anchored to a trigger. Trigger gets `aria-expanded`; items must be `role="menuitem"`; arrow keys move, Esc closes and refocuses the trigger. It opens below its trigger, or above when there is more room there, and keeps that side while open: scrolling or resizing only re-caps its height. A menu whose trigger is in a table's scroll wrapper (`.dt-wrap`, e.g. a row's actions) is portalled to its layer or the page (`.menu-float`, fixed against the trigger) so the wrapper never clips it, handles its own keys, and keeps the row's trigger visible while open. Use for help, notifications, settings, account, "Add position". Don't use for page navigation.
 - **Modal** `Modal`: a focused decision with Cancel + one primary action (guardrail, delete scenario, add to scenario, starting-portfolio switch). Traps Tab, focuses the first field (or `data-autofocus`), returns focus on close if that element still exists. Don't use for long lists (use Drawer).
 - **Layer stack** (`overlays.tsx`): every Modal, Drawer and the palette register in opening order.
   - Esc closes only the topmost layer, so a child modal never takes its parent drawer with it.
