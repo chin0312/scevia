@@ -60,6 +60,7 @@ describe('backend market catalog', () => {
       [{ status: 'market_identity_conflict', provider: 'kalshi' }, 200, 'identity-conflict'],
       [{ status: 'provider_disabled', provider: 'kalshi' }, 200, 'access-unavailable'],
       [{ error: { code: 'provider_temporarily_unavailable' } }, 502, 'temporarily-unavailable'],
+      [{ error: { code: 'read_only_demo' } }, 403, 'read-only-demo'],
     ]
     for (const [body, status, want] of cases) {
       const { transport } = fake({ 'market-catalog/resolve': { status, body } })

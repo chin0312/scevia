@@ -137,6 +137,8 @@ export type LinkResolution =
   | { status: 'unsupported-market'; provider: Platform; reason: string }
   /** The market service couldn't answer right now / isn't accessible in this build; never replaced by other data. */
   | { status: 'temporarily-unavailable' | 'access-unavailable'; provider?: Platform }
+  /** The public read-only demo identifies no new market: identifying one records it. */
+  | { status: 'read-only-demo'; provider?: Platform }
   /** The venue's links can't identify a market: its native market id is needed (e.g. Jupiter, Hyperliquid). */
   | { status: 'native-id-required'; provider: Platform }
   /** A bare id that could belong to several venues: the venue has to be chosen. */

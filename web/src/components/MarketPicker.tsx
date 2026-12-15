@@ -167,6 +167,8 @@ export function MarketLink({ autoFocus = true, ...pick }: PickProps & { autoFocu
   </>)
 }
 
+const READ_ONLY_MARKET = 'This read-only demo can’t add new markets.'
+
 function ResolutionNote({ r, live, label, retry, vname }: { r: Exclude<LinkResolution, { status: 'resolved' }>; live: boolean; label: string; retry: () => void; vname: (p?: Platform) => string }) {
   switch (r.status) {
     case 'invalid': return <Callout tone="warn" icon="alert">{r.message}</Callout>
@@ -177,6 +179,7 @@ function ResolutionNote({ r, live, label, retry, vname }: { r: Exclude<LinkResol
     case 'native-id-required': return <Callout icon="info">{vname(r.provider)} links don’t identify a market. Paste the {vname(r.provider)} market id instead.</Callout>
     case 'venue-required': return <Callout icon="info">Choose the venue of this market id.</Callout>
     case 'identity-conflict': return <Callout tone="warn" icon="alert">The market service found conflicting identities for this market, so it can’t be chosen until they’re reviewed.</Callout>
+    case 'read-only-demo': return <Callout icon="info">{READ_ONLY_MARKET}</Callout>
     case 'access-unavailable': return <Callout tone="warn" icon="alert">Market data access isn’t enabled for {vname(r.provider)}. Nothing is shown in its place.</Callout>
     default: return <Callout tone="warn" icon="alert">Market data is temporarily unavailable for this reference. Nothing is shown in its place. <button type="button" className="link" onClick={retry}>Try again</button></Callout>
   }
@@ -236,7 +239,7 @@ export function MarketEventCard({ ev, isPicked, blocked, toggle, allowClosed }: 
 }
 const pickOf = (ev: CatalogEvent, m: CatalogMarket, o: CatalogOutcome, live: boolean): Pick => { const i = instrumentFrom(ev, m, o, live ? 'provider' : 'sample'); return { key: instrumentKey(i), i, held: null } }
 function ResolutionText({ r }: { r: LinkResolution }) {
-  return <>{r.status === 'identity-conflict' ? 'Conflicting identities: can’t be chosen until reviewed.' : r.status === 'unsupported-market' ? `Not supported: ${r.reason}` : r.status === 'access-unavailable' ? 'Market data access isn’t enabled.' : r.status === 'not-found' ? 'The market service couldn’t find this market.' : 'Couldn’t identify this market right now.'}</>
+  return <>{r.status === 'identity-conflict' ? 'Conflicting identities: can’t be chosen until reviewed.' : r.status === 'unsupported-market' ? `Not supported: ${r.reason}` : r.status === 'read-only-demo' ? READ_ONLY_MARKET : r.status === 'access-unavailable' ? 'Market data access isn’t enabled.' : r.status === 'not-found' ? 'The market service couldn’t find this market.' : 'Couldn’t identify this market right now.'}</>
 }
 
 /** What the market service has for a market. Finding a market and pricing it are different: a found market can lack a

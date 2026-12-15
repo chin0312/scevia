@@ -327,6 +327,7 @@ function AddReplayMarkets({ r, onClose, onAdd }: { r: Replay; onClose: () => voi
           : o && o.status === 'unsupported-market' ? <Callout tone="warn" icon="alert">This {PLATFORM_NAME[o.provider]} market type isn’t supported: {o.reason}</Callout>
           : o && o.status === 'not-found' ? <Callout icon="info">No {PLATFORM_NAME[o.provider]} market found for this link.</Callout>
           : o && o.status === 'unavailable' ? <Callout tone="warn" icon="alert">{o.eventTitle}: market data is unavailable.</Callout>
+          : o && o.status === 'read-only-demo' ? <Callout icon="info">This read-only demo can’t add new markets.</Callout>
           : o && (o.status === 'temporarily-unavailable' || o.status === 'access-unavailable') ? <Callout tone="warn" icon="alert">{o.status === 'temporarily-unavailable' ? 'Market data is temporarily unavailable.' : 'Market data access isn’t available.'} Nothing is shown in its place.</Callout>
           : mode === 'Link or id' && !q.trim() ? <p className="t3">Paste an exact market link or a provider market id.</p>
           : current.events.length === 0 ? <div className="empty"><p>No markets found{q.trim() ? ` for “${q.trim()}”` : ''}.</p></div>

@@ -157,6 +157,7 @@ export function backendMarketCatalog(transport: typeof fetch = fetch): MarketCat
     } catch (e) {
       const code = e instanceof BackendError ? e.code : ''
       return { raw: null, failure: e instanceof BackendError && e.status === 422 ? notResolved('invalid_market_reference', venue)
+        : e instanceof BackendError && e.kind === 'read_only' ? { status: 'read-only-demo', provider: venue }
         : e instanceof BackendError && e.kind === 'authorization' ? { status: 'access-unavailable', provider: venue } : notResolved(code || null, venue) }
     }
   }
