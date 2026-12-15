@@ -249,6 +249,18 @@ journey(4, 'Overview and transaction history', 'GET tracking/valuation, analytic
   const hero = main().locator('.hero-card')
   await expect(hero.getByText('Portfolio value', { exact: true }).first()).toBeVisible()
   await settled()
+  // A quote can briefly fall outside its freshness window (a provider rate limit). Then the hero shows the known
+  // subtotal and says why, never a complete value; the tracker recovers on its own and the page shows it after a reload.
+  let interrupted = ''
+  if (!bodies.get('tracking/valuation|')?.reporting?.completeValue) {
+    interrupted = (await hero.innerText()).replace(/\s+/g, ' ')
+    expect(interrupted).toMatch(/complete value isn’t established/)
+    await expect.poll(async () => (await api<{ current?: { state?: string } }>('GET', `portfolios/${state.sample}/tracking/readiness`)).body.current?.state,
+      { timeout: 300_000, intervals: [10_000] }).toBe('ready')
+    await page.reload()
+    await expect(hero.getByText('Portfolio value', { exact: true }).first()).toBeVisible()
+    await settled()
+  }
   const shown = (await hero.innerText()).replace(/\s+/g, ' ')
   // The hero is the backend's complete value in the reporting currency, to the cent.
   const val = bodies.get('tracking/valuation|')
@@ -269,7 +281,7 @@ journey(4, 'Overview and transaction history', 'GET tracking/valuation, analytic
   const pageRecs = bodies.get('accounting/records|')
   expect(pageRecs.total).toBe(recs.total)
   expect(listed).toBe(pageRecs.items.length)
-  return { status: 'pass', evidence: 'genuine', assertion: `hero equals the backend complete value ${cents} ${val.reporting.currency}; transactions list the backend's page of ${listed} of ${recs.total} records, every instrument named` }
+  return { status: 'pass', evidence: 'genuine', assertion: `hero equals the backend complete value ${cents} ${val.reporting.currency}; transactions list the backend's page of ${listed} of ${recs.total} records, every instrument named${interrupted ? `; first read was an honest interruption (${interrupted.match(/\d+ holdings? without a current mark/)?.[0] ?? 'partial'}), recovered automatically` : ''}` }
 })
 
 journey(5, 'Event, Market and Position DeepDive', 'GET accounting/position-detail, markets/:id, market-events/:id', async () => {
@@ -361,6 +373,10 @@ journey(9, 'Performance and attribution', 'GET analytics/reporting-performance, 
   await expect(tile(perf, 'Time-weighted return')).not.toHaveText(/Loading|…/, { timeout: 20_000 })
   // The answer for the valuation's own cutoff over the longest period.
   const asOf = bodies.get('tracking/valuation|')?.asOf
+  // All reaches back further than the default 6M: wait for that answer before comparing (responses are recorded
+  // asynchronously, so the earliest one at the cutoff may otherwise still be the 6M read).
+  const sixMonths = new Date(Date.parse(asOf) - 183 * 86_400_000).toISOString()
+  await expect.poll(() => reports.some((x) => x.asOf === asOf && x.from < sixMonths), { timeout: 20_000 }).toBe(true)
   const rp = reports.filter((x) => x.asOf === asOf).sort((a, b) => a.from.localeCompare(b.from))[0]?.body
   expect(rp?.ending?.completeValue ?? rp?.ending?.knownSubtotal, 'the page read reporting performance at the valuation cutoff').toBeTruthy()
   const twrShown = (await tile(perf, 'Time-weighted return').innerText()).replace(/\s+/g, ' ')
@@ -946,10 +962,13 @@ journey(29, 'Provider failures, stale data and unavailable states', 'GET market-
   await page.route('**/scevia-local/v1/market-catalog?*', (r) => r.fulfill({ status: 503, contentType: 'application/json', body: '{"error":{"code":"provider_unavailable"}}' }))
   await go('Scenario Lab')
   const modify = main().getByRole('button', { name: 'Modify current portfolio' })
-  await expect(modify.or(main().locator('#draft')).first()).toBeVisible({ timeout: 30_000 })
+  await expect(modify.or(main().locator('#positions')).first()).toBeVisible({ timeout: 30_000 })
   if (await modify.isVisible()) await modify.click()
-  await main().locator('#draft').getByRole('button', { name: 'Add market' }).first().click()
+  await main().locator('#positions').getByRole('button', { name: 'Add markets…' }).first().click()
   const dlg = page.getByRole('dialog')
+  // A scenario from the current portfolio opens the picker on its holdings; the catalog is the other tab.
+  const searchTab = dlg.getByRole('tab', { name: 'Search markets' })
+  if (await searchTab.isVisible()) await searchTab.click()
   await dlg.getByRole('searchbox').or(dlg.getByPlaceholder(/Search/)).first().fill('bitcoin')
   await expect(dlg.getByText(/couldn’t|unavailable|try again/i).first()).toBeVisible({ timeout: 20_000 })
   await expect(dlg.locator('.outcome-btn')).toHaveCount(0)
