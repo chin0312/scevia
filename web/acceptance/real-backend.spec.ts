@@ -371,6 +371,7 @@ journey(9, 'Performance and attribution', 'GET analytics/reporting-performance, 
   await page.getByRole('radiogroup', { name: 'Period' }).getByRole('radio', { name: 'All', exact: true }).click()
   await settled()
   await expect(tile(perf, 'Time-weighted return')).not.toHaveText(/Loading|…/, { timeout: 20_000 })
+  await expect(perf.locator('.hl-tile[aria-busy="true"]')).toHaveCount(0, { timeout: 30_000 })
   // The answer for the valuation's own cutoff over the longest period.
   const asOf = bodies.get('tracking/valuation|')?.asOf
   // All reaches back further than the default 6M: wait for that answer before comparing (responses are recorded
