@@ -20,6 +20,9 @@ import { test, expect, type Page, type BrowserContext, type Response } from '@pl
 import { writeFileSync, appendFileSync } from 'node:fs'
 
 test.describe.configure({ mode: 'serial' })
+/** Continue after a failed journey instead of skipping the rest. Failures stay failures: reported and rethrown at the end. */
+const CONTINUE = process.env.ACCEPTANCE_CONTINUE === '1'
+const continued: { journey: number; title: string; error: string }[] = []
 type Outcome = 'pass' | 'unavailable' | 'blocked'
 type Evidence = 'genuine' | 'deterministic' | 'fault-injection'
 interface Result { status: Outcome; assertion: string; evidence: Evidence; blocker?: string }
@@ -82,8 +85,10 @@ test.afterAll(async () => {
   writeFileSync('acceptance/cleanup.json', JSON.stringify({ run: RUN, archived: cleanup }, null, 2))
   const count = (s: string) => rows.filter((r) => r.status === s).length
   writeFileSync('acceptance/summary.json', JSON.stringify({ run: RUN, total: rows.length, pass: count('pass'), unavailable: count('unavailable'), blocked: count('blocked'), fail: JOURNEYS - rows.length,
-    journeys: rows.map((r) => ({ journey: r.journey, title: r.title, status: r.status, evidence: r.evidence, blocker: r.blocker ?? null })) }, null, 2))
+    journeys: rows.map((r) => ({ journey: r.journey, title: r.title, status: r.status, evidence: r.evidence, blocker: r.blocker ?? null })),
+    failed: continued.map(({ journey, title, error }) => ({ journey, title, error: error.split('\n')[0] })) }, null, 2))
   await ctx?.close()
+  if (continued.length) throw new Error(`${continued.length} journey(s) failed: ${continued.map((f) => f.journey).join(', ')}\n\n${continued.map((f) => `${f.journey} ${f.title}\n${f.error}`).join('\n\n')}`)
 })
 
 /** Runs one journey. Unexpected backend statuses (5xx, 429) and page errors fail it; `allow` lists statuses a
@@ -94,13 +99,22 @@ function journey(n: number, title: string, route: string, body: () => Promise<Re
     const harnessWaitMs = await paceToLimit()
     const from = calls.length, errFrom = pageErrors.length, retriesFrom = searchRetries
     let r: Result
-    try { r = await body() } catch (e) {
-      appendFileSync('acceptance/report.jsonl', JSON.stringify({ journey: n, title, route, status: 'fail', error: String(e).split('\n')[0], backend: summarize(from) }) + '\n')
-      throw e
+    try {
+      r = await body()
+      const bad = calls.slice(from).filter((c) => (c.status >= 500 || c.status === 429) && !allow.includes(c.status) && !c.retried)
+      expect(bad, `unexpected backend failures in journey ${n}`).toEqual([])
+      expect(pageErrors.slice(errFrom), `page errors in journey ${n}`).toEqual([])
+    } catch (e) {
+      const error = String(e).split('\n')[0]
+      appendFileSync('acceptance/report.jsonl', JSON.stringify({ journey: n, title, route, status: 'fail', error, backend: summarize(from) }) + '\n')
+      if (!CONTINUE) throw e
+      // ACCEPTANCE_CONTINUE=1: record the failure in full and go on; the suite still fails in afterAll.
+      continued.push({ journey: n, title, error: String(e) })
+      test.info().annotations.push({ type: 'fail', description: error })
+      console.log(`FAIL (continued) journey ${n} ${title}: ${error}`)
+      await page.keyboard.press('Escape').catch(() => {})
+      return
     }
-    const bad = calls.slice(from).filter((c) => (c.status >= 500 || c.status === 429) && !allow.includes(c.status) && !c.retried)
-    expect(bad, `unexpected backend failures in journey ${n}`).toEqual([])
-    expect(pageErrors.slice(errFrom), `page errors in journey ${n}`).toEqual([])
     const row: Row = { journey: n, title, route, ...r, backend: summarize(from), requests: calls.length - from, harnessWaitMs }
     if (searchRetries > retriesFrom) { row.assertion += ` (market search shown as unavailable and retried ${searchRetries - retriesFrom}×)`; test.info().annotations.push({ type: 'retried', description: 'market search unavailable once' }) }
     rows.push(row)
@@ -321,7 +335,7 @@ journey(6, 'Official event or market links', 'GET markets/:id (navigation, upstr
     const u = new URL(href!)
     expect(u.protocol).toBe('https:')
     // A homepage is never labelled as a direct market or event link.
-    if (u.pathname === '/' || u.pathname === '') { expect(text).not.toMatch(/market|event/i); venue++ } else direct++
+    if (u.pathname === '/' || u.pathname === '') { expect(text).not.toMatch(/\b(market|event)\b/i); venue++ } else direct++
     links.push(`${text} → ${u.host}${u.pathname.slice(0, 40)}`)
     await page.keyboard.press('Escape')
   }

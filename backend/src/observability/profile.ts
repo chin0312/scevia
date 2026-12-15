@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { monitorEventLoopDelay, performance } from 'node:perf_hooks'
 import type { Pool, PoolClient } from 'pg'
+import { replayMemoStats } from '../analytics/replay-memo.js'
 
 /**
  * Opt-in request profiling (`SCEVIA_PROFILE=1`). Each request accumulates named stage durations, database query time
@@ -76,7 +77,7 @@ export function instrumentPool(pool: Pool) {
     const ms = (value: number) => Math.round(value / 1e5) / 10
     process.stdout.write(JSON.stringify({ profile: 'runtime', eventLoopP50: ms(loop.percentile(50)), eventLoopP99: ms(loop.percentile(99)),
       eventLoopMax: ms(loop.max), poolTotal: pool.totalCount, poolIdle: pool.idleCount, poolWaiting: pool.waitingCount,
-      heapMb: Math.round(process.memoryUsage().heapUsed / 1048576) }) + '\n')
+      heapMb: Math.round(process.memoryUsage().heapUsed / 1048576), replayMemo: replayMemoStats() }) + '\n')
     loop.reset()
   }, 5000).unref()
 }

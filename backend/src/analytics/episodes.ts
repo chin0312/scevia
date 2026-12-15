@@ -458,7 +458,13 @@ export function cumulativeTradingRealized(state: State, options: { from: string;
 
 /** How many held positions a historical point values with a provisional carried reference (interval not yet checked)
  *  or with a last observation (the provider's archive was checked and published no newer price). */
-export function markQualification(state: State, asset: string | undefined) {
+/** The holding fields a valuation series reads (a reduced daily state can be reused across requests). */
+export type SeriesState = { holdings: ReadonlyArray<Pick<State['holdings'][number], 'asset' | 'quantity' | 'quantityStatus' | 'valuationQualification'>
+  & { trackedPerformance: Pick<State['holdings'][number]['trackedPerformance'], 'netUnrealized'> }> }
+export const seriesState = (state: SeriesState): SeriesState => ({ holdings: state.holdings.map(({ asset, quantity, quantityStatus, valuationQualification, trackedPerformance }) =>
+  ({ asset, quantity, quantityStatus, valuationQualification, trackedPerformance: { netUnrealized: trackedPerformance.netUnrealized } })) })
+
+export function markQualification(state: SeriesState, asset: string | undefined) {
   let carried = 0, lastObserved = 0
   for (const holding of state.holdings) {
     if ((asset && holding.asset !== asset) || !new D(holding.quantity).gt(0)) continue
@@ -469,7 +475,7 @@ export function markQualification(state: State, asset: string | undefined) {
   return { carried, lastObserved }
 }
 
-export function tradingUnrealized(state: State, asset: string | undefined, at: string, translate: Translate) {
+export function tradingUnrealized(state: SeriesState, asset: string | undefined, at: string, translate: Translate) {
   let total = new D(0)
   for (const holding of state.holdings) {
     if ((asset && holding.asset !== asset) || !new D(holding.quantity).gt(0)) continue

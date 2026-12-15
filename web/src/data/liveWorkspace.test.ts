@@ -2,6 +2,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { backendReadStats, backendRequest, BackendError, eligiblePeriod, failureKind, liveWorkspaceService, refreshPacing, reportingValuation, resetBackendReads, pinBackendReads, forgetBackendReads, classify, MAX_RANGE_DAYS } from './liveWorkspace'
 import { readValuation } from './live/contracts'
 import * as fx from './live/fixtures'
+import { summaryState } from '../lib/freshness'
 
 type Route = (url: string, method: string) => Response | undefined
 /** A fake backend serving the representative contract fixtures; `override` replaces individual routes. */
@@ -40,6 +41,24 @@ describe('live workspace service', () => {
     if (path.endsWith('/tracking/readiness')) return Response.json(readinessBody(state, {}, tracker))
     return undefined
   }
+
+  it('never reads Ready for an incomplete valuation when readiness, read alongside it, reports every quote current', async () => {
+    // Readiness and valuation are read in parallel, so they can observe different moments: here readiness saw every
+    // quote current, and the valuation (a quote expired in between) is incomplete.
+    const incomplete = (url: string) => {
+      const path = url.split('?')[0]!
+      if (path.endsWith('/tracking/valuation')) {
+        const v = fx.valuation('USD', 'm1')
+        return Response.json({ ...v, valuationClock: 'request_time', reporting: { ...v.reporting, completeValue: null } })
+      }
+      return requestTime('ready')(url)
+    }
+    const snap = await liveWorkspaceService(backend(incomplete)).load('demo')
+    expect(snap.live?.readiness?.current?.state).toBe('ready')
+    expect(snap.live?.valuation.reporting.completeValue).toBeNull()
+    expect(snap.streams.find((st) => st.id === 'valuation')?.state).toBe('partial')
+    expect(summaryState(snap.streams)).toBe('partial')
+  })
 
   it('never sweeps when the backend reports its tracking worker running, even while a quote is due', async () => {
     const log: string[] = []
@@ -386,6 +405,27 @@ it('does not reuse reads observed while a mutation was pending', async () => {
   await expect(backendRequest('portfolios', undefined, transport)).resolves.toEqual({ revision: 'after' })
 })
 
+it('reads the Sample with the portfolio list, and readiness with the valuation, not one round trip after another', async () => {
+  const active = new Set<string>()
+  const concurrent = new Map<string, string[]>()
+  const base = backend(undefined, [])
+  // Each response arrives a little later, so reads issued together are outstanding together.
+  const transport: typeof fetch = async (input, options) => {
+    const path = (options?.method ?? 'GET') + ' ' + String(input).replace('/scevia-local/v1/', '').split('?')[0]!.replace(/portfolios\/[^/]+\//, 'portfolios/:id/')
+    concurrent.set(path, [...active])
+    active.add(path)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    active.delete(path)
+    return base(input, options)
+  }
+  await liveWorkspaceService(transport).load('demo')
+  // The Sample read starts while the portfolio list is outstanding (or the reverse), not after it.
+  expect([...concurrent.get('GET sample')!, ...concurrent.get('GET portfolios')!]).toEqual(expect.arrayContaining([expect.stringMatching(/^GET (sample|portfolios)$/)]))
+  // Readiness is requested with the valuation: one of them is outstanding when the other starts.
+  expect([...concurrent.get('GET portfolios/:id/tracking/readiness')!, ...concurrent.get('GET portfolios/:id/tracking/valuation')!])
+    .toEqual(expect.arrayContaining([expect.stringMatching(/tracking\/(readiness|valuation)$/)]))
+})
+
 it('publishes valuation before exposure settles and acquires platform history on selection', async () => {
   const paths: string[] = []
   let release!: () => void
@@ -475,6 +515,27 @@ describe('request cache correctness', () => {
     await reads[0]
     await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(7))
     const all = Promise.all(reads)
+    await vi.waitFor(() => {
+      while (pending.length) pending.shift()!(Response.json({}))
+      expect(transport).toHaveBeenCalledTimes(9)
+    })
+    while (pending.length) pending.shift()!(Response.json({}))
+    await all
+    expect(backendReadStats(transport).active).toBe(0)
+  })
+
+  it('starts a queued first-screen read before earlier queued secondary reads', async () => {
+    const pending: ((r: Response) => void)[] = []
+    const transport = vi.fn<typeof fetch>(() => new Promise((resolve) => { pending.push(resolve) }))
+    const secondary = Array.from({ length: 8 }, (_, i) => backendRequest('portfolios/p/analytics/exposure?asset=A' + i, undefined, transport))
+    const hero = backendRequest('portfolios/p/analytics/reporting-performance?from=a&asOf=b&currency=USD', undefined, transport)
+    await Promise.resolve()
+    expect(transport).toHaveBeenCalledTimes(6)
+    pending.shift()!(Response.json({}))
+    await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(7))
+    // The freed slot goes to the reporting read, although two exposure reads were queued before it.
+    expect(String(transport.mock.calls[6]![0])).toContain('/analytics/reporting-performance')
+    const all = Promise.all([...secondary, hero])
     await vi.waitFor(() => {
       while (pending.length) pending.shift()!(Response.json({}))
       expect(transport).toHaveBeenCalledTimes(9)

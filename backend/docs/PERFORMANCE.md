@@ -54,6 +54,11 @@ transaction is assigned an id or commits, so equal snapshot text at two moments 
 per request (evidence, database query and pool wait, projection, FX, performance, classification, serialization,
 compression, cache clock and hits) and logs event-loop delay and pool state every five seconds.
 
+Under continuous tracking the snapshot changes every few seconds (6 distinct snapshots in 10 s on the tracked Sample
+copy, from market, instrument, event, tracking and observation writes), so snapshot-keyed responses and evidence are
+rarely reused there. They remain the exact, conservative layer; the content-keyed calculation reuse below is what a
+tracked portfolio reuses across requests.
+
 ## Calculation reuse that keeps every figure
 
 `analyzePerformance` skips venue/account scopes with no row in the selected asset (as asset or fee asset): their
@@ -62,7 +67,49 @@ replayed every account once per asset). Prepared carry-forward projections (`pre
 evaluated as a faster path for performance and reporting and rejected: their attribution and the last decimal places
 differ from the per-cutoff replay.
 
+### Replay reuse (content-keyed, `src/analytics/replay-memo.ts`)
+
+The per-cutoff replay is kept, and its results are reused only where the replay would compute them identically.
+Measured before: the consolidated reporting performance spent about 1.2 s of CPU per request (32% of a cold Overview's
+backend CPU) replaying each venue/account scope's evidence prefix from inception at every daily cutoff, and the
+per-asset performance reads and the lifetime report repeated the same replays.
+
+- **Projections.** A scope's projection at a cutoff is a pure function of its ordered evidence prefix (every row at or
+  before the cutoff, full content), the replay options, the asset and the breakpoint interval the cutoff falls in
+  (within one interval the replay already reuses one projection). The key is exactly that: a chained SHA-256 over the
+  prefix rows, the options, the asset, the interval bounds and the portfolio. A new or corrected row (a trade, a newer
+  or backfilled observation, a settlement or lifecycle row, a decision) changes the hash of every prefix containing it
+  and of no earlier one, so earlier history stays reusable while the newest intervals are replayed.
+- **Declared history coverage.** A tracked Sample declares its history complete through the request cutoff, so that
+  row differs on every request. The replay reads its value only as presence, as `asOf > coveredThrough` and as
+  `historyThrough` (which a valuation never reads); its millisecond after is a breakpoint. The hash masks the value and
+  the key adds what the replay can observe: the comparison with the cutoff, the exact value once the cutoff is past it,
+  and which rows share a value.
+- **Daily Net P&L states.** The trading summary's daily series reads five holding fields from the historical
+  projection at each daily close. Those fields are reused by the rows at or before the close (in evidence order), the
+  exact close time and the same coverage signature. Whether a close takes the prepared or the canonical path depends
+  only on rows at or before it, so a later row can't change an earlier close.
+- **Money-weighted return.** The annualized solver (64 bisection steps at 70 significant digits) reuses its last 256
+  results by exact input flows.
+- **Never across portfolios.** Every key includes the portfolio; nothing is shared between owners.
+- **Same work limits.** A reused projection counts toward `analytics_replay_limit` exactly like a replay, so reuse
+  never changes which requests are refused.
+- **Bounds.** 6,000 projections and 6,000 daily states, least recently used first; the money-weighted results 256.
+  `SCEVIA_PROFILE=1` logs `replayMemo` (entries, hits, misses, evictions) with the runtime profile.
+- **Tests.** `test/replay-memo.test.ts` compares shared and unshared results for later requests, backfilled and
+  corrected marks, corrected trades, settlements, a newer observation, cutoffs inside and after the declared history,
+  UTC midnight boundaries, gaps in observations (validity intervals without a new row), canonical-path triggers after
+  some closes, owner isolation and the bound. Removing any key component (interval, coverage signature or a row's
+  content) makes a test fail.
+
 ## Batch reads
+
+- **Tracking evidence.** A Sample's legs are resolved to their native instruments in one query (each leg matches at
+  most one: markets are unique by provider and external id, instruments by market and external id), instead of one
+  query per leg: 77 to 33 queries per evidence load. The latest eligible observation of every (instrument, asset)
+  pair is found by an index skip scan and a backward scan of `shared_market_observations_lookup_idx`, instead of
+  sorting every observation of the instruments: 25 ms to 0.7 ms (`EXPLAIN ANALYZE`, 66,068 observations, 90
+  instruments), identical rows in identical order. No index or migration was added.
 
 - `GET /v1/market-events/names?ids=` (≤ 100): event names and market counts for list labels, with the same owner
   checks as the event detail.
@@ -95,6 +142,12 @@ differ from the per-cutoff replay.
 
 The workspace load reads scope discovery together with the valuation, publishes the workspace as soon as both are
 there, and lets denominations and exposure follow. Platform history is read only when that platform is selected.
+
+- The Sample and the deployment's capabilities are read together with the portfolio list, and readiness together
+  with the valuation (it doesn't depend on the cutoff), instead of one round trip after another.
+- Reads that draw the first screen (valuation, readiness, scope, denominations and the reporting-currency performance)
+  start before other queued reads.
+- The opened page's code is requested with the workspace data rather than after it.
 
 ## Warm-up (evaluated, not enabled)
 
@@ -365,3 +418,102 @@ Railway, during the release hour:
 - CPU peaked at 0.45 vCPU and memory at 469 MB (limit 8 vCPU / 8 GB).
 
 No concurrent production load test was run. Issue #20 stays open for per-client rate limiting behind the shared proxy and continued observation.
+
+## PR #31 performance release (2026-12-15 UTC)
+
+Three kinds of figures appear below; they are not interchangeable.
+
+- **Production-measured**: the deployed `7f53554` on the public URL, one browser session at a time, before any change.
+- **Candidate-measured**: the same browser harness against local runtimes that copy the production Sample with the
+  live tracker running. "Emulated" runs pin the server to efficiency cores (`taskpolicy -b`) and add 200 ms of round
+  trip through a delay proxy. Uncached reporting then takes 5.7 to 5.9 s, against 6.3 s in production, so emulated
+  baseline page times are slower than production.
+- **Expected**: the production effect implied by the emulated ratio. It is not a measurement. Production acceptance
+  requires the post-deploy run below.
+
+### Bottlenecks found
+
+1. Reporting replayed every venue and account partition from inception at each daily cutoff. This took about
+   1.2 s per request locally and 6.3 s in production. The snapshot-keyed caches rarely hit, because the tracker
+   writes several snapshots every 10 s.
+2. Position-episode Net P&L series projected every daily close on every request.
+3. Tracking evidence issued one native lookup per demo leg (77 queries per load). The latest-observation query
+   sorted the whole table (`DISTINCT ON`, about 25 ms).
+4. The client loaded portfolios, the Sample and capabilities one after another. It fetched the opened page's code
+   only after boot, and queued the first-screen reads behind secondary reads.
+
+### Fixes
+
+- A content-keyed replay memo (see "Replay reuse"). Its key covers the exact ordered evidence prefix and the
+  declared-history comparison. A daily-state memo works the same way, and an exact-input money-weighted return
+  memo was added. All three are bounded LRUs and scoped per portfolio.
+- One batched demo-leg query (77 to 33 queries per evidence load). The latest observation now uses an index skip
+  scan, with byte-identical output (25 ms to 0.7 ms). No index or migration was added.
+- Parallel client boot, a first-screen priority queue and a preload of the opened route's code.
+
+### Emulated A/B (candidate-measured, p50 of 3 runs, ms)
+
+| Operation | Production `7f53554` | Emulated baseline | Emulated candidate | Target |
+|---|---:|---:|---:|---:|
+| Overview, cold full | 6,142 | 9,501 | 3,740 | 2,500 |
+| Overview, first figure | 2,345 | 2,808 | 1,944 | |
+| Analytics, cold full | 8,847 | 23,834 | 3,594 | 3,000 |
+| Risk, cold full | 3,018 | 3,623 | 2,545 | 1,500 |
+| Scenario Lab, settled | 2,199 | 2,479 | 1,798 | 1,500 |
+| All to Kalshi | 8,002 | 10,082 | 1,152 | |
+| All to Kalshi, page settled | 2,305 | 3,143 | 757 | 1,000 |
+| All to Kalshi, immediately after load | 4,965 | 6,742 | 1,832 | 2,000 |
+| USD to EUR | 3,151 | 4,480 | 1,269 | |
+| Analytics 6M to 1Y | 6,608 | 16,446 | 1,872 | |
+| Benchmark Bitcoin | 3,362 | 6,895 (one of three timed out) | 1,356 | |
+| Risk All to Polymarket | 530 | 523 | 537 | |
+
+Warm (revisit) full times under emulation were Overview 3,032, Analytics 3,041 and Risk 1,702. Request counts
+were the same on both sides (Overview 25, Analytics 17, Risk 23, Lab 14), with zero duplicate reads.
+
+At full local speed with no added latency, these were the times:
+
+| Measurement | Baseline | Candidate |
+|---|---:|---:|
+| Settled platform switch | 970 / 876 / 962 ms | 144 / 137 / 139 ms |
+| Switch immediately after load | 1,861 / 1,740 / 1,803 ms | 416 / 404 / 361 ms |
+| Overview load to settle | about 1.9 s | about 0.64 s |
+
+On the E-core runtimes, peak heap fell from 1,412 MB to 594 MB. The memo held 844 projections and 380 daily
+states, with zero evictions, 43,575 hits and 1,224 misses. The pool never waited (6 connections).
+
+**Expected production effect.** Scaling by the ratio of production to emulated baseline suggests:
+
+| Operation | Expected |
+|---|---:|
+| Overview | about 2.4 s |
+| Analytics | about 1.3 s |
+| Risk | about 2.1 s |
+| Scenario Lab | about 1.6 s |
+
+Risk and Scenario Lab are therefore expected to stay above their targets. Most of their time is boot and the
+first-screen reads that every page shares, plus the round trips.
+
+### Reconciliation
+
+Fixed-mode capture against the candidate on the same database (cutoff 2026-12-08T18:52:12.112Z):
+
+- 96 of 96 URLs returned 200 on both sides;
+- 92 responses were byte-identical, and 4 differ only in request-time clock fields;
+- there were no financial differences.
+
+The candidate and baseline position-episode responses are byte-identical:
+
+| Period | Net | Realized | Known postings | Missing |
+|---|---:|---:|---:|---:|
+| 3M | +7.9311 | +7.3166 | 25 | 0 |
+| 6M | +37.3210 | +35.7827 | 47 | 0 |
+
+### Remaining limits
+
+- A cold inception replay still blocks the event loop for several seconds on slow CPUs (6.5 s maximum observed
+  under emulation). Later requests reuse it.
+- The memo is process-local. A restart or deploy starts it empty, so the first reviewer after a deploy pays the
+  cold cost.
+- No production measurement exists for the candidate yet. After an approved deploy, rerun the same harness
+  against the public URL, one session at a time, and compare with the production column above.

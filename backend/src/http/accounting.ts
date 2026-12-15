@@ -45,9 +45,10 @@ import { determine, positionPayoffs, stressScenario, underlyingAssets } from '..
 import { reviewedEventClassifications, underlyingMarketMappings, underlyingStressRuns } from '../db/schema.js'
 import { reviewedEventsByMarket } from '../tracking/reviewed-classification.js'
 import { keyOf, markReusable, SingleFlight, snapshotClock } from './read-cache.js'
+import { cutoffKey, reusePoint, rowHashes } from '../analytics/replay-memo.js'
 import { BENCHMARK_LIMIT, BenchmarkUpstreamError, OBSERVATION_TOLERANCE_MS, benchmarkCurrency, benchmarkId, type BenchmarkData } from '../benchmarks/coingecko.js'
 import { compareBenchmarks } from '../benchmarks/compare.js'
-import { cumulativeTradingRealized, dailyRealized, directionalEpisodeStatistics, executionAmount, mondayUtc, episodeMembership, episodeStatistics, executionActivity, executionDates, positionEpisodes, postedExecutions, realizedDayStatistics, realizedPostings, realizedTotal, tradingNetCalendar, tradingUnrealized, markQualification, type Episode, type Translate, type UnitVerified } from '../analytics/episodes.js'
+import { cumulativeTradingRealized, dailyRealized, directionalEpisodeStatistics, executionAmount, mondayUtc, episodeMembership, episodeStatistics, executionActivity, executionDates, positionEpisodes, postedExecutions, realizedDayStatistics, realizedPostings, realizedTotal, tradingNetCalendar, tradingUnrealized, markQualification, seriesState, type Episode, type Translate, type UnitVerified } from '../analytics/episodes.js'
 
 const prepareHistoricalProjection = profiled('projection_prepare', prepareHistoricalProjectionRaw)
 const consolidatePerformance = profiled('fx_consolidate', consolidatePerformanceRaw)
@@ -1444,7 +1445,8 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
    *  and day drill-down reuse it instead of replaying the ledger again. Keyed on the shared evidence object, so it is
    *  dropped as soon as the evidence changes. */
   const episodeAnalyses = new WeakMap<object, Map<string, Promise<EpisodeAnalysis>>>()
-  const tradingProjections = new WeakMap<object, Map<string, ReturnType<typeof prepareHistoricalProjection>>>()
+  type TradingProjection = { project: ReturnType<typeof prepareHistoricalProjection>; evidence: Evidence[]; hashes?: string[] | undefined }
+  const tradingProjections = new WeakMap<object, Map<string, TradingProjection>>()
   type EpisodeAnalysis = Awaited<ReturnType<typeof analyzeEpisodes>>
   async function analyzeEpisodes(tx: AccountingRead, input: Awaited<ReturnType<typeof loadEvidence>>, accounts: NonNullable<ReturnType<typeof selectAccounts>>,
     asOf: string, asset: string | undefined, venue: string | undefined) {
@@ -1580,15 +1582,21 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         if (!history.truncated && !history.tracking.truncated) {
           const accounts = analysis.selected.context.accounts
           const projectionKey = keyOf([accounts, query.venue ?? null])
-          const projections = tradingProjections.get(history) ?? new Map<string, ReturnType<typeof prepareHistoricalProjection>>()
+          const projections = tradingProjections.get(history) ?? new Map<string, TradingProjection>()
           tradingProjections.set(history, projections)
-          let project = projections.get(projectionKey)
-          if (!project) {
+          let prepared = projections.get(projectionKey)
+          if (!prepared) {
             const scope = analyticalContext(history, accounts, asOf, '', query.venue)
-            project = prepareHistoricalProjection(scope.evidence, { carryForward: true })
+            prepared = { project: prepareHistoricalProjection(scope.evidence, { carryForward: true }), evidence: scope.evidence }
             if (projections.size >= 4) projections.delete(projections.keys().next().value!)
-            projections.set(projectionKey, project)
+            projections.set(projectionKey, prepared)
           }
+          const { project, evidence: projected } = prepared
+          // A daily state depends only on the evidence at or before its close (analytics/replay-memo.ts), so the
+          // closes of earlier days are reused across requests until a row at or before them changes.
+          const hashes = prepared.hashes ??= rowHashes(projected)
+          const stateAt = (at: string) => reusePoint(cutoffKey(keyOf([portfolioId, projectionKey]), { carryForward: true }, projected, hashes, at),
+            () => seriesState(project(at)))
           let realizedIndex = 1
           let realized = '0'
           let missing = 0
@@ -1605,9 +1613,9 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
               realized = point.amount ?? realized
               missing = point.missing
             }
-            const projected = project(at)
-            const mark = missing ? null : tradingUnrealized(projected, query.asset, asOf, latestTranslation)
-            const valuation = markQualification(projected, query.asset)
+            const daily = stateAt(at)
+            const mark = missing ? null : tradingUnrealized(daily, query.asset, asOf, latestTranslation)
+            const valuation = markQualification(daily, query.asset)
             netPoints.push({ at, amount: mark === null ? null : new AnalyticalDecimal(mark).minus(openingUnrealized).plus(realized).toFixed(),
               ...(valuation.carried || valuation.lastObserved ? { carried: valuation.carried, lastObserved: valuation.lastObserved } : {}) })
           }
@@ -2035,8 +2043,8 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         }
       }
       try {
-        const data = analyzePerformance(evidence, accounts, query.data.asset, from, asOf, context.accountIdentities, [], undefined, { carryForward: true })
-        const prior = comparison ? analyzePerformance(evidence, accounts, query.data.asset, comparison.from, comparison.through, context.accountIdentities, [], undefined, { carryForward: true }) : null
+        const data = analyzePerformance(evidence, accounts, query.data.asset, from, asOf, context.accountIdentities, [], undefined, { carryForward: true }, { scope: portfolioId })
+        const prior = comparison ? analyzePerformance(evidence, accounts, query.data.asset, comparison.from, comparison.through, context.accountIdentities, [], undefined, { carryForward: true }, { scope: portfolioId }) : null
         const duration = (start: string, end: string) => Date.parse(end) - Date.parse(start)
         const comparable = Boolean(prior && comparison && duration(from, asOf) === duration(comparison.from, comparison.through)
           && prior.returns.twr.value !== null && data.returns.twr.value !== null)
@@ -2272,7 +2280,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         cutoffs: fxAnchors(input.evidence.map(({ observation }) => observation)
           .filter((row) => ['deposit', 'withdrawal'].includes(row.type) && row.timestamp > from && row.timestamp <= asOf)
           .map((row) => row.timestamp)) }),
-        assets.filter((asset) => supported.includes(asset)), currency, from, asOf, evidenceMode, unsupported, financialKnown, preference, financialPeriodKnown)
+        assets.filter((asset) => supported.includes(asset)), currency, from, asOf, evidenceMode, unsupported, financialKnown, preference, financialPeriodKnown, undefined, { scope: portfolioId })
     })()
     if (key) {
       reportingMemo.set(key, run)

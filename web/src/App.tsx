@@ -6,7 +6,17 @@ import { liveEnabled } from './data/liveWorkspace'
 import { AppLayout } from './components/shell'
 
 const LivePortfolio = lazy(() => import('./pages/LivePortfolio'))
-const LIVE = { Overview: lazy(() => import('./pages/live/Overview')), Analytics: lazy(() => import('./pages/live/Analytics')), Risk: lazy(() => import('./pages/live/Risk')), Portfolio: lazy(() => import('./pages/live/Records')), Lab: lazy(() => import('./pages/live/ScenarioLab')), Replay: lazy(() => import('./pages/live/ReplayPage')) }
+const liveCode = { Overview: () => import('./pages/live/Overview'), Analytics: () => import('./pages/live/Analytics'), Risk: () => import('./pages/live/Risk'), Portfolio: () => import('./pages/live/Records'), Lab: () => import('./pages/live/ScenarioLab'), Replay: () => import('./pages/live/ReplayPage') }
+const LIVE = { Overview: lazy(liveCode.Overview), Analytics: lazy(liveCode.Analytics), Risk: lazy(liveCode.Risk), Portfolio: lazy(liveCode.Portfolio), Lab: lazy(liveCode.Lab), Replay: lazy(liveCode.Replay) }
+/* The opened page's code is requested together with the workspace data rather than after it has loaded (a first visit
+   otherwise waits one more round trip for the page). The same import is reused by the lazy page. */
+const openedSection = (path: string): keyof typeof liveCode | null => path === '/' || path.startsWith('/overview') ? 'Overview'
+  : path.startsWith('/analytics') ? 'Analytics' : path.startsWith('/risk') ? 'Risk' : path.startsWith('/scenario-lab/replay') ? 'Replay'
+    : path.startsWith('/scenario-lab') ? 'Lab' : path.startsWith('/portfolio') ? 'Portfolio' : null
+if (import.meta.env.PROD && liveEnabled && typeof window !== 'undefined') {
+  const section = openedSection(window.location.pathname)
+  if (section) void liveCode[section]().catch(() => undefined)
+}
 const Overview = lazy(() => import('./pages/Overview'))
 const Analytics = lazy(() => import('./pages/Analytics'))
 const Risk = lazy(() => import('./pages/Risk'))
