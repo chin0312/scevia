@@ -111,7 +111,7 @@ export function TransactionHistory({ className }: { className?: string }) {
         {entry.ok ? <button type="button" className="icon-btn side-add" aria-label="Add transaction" onClick={() => setAdding(true)}><Icon name="plus" size={14} /></button>
           : null}
       </div>
-      {hypothetical && <small className="t3">{snapshot.summary.mode === 'paper' ? 'Hypothetical transactions' : 'Hypothetical records'}</small>}
+      {hypothetical && <small className="t3">{snapshot.summary.mode === 'paper' ? 'Hypothetical transactions' : 'Simulated trades on real markets'}</small>}
       {rows == null ? (backend.state === 'error'
         ? <div className="tx-empty" role="status"><span>Transactions couldn’t be loaded. {backend.error}</span><button type="button" className="link" onClick={backend.reload}>Try again</button></div>
         : <div aria-busy="true" aria-label="Loading transactions">{[0, 1, 2].map((i) => <div key={i} className="skeleton tx-skel" />)}</div>)

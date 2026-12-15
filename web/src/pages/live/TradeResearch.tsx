@@ -30,7 +30,7 @@ export function bandOrder<T>(items: T[], id: (x: T) => unknown): T[] {
   const at = (x: T) => BAND_ORDER.indexOf(String(id(x)))
   return items.every((x) => at(x) >= 0) ? [...items].sort((a, b) => at(a) - at(b)) : items
 }
-const BASIS: Record<string, string> = { unavailable: 'No verified amount', hypothetical: 'Hypothetical', verified: 'Reported amount', user_declared: 'Declared amount', quantity_times_price: 'Quantity × price' }
+const BASIS: Record<string, string> = { unavailable: 'No verified amount', hypothetical: 'Simulated execution', verified: 'Reported amount', user_declared: 'Declared amount', quantity_times_price: 'Quantity × price' }
 const pct = (d: string | null) => { const x = num(d); return x == null ? 'Unavailable' : `${(x * 100).toFixed(1)}%` }
 
 function useRead<T>(key: string, read: () => Promise<T>, enabled = true) {

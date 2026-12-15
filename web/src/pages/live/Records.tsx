@@ -56,7 +56,7 @@ export default function LiveRecords() {
             {entry.ok && <Button icon="plus" onClick={() => setAdding({ intent: 'transaction' })}>Record transaction…</Button>}
           </div>
         </section>
-        {s === 'transactions' && <Transactions portfolioId={snapshot.live!.portfolioId} hypothetical={snapshot.summary.mode !== 'actual'} scopes={snapshot.live!.scopes} />}
+        {s === 'transactions' && <Transactions portfolioId={snapshot.live!.portfolioId} hypothetical={snapshot.summary.mode !== 'actual'} paper={snapshot.summary.mode === 'paper'} scopes={snapshot.live!.scopes} />}
         {s === 'accounts' && <Accounts portfolioId={snapshot.live!.portfolioId} editable={actual} live={snapshot.live ?? null} />}
         {s === 'imports' && (actual ? <Imports portfolioId={snapshot.live!.portfolioId} />
           : snapshot.summary.mode === 'paper' ? <Callout icon="info">A paper portfolio holds hypothetical trades only, so files and source connections can’t be added to it. Record paper trades with Record transaction.</Callout>
@@ -89,7 +89,7 @@ function useLoad<T>(key: string, load: () => Promise<T>): [Load<T>, () => void] 
   return [s && s.key === key ? s.v : { state: 'loading' }, () => setTick((t) => t + 1)]
 }
 
-function Transactions({ portfolioId, hypothetical, scopes }: { portfolioId: string; hypothetical: boolean; scopes: LiveScope[] }) {
+function Transactions({ portfolioId, hypothetical, paper, scopes }: { portfolioId: string; hypothetical: boolean; paper: boolean; scopes: LiveScope[] }) {
   const [params, setParams] = useSearchParams()
   const q: RecordQuery = { search: params.get('q') ?? '', type: params.get('type') ?? '', source: (params.get('source') || undefined) as RecordQuery['source'], inclusion: (params.get('inclusion') || undefined) as RecordQuery['inclusion'],
     account: params.get('account') || undefined, instrument: params.get('instrument') || undefined }
@@ -124,7 +124,7 @@ function Transactions({ portfolioId, hypothetical, scopes }: { portfolioId: stri
   const cols = hypothetical ? 10 : 11
   const total = res.state === 'ready' ? res.value.total : null, pages = total == null ? 1 : Math.max(1, Math.ceil(total / PAGE))
   return (<>
-    {hypothetical && <Callout icon="info">These records are hypothetical and kept apart from your actual portfolios.</Callout>}
+    {hypothetical && <Callout icon="info">{paper ? 'These records are hypothetical and kept apart from your actual portfolios.' : 'These are simulated trades on real markets, kept apart from your actual portfolios.'}</Callout>}
     <Card id="transactions" flush>
       <CardHeader title="Records" />
       <div className="rec-filters" role="search" aria-label="Filter records">

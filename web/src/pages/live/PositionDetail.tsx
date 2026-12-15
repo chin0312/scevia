@@ -130,7 +130,7 @@ export function PositionLedger({ portfolioId, instrument, account, asset, venue,
         <thead><tr><th scope="col">Date</th><th scope="col">Type</th><th scope="col" className="r">Quantity</th><th scope="col" className="r">Price</th><th scope="col" className="r">Amount</th><th scope="col" className="r">Fee</th></tr></thead>
         <tbody>{cur.items.map((x) => <tr key={x.key} className={x.inclusion !== 'included' ? 't3' : undefined}>
           <td>{x.timestamp ? instant(x.timestamp) : 'Unavailable'}</td>
-          <td>{x.type ? x.type.replaceAll('_', ' ') : 'Unknown'}{x.hypothetical ? <small className="t3"> hypothetical</small> : null}{x.inclusion !== 'included' ? <small className="t3"> {x.inclusion.replaceAll('_', ' ')}, not in results{x.association === 'same_event_not_in_results' ? ' (same event as a posted record)' : ''}</small> : null}</td>
+          <td>{x.type ? x.type.replaceAll('_', ' ') : 'Unknown'}{x.hypothetical ? <small className="t3"> simulated</small> : null}{x.inclusion !== 'included' ? <small className="t3"> {x.inclusion.replaceAll('_', ' ')}, not in results{x.association === 'same_event_not_in_results' ? ' (same event as a posted record)' : ''}</small> : null}</td>
           <td className="r num">{x.quantity ?? '—'}</td><td className="r num">{cur.reporting ? x.reporting?.price ?? '—' : x.price ?? '—'}</td>
           <td className="r num">{cur.reporting ? native(x.reporting?.amount, cur.reporting.currency) : x.amount == null ? '—' : native(x.amount, x.asset ?? asset)}</td>
           <td className="r num">{x.fee == null ? <span aria-label="Fee not recorded">—</span> : cur.reporting ? native(x.reporting?.fee, cur.reporting.currency) : native(x.fee, x.feeAsset ?? x.asset ?? asset)}</td></tr>)}</tbody>

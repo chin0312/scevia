@@ -561,7 +561,7 @@ test('records: Overview history and Portfolio › Transactions read backend reco
   await history.getByRole('button', { name: /View all transactions/ }).click()
   await expect(page).toHaveURL(/\/portfolio\/transactions/)
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Transactions')
-  await expect(page.locator('main')).toContainText('These records are hypothetical and kept apart from your actual portfolios')
+  await expect(page.locator('main')).toContainText('These are simulated trades on real markets, kept apart from your actual portfolios')
   await page.getByLabel('Type').selectOption('buy')
   await expect(page.locator('.rec-table tbody tr')).toHaveCount(1)
   expect(calls.some((c) => c.includes('/accounting/records?') && c.includes('type=buy'))).toBe(true)

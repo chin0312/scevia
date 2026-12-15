@@ -4757,6 +4757,10 @@ it('tracks catalog-backed manual records and derives exact posted exit-fill rese
   const byType = new Map(listed.json().items.map((row: { adjusted: { type: string } }) => [row.adjusted.type, row]))
   expect(byType.get('opening_position')).toMatchObject({ adjusted: { amount: '4.664798', asset: 'USD' }, reporting: { currency: 'EUR', amount: '3.7318384' } })
   expect(byType.get('sell')).toMatchObject({ adjusted: { fee: '0.2' }, reporting: { currency: 'EUR', fee: '0.16' } })
+  const sell = byType.get('sell') as { adjusted: { amount: string | null; quantity: string; price: string }; reporting: { amount: string | null; amountBasis: string } }
+  expect(sell.reporting.amountBasis).toBe(sell.adjusted.amount != null ? 'recorded' : 'quantity_times_price')
+  expect(sell.reporting.amount).not.toBeNull()
+  expect(byType.get('opening_position')).toMatchObject({ reporting: { amountBasis: 'recorded' } })
   expect((await read('/accounting/records', { account: accountId })).json().items[0]).not.toHaveProperty('reporting')
   const episodes = await read('/analytics/position-episodes', { ...scope, currency: 'EUR' })
   expect(episodes.statusCode, episodes.body).toBe(200)

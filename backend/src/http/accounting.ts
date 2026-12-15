@@ -930,8 +930,12 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     const convert = currency && items.length ? await database.transaction((tx) => translator(tx, request.principalId!, currency, times[0]!, times.at(-1)!,
       items.flatMap(({ adjusted }) => adjusted.feeAsset ? [adjusted.asset, adjusted.feeAsset] : [adjusted.asset]), times),
     { isolationLevel: 'repeatable read', accessMode: 'read only' }) : undefined
+    // A trade recorded without a cash amount reports its exact notional (quantity × price), labelled as such.
+    const notional = (row: (typeof items)[number]) => (row.adjusted.type === 'buy' || row.adjusted.type === 'sell') && row.adjusted.quantity && row.adjusted.price
+      ? new Decimal(row.adjusted.quantity).abs().mul(row.adjusted.price).toString() : null
     const reporting = (row: (typeof items)[number]) => convert ? { reporting: { currency: currency!,
-      amount: convert(row.adjusted.asset, row.adjusted.timestamp, row.adjusted.amount ?? null),
+      amount: convert(row.adjusted.asset, row.adjusted.timestamp, row.adjusted.amount ?? notional(row)),
+      amountBasis: row.adjusted.amount != null ? 'recorded' : notional(row) != null ? 'quantity_times_price' : null,
       fee: convert(row.adjusted.feeAsset ?? row.adjusted.asset, row.adjusted.timestamp, row.adjusted.fee ?? null) } } : {}
     return { offset, limit, financialMode: paper ? 'hypothetical_paper' : 'portfolio_evidence', total: records.length,
       items: items.map((row) => ({ ...row, ...reporting(row), ...(derived && row.adjusted.resolutionEvidenceRevision ? {
