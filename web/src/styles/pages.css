@@ -428,6 +428,7 @@
 .venn-s { font-size: var(--font-size-xs); fill: var(--color-text-tertiary); pointer-events: none; }
 .venn-c { stroke: var(--color-border-strong); stroke-width: 1; }
 .venn-k { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); fill: var(--color-text-secondary); }
+.venn-note { margin-top: var(--space-4); }
 .venn-legend { margin: 0; display: flex; flex-direction: column; gap: var(--space-2); font-size: var(--font-size-sm); }
 .venn-legend dd { margin: 0; }
 @media (max-width: 767px) { .venn { grid-template-columns: 1fr; } }

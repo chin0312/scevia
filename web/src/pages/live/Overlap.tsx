@@ -233,7 +233,7 @@ function ComparePortfolios({ held, portfolioId, asOf, currency: reporting, revis
         <div className="comp-bar"><Seg label="Comparison view" options={VIEWS} value={view} onChange={setView} /></div>
         {view === 'Overlap' ? <>
             <WeightedVenn a={A.label} b={B.label} ratio={r.ratio} fmt={p1} />
-            <p className="t3 comp-denom">Each selection is normalized to 100% on its own. The shared area is the weight both hold.</p>
+            <p className="t3 comp-denom venn-note">Each selection is normalized to 100% on its own. The shared area is the weight both hold.</p>
             <OverlapDonuts rows={rows} overlap={r.ratio} a={A.label} b={B.label} />
             {shared.length > 0 && <div>
               <h4 className="comp-h">Largest shared exposures</h4>
