@@ -10,7 +10,7 @@ const scope = ({ venue, account }: { venue: string; account: string }) => JSON.s
 export function consolidatePerformance(evidence: Evidence[], rates: Rates, assets: string[], currency: string,
   from: string, through: string, mode: FxMode, unsupportedScope = false, financialKnown = (_time: string) => true, preference: FxOptions = {}, financialPeriodKnown = financialKnown,
   replay?: { cutoffs: string[]; assumedUsdPerUnit?: Partial<Record<'USDC' | 'PUSD' | 'JUPUSD', string>> | undefined;
-    projectAt?: NonNullable<Parameters<typeof analyzePerformance>[7]>; mixedFlowTimes?: Set<string> }) {
+    projectAt?: NonNullable<Parameters<typeof analyzePerformance>[7]>; mixedFlowTimes?: Set<string> }, memo?: { scope: string }) {
   const times = [...new Set(evidence.filter(({ observation }) => ['deposit', 'withdrawal'].includes(observation.type)
     && observation.timestamp > from && observation.timestamp <= through).map(({ observation }) => observation.timestamp))].sort()
   if (times.length * assets.length > 1200) throw new Error('analytics_replay_limit')
@@ -19,7 +19,7 @@ export function consolidatePerformance(evidence: Evidence[], rates: Rates, asset
     const scopes = [...new Map(evidence.filter(({ observation }) => observation.asset === asset)
       .map(({ observation }) => [scope(observation), { venue: observation.venue, account: observation.account }])).values()]
     const data = analyzePerformance(evidence, [...new Set(scopes.map((item) => item.account))], asset, from, through, scopes,
-      [...new Set([...times.flatMap((time) => [before(time), time]), ...(replay?.cutoffs ?? [])])], replay?.projectAt, { carryForward: !replay })
+      [...new Set([...times.flatMap((time) => [before(time), time]), ...(replay?.cutoffs ?? [])])], replay?.projectAt, { carryForward: !replay }, replay ? undefined : memo)
     return { asset, data, points: new Map([...data.history, ...data.anchors].map((value) => [value.asOf, value])) }
   })
   const at = (time: string) => {

@@ -106,13 +106,13 @@ const READ_CONCURRENCY = 6
 /** The backend allows a bounded number of Sample refresh pages a minute. */
 export const refreshPacing = { windowMs: 61_000, wait: (ms: number) => new Promise<void>((res) => setTimeout(res, ms)) }
 type ReadEntry = { completedAt: number | null; p: Promise<unknown>; generation: number; ttl: number; bytes: number }
-type TransportState = { reads: Map<string, ReadEntry>; generation: number; writes: number; bytes: number; active: number; queue: (() => void)[]
+type TransportState = { reads: Map<string, ReadEntry>; generation: number; writes: number; bytes: number; active: number; queue: (() => void)[]; priority: (() => void)[]
   /** Path prefix (`portfolios/<id>`) of each portfolio whose reads are stable, with the revision they are stable under. */
   stable: Map<string, string> }
 const states = new WeakMap<typeof fetch, TransportState>()
 const stateOf = (transport: typeof fetch) => {
   let st = states.get(transport)
-  if (!st) { st = { reads: new Map(), generation: 0, writes: 0, bytes: 0, active: 0, queue: [], stable: new Map() }; states.set(transport, st) }
+  if (!st) { st = { reads: new Map(), generation: 0, writes: 0, bytes: 0, active: 0, queue: [], priority: [], stable: new Map() }; states.set(transport, st) }
   return st
 }
 /** Forgets every reusable read of a transport (an identity or authorization change). In-flight reads finish for their
@@ -148,7 +148,7 @@ const ttlOf = (st: TransportState, key: string) => {
   return READ_WINDOW_MS
 }
 /** For tests and diagnostics: the reusable reads currently held for a transport. */
-export const backendReadStats = (transport: typeof fetch = fetch) => { const st = stateOf(transport); return { entries: st.reads.size, bytes: st.bytes, active: st.active, queued: st.queue.length, generation: st.generation } }
+export const backendReadStats = (transport: typeof fetch = fetch) => { const st = stateOf(transport); return { entries: st.reads.size, bytes: st.bytes, active: st.active, queued: st.queue.length + st.priority.length, generation: st.generation } }
 
 function readKey(path: string) {
   const index = path.indexOf('?')
@@ -172,11 +172,14 @@ function forget(st: TransportState, key: string, entry: ReadEntry) {
   st.reads.delete(key)
   st.bytes -= entry.bytes
 }
-async function limited<T>(st: TransportState, run: () => Promise<T>): Promise<T> {
-  if (st.active >= READ_CONCURRENCY) await new Promise<void>((resolve) => st.queue.push(resolve))
+/** Reads that draw a page's first screen (the workspace cutoff and scope, and the reporting-currency performance behind
+ *  the Overview and Analytics headline): when reads queue, these start before the others. */
+const FIRST_SCREEN = /^portfolios\/[^/]+\/(?:tracking\/(?:valuation|readiness)|analytics\/(?:scope|denominations|reporting-performance))(?:\?|$)/
+async function limited<T>(st: TransportState, run: () => Promise<T>, first = false): Promise<T> {
+  if (st.active >= READ_CONCURRENCY) await new Promise<void>((resolve) => (first ? st.priority : st.queue).push(resolve))
   else st.active++
   try { return await run() } finally {
-    const next = st.queue.shift()
+    const next = st.priority.shift() ?? st.queue.shift()
     if (next) next()
     else st.active--
   }
@@ -205,7 +208,7 @@ export function backendRequest(path: string, body?: object, transport: typeof fe
   if (hit) forget(st, key, hit)
   const generation = st.generation
   let size = 0
-  const p = limited(st, () => send(path, undefined, transport, undefined, (n) => { size = n }))
+  const p = limited(st, () => send(path, undefined, transport, undefined, (n) => { size = n }), FIRST_SCREEN.test(path))
   const entry: ReadEntry = { completedAt: null, p, generation, ttl: ttlOf(st, key), bytes: 0 }
   st.reads.set(key, entry)
   void p.then(() => {
@@ -398,6 +401,14 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
    *  A Sample whose backend readiness reports every held quote current is kept current by the tracker and is not swept. */
   async function load(id: string, refresh = false, publish?: (snapshot: WorkspaceSnapshot) => void, sweepMarkets = refresh): Promise<WorkspaceSnapshot> {
     if (id === FIXTURE_ID) return { ...(await bundled.load(id)), summary: DEV_FIXTURE_SUMMARY }
+    // The Sample's own read and the deployment's capabilities don't depend on the portfolio list: they start with it
+    // (shared with the list's own Sample read) instead of one round trip after another.
+    let readOnly: Promise<boolean> | undefined
+    if (id === DEMO_ID) {
+      void request('sample').catch(() => undefined)
+      readOnly = import.meta.env.PROD ? isReadOnlyDemo() : Promise.resolve(false)
+      readOnly.catch(() => undefined)
+    }
     const list = await summaries()
     const summary = list.find((item) => item.id === id)
     if (!summary) throw new BackendError('not_found', 'workspace_not_found')
@@ -410,10 +421,8 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
     if (id === DEMO_ID) {
       // Resume the owner's Sample, or initialize it through the backend's own workflow. An unavailable Sample is its
       // own state; the fixture is never put in its place.
-      const readOnly = import.meta.env.PROD ? isReadOnlyDemo() : Promise.resolve(false)
-      readOnly.catch(() => undefined)
       let demo = readDemo(await request('sample'))
-      hostedReadOnly = await readOnly
+      hostedReadOnly = await readOnly!
       if (demo.status === 'initialization_required' && !hostedReadOnly) demo = readDemo(await request('sample', {}))
       if (demo.status !== 'available' || demo.mode !== 'demo') {
         return { summary, status: 'unavailable', reason: demo.status === 'unavailable' ? demo.reason : 'real_demo_unavailable',
@@ -432,6 +441,9 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
     // The valuation fixes the cutoff; every other result is requested at that same cutoff. Scope discovery doesn't
     // depend on it, so both are read together; denominations follow and never hold the first paint.
     const scopeRead = settle(request(prefix + '/analytics/scope').then(readScope))
+    // Readiness doesn't depend on the cutoff either: it is read with the valuation and used when the valuation is at
+    // the request time (below).
+    const readinessEarly = settle(request(prefix + '/tracking/readiness').then(readReadiness))
     const valuation = readValuation(await request(prefix + '/tracking/valuation'))
     const asOf = valuation.asOf
     // The hosted Sample is read-only and valued at its authorized capture: its reads are stable for that capture.
@@ -440,8 +452,7 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
     // A portfolio valued at the request time reports its readiness from the backend's acquisition state (whether a
     // tracker keeps its quotes current is read from that state, not assumed). A failed read leaves the market stream to
     // the valuation's own completeness.
-    const readinessRead = valuation.valuationClock === 'request_time'
-      ? settle(request(prefix + '/tracking/readiness').then(readReadiness)) : Promise.resolve(null)
+    const readinessRead = valuation.valuationClock === 'request_time' ? readinessEarly : Promise.resolve(null)
     const scopeRes = await scopeRead
     const assets = scopeRes.ok ? scopeAssets(scopeRes.value) : [...new Set(valuation.cash.map((c) => c.asset))].sort()
     const assetAccounts = (asset: string, venue?: string) => [...new Set(scopeRes.ok

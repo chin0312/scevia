@@ -41,15 +41,22 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
     const demoLegs = await db.select({ id: instruments.id, leg: instruments.externalId,
       provider: markets.providerCode, market: markets.externalId }).from(instruments)
       .innerJoin(markets, eq(instruments.marketId, markets.id)).where(inArray(instruments.id, [...scoped.keys()]))
-    for (const row of demoLegs) {
+    const wanted = demoLegs.flatMap((row) => {
       const source = demo.dataset.markets.find((market) => market.provider === row.provider && prefix + market.nativeMarket === row.market
         && market.outcomes.some((leg) => prefix + leg.instrument === row.leg))
-      if (!source) continue
-      const [native] = await db.select({ id: instruments.id }).from(instruments)
-        .innerJoin(markets, eq(instruments.marketId, markets.id)).where(and(eq(markets.providerCode, row.provider),
-          eq(markets.externalId, source.nativeMarket), eq(markets.settlementAssetCode, source.asset),
-          eq(instruments.externalId, row.leg.slice(prefix.length)))).limit(1)
-      if (native) scoped.set(native.id, scoped.get(row.id)!)
+      return source ? [{ row, key: [row.provider, source.nativeMarket, source.asset, row.leg.slice(prefix.length)] as const }] : []
+    })
+    // One read for every leg (markets are unique by provider and external id, instruments by market and external id,
+    // so each leg matches at most one native instrument), applied in the legs' order.
+    const natives = wanted.length ? await db.select({ id: instruments.id, provider: markets.providerCode, market: markets.externalId,
+      asset: markets.settlementAssetCode, leg: instruments.externalId }).from(instruments)
+      .innerJoin(markets, eq(instruments.marketId, markets.id))
+      .where(sql`(${markets.providerCode}, ${markets.externalId}, ${markets.settlementAssetCode}, ${instruments.externalId}) in (${
+        sql.join(wanted.map(({ key }) => sql`(${key[0]}, ${key[1]}, ${key[2]}, ${key[3]})`), sql`, `)})`) : []
+    const nativeIds = new Map(natives.map((row) => [JSON.stringify([row.provider, row.market, row.asset, row.leg]), row.id]))
+    for (const { row, key } of wanted) {
+      const native = nativeIds.get(JSON.stringify(key))
+      if (native) scoped.set(native, scoped.get(row.id)!)
     }
   }
   const table = sharedMarketObservations
@@ -60,8 +67,23 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
     lte(table.effectiveAt, new Date(through)),
     retrospective ? or(lte(table.retrievedAt, new Date(through)), inArray(table.method, archivalMethods))
       : and(lte(table.retrievedAt, new Date(through)), notInArray(table.method, archivalMethods)))
-  const latestAt = (through: string) => db.selectDistinctOn([table.instrumentId, table.asset], { row: table }).from(table)
-    .where(eligible(through)).orderBy(table.instrumentId, table.asset, desc(table.effectiveAt), desc(table.id)).limit(5001)
+  // The latest eligible observation of every (instrument, asset) pair. The pairs are found by an index skip scan and each
+  // latest row by a backward index scan, instead of sorting every observation of the instruments (the same rows and
+  // order as DISTINCT ON over (instrument, asset) ordered by effective time and id, descending).
+  const idValues = sql.join(ids.map((id) => sql`${id}::uuid`), sql`, `)
+  const latestAt = (through: string) => db.select({ row: table }).from(table).where(sql`${table.id} in (
+      with recursive pairs(instrument_id, asset) as (
+        select candidate.id, (select head.asset from ${table} as head where head.instrument_id = candidate.id order by head.asset limit 1)
+        from unnest(array[${idValues}]) as candidate(id)
+        union all
+        select pair.instrument_id, (select step.asset from ${table} as step where step.instrument_id = pair.instrument_id and step.asset > pair.asset order by step.asset limit 1)
+        from pairs pair where pair.asset is not null
+      )
+      select picked.id from pairs cross join lateral (
+        select ${table.id} as id from ${table}
+        where ${table.instrumentId} = pairs.instrument_id and ${table.asset} = pairs.asset and ${eligible(through)}
+        order by ${table.effectiveAt} desc, ${table.id} desc limit 1
+      ) picked where pairs.asset is not null)`).orderBy(table.instrumentId, table.asset).limit(5001)
   const latest = await latestAt(cutoff)
   const forecast = await db.select({ instrument: instruments.id, market: markets.id, provider: markets.providerCode }).from(instruments)
     .innerJoin(markets, eq(instruments.marketId, markets.id))

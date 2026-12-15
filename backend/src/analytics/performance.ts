@@ -4,6 +4,7 @@ import { coversAccounts, type AccountIdentity } from './scope.js'
 import { Decimal } from 'decimal.js'
 import { replayAccounting, STALE_CARRIED_MS, type AccountingOptions } from '../accounting/ledger.js'
 import type { Evidence } from '../accounting/model.js'
+import { coverageSignature, prefixHashes, projectionKey, readProjection, storeProjection } from './replay-memo.js'
 
 const D = Decimal.clone({ precision: 70, rounding: Decimal.ROUND_HALF_EVEN })
 const decimal = (n: string | number | Decimal) => new D(n)
@@ -98,7 +99,24 @@ export function concentration(values: string[]) {
       .reduce((total, weight) => total.plus(weight), decimal(0)).toFixed() })) }
 }
 
+/** The solver is a pure function of its flows; reports and per-asset reads of one cutoff solve identical flows, so the
+ *  last 256 results are reused by exact input (the same value, never an approximation). */
+const solvedReturns = new Map<string, Decimal | null>()
 export function annualizedMoneyWeightedReturn(flows: Array<{ timestamp: string; amount: string }>) {
+  const key = JSON.stringify(flows.map(({ timestamp, amount }) => [timestamp, amount]))
+  if (solvedReturns.has(key)) {
+    const known = solvedReturns.get(key)!
+    solvedReturns.delete(key)
+    solvedReturns.set(key, known)
+    return known
+  }
+  const solved = solveMoneyWeightedReturn(flows)
+  solvedReturns.set(key, solved)
+  if (solvedReturns.size > 256) solvedReturns.delete(solvedReturns.keys().next().value!)
+  return solved
+}
+
+function solveMoneyWeightedReturn(flows: Array<{ timestamp: string; amount: string }>) {
   const grouped = new Map<number, Decimal>()
   for (const flow of flows) {
     const time = Date.parse(flow.timestamp)
@@ -220,7 +238,7 @@ function valuation(replay: ValuationReplay, accounts: string[], asset: string, o
 export const MAX_ANALYTICS_DAYS = 10 * 366
 
 export function analyzePerformance(evidence: Evidence[], accounts: string[], asset: string, from: string, through: string, selectedScopes?: AccountIdentity[], requestedCutoffs: string[] = [],
-  projectAt?: (cutoff: string) => Replay, options: AccountingOptions = {}) {
+  projectAt?: (cutoff: string) => Replay, options: AccountingOptions = {}, memo?: { scope: string }) {
   const start = Date.parse(from)
   const end = Date.parse(through)
   const days = Math.floor((end - start) / dayMs) + 1
@@ -272,7 +290,7 @@ export function analyzePerformance(evidence: Evidence[], accounts: string[], ass
           ...(options.carryForward && !isLastTrade ? [observed + STALE_CARRIED_MS + 1] : [])] : []),
         ...(row.observation.coveredThrough ? [Date.parse(row.observation.coveredThrough) + 1] : [])]
     }))].sort((a, b) => a - b)
-    return { rows, times, breakpoints, projections: new Map<number, Omit<ValuationReplay, 'asOf'>>() }
+    return { rows, times, breakpoints, projections: new Map<number, Omit<ValuationReplay, 'asOf'>>(), hashes: null as string[] | null }
   })
   const at = (asOf: string) => {
     const existing = cache.get(asOf)
@@ -290,6 +308,21 @@ export function analyzePerformance(evidence: Evidence[], accounts: string[], ass
       if (!projection) {
         const prefix = upperBound(partition.times, cutoff)
         if (!prefix) continue
+        // Reused across assets, periods and requests only for an identical ordered prefix and breakpoint interval
+        // (analytics/replay-memo.ts). The work limit counts the replay either way, so reuse never changes a result.
+        const key = memo ? projectionKey(memo.scope, options, asset, (partition.hashes ??= prefixHashes(partition.rows))[prefix]!,
+          [partition.breakpoints[interval - 1] ?? -Infinity, partition.breakpoints[interval] ?? Infinity],
+          coverageSignature(partition.rows, prefix, asOf)) : null
+        const reused = key ? readProjection(key) as Omit<ValuationReplay, 'asOf'> | undefined : undefined
+        if (reused) {
+          replayCount += 1
+          replayWork += prefix
+          if (replayWork > 1_600_000 || replayCount > 18_000) throw new Error('analytics_replay_limit')
+          partition.projections.set(interval, reused)
+          combined.cash.push(...reused.cash)
+          combined.holdings.push(...reused.holdings)
+          continue
+        }
         const state = replayAt(partition.rows.slice(0, prefix), asOf)
         projection = {
           cash: state.cash.filter((row) => row.asset === asset),
@@ -299,6 +332,7 @@ export function analyzePerformance(evidence: Evidence[], accounts: string[], ass
             })),
         }
         partition.projections.set(interval, projection)
+        if (key) storeProjection(key, projection)
       }
       combined.cash.push(...projection.cash)
       combined.holdings.push(...projection.holdings)

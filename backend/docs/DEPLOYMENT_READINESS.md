@@ -144,6 +144,23 @@ Production acceptance: see `BENCHMARKS.md` (Production acceptance).
 - **Soak status.** Unattended tracking ran about 18 hours in total across release candidates. Apart from the first sample after a restart, every sample was ready with all 32 holdings valued; the only non-200 answers were rate limits during load tests on the same runtime. No single build has completed 24 hours yet; that run is a production Beta requirement.
 - **Empty archive answers.** Only Kalshi's native candlesticks and Hyperliquid candles can confirm that a period had no trade. An empty answer from Predexon, Prediction.com or Polymarket's sampled history ends as `provider_coverage_unverified` and is retried; it never becomes a carried last observation.
 
+### PR #26 production release record (2026-12-15 UTC): current-clock Sample and continuous tracking
+
+- **Revision:** PR #26 squash-merged as `7f5355473f9de9f9f082cc4e3ebb0bb7085bfec5` (tree identical to the approved HEAD `22f10fe`); `CI` and `Backend` passed on main. Production previously ran `a98083b` (deployment `0e01d350`). The merge did not trigger a deployment; `railway redeploy --commit 7f53554…` created deployment `e4fd489b-aa35-4b1e-b418-c18d6f6e80c0`, live at 09:50:34 UTC.
+- **Backup:** custom-format `pg_dump` taken inside the PostgreSQL service at 09:47:07 UTC, restored to an isolated scratch database and verified (39 migrations, 1 owner, 3 portfolios, 49 tables). Kept privately outside the repository.
+- **Schema and data:** the pre-deploy step applied migrations 0039 and 0040 (a new `history_recovery_jobs` table and defaulted columns on `market_tracking`). Both are additive, so the previous executable remains schema-compatible. No Sample import, transaction change or manual evidence import: missing ECB, PUSD and recent market history are acquired by the tracker and recovery jobs.
+- **Configuration (set with `--skip-deploys`, then one deploy):**
+  - `PUBLIC_DEMO_CAPTURED_VALUATION=NO`;
+  - `HOSTED_MARKET_TRACKING_AUTHORIZED=YES`, `MARKET_TRACKING_RETENTION_DAYS=90`, `FX_REFERENCE_RETENTION_DAYS=90` (default 5-minute market interval);
+  - `HOSTED_POLYMARKET_MARKET_DATA_AUTHORIZED`, `HOSTED_KALSHI_MARKET_DATA_AUTHORIZED` with `KALSHI_ENVIRONMENT=production`, `HOSTED_HYPERLIQUID_MARKET_DATA_AUTHORIZED`, `HOSTED_JUPITER_POLYMARKET_AUTHORIZED`, `HOSTED_JUPITER_KALSHI_AUTHORIZED` and `JUPITER_API_KEY`;
+  - `HOSTED_ECB_FX_AUTHORIZED`, `HOSTED_KRAKEN_USDC_FX_AUTHORIZED`, `HOSTED_COINGECKO_PUSD_FX_AUTHORIZED`, `HOSTED_COINGECKO_JUPUSD_FX_AUTHORIZED`, `HOSTED_FX_ARCHIVE_AUTHORIZED`, reusing the existing `COINGECKO_PRO_API_KEY`;
+  - a new `OPERATIONS_TOKEN`;
+  - unchanged: `hosted_demo`, `public_demo`, the public owner, database TLS, CORS, `REQUESTS_PER_MINUTE=600`, `HOSTED_SAMPLE_DATA_AUTHORIZED`, `DEMO_DATASET_PATH`, `HOSTED_COINGECKO_BENCHMARK_AUTHORIZED`. Predexon and Prediction.com stay disabled, and `POST /market-catalog/resolve` stays outside the public allowlist.
+- **Service:** one replica, sleep disabled, health check `/readyz`. Local trackers that shared the Jupiter key were stopped before the deploy.
+- **Result:** `valuationClock: request_time`; 46 markets, 97 simulated trades and 32 open holdings as approved. All 32 holdings were valued within minutes of startup, with fresh quotes from all four venues and no missing FX. `/opsz/tracking` answers only with the operations token.
+- **Rollback:** redeploy `a98083b` (`railway redeploy --commit a98083b7a950f196428bb64f8c87a76035f6df33`) and set `PUBLIC_DEMO_CAPTURED_VALUATION=YES` and `HOSTED_MARKET_TRACKING_AUTHORIZED=NO`. To keep this executable on the fixed capture instead, set only those two variables and redeploy as-is. A schema restore is a separate operation on a new database.
+- **Public demo limits:** Build from scratch cannot add markets because every addition goes through `POST /market-catalog/resolve`, and Polymarket and Kalshi search needs an aggregator. The cross-venue research example, portfolio scenarios and Historical Replay use registered markets and work.
+
 ### PR #24 integration contract
 
 PR #24 consumes these interfaces and must not duplicate them:
