@@ -66,7 +66,9 @@ export default function LiveOverview() {
   const { snapshot } = useActiveWorkspace()
   const { settings, update: updateSettings } = useSettings()
   const paper = snapshot.summary.mode === 'paper'
-  const { all, whole, venue, sel: venueSel, scope, scopes, control } = useScope(live)
+  // Overview reads every figure in the reporting currency (whole portfolio or one platform), so a platform's native
+  // value history isn't loaded here; exposure still is.
+  const { all, whole, venue, sel: venueSel, scope, scopes, control } = useScope(live, false)
   const rep = useReportingValuation(live)
   const cur = rep.currency
   const v = live.valuation
