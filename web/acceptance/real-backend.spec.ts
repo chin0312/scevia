@@ -457,8 +457,9 @@ journey(12, 'Within Portfolio, Weighted Overlap and exposure matrices', 'POST an
   const big = card.locator('.ov-big').first()
   await expect(big).toHaveText(/%/, { timeout: 20_000 })
   await settled()
+  // The response body is stored asynchronously; wait for it rather than racing the network-idle signal.
+  await expect.poll(() => typeof bodies.get('analytics/overlap|')?.ratio, { timeout: 15_000 }).toMatch(/^(string|number)$/)
   const ov = bodies.get('analytics/overlap|')
-  expect(typeof ov?.ratio === 'string' || typeof ov?.ratio === 'number').toBe(true)
   const pct = (Number(ov.ratio) * 100).toFixed(1) + '%'
   await expect(big).toHaveText(pct)
   return { status: 'pass', evidence: 'genuine', assertion: `within-portfolio view shown; weighted overlap of the portfolio vs its Hyperliquid accounts ${pct} equals the backend ratio` }

@@ -24,6 +24,12 @@ const MIN = 5
 export const GROUP_LABEL: Record<ResearchGroup, string> = { liquidityRole: 'Liquidity role', venue: 'Venue', market: 'Market', event: 'Event', category: 'Category', outcome: 'Outcome', entryBasisBand: 'Entry basis (with fees)', entryExecutionPriceBand: 'Entry price', exitQuantityBand: 'Exit size', preExitPositionSizeBand: 'Position before exit', holdingDurationBand: 'Holding period', region: 'Region', subcategory: 'Subcategory', contractType: 'Contract type', account: 'Account' }
 const BAND: Record<string, string> = { '0_to_0.25': 'Below 0.25', '0.25_to_0.50': '0.25 to 0.50', '0.50_to_0.75': '0.50 to 0.75', '0.75_or_more': '0.75 or more', under_10: 'Under 10 contracts', '10_to_100': '10 to 100', '100_to_1000': '100 to 1,000', '1000_or_more': '1,000 or more',
   under_1_day: 'Under 1 day', '1_to_7_days': '1 to 7 days', '7_to_30_days': '7 to 30 days', '30_days_or_more': '30 days or more' }
+const BAND_ORDER = Object.keys(BAND)
+/** Band groups in ascending order (as defined above); any other grouping keeps the backend's order. */
+export function bandOrder<T>(items: T[], id: (x: T) => unknown): T[] {
+  const at = (x: T) => BAND_ORDER.indexOf(String(id(x)))
+  return items.every((x) => at(x) >= 0) ? [...items].sort((a, b) => at(a) - at(b)) : items
+}
 const BASIS: Record<string, string> = { unavailable: 'No verified amount', hypothetical: 'Hypothetical', verified: 'Reported amount', user_declared: 'Declared amount', quantity_times_price: 'Quantity × price' }
 const pct = (d: string | null) => { const x = num(d); return x == null ? 'Unavailable' : `${(x * 100).toFixed(1)}%` }
 
@@ -113,10 +119,11 @@ function Cohorts({ q, fixed, note, roleSupported = false }: { q: Q; fixed?: Rese
     {note && <p className="card-b t3 comp-denom">{note}</p>}
     <Loading cur={cur} retry={retry}>{(r) => {
       const val = (g: TradeResearch['groups'][number]) => num(metric === 'Win rate' ? g.winRate : g.knownNetRealized)
-      const max = Math.max(1e-9, ...r.groups.map((g) => Math.abs(val(g) ?? 0)))
+      const groups = bandOrder(r.groups, (g) => g.id)
+      const max = Math.max(1e-9, ...groups.map((g) => Math.abs(val(g) ?? 0)))
       const signed = metric !== 'Win rate'
       return display === 'Chart'
-        ? <div className="card-b"><div role="list" aria-label={`${GROUP_LABEL[group]} cohorts`} className="cb">{r.groups.map((g) => { const v = val(g), small = g.eligibleCount < MIN, w = v == null ? 0 : (Math.abs(v) / max) * (signed ? 50 : 100)
+        ? <div className="card-b"><div role="list" aria-label={`${GROUP_LABEL[group]} cohorts`} className="cb">{groups.map((g) => { const v = val(g), small = g.eligibleCount < MIN, w = v == null ? 0 : (Math.abs(v) / max) * (signed ? 50 : 100)
           return <div role="listitem" key={String(g.id)} className={cx('cb-row', small && 'sparse')}>
             <span className="cb-l">{label(group, g.id)}<small className="t3">{g.eligibleCount} of {count(g.sampleCount, 'fill')} with a known result</small></span>
             <span className={cx('cb-track', signed && 'signed')}>{v != null && <i className={cx(signed && (v >= 0 ? 'pos' : 'neg'))} style={signed ? { width: `${w}%`, [v >= 0 ? 'left' : 'right']: '50%' } : { width: `${w}%` }} />}</span>
@@ -124,7 +131,7 @@ function Cohorts({ q, fixed, note, roleSupported = false }: { q: Q; fixed?: Rese
           </div> })}</div></div>
         : <div className="dt-wrap"><table className="dt" aria-label="Trade results by group">
           <thead><tr><th scope="col">{GROUP_LABEL[group]}</th><th scope="col" className="r">Fills</th><th scope="col" className="r">With known result</th><th scope="col" className="r">Win rate</th><th scope="col" className="r">Known net realized</th></tr></thead>
-          <tbody>{r.groups.map((g) => <tr key={String(g.id)}><td>{label(group, g.id)}</td><td className="r tnum">{g.sampleCount}</td><td className="r tnum">{g.eligibleCount}{g.excludedCount ? <small className="t3"> ({g.excludedCount} excluded)</small> : null}</td>
+          <tbody>{groups.map((g) => <tr key={String(g.id)}><td>{label(group, g.id)}</td><td className="r tnum">{g.sampleCount}</td><td className="r tnum">{g.eligibleCount}{g.excludedCount ? <small className="t3"> ({g.excludedCount} excluded)</small> : null}</td>
             <td className="r">{g.eligibleCount < MIN && g.winRate != null ? <span title={`Fewer than ${MIN} fills with a known result`}>{pct(g.winRate)} <Chip>small sample</Chip></span> : pct(g.winRate)}</td><td className="r">{native(g.knownNetRealized, q.unit)}</td></tr>)}</tbody>
         </table></div>
     }}</Loading>
@@ -148,8 +155,8 @@ function Matrix({ q, asset, fixed, roleSupported = false }: { q: Q; asset: strin
       <Seg label="Matrix metric" options={MATRIX_METRICS} value={metric} onChange={setMetric} />
     </div>
     <Loading cur={cur} retry={retry}>{(r) => {
-      const rows = [...new Map(r.groups.map((g) => [String(g.id), { key: String(g.id), label: label(rowsG, g.id) }])).values()]
-      const cols = [...new Map(r.groups.map((g) => [String(g.secondaryId), { key: String(g.secondaryId), label: label(colsG, g.secondaryId) }])).values()]
+      const rows = bandOrder([...new Map(r.groups.map((g) => [String(g.id), { key: String(g.id), label: label(rowsG, g.id) }])).values()], (x) => x.key)
+      const cols = bandOrder([...new Map(r.groups.map((g) => [String(g.secondaryId), { key: String(g.secondaryId), label: label(colsG, g.secondaryId) }])).values()], (x) => x.key)
       return <div className="card-b"><Heatmap label={`${GROUP_LABEL[rowsG]} by ${GROUP_LABEL[colsG]}`} rowHead={`${GROUP_LABEL[rowsG]} \\ ${GROUP_LABEL[colsG]}`} valueLabel={metric.toLowerCase()}
         scale={metric === 'Known net realized' ? 'diverging' : 'sequential'} minN={MIN} empty="No fills" unit={metric === 'Fills' ? 'fills' : 'fills with a known result'}
         rows={rows} cols={cols}
