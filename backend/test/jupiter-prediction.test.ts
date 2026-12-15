@@ -69,6 +69,17 @@ describe('general Jupiter Prediction markets', () => {
     expect(transport).toHaveBeenCalledTimes(1)
   })
 
+  it('asks search for each event\'s markets so a match is selectable', async () => {
+    const event = { eventId: 'POLY-E1', isActive: true, category: 'crypto', tags: [], metadata: { title: 'BTC touches 40k' }, markets: [polymarketRow] }
+    const transport = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ data: [event] }))
+    const service = new JupiterPredictionService('k', transport, undefined, 1)
+    const result = await service.search('bitcoin', signal)
+    const url = new URL(String(transport.mock.calls[0]![0]))
+    expect(url.pathname).toBe('/prediction/v1/events/search')
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({ query: 'bitcoin', provider: 'polymarket', includeMarkets: 'true' })
+    expect(result.events.flatMap((row) => row.markets).map((row) => row.marketId)).toEqual(['POLY-1339768'])
+  })
+
   it('keeps payout and lost-position history rows whose order key is empty', async () => {
     const owner = '11111111111111111111111111111111'
     const row = { id: 5, eventType: 'payout_claimed', signature: '1'.repeat(64), slot: 9, timestamp: 1_700_000_000, ownerPubkey: owner,
