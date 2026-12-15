@@ -98,6 +98,15 @@ export async function describeInstruments(ids: string[], transport: typeof fetch
   }
   return out
 }
+/** instrument → catalog market for a portfolio's instruments: what the workspace already read (`known`), else the
+ *  portfolio's instrument catalog (a progressive workspace load reads no whole-portfolio attribution, so instruments
+ *  held earlier are resolved here). An instrument without a catalog market is left out. */
+export async function portfolioInstrumentMarkets(portfolioId: string, ids: string[], known: Map<string, string>, asOf?: string, transport: typeof fetch = fetch): Promise<Map<string, string>> {
+  const missing = [...new Set(ids.filter((id) => !known.has(id)))]
+  const read = catalogMarkets(portfolioId, missing, transport, asOf)
+  const found = await Promise.all(missing.map(async (id) => [id, await read.get(id)!] as const))
+  return new Map([...ids.flatMap((id) => (known.has(id) ? [[id, known.get(id)!] as const] : [])), ...found.flatMap(([id, market]) => (market ? [[id, market] as const] : []))])
+}
 /** instrument → catalog market from what the workspace already read: exposure rows and performance attribution. */
 export function marketsFromScopes(scopes: { exposure: { ok: boolean; value?: unknown }; performance: { ok: boolean; value?: unknown } }[]): Map<string, string> {
   const out = new Map<string, string>()

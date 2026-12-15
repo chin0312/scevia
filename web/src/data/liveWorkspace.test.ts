@@ -1,5 +1,5 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
-import { backendReadStats, backendRequest, BackendError, eligiblePeriod, failureKind, liveWorkspaceService, refreshPacing, reportingValuation, resetBackendReads, pinBackendReads, forgetBackendReads, classify } from './liveWorkspace'
+import { backendReadStats, backendRequest, BackendError, eligiblePeriod, failureKind, liveWorkspaceService, refreshPacing, reportingValuation, resetBackendReads, pinBackendReads, forgetBackendReads, classify, MAX_RANGE_DAYS } from './liveWorkspace'
 import { readValuation } from './live/contracts'
 import * as fx from './live/fixtures'
 
@@ -17,7 +17,8 @@ function backend(override: Route = () => undefined, log: string[] = []) {
     if (path.endsWith('/demo/refresh')) { refreshed = true; return Response.json({ ...fx.demo, refresh: [{ status: 'observed' }, { status: 'partial' }] }) }
     // The authoritative Sample is GET/POST /sample (POST initializes it); /demo is its alias.
     if (path.endsWith('/sample') || path.endsWith('/demo')) return Response.json(method === 'GET' && !refreshed && !log.some((l) => l === 'POST sample' || l === 'POST demo') ? { status: 'initialization_required' } : fx.demo)
-    if (path.endsWith('/tracking/valuation')) return Response.json(fx.valuation(q.get('currency') ?? 'USD', refreshed ? 'm2' : 'm1'))
+    // The Sample valued at its fixed capture: a refresh asks the backend to sweep its markets.
+    if (path.endsWith('/tracking/valuation')) return Response.json({ ...fx.valuation(q.get('currency') ?? 'USD', refreshed ? 'm2' : 'm1'), valuationClock: 'authorized_capture' })
     if (path.endsWith('/analytics/scope')) return Response.json(fx.scope)
     if (path.endsWith('/analytics/denominations')) return Response.json(fx.denominations)
     if (path.endsWith('/analytics/performance')) return Response.json(fx.performance)
@@ -29,6 +30,67 @@ function backend(override: Route = () => undefined, log: string[] = []) {
 const json = (status: number, code: string) => Response.json({ error: { code } }, { status })
 
 describe('live workspace service', () => {
+  const readinessBody = (state: string, current: Record<string, unknown>, tracker?: { running: boolean }) => ({ asOf: fx.AS_OF, state, clock: 'request_time', held: 32, ...(tracker ? { tracker } : {}),
+    markets: { ready: state === 'ready' ? 32 : 0, updating: 0, initial_sync: state === 'ready' ? 0 : 32, temporary_interruption: 0, recovery_required: 0, unsupported: 0 },
+    recovery: { pending: 0, failed: 0 }, history: null,
+    current: { state, held: 32, valued: state === 'ready' ? 32 : 0, unpriced: state === 'ready' ? {} : { not_yet_acquired: 32 }, undemanded: 0, currency: 'USD', fxMissing: [], completeValue: state === 'ready', ...current } })
+  const requestTime = (state: string, tracker?: { running: boolean }) => (url: string) => {
+    const path = url.split('?')[0]!
+    if (path.endsWith('/tracking/valuation')) return Response.json({ ...fx.valuation('USD', 'm1'), valuationClock: 'request_time' })
+    if (path.endsWith('/tracking/readiness')) return Response.json(readinessBody(state, {}, tracker))
+    return undefined
+  }
+
+  it('never sweeps when the backend reports its tracking worker running, even while a quote is due', async () => {
+    const log: string[] = []
+    const service = liveWorkspaceService(backend(requestTime('updating', { running: true }), log))
+    const snap = await service.load('demo')
+    expect(snap.live?.readiness?.trackerRunning).toBe(true)
+    await service.refresh(snap)
+    expect(log.some((l) => l.includes('demo/refresh'))).toBe(false)
+  })
+
+  it('sweeps when the backend reports no running tracker, even if every quote is current now', async () => {
+    const log: string[] = []
+    const service = liveWorkspaceService(backend(requestTime('ready', { running: false }), log))
+    const snap = await service.load('demo')
+    expect(snap.live?.readiness?.trackerRunning).toBe(false)
+    await service.refresh(snap)
+    expect(log.some((l) => l.includes('demo/refresh'))).toBe(true)
+  })
+
+  it('never sweeps Sample markets on a refresh when the backend reports every held quote current', async () => {
+    const log: string[] = []
+    const service = liveWorkspaceService(backend(requestTime('ready'), log))
+    const snap = await service.load('demo')
+    expect(snap.live?.valuation.valuationClock).toBe('request_time')
+    expect(snap.live?.readiness?.current?.state).toBe('ready')
+    await service.refresh(snap)
+    expect(log.some((l) => l.includes('demo/refresh'))).toBe(false)
+    // The refresh still reads the valuation again.
+    expect(log.filter((l) => l.includes('/tracking/valuation')).length).toBeGreaterThan(1)
+  })
+
+  it('sweeps Sample markets when request-time quotes are not being kept current (no tracking worker)', async () => {
+    const log: string[] = []
+    const service = liveWorkspaceService(backend(requestTime('initial_sync'), log))
+    const snap = await service.load('demo')
+    expect(snap.live?.readiness?.current?.state).toBe('initial_sync')
+    await service.refresh(snap)
+    expect(log.some((l) => l.includes('demo/refresh'))).toBe(true)
+  })
+
+  it('sweeps when the readiness read failed, since nothing shows the quotes are current', async () => {
+    const log: string[] = []
+    const noReadiness = (url: string) => (url.split('?')[0]!.endsWith('/tracking/valuation')
+      ? Response.json({ ...fx.valuation('USD', 'm1'), valuationClock: 'request_time' }) : undefined)
+    const service = liveWorkspaceService(backend(noReadiness, log))
+    const snap = await service.load('demo')
+    expect(snap.live?.readiness ?? null).toBeNull()
+    await service.refresh(snap)
+    expect(log.some((l) => l.includes('demo/refresh'))).toBe(true)
+  })
+
   it('initializes and refreshes the authoritative Sample by its backend ID, keeping native values and revisions', async () => {
     const log: string[] = []
     const service = liveWorkspaceService(backend(undefined, log))
@@ -180,8 +242,11 @@ describe('eligible period', () => {
     expect(eligiblePeriod(two, 'USDC')).toEqual({ from: '2026-12-06T10:42:00.000Z', bounded: false })
   })
   it('is bounded to the backend range limit', () => {
-    const old = { ...v, cash: [{ ...v.cash[0], openingInventoryAt: '2024-01-01T00:00:00.000Z' }] }
-    expect(eligiblePeriod(old, 'USDC')).toEqual({ from: '2025-12-06T10:46:52.000Z', bounded: true })
+    // A multi-year history is analysed in full; only beyond the ten-year bound is the start moved.
+    const multiYear = { ...v, cash: [{ ...v.cash[0], openingInventoryAt: '2024-01-01T00:00:00.000Z' }] }
+    expect(eligiblePeriod(multiYear, 'USDC')).toEqual({ from: '2024-01-01T00:00:00.000Z', bounded: false })
+    const old = { ...v, cash: [{ ...v.cash[0], openingInventoryAt: '2010-01-01T00:00:00.000Z' }] }
+    expect(eligiblePeriod(old, 'USDC')).toEqual({ from: new Date(Date.parse(v.asOf) - MAX_RANGE_DAYS * 86_400_000).toISOString(), bounded: true })
   })
   it('is unavailable without an opening or with no elapsed time', () => {
     expect(eligiblePeriod({ ...v, cash: [{ ...v.cash[0], openingInventoryAt: null }] }, 'USDC')).toEqual({ from: null, reason: 'opening_inventory_unknown' })
@@ -198,7 +263,9 @@ describe('reporting currency', () => {
     const eur = await reportingValuation(live, 'EUR', t)
     expect(eur.reporting).toMatchObject({ currency: 'EUR', completeValue: '94.367285' })
     await reportingValuation(live, 'EUR', t)
-    expect(log.slice(before)).toEqual(['GET portfolios/' + fx.PORTFOLIO + '/tracking/valuation?currency=EUR'])
+    // A request-time valuation is read in another currency at its own instant, so both describe the same evidence.
+    const pinned = live.valuation.valuationClock === 'request_time' ? '&asOf=' + encodeURIComponent(live.valuation.asOf) : ''
+    expect(log.slice(before)).toEqual(['GET portfolios/' + fx.PORTFOLIO + '/tracking/valuation?currency=EUR' + pinned])
     const gbp = await reportingValuation(live, 'GBP', t)
     expect(gbp.reporting.completeValue).toBeNull() // no reference: unavailable, never converted at parity
     expect(await reportingValuation(live, 'USD', t)).toBe(live.valuation)

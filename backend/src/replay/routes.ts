@@ -93,9 +93,11 @@ export function registerHistoricalReplay(app: FastifyInstance, db: Database, max
   app.get(root, async (request, reply) => {
     const owned = await scope(request, reply)
     if (!owned) return
-    return { items: await db.select({ id: saved.id, name: saved.name, description: saved.description,
-      revision: saved.revision, updatedAt: saved.updatedAt }).from(saved).where(eq(saved.collectionId, owned.collectionId))
-      .orderBy(desc(saved.updatedAt), desc(saved.id)).limit(40) }
+    const rows = await db.select({ id: saved.id, name: saved.name, description: saved.description,
+      revision: saved.revision, updatedAt: saved.updatedAt, configuration: saved.configuration }).from(saved).where(eq(saved.collectionId, owned.collectionId))
+      .orderBy(desc(saved.updatedAt), desc(saved.id)).limit(40)
+    // The currency each result was frozen in, so a client can keep comparisons in one reporting currency.
+    return { items: rows.map(({ configuration, ...row }) => ({ ...row, currency: configuration.currency ?? null })) }
   })
   app.post(root, async (request, reply) => {
     const owned = await scope(request, reply)

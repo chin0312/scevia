@@ -42,6 +42,8 @@ export interface BackendRecord {
   duplicate: string | null
   providerAccountId: string | null
   batchId: string | null
+  /** The amount and fee in the reporting currency, translated by the backend at the record's own time (when asked for). */
+  reporting: { currency: string; amount: number | null; fee: number | null } | null
 }
 function values(v: unknown, f: string): RecordValues {
   if (!isObj(v)) throw new ContractError(f)
@@ -59,7 +61,8 @@ export function readRecord(raw: unknown, i = 0): BackendRecord {
   return { key: s(raw.key)!, acquisition: s(raw.acquisition) ?? (src.kind === 'import' ? 'import' : 'provider'),
     values: values(raw.adjusted, f + '.adjusted'), original: values(raw.original ?? raw.adjusted, f + '.original'), inclusion,
     reason: s(raw.originalReason), corrected: isObj(dims.financial), revisionChanged: raw.revisionChanged === true, duplicate: s(raw.duplicateLinkStatus),
-    providerAccountId: s(src.providerAccountId), batchId: s(src.batchId) }
+    providerAccountId: s(src.providerAccountId), batchId: s(src.batchId),
+    reporting: isObj(raw.reporting) && s(raw.reporting.currency) ? { currency: s(raw.reporting.currency)!, amount: readDecimal(raw.reporting.amount), fee: readDecimal(raw.reporting.fee) } : null }
 }
 export interface RecordPage { total: number; offset: number; limit: number; items: BackendRecord[] }
 export function readRecordPage(raw: unknown): RecordPage {
@@ -70,11 +73,13 @@ const base = (portfolioId: string) => 'portfolios/' + encodeURIComponent(portfol
 /** One bounded page of records, newest first. Market marks aren't transactions, so they're filtered out by the caller. */
 export interface RecordQuery { offset?: number; limit?: number; search?: string; type?: string; source?: 'provider' | 'import' | 'manual'; inclusion?: 'included' | 'unresolved' | 'excluded'
   /** Exact account and canonical instrument (never a title match). */
-  account?: string; instrument?: string }
+  account?: string; instrument?: string; venue?: string
+  /** Adds each record's amount and fee in this reporting currency. */
+  currency?: string }
 export async function listRecords(portfolioId: string, opts: RecordQuery = {}, transport: typeof fetch = fetch): Promise<RecordPage> {
   const q = new URLSearchParams({ offset: String(opts.offset ?? 0), limit: String(Math.min(100, opts.limit ?? 25)) })
   if (opts.search?.trim()) q.set('search', opts.search.trim().slice(0, 100))
-  for (const k of ['type', 'source', 'inclusion', 'account', 'instrument'] as const) if (opts[k]) q.set(k, opts[k]!)
+  for (const k of ['type', 'source', 'inclusion', 'account', 'instrument', 'venue', 'currency'] as const) if (opts[k]) q.set(k, opts[k]!)
   return readRecordPage(await backendRequest(`${base(portfolioId)}/accounting/records?${q}`, undefined, transport))
 }
 

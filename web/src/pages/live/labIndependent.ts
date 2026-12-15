@@ -8,7 +8,7 @@ import { backendRequest } from '../../data/liveWorkspace'
 import { previewBaseline, type Baseline, type ScenarioRoot } from '../../data/live/scenarios'
 import { defaultFundingAsset } from './labMulti'
 
-export interface ResearchMarket { key: string; provider: string; nativeMarket: string; instrument: string; asset: string; category: string }
+export interface ResearchMarket { key: string; provider: string; nativeMarket: string; instrument: string; asset: string; category: string | null }
 export interface ResearchVariant { id: string; name: string; description: string; amounts: Record<string, string> }
 export interface ResearchExample {
   id: string; version: string; name: string; referenceDate: string
@@ -18,11 +18,11 @@ type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v)
 const s = (v: unknown) => (typeof v === 'string' && v ? v : null)
 
-/** The example as the backend resolved it, or null when any market couldn't be resolved, priced or classified. */
+/** The example as the backend resolved it, or null when any market couldn't be resolved. */
 export function readResearchExample(raw: unknown): ResearchExample | null {
   if (!isObj(raw) || raw.complete !== true || !Array.isArray(raw.markets) || !Array.isArray(raw.variants)) return null
   const markets = raw.markets.filter(isObj).map((m) => ({ key: s(m.key), provider: s(m.provider), nativeMarket: s(m.nativeMarket), instrument: s(m.instrument), asset: s(m.asset), category: s(m.category) }))
-  if (!markets.length || markets.some((m) => Object.values(m).some((v) => v == null))) return null
+  if (!markets.length || markets.some((m) => !m.key || !m.provider || !m.nativeMarket || !m.instrument || !m.asset)) return null
   const variants = raw.variants.filter(isObj).flatMap((v) => (s(v.id) && s(v.name) && isObj(v.amounts)
     ? [{ id: s(v.id)!, name: s(v.name)!, description: s(v.description) ?? '', amounts: Object.fromEntries(Object.entries(v.amounts).flatMap(([k, a]) => (typeof a === 'string' ? [[k, a]] : []))) }] : []))
   const capital = isObj(raw.capital) ? Object.fromEntries(Object.entries(raw.capital).flatMap(([k, a]) => (typeof a === 'string' ? [[k, a]] : []))) : {}

@@ -8,6 +8,7 @@ import { Icon } from '../../components/Icon'
 import { useActiveWorkspace } from '../../lib/workspaceContext'
 import { operationId } from '../../data/live/records'
 import { count } from '../../lib/text'
+import { useReporting } from '../../lib/reporting'
 import { BackendError, FAILURE_TEXT, failureKind } from '../../data/liveWorkspace'
 import {
   compareBundles, compareScenarios, confirmRebase, confirmScenarioPaper, deleteBundle, deleteScenario, duplicateBundle, duplicateScenario, evaluateSaved,
@@ -25,7 +26,7 @@ export function errorText(e: unknown) {
   if (/baseline_preview_(expired|unavailable)/.test(code)) return 'The frozen baseline expired. Recapture it to continue.'
   if (code === 'demo_instrument_scope_mismatch') return 'Sample markets stay in the Sample portfolio, and other markets can’t be added to it. Use Build from scratch for catalog markets.'
   if (e instanceof BackendError && e.status === 409) return 'This scenario changed since it was loaded. Reload the list and try again.'
-  if (e instanceof BackendError && e.status === 422) return `The backend refused this request (${code.replaceAll('_', ' ')}).`
+  if (e instanceof BackendError && e.status === 422) return `This request couldn’t be completed (${code.replaceAll('_', ' ')}).`
   return FAILURE_TEXT[failureKind(e)]
 }
 
@@ -116,12 +117,13 @@ export function SavedScenarios({ root, scratch, tick, name, onChanged, onOpen, a
   const [view, setView] = useState<View | null>(null)
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const toast = useToast()
+  const { currency } = useReporting()
   const done = (text: string) => { toast(text); setDialog(null); setReload((r) => r + 1); onChanged() }
   const open = async (s: SavedScenario) => {
     if (bundle && onOpen) { onOpen(s); return }
     if (bundle) {
       setView({ kind: 'bundle', id: s.id, v: null, error: null })
-      try { const r = await readBundle(root, s.id); setView((x) => (x?.kind === 'bundle' && x.id === s.id ? { ...x, v: r.result } : x)) }
+      try { const r = await readBundle(root, s.id, currency); setView((x) => (x?.kind === 'bundle' && x.id === s.id ? { ...x, v: r.result } : x)) }
       catch (e) { setView((x) => (x?.kind === 'bundle' && x.id === s.id ? { ...x, error: errorText(e) } : x)) }
       return
     }
@@ -362,7 +364,7 @@ export function StressCard({ portfolioId }: { portfolioId: string }) {
             {res.v.mappings === 0 ? <div className="empty"><p>No market in this portfolio settles on {UNDERLYING_LABEL[u]}’s price.</p></div> :
               <div className="dt-wrap"><table className="dt">
                 <thead><tr><th scope="col">Ending price</th><th scope="col" className="r">Lowest payoff</th><th scope="col" className="r">Highest payoff</th><th scope="col" className="r">Lowest, net of cost</th><th scope="col" className="r">Highest, net of cost</th></tr></thead>
-                <tbody>{res.v.scenarios.map((c) => <tr key={c.label}><td>{c.label}{res.prices?.[c.label] ? ` · ${native(res.prices[c.label], 'USD', 0)}` : ''}{c.incomplete.length > 0 && <small className="t3" style={{ display: 'block' }}>Incomplete for {count(c.incomplete.length, 'position')}</small>}</td>
+                <tbody>{res.v.scenarios.map((c) => <tr key={c.label}><td>{c.label}{res.prices?.[c.label] ? ` (${native(res.prices[c.label], 'USD', 0)})` : ''}{c.incomplete.length > 0 && <small className="t3" style={{ display: 'block' }}>Incomplete for {count(c.incomplete.length, 'position')}</small>}</td>
                   <td className="r">{native(c.worst, c.currency)}</td><td className="r">{native(c.best, c.currency)}</td><td className="r">{native(c.worstNetOfBasis, c.currency)}</td><td className="r">{native(c.bestNetOfBasis, c.currency)}</td></tr>)}</tbody>
               </table></div>}
           </>}

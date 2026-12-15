@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
 import { enterProfile, mark, profiling, serverTiming } from '../observability/profile.js'
 import { compressResponse, readCache, snapshotClock } from './read-cache.js'
@@ -36,16 +37,20 @@ import { JupiterPredictionService } from '../providers/jupiter/prediction.js'
 import { ProviderBudget, defaultProviderLimits } from '../providers/budget.js'
 import { BENCHMARK_LIMIT, BenchmarkData, BenchmarkUpstreamError, benchmarkQuery } from '../benchmarks/coingecko.js'
 import { registerMarketReferences } from '../tracking/market-references.js'
-import { refreshPusd, refreshStablecoin } from '../fx/coingecko.js'
+import { archivePusd, archiveStablecoin, refreshPusd, refreshStablecoin } from '../fx/coingecko.js'
 import { refreshUsdc } from '../fx/kraken.js'
+import { FxCollector, fxCadence, type FxSource, type FxSourceStatus } from '../fx/collector.js'
+import { compactFxReferences } from '../fx/retention.js'
 import { registerMarketEvidence } from '../tracking/discovery.js'
 import { registerHistoricalReplay } from '../replay/routes.js'
 import { registerOwnerPreferences } from './simulations.js'
-import { nextEcbRefresh, refreshEcb } from '../fx/ecb.js'
+import { nextEcbRefresh, refreshEcb, refreshEcbAnnual } from '../fx/ecb.js'
 import { startPolymarketStream } from '../tracking/polymarket-stream.js'
 import { setTimeout as delay } from 'node:timers/promises'
 import { initializeTrackedAccounts, registerTrackingRoutes } from '../tracking/routes.js'
 import { TrackingWorker } from '../tracking/worker.js'
+import { HistoryRefusal, type AcquireHistory } from '../tracking/market-references.js'
+import { recoveryStatus, reopenForCapabilities, runRecoveryJob, type FxArchive } from '../tracking/recovery.js'
 import { registerDemoRoutes } from '../demo/workspace.js'
 import { PolymarketAdapter } from '../providers/polymarket/adapter.js'
 import { PolymarketCollateralReader } from '../providers/polymarket/collateral.js'
@@ -57,7 +62,7 @@ import cors from '@fastify/cors'
 import rateLimit from '@fastify/rate-limit'
 import swagger from '@fastify/swagger'
 import swaggerUi from '@fastify/swagger-ui'
-import { and, asc, desc, eq, gt, isNull, lt, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, isNull, sql } from 'drizzle-orm'
 import { Decimal } from 'decimal.js'
 import type { ServerConfig } from '../config.js'
 import type { Database } from '../db/client.js'
@@ -68,7 +73,6 @@ import {
   dataCoverage,
   events,
   fills,
-  fxReferences,
   instruments,
   markets,
   sharedMarketObservations,
@@ -99,6 +103,11 @@ export interface AppOptions {
   kalshiTransport?: KalshiTransport
   jupiterMarkets?: JupiterPredictionService
   budget?: ProviderBudget
+  /**
+   * Writable store for background acquisition (tracking worker, FX collectors, provider budgets). The public read-only
+   * demo serves requests from a read-only pool, so its own acquisition needs a separate writer. Defaults to `database`.
+   */
+  acquisitionDatabase?: Database
   /** CoinGecko benchmark data (tests inject one with a recorded transport). */
   benchmarks?: BenchmarkData
 }
@@ -377,6 +386,7 @@ export const PUBLIC_DEMO_COMPUTATIONS = [
 ]
 
 export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
+  const writer = options.acquisitionDatabase ?? options.database
   const kalshiLive = createKalshiLive(options.config, options.database, options.kalshiTransport)
   const hosted = options.config.nodeEnv === 'production' && options.config.authMode !== 'development'
   const localMarketRuntime = options.config.nodeEnv === 'development' && ['127.0.0.1', '::1'].includes(options.config.host)
@@ -384,10 +394,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const hyperliquid = options.config.hyperliquidEvaluationAuthorized ? new HyperliquidOutcomes() : undefined
   const manifold = options.config.manifoldEvaluationAuthorized ? new ManifoldMarketData() : undefined
   const sourceConfig = options.config.marketAcquisition
-  const budget = options.budget ?? new ProviderBudget(options.database, defaultProviderLimits)
+  const budget = options.budget ?? new ProviderBudget(writer, defaultProviderLimits)
   const benchmarks = options.benchmarks ?? (options.config.coingeckoBenchmarkKey ? new BenchmarkData(options.config.coingeckoBenchmarkKey,
-    // The public read-only demo can't record the durable budget; the in-process limits still apply there.
-    options.config.authMode === 'public_demo' ? {} : { budget }) : undefined)
+    // A read-only public demo without an acquisition writer can't record the durable budget; in-process limits still apply.
+    options.config.authMode === 'public_demo' && !options.acquisitionDatabase ? {} : { budget }) : undefined)
   const prediction = sourceConfig?.prediction
     ? new PredictionClient(sourceConfig.prediction.key, new Set(sourceConfig.prediction.venues), fetch, Date.now, sourceConfig.prediction.walletAuthorized, budget) : undefined
   const predexon = sourceConfig?.predexon
@@ -442,7 +452,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const reads = readCache({
     routes: new Map([
       ...['/analytics/performance', '/analytics/reporting-performance', '/analytics/allocation-history', '/analytics/exposure',
-        '/analytics/denominations', '/analytics/settlement', '/analytics/resolved-positions', '/analytics/trade-research']
+        '/analytics/denominations', '/analytics/settlement', '/analytics/resolved-positions', '/analytics/trade-research',
+        '/analytics/position-episodes', '/analytics/realized-calendar']
         .map((path) => [v1(path), 'always'] as const),
       // Reusable only when the response is fixed by its own cutoff (an authorized capture, or an explicit asOf).
       ...['/tracking/valuation', '/accounting/position-detail', '/accounting/instrument-catalog', '/accounting'].map((path) => [v1(path), 'opt_in'] as const),
@@ -552,6 +563,41 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       response: { 200: { type: 'object', properties: { status: { type: 'string' } } } },
     },
   }, async () => ({ status: 'ok' }))
+
+  // Operational tracking health: actual held-market quote coverage, FX source state and recovery backlog. Shared,
+  // aggregate data only (no owner records, identifiers or credentials), and served only to the operator: the request
+  // must carry the deployment's OPERATIONS_TOKEN as a bearer token. Without a configured token it isn't served.
+  const operationsToken = options.config.operationsToken ? Buffer.from(options.config.operationsToken) : null
+  const operator = (header: string | undefined) => {
+    const presented = header?.startsWith('Bearer ') ? Buffer.from(header.slice(7)) : null
+    return Boolean(operationsToken && presented && presented.length === operationsToken.length && timingSafeEqual(presented, operationsToken))
+  }
+  app.get('/opsz/tracking', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
+    if (!operator(request.headers.authorization)) return reply.code(404).send(errorBody(request.id, 'not_found', 'Not found.'))
+    const quotes = await writer.execute<{ provider: string; held: number; open: number; fresh: number; failing: number; closed: number
+      median_age_s: number | null; max_age_s: number | null; reasons: Record<string, number> | null }>(sql`
+      with held as (
+        select distinct t.* , m.provider_code from scevia.market_tracking t join scevia.markets m on m.id = t.market_id
+        where exists (select 1 from scevia.automatic_market_watches w join scevia.portfolios p on p.id = w.portfolio_id
+          where w.market_id = t.market_id and p.archived_at is null))
+      select provider_code as provider, count(*)::int as held,
+        count(*) filter (where lifecycle = 'open')::int as open,
+        count(*) filter (where lifecycle = 'open' and quote_at > now() - (case when provider_code = 'hyperliquid' then interval '120 seconds' else interval '360 seconds' end))::int as fresh,
+        count(*) filter (where lifecycle = 'open' and quote_failures > 0)::int as failing,
+        count(*) filter (where lifecycle in ('closed', 'resolved'))::int as closed,
+        (percentile_cont(0.5) within group (order by extract(epoch from now() - quote_at)) filter (where lifecycle = 'open'))::int as median_age_s,
+        max(extract(epoch from now() - quote_at)) filter (where lifecycle = 'open')::int as max_age_s,
+        (select jsonb_object_agg(reason, total) from (select coalesce(h.quote_reason, 'none') as reason, count(*)::int as total
+          from held h where h.provider_code = held.provider_code group by 1) counted) as reasons
+      from held group by provider_code order by provider_code`).catch((error: unknown) => {
+      app.log.warn({ error: error instanceof Error ? error.message : 'unknown' }, 'Tracking health query failed')
+      return null
+    })
+    // A failed health query is reported as such, never as "no held markets".
+    return { tracking: { enabled: Boolean(options.config.tracking), running: trackingRuntime.running, startedAt: trackingRuntime.startedAt,
+      heartbeatAt: trackingRuntime.heartbeatAt }, quotes: quotes?.rows ?? null, fx: fxRuntime.status(),
+      recovery: await trackingRuntime.recovery().catch(() => []), budgets: await budget.usage().catch(() => []) }
+  })
 
   app.get('/readyz', {
     schema: {
@@ -796,10 +842,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   // Kalshi remains unavailable in production and in the default development server.
   const kalshiMarketData = options.config.nodeEnv === 'test' ? options.kalshiMarketData : kalshiLive?.marketData
-  const trackingRuntime = { running: false, accountIds: [] as string[],
+  const fxRuntime: { status: () => FxSourceStatus[] } = { status: () => [] }
+  const trackingRuntime = { running: false, accountIds: [] as string[], recovery: (async () => []) as () => Promise<unknown[]>,
+    startedAt: null as string | null, heartbeatAt: null as string | null,
     stream: { status: 'disabled', heartbeatAt: null as string | null } }
   let reconcileTracking: ReturnType<typeof registerAccountingRoutes>
   let refreshMarketEvidence: ReturnType<typeof registerMarketEvidence>
+  let historyAcquisition: AcquireHistory | undefined
   const outcomeProviders: OutcomeTrackingProvider[] = [
     ...(hyperliquid ? ['hyperliquid'] as const : []), ...(manifold ? ['manifold'] as const : []),
     ...(!liveAllowed && router.enabled('polymarket') ? ['polymarket'] as const : []),
@@ -807,6 +856,21 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     ...(jupiterMarkets ? ['jupiter'] as const : []),
   ]
   const tracking = options.config.tracking
+  const fxArchive: FxArchive | undefined = options.config.fxArchiveAuthorized ? async (job, signal) => {
+    if (job.provider === 'ecb' && options.config.ecbReferenceAuthorized) return refreshEcbAnnual(writer, signal)
+    if (job.provider === 'kraken' && job.base === 'USDC' && options.config.krakenFxAuthorized) {
+      await refreshUsdc(writer, signal, fetch, true)
+      return
+    }
+    const key = job.base === 'JUPUSD' ? options.config.coingeckoJupUsdKey : job.base === 'PUSD' ? options.config.coingeckoPusdKey : undefined
+    if (job.provider === 'coingecko' && key) {
+      await budget.reserve('coingecko')
+      if (job.base === 'PUSD') return archivePusd(writer, key, signal, fetch, job.days)
+      await archiveStablecoin(writer, job.base as 'JUPUSD', key, signal, fetch, job.days)
+      return
+    }
+    throw new HistoryRefusal(503, 'fx_archive_unavailable')
+  } : undefined
   let solanaIngestion: SolanaWalletIngestion | undefined
   if (tracking && (hosted || options.config.nodeEnv === 'development' && ['127.0.0.1', '::1'].includes(options.config.host))) {
     const outcomeWallets = [...(hyperliquidAccounts ? ['hyperliquid'] as const : []), ...(helius || jupiterMarkets ? ['jupiter'] as const : [])]
@@ -814,8 +878,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       undefined, liveAllowed, kalshiLive?.accountId, outcomeWallets, Boolean(jupiterMarkets))
     const accountIds = await refreshAccounts()
     trackingRuntime.accountIds = accountIds
-    solanaIngestion = solanaTransactions && jupiterMarkets ? new SolanaWalletIngestion(options.database, solanaTransactions, accountIds) : undefined
-    const worker = new TrackingWorker(options.database, { ...tracking, accountIds, ingestion,
+    solanaIngestion = solanaTransactions && jupiterMarkets ? new SolanaWalletIngestion(writer, solanaTransactions, accountIds) : undefined
+    const worker = new TrackingWorker(writer, { ...tracking, accountIds, ingestion,
       onMarketFailure: (details) => app.log.warn(details, 'Market tracking acquisition will retry'),
       outcomes: { providers: outcomeProviders, refresh: (provider, market, signal) => refreshMarketEvidence(provider, market, signal) },
       kalshi: options.config.kalshi?.environment === 'production' ? kalshiMarketData : undefined,
@@ -824,6 +888,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const stopping = new AbortController()
     const loop = async (run: (signal: AbortSignal) => Promise<unknown>, interval = 5000) => {
       while (!stopping.signal.aborted) {
+        trackingRuntime.heartbeatAt = new Date().toISOString()
         try { await run(stopping.signal) }
         catch (error) {
           const code = error instanceof Error && /^[a-z0-9_:.-]{1,80}$/i.test(error.message) ? error.message : 'unclassified'
@@ -835,7 +900,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     }
     let cursor: string | undefined
     const reconcile = async () => {
-      const rows = await options.database.select({ id: portfolios.id }).from(portfolios)
+      const rows = await writer.select({ id: portfolios.id }).from(portfolios)
         .where(and(hosted ? isNull(portfolios.archivedAt) : eq(portfolios.ownerId, options.config.devPrincipalId), eq(portfolios.simulationOnly, false), cursor ? gt(portfolios.id, cursor) : undefined))
         .orderBy(asc(portfolios.id)).limit(10)
       for (const row of rows) {
@@ -845,18 +910,41 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       }
       if (rows.length < 10) cursor = undefined
     }
+    const detectedAt = new Map<string, number>()
+    const detectGaps = async () => {
+      // A range refused only because an archive wasn't configured resumes once it is (no manual job reset).
+      const reopened = await reopenForCapabilities(writer, { fxArchive: Boolean(fxArchive), marketHistory: Boolean(historyAcquisition) })
+      if (reopened) app.log.info({ reopened }, 'History recovery reopened after a capability change')
+      const rows = await writer.select({ id: portfolios.id }).from(portfolios)
+        .where(and(hosted ? isNull(portfolios.archivedAt) : eq(portfolios.ownerId, options.config.devPrincipalId), eq(portfolios.simulationOnly, false)))
+        .orderBy(asc(portfolios.id)).limit(200)
+      for (const row of rows) {
+        if (stopping.signal.aborted || Date.now() - (detectedAt.get(row.id) ?? 0) < 15 * 60_000) continue
+        detectedAt.set(row.id, Date.now())
+        const found = await reconcileTracking.detectHistoryGaps(row.id)
+        if (found && (found.market.enqueued || found.hourly.enqueued || found.fx.enqueued)) app.log.info({ portfolioId: row.id, ...found }, 'History recovery enqueued')
+      }
+    }
+    trackingRuntime.recovery = () => recoveryStatus(writer)
     let running: Promise<unknown> | undefined
-    app.addHook('onListen', async () => { trackingRuntime.running = true; running = Promise.all([
+    app.addHook('onListen', async () => { trackingRuntime.running = true; trackingRuntime.startedAt = new Date().toISOString(); running = Promise.all([
       loop((signal) => Promise.all(Array.from({ length: 3 }, () => worker.market(signal)))),
       loop(reconcile, 30_000),
       ...(liveAllowed && options.config.polymarketStreamAuthorized
-        ? [startPolymarketStream(options.database, stopping.signal, trackingRuntime.stream)] : []),
+        ? [startPolymarketStream(writer, stopping.signal, trackingRuntime.stream)] : []),
       loop(async (signal) => {
         const eligible = await refreshAccounts()
         accountIds.splice(0, accountIds.length, ...eligible)
         return worker.account(signal)
       }),
       loop(() => worker.pruneObservations(tracking.retentionDays), 60_000),
+      // History-gap detection per portfolio (at most every 15 minutes each) and the bounded recovery runner.
+      loop(detectGaps, 60_000),
+      loop(async (signal) => {
+        for (let index = 0; index < 3 && !signal.aborted; index += 1) {
+          if (!await runRecoveryJob(writer, { acquireHistory: historyAcquisition, fxArchive }, signal)) break
+        }
+      }, 10_000),
       ...(solanaIngestion ? [
         loop((signal) => solanaIngestion!.backfill(signal), 10_000),
         loop((signal) => solanaIngestion!.retryFailures(signal), 60_000),
@@ -864,8 +952,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           (code) => app.log.warn({ code }, 'Solana finalized stream event'))] : []),
       ] : []),
       ...(jupiterMarkets && (!hosted || options.config.jupiterExecutionFeedAuthorized) ? [loop(async (signal) => {
-        const feed = await collectJupiterTrades(options.database, jupiterMarkets, signal)
-        const chain = hosted ? { inserted: 0 } : await projectChainExecutions(options.database)
+        const feed = await collectJupiterTrades(writer, jupiterMarkets, signal)
+        const chain = hosted ? { inserted: 0 } : await projectChainExecutions(writer)
         if (feed.inserted || chain.inserted) app.log.info({ feed, chain }, 'Jupiter executions recorded')
       }, 60_000)] : []),
     ]) })
@@ -876,24 +964,46 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   if ((options.config.ecbReferenceAuthorized || options.config.krakenFxAuthorized || pusdKey || jupUsdKey) && (hosted || options.config.nodeEnv === 'development' && ['127.0.0.1', '::1'].includes(options.config.host))) {
     const stop = new AbortController()
     let task: Promise<void> | undefined
+    const hour = 3_600_000
+    const sources: FxSource[] = [
+      ...(options.config.ecbReferenceAuthorized ? [{ id: 'ecb' as const, run: async (signal: AbortSignal) => {
+        const latest = await refreshEcb(writer, signal)
+        return latest + 'T00:00:00.000Z'
+      }, next: (now: Date, observedAt: string | null) => nextEcbRefresh(now, observedAt?.slice(0, 10)) }] : []),
+      ...(options.config.krakenFxAuthorized ? [{ id: 'kraken_usdc' as const, run: (signal: AbortSignal) => refreshUsdc(writer, signal),
+        next: (now: Date) => now.getTime() + fxCadence.krakenMs }] : []),
+      ...(pusdKey ? [{ id: 'coingecko_pusd' as const, run: async (signal: AbortSignal) => {
+        await budget.reserve('coingecko')
+        return refreshPusd(writer, pusdKey, signal)
+      }, next: (now: Date) => now.getTime() + fxCadence.coingeckoMs }] : []),
+      // JUPUSD has its own authorization; it does not depend on PUSD or on Jupiter market access.
+      ...(jupUsdKey ? [{ id: 'coingecko_jupusd' as const, run: async (signal: AbortSignal) => {
+        await budget.reserve('coingecko')
+        return (await refreshStablecoin(writer, 'JUPUSD', jupUsdKey, signal)).observedAt
+      }, next: (now: Date) => now.getTime() + fxCadence.coingeckoMs }] : []),
+    ]
+    const collector = new FxCollector(sources)
+    fxRuntime.status = () => collector.status()
     const collect = async () => {
-      let ecbDueAt = 0
+      let sweptAt = 0
       while (!stop.signal.aborted) {
-        const updates = await Promise.allSettled([
-          ...(options.config.ecbReferenceAuthorized && Date.now() >= ecbDueAt ? [refreshEcb(options.database, stop.signal).then((latestDate) => {
-            ecbDueAt = nextEcbRefresh(new Date(), latestDate)
-          })] : []),
-          ...(pusdKey ? [budget.reserve('coingecko').then(() => refreshPusd(options.database, pusdKey, stop.signal))] : []),
-          ...(jupUsdKey && (hosted || jupiterMarkets) ? [budget.reserve('coingecko').then(() => refreshStablecoin(options.database, 'JUPUSD', jupUsdKey, stop.signal))] : []),
-          ...(options.config.krakenFxAuthorized ? [refreshUsdc(options.database, stop.signal)] : []),
-        ])
-        if (options.config.fxReferenceRetentionDays) {
-          const cutoff = new Date(Date.now() - options.config.fxReferenceRetentionDays * 86_400_000)
-          try { await options.database.delete(fxReferences).where(lt(fxReferences.observedAt, cutoff)) }
-          catch { app.log.warn('Reporting reference retention sweep was unavailable') }
+        const before = collector.status()
+        await collector.tick(stop.signal)
+        for (const status of collector.status()) {
+          const previous = before.find((row) => row.source === status.source)
+          if (status.consecutiveFailures > (previous?.consecutiveFailures ?? 0)) {
+            app.log.warn({ source: status.source, reason: status.lastFailure, consecutiveFailures: status.consecutiveFailures,
+              nextAttemptAt: status.nextAttemptAt }, 'Reporting reference source will retry')
+          }
         }
-        if (updates.some((result) => result.status === 'rejected')) app.log.warn('A reporting reference source was unavailable')
-        await delay(3_600_000, undefined, { signal: stop.signal }).catch(() => undefined)
+        if (Date.now() - sweptAt >= hour) {
+          sweptAt = Date.now()
+          if (options.config.fxReferenceRetentionDays) {
+            try { await compactFxReferences(writer, options.config.fxReferenceRetentionDays) }
+            catch { app.log.warn('Reporting reference retention sweep was unavailable') }
+          }
+        }
+        await delay(collector.wait(), undefined, { signal: stop.signal }).catch(() => undefined)
       }
     }
     app.addHook('onListen', async () => { task = collect() })
@@ -996,20 +1106,20 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
     if (process.env.SCEVIA_READ_CACHE !== 'off') reads.register(privateApi)
     registerOwnerPreferences(privateApi, options.database)
-    registerNotifications(privateApi, options.database)
+    registerNotifications(privateApi, options.database, options.config.authMode === 'public_demo')
     registerDFlowRoutes(privateApi, { database: options.database, access: options.config.dflowMetadata, verifier: dflowHelius })
     registerJupiterActivity(privateApi, options.database, options.config.jupiterForecastKey && helius
       ? new JupiterForecastService(options.config.jupiterForecastKey) : undefined, helius)
     registerHistoricalReplay(privateApi, options.database, options.config.historicalReplayMaxDays)
-    registerMarketReferences(privateApi, options.database,
+    historyAcquisition = registerMarketReferences(privateApi, options.database,
       options.config.kalshi?.environment === 'production' || options.config.nodeEnv === 'test' ? kalshiMarketData : undefined,
-      liveAllowed || options.marketData ? marketData : undefined, manifold, hyperliquid, router)
+      liveAllowed || options.marketData ? marketData : undefined, manifold, hyperliquid, router, writer).acquireHistory
     refreshMarketEvidence = registerMarketEvidence(privateApi, options.database,
       options.config.kalshi?.environment === 'production' || options.config.nodeEnv === 'test' ? kalshiMarketData : undefined,
       liveAllowed || options.marketData ? marketData : undefined,
       options.config.jupiterForecastKey ? new JupiterForecastService(options.config.jupiterForecastKey) : undefined,
       helius, options.config.coingeckoForecastKey, manifold, hyperliquid, options.config.coingeckoHyperliquidKey, router,
-      jupiterMarkets, liveAllowed || options.marketData ? marketData : undefined)
+      jupiterMarkets, liveAllowed || options.marketData ? marketData : undefined, writer)
     privateApi.get('/market-evidence/sources/prediction/matches', async (request, reply) => {
       const query = z.object({ q: z.string().trim().min(2).max(100) }).strict().safeParse(request.query)
       if (!query.success) return reply.code(422).send({ error: { code: 'invalid_market_match_scope' } })
@@ -1070,7 +1180,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         return { source: 'predexon', scope: 'provider_reported_candidates', ...evidence }
       } catch { return reply.code(502).send({ error: { code: 'wallet_evidence_unavailable' } }) }
     })
-    registerTrackingRoutes(privateApi, options.database, (portfolioId) => reconcileTracking(portfolioId), () => trackingRuntime)
+    registerTrackingRoutes(privateApi, options.database, (portfolioId) => reconcileTracking(portfolioId), () => ({ ...trackingRuntime, fx: fxRuntime.status() }))
     const sampleCategory = approvedSampleCategories(options.config.demoDataset)
     registerMarketDetail(privateApi, options.database, sampleCategory)
     registerResearchExample(privateApi, options.database, sampleCategory)
@@ -1092,7 +1202,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         if (error instanceof PublicMarketError || error instanceof ProviderAdapterError) throw new ScenarioError(error.code)
         throw error
       }
-    } : undefined, options.config.coingeckoUnderlyingKey ? { coingecko: { proKey: options.config.coingeckoUnderlyingKey }, budget } : undefined, refreshMarketEvidence, options.config.authMode === 'public_demo' && options.config.publicDemoCapturedValuation, benchmarks)
+    } : undefined, options.config.coingeckoUnderlyingKey ? { coingecko: { proKey: options.config.coingeckoUnderlyingKey }, budget } : undefined, refreshMarketEvidence, options.config.authMode === 'public_demo' && options.config.publicDemoCapturedValuation, benchmarks, writer, () => trackingRuntime.running)
     if (options.config.coingeckoUnderlyingKey) registerUnderlyingMappings(privateApi, options.database)
     registerReviewedEventClassifications(privateApi, options.database)
 

@@ -4,9 +4,46 @@
    others, and a failure is never shown as empty data or replaced by the Sample. */
 import { bundledService, DEMO_ID, DEMO_SUMMARY, DEV_FIXTURE_SUMMARY, FIXTURE_ID, readDemo, readPortfolioList, type WorkspaceService, type WorkspaceSnapshot, type WorkspaceSummary } from './workspace'
 import { devRequested } from './devWorkspaces'
-import { ContractError, readDenominations, readExposure, readPerformance, readScope, readValuation, revisionConflicts, scopeAssets,
-  type Denomination, type Exposure, type Performance, type Valuation } from './live/contracts'
+import { ContractError, readDenominations, readExposure, readPerformance, readReadiness, readScope, readValuation, revisionConflicts, scopeAssets,
+  type Readiness, type Denomination, type Exposure, type Performance, type Valuation } from './live/contracts'
 
+const READINESS_STATE = { ready: 'ready', updating: 'updating', initial_sync: 'initial_sync', temporary_interruption: 'interrupted',
+  recovery_required: 'recovery_required', unsupported: 'unsupported', empty: 'ready' } as const
+const positions = (n: number) => `${n} held position${n === 1 ? '' : 's'}`
+/** Why held positions have no current value, most severe first, in the user's words. */
+const UNPRICED: Array<[string, (n: number) => string]> = [
+  ['unresolved_evidence', (n) => `${positions(n)} ${n === 1 ? 'has' : 'have'} records that need review before ${n === 1 ? 'it' : 'they'} can be valued`],
+  ['provider_failure', (n) => `quotes for ${positions(n)} have failed for 30 minutes or more; retries continue automatically`],
+  ['unsupported_source', (n) => `${positions(n)} can’t be quoted by an authorized source`],
+  ['provider_interruption', (n) => `a provider didn’t answer for ${positions(n)}; retries are scheduled automatically`],
+  ['no_tracking_demand', (n) => `${positions(n)} ${n === 1 ? 'is' : 'are'} being registered for tracking`],
+  ['not_yet_acquired', (n) => `the first quotes for ${positions(n)} are on their way`],
+  ['awaiting_settlement', (n) => `${positions(n)} in closed markets ${n === 1 ? 'is' : 'are'} awaiting settlement evidence`],
+  ['quote_due', (n) => `${positions(n)} ${n === 1 ? 'is' : 'are'} waiting for a scheduled quote refresh`],
+]
+const sentence = (parts: string[]) => parts.length ? parts.join('; ').replace(/^./, (c) => c.toUpperCase()) + '.' : ''
+/** One sentence for the market stream: what the current readiness is based on and what happens next. */
+export function readinessDetail(r: Readiness): string {
+  const c = r.current
+  if (c) {
+    if (r.state === 'empty') return 'This portfolio holds nothing yet.'
+    if (r.state === 'ready') return c.held ? `All ${positions(c.held)} are valued from current references${c.currency !== 'USD' ? ` and converted to ${c.currency}` : ''}.` : 'Every balance is valued.'
+    const parts = UNPRICED.flatMap(([reason, text]) => c.unpriced[reason] ? [text(c.unpriced[reason]!)] : [])
+    if (c.undemanded && !c.unpriced.no_tracking_demand) parts.push(`${positions(c.undemanded)} ${c.undemanded === 1 ? 'is' : 'are'} being registered for tracking`)
+    if (c.fxMissing.length) parts.push(`no current ${c.fxMissing.join(', ')} to ${c.currency} rate yet; the rate collector retries automatically`)
+    return sentence(parts) || 'Some records need review before the portfolio value is complete.'
+  }
+  // A response without per-holding detail (a portfolio valued at its fixed capture).
+  return r.state === 'ready' ? 'No held market needs live quotes.' : 'Current figures are being updated.'
+}
+/** The history stream: recovery of past prices and rates behind period reports, separate from current figures. */
+export function historyDetail(h: NonNullable<Readiness['history']>): { state: 'ready' | 'updating' | 'partial' | 'recovery_required'; detail: string } {
+  const ranges = (n: number) => `${n} history range${n === 1 ? '' : 's'}`
+  if (h.state === 'complete') return { state: 'ready', detail: 'Past prices and rates are complete for every position held.' }
+  if (h.state === 'recovering') return { state: 'updating', detail: `${ranges(h.pending + h.running)} ${h.pending + h.running === 1 ? 'is' : 'are'} being recovered automatically. Current figures aren’t affected.` }
+  if (h.state === 'limited') return { state: 'partial', detail: `Providers publish no past prices for ${ranges(h.exhausted + h.unsupported)} (for example Jupiter, whose history is its recorded trades). Those days use the last observed price, labelled in charts.` }
+  return { state: 'recovery_required', detail: `${ranges(h.failed)} couldn’t be recovered after repeated attempts and will be retried. Period reports covering ${h.failed === 1 ? 'it' : 'them'} show the gap.` }
+}
 export const liveEnabled = import.meta.env.PROD || (import.meta.env.DEV && import.meta.env.VITE_SCEVIA_NATIVE === '1')
 const apiPrefix = import.meta.env.PROD ? '/v1/' : '/scevia-local/v1/'
 
@@ -215,8 +252,8 @@ async function send(path: string, body: object | undefined, transport: typeof fe
   return payload
 }
 
-/** Analyses are bounded to the backend's 366 daily buckets. */
-export const MAX_RANGE_DAYS = 365
+/** The longest period the backend analyses (ten years of daily valuations, processed in bounded segments). */
+export const MAX_RANGE_DAYS = 10 * 366 - 1
 /** The eligible period of one asset starts once every bucket in that asset has an opening (the latest opening), not at
  *  the earliest opening in the portfolio, and is bounded to the backend's range limit. */
 export function eligiblePeriod(v: Valuation, asset: string): { from: string; bounded: boolean } | { from: null; reason: string } {
@@ -251,6 +288,10 @@ export interface LivePortfolio {
   denominations: Outcome<{ asOf: string; groups: Denomination[]; unknownAccounts: number }>
   scopes: LiveScope[]
   readOnlyDemo?: boolean
+  /** The backend's tracking readiness read with this valuation (request-time valuations only). */
+  readiness?: Readiness | null
+  /** Set when these figures are the last complete valuation, held while a refresh found a provider interruption. */
+  heldFrom?: { checkedAt: string; asOf: string } | null
   loadVenue?: (venue: string, history?: boolean) => Promise<LiveScope[]>
   /** The whole-portfolio scopes with their history, read on demand by the views that show per-asset history. */
   loadWhole?: () => Promise<LiveScope[]>
@@ -353,7 +394,9 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
     }
     return { attempted, total: total || attempted, statuses, pages, complete: offset === null && !stopped, stopped, coverage: trackingSummary(tracking) }
   }
-  async function load(id: string, refresh = false, publish?: (snapshot: WorkspaceSnapshot) => void): Promise<WorkspaceSnapshot> {
+  /** `sweep`: on a refresh of a Sample valued at its fixed capture, ask the backend to refresh every Sample market.
+   *  A Sample whose backend readiness reports every held quote current is kept current by the tracker and is not swept. */
+  async function load(id: string, refresh = false, publish?: (snapshot: WorkspaceSnapshot) => void, sweepMarkets = refresh): Promise<WorkspaceSnapshot> {
     if (id === FIXTURE_ID) return { ...(await bundled.load(id)), summary: DEV_FIXTURE_SUMMARY }
     const list = await summaries()
     const summary = list.find((item) => item.id === id)
@@ -380,7 +423,7 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
       portfolioId = demo.portfolioId
       sampleId = demo.portfolioId
       captureRevision = demo.revision
-      if (refresh && !hostedReadOnly) refreshed = await sweep(portfolioId, demo.revision)
+      if (refresh && sweepMarkets && !hostedReadOnly) refreshed = await sweep(portfolioId, demo.revision)
       if (refreshed && (!refreshed.complete || Object.keys(refreshed.statuses).some((st) => st !== 'observed'))) refreshIssue = 'partial_market_refresh'
     }
     const prefix = 'portfolios/' + encodeURIComponent(portfolioId)
@@ -394,6 +437,11 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
     // The hosted Sample is read-only and valued at its authorized capture: its reads are stable for that capture.
     if (hostedReadOnly && captureRevision && valuation.valuationClock === 'authorized_capture') pinBackendReads(prefix, captureRevision, transport)
     const denominationRead = settle(request(prefix + '/analytics/denominations?' + new URLSearchParams({ asOf })).then(readDenominations))
+    // A portfolio valued at the request time reports its readiness from the backend's acquisition state (whether a
+    // tracker keeps its quotes current is read from that state, not assumed). A failed read leaves the market stream to
+    // the valuation's own completeness.
+    const readinessRead = valuation.valuationClock === 'request_time'
+      ? settle(request(prefix + '/tracking/readiness').then(readReadiness)) : Promise.resolve(null)
     const scopeRes = await scopeRead
     const assets = scopeRes.ok ? scopeAssets(scopeRes.value) : [...new Set(valuation.cash.map((c) => c.asset))].sort()
     const assetAccounts = (asset: string, venue?: string) => [...new Set(scopeRes.ok
@@ -448,12 +496,19 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
       scope: scopeRes.ok ? { status: scopeRes.value.status, issue: null } : { status: 'fallback', issue: scopeRes.kind } }
     const opens = valuation.cash.flatMap((c) => c.openingInventoryAt ?? []).sort()
     const complete = valuation.reporting.completeValue != null
+    const readinessRes = await readinessRead
+    const readiness = readinessRes?.ok ? readinessRes.value : null
+    live.readiness = readiness
     const snapshot: WorkspaceSnapshot = { summary, status: 'ready', reason: refreshIssue, financialRevision: valuation.financialRevision, marketRevision: valuation.marketRevision,
       valuationAsOf: asOf, historyStart: opens[0] ?? null, accounts: [], checkedAt, data: null, live, streams: [
-        // Market data is recent when this load refreshed every catalog entry and every held position has a usable mark.
-        { id: 'market', state: refreshed?.complete && complete ? 'recent' : 'partial', asOf, checkedAt,
-          detail: refreshed?.complete && complete ? 'Every market refreshed for this valuation.' : 'Shared market references with backend freshness and coverage.' },
-        { id: 'valuation', state: complete ? 'cached_snapshot' : 'partial', asOf, checkedAt, detail: 'Canonical backend valuation.' },
+        // A tracked portfolio reports the backend's readiness. Otherwise market data is recent when this load refreshed
+        // every catalog entry and every held position has a usable mark.
+        readiness ? { id: 'market', state: READINESS_STATE[readiness.state], asOf: readiness.asOf, checkedAt, detail: readinessDetail(readiness), classifiedBy: 'source' }
+          : { id: 'market', state: refreshed?.complete && complete ? 'recent' : 'partial', asOf, checkedAt,
+            detail: refreshed?.complete && complete ? 'Every market refreshed for this valuation.' : 'Shared market references with backend freshness and coverage.' },
+        { id: 'valuation', state: complete ? readiness ? 'recent' : 'cached_snapshot' : 'partial', asOf, checkedAt,
+          detail: readiness ? 'Valued now from the latest qualified references.' : 'Canonical backend valuation.' },
+        ...(readiness?.history ? [{ id: 'history' as const, ...historyDetail(readiness.history), asOf: opens[0] ?? null, checkedAt, classifiedBy: 'source' as const }] : []),
       ] }
     publish?.(snapshot)
     // A progressive load (the workspace view) reads whole-portfolio scopes for exposure only: whole-portfolio figures
@@ -482,11 +537,49 @@ export function liveWorkspaceService(transport: typeof fetch = fetch): Workspace
       return r.name
     },
     async refresh(current) {
-      const snapshot = await load(current.summary.id, true)
+      const snapshot = holdLastComplete(current, await load(current.summary.id, true, undefined, needsSweep(current)))
       return { snapshot, changed: snapshot.financialRevision !== current.financialRevision || snapshot.marketRevision !== current.marketRevision
         || snapshot.live?.valuation.revision !== current.live?.valuation.revision }
     },
   }
+}
+
+/** Whether a refresh asks the backend to sweep the Sample's markets. A request-time valuation alone does not show that
+ *  anything keeps the quotes current (a backend without the tracking worker also values at the request time), so the
+ *  sweep is skipped only when the backend reports its tracking worker running. A backend that doesn't report it is
+ *  trusted only when every held quote is current. */
+export function needsSweep(current: WorkspaceSnapshot): boolean {
+  const live = current.live, r = live?.readiness
+  if (live?.valuation.valuationClock !== 'request_time' || !r) return true
+  return !(r.trackerRunning ?? r.current?.state === 'ready')
+}
+
+/** Causes that a provider or rate source will clear on its own: the records are unchanged and only quotes are missing. */
+const TRANSIENT = new Set(['provider_interruption', 'provider_failure', 'quote_due', 'not_yet_acquired'])
+/** The longest a complete valuation is held in place of an incomplete one. Past this the incomplete figures show. */
+export const HOLD_LIMIT_MS = 6 * 3600_000
+/** The last complete snapshot. When a refresh returns an incomplete valuation only because quotes or rates are
+ *  interrupted (records unchanged, no unresolved evidence), the previous complete valuation stays on screen, labelled
+ *  with its own valuation time, while the market stream reports the interruption. Anything else (new records, a cause
+ *  that needs review, a hold older than `HOLD_LIMIT_MS`) shows the new figures as they are. */
+export function holdLastComplete(current: WorkspaceSnapshot, next: WorkspaceSnapshot, now = Date.now()): WorkspaceSnapshot {
+  const prev = current.live, fresh = next.live
+  if (!prev || !fresh || next.status !== 'ready') return next
+  if (prev.valuation.reporting.completeValue == null || fresh.valuation.reporting.completeValue != null) return next
+  if (prev.valuation.financialRevision !== fresh.valuation.financialRevision || prev.valuation.reporting.currency !== fresh.valuation.reporting.currency) return next
+  const c = fresh.readiness?.current
+  if (!c || c.completeValue) return next
+  const causes = Object.entries(c.unpriced).filter(([, n]) => n > 0).map(([k]) => k)
+  if (c.undemanded || causes.some((k) => !TRANSIENT.has(k)) || !causes.length && !c.fxMissing.length) return next
+  const heldFrom = prev.heldFrom ?? { checkedAt: current.checkedAt ?? next.checkedAt ?? new Date(now).toISOString(), asOf: prev.valuation.asOf }
+  if (now - Date.parse(heldFrom.asOf) > HOLD_LIMIT_MS) return next
+  const market = next.streams.find((st) => st.id === 'market')
+  const history = next.streams.find((st) => st.id === 'history')
+  return { ...current, status: 'ready', reason: 'last_complete_snapshot', checkedAt: next.checkedAt, live: { ...prev, readiness: fresh.readiness, heldFrom },
+    streams: [...(market ? [market] : []),
+      { id: 'valuation', state: 'cached_snapshot', asOf: prev.valuation.asOf, checkedAt: next.checkedAt,
+        detail: 'The last complete valuation, kept while current quotes are interrupted.' },
+      ...(history ? [history] : [])] }
 }
 
 /** The backend's valuation in another reporting currency (backend FX; nothing converted here). Cached per portfolio,
@@ -497,7 +590,10 @@ export function reportingValuation(live: LivePortfolio, currency: string, transp
   const key = [live.portfolioId, live.valuation.revision, currency].join('|')
   let p = reportingCache.get(key)
   if (!p) {
-    p = backendRequest('portfolios/' + encodeURIComponent(live.portfolioId) + '/tracking/valuation?' + new URLSearchParams({ currency }), undefined, transport).then(readValuation)
+    // A request-time valuation is pinned to its own instant, so the other currency reads the same evidence even while
+    // tracking keeps updating markets.
+    const pinned: Record<string, string> = live.valuation.valuationClock === 'request_time' ? { asOf: live.valuation.asOf } : {}
+    p = backendRequest('portfolios/' + encodeURIComponent(live.portfolioId) + '/tracking/valuation?' + new URLSearchParams({ currency, ...pinned }), undefined, transport).then(readValuation)
     p.catch(() => reportingCache.delete(key))
     if (reportingCache.size > 12) reportingCache.delete(reportingCache.keys().next().value!)
     reportingCache.set(key, p)

@@ -45,7 +45,7 @@ function ratioMetric(v: unknown, field: string): RatioMetric {
 }
 
 /* ── Tracking valuation (GET /portfolios/:id/tracking/valuation?currency=) ── */
-export interface CashBucket { venue: string; account: string; asset: string; balance: Dec | null; portfolioValue: Dec | null; openingInventoryAt: string | null }
+export interface CashBucket { venue: string; account: string; asset: string; balance: Dec | null; portfolioValue: Dec | null; openingInventoryAt: string | null; reporting?: { balance: Dec | null; portfolioValue: Dec | null } }
 /** One native amount converted by the backend's FX reference. `availability` is the reference state (identity, available,
     stale, missing, conflict, unsupported, work_limit); a missing rate leaves `reportingValue` null, never converted at 1. */
 export interface ReportingComponent { asset: string; value: Dec | null; reportingValue: Dec | null; rate: Dec | null; availability: string; rateAsOf: string | null; sources: string[]; fallback: boolean; qualification: string | null }
@@ -62,6 +62,8 @@ export interface ValuedHolding {
   venue: string; account: string; asset: string; instrument: string; quantity: Dec; basis: Dec | null; mark: Dec | null; markAt: string | null
   marketValue: Dec | null; referenceMarketValue: Dec | null; markStatus: string; valuationQualification: string; quantityStatus: string; basisAvailability: string
   tracked: TrackedPerformance | null
+  pendingQuantity?: Dec | null
+  reporting?: { basis: Dec | null; value: Dec | null; unrealized: Dec | null }
 }
 export interface ReportingBlock { currency: string; completeValue: Dec | null; knownSubtotal: Dec | null; components: ReportingComponent[] }
 export interface Valuation {
@@ -101,7 +103,8 @@ export function readValuation(raw: unknown): Valuation {
     cash: arr(v.cash, 'cash').map((c, i) => {
       const o = obj(c, `cash[${i}]`)
       return { venue: str(o.venue, `cash[${i}].venue`), account: str(o.account, `cash[${i}].account`), asset: str(o.asset, `cash[${i}].asset`),
-        balance: optDec(o.balance, `cash[${i}].balance`), portfolioValue: optDec(o.portfolioValue, `cash[${i}].portfolioValue`), openingInventoryAt: optStr(o.openingInventoryAt) }
+        balance: optDec(o.balance, `cash[${i}].balance`), portfolioValue: optDec(o.portfolioValue, `cash[${i}].portfolioValue`), openingInventoryAt: optStr(o.openingInventoryAt),
+        ...(isObj(o.reporting) ? { reporting: { balance: optDec(o.reporting.balance, 'cash.reporting.balance'), portfolioValue: optDec(o.reporting.portfolioValue, 'cash.reporting.portfolioValue') } } : {}) }
     }),
     reporting: {
       currency: str(r.currency, 'reporting.currency'), completeValue: optDec(r.completeValue, 'reporting.completeValue'),
@@ -115,12 +118,46 @@ export function readValuation(raw: unknown): Valuation {
       if (!isObj(h) || typeof h.instrument !== 'string') return []
       const f = `holdings[${i}]`
       return [{ venue: str(h.venue, f + '.venue'), account: str(h.account, f + '.account'), asset: str(h.asset, f + '.asset'), instrument: h.instrument,
-        quantity: optDec(h.quantity, f + '.quantity') ?? '0', basis: optDec(h.basis, f + '.basis'), mark: optDec(h.mark, f + '.mark'), markAt: optStr(h.markAt),
+        quantity: dec(h.quantity, f + '.quantity'), pendingQuantity: optDec(h.pendingQuantity, f + '.pendingQuantity'), basis: optDec(h.basis, f + '.basis'), mark: optDec(h.mark, f + '.mark'), markAt: optStr(h.markAt),
         marketValue: optDec(h.marketValue, f + '.marketValue'), referenceMarketValue: optDec(h.referenceMarketValue, f + '.referenceMarketValue'),
         markStatus: optStr(h.markStatus) ?? 'unavailable', valuationQualification: optStr(h.valuationQualification) ?? 'unavailable',
-        quantityStatus: optStr(h.quantityStatus) ?? 'unknown', basisAvailability: optStr(h.basisAvailability) ?? 'unavailable', tracked: readTracked(h.trackedPerformance) }]
+        quantityStatus: optStr(h.quantityStatus) ?? 'unknown', basisAvailability: optStr(h.basisAvailability) ?? 'unavailable', tracked: readTracked(h.trackedPerformance),
+        ...(isObj(h.reporting) ? { reporting: { basis: optDec(h.reporting.basis, f + '.reporting.basis'),
+          value: optDec(h.reporting.value, f + '.reporting.value'), unrealized: optDec(h.reporting.unrealized, f + '.reporting.unrealized') } } : {}) }]
     }),
   }
+}
+
+/* ── Readiness (GET /portfolios/:id/tracking/readiness) ── */
+const READINESS_STATES = ['ready', 'updating', 'initial_sync', 'temporary_interruption', 'recovery_required', 'unsupported', 'empty'] as const
+/** Current figures: judged per held instrument and per required conversion (the headline state). */
+export type CurrentReadiness = { state: Readiness['state']; held: number; valued: number; unpriced: Record<string, number>; undemanded: number
+  currency: string; fxMissing: string[]; completeValue: boolean }
+/** History behind period reports: recovery work for every instrument ever held and the FX paths it needs. */
+export type HistoryReadiness = { state: 'complete' | 'recovering' | 'limited' | 'incomplete'; pending: number; running: number; failed: number
+  exhausted: number; unsupported: number }
+export type Readiness = { state: (typeof READINESS_STATES)[number]
+  asOf: string; held: number | null; markets: Record<string, number> | null; recovery: { pending: number; failed: number } | null
+  current: CurrentReadiness | null; history: HistoryReadiness | null
+  /** Whether the backend's tracking worker is running (it keeps held quotes current); null when not reported. */
+  trackerRunning: boolean | null }
+export function readReadiness(raw: unknown): Readiness {
+  const v = obj(raw, 'readiness')
+  const counts = (x: unknown) => isObj(x) ? Object.fromEntries(Object.entries(x).filter(([, n]) => typeof n === 'number')) as Record<string, number> : null
+  const nat = (x: unknown, f: string) => { if (typeof x !== 'number' || !Number.isInteger(x) || x < 0) throw new ContractError(f); return x }
+  const c = isObj(v.current) ? v.current : null, h = isObj(v.history) ? v.history : null
+  return { state: oneOf(v.state, READINESS_STATES, 'readiness.state'),
+    asOf: str(v.asOf, 'readiness.asOf'), held: typeof v.held === 'number' ? v.held : null, markets: counts(v.markets),
+    recovery: isObj(v.recovery) && typeof v.recovery.pending === 'number' && typeof v.recovery.failed === 'number'
+      ? { pending: v.recovery.pending, failed: v.recovery.failed } : null,
+    current: c ? { state: oneOf(c.state, READINESS_STATES, 'readiness.current.state'), held: nat(c.held, 'readiness.current.held'),
+      valued: nat(c.valued, 'readiness.current.valued'), unpriced: counts(c.unpriced) ?? {}, undemanded: nat(c.undemanded, 'readiness.current.undemanded'),
+      currency: str(c.currency, 'readiness.current.currency'), fxMissing: arr(c.fxMissing, 'readiness.current.fxMissing').map((x, i) => str(x, `readiness.current.fxMissing[${i}]`)),
+      completeValue: c.completeValue === true } : null,
+    history: h ? { state: oneOf(h.state, ['complete', 'recovering', 'limited', 'incomplete'] as const, 'readiness.history.state'),
+      pending: nat(h.pending, 'readiness.history.pending'), running: nat(h.running, 'readiness.history.running'), failed: nat(h.failed, 'readiness.history.failed'),
+      exhausted: nat(h.exhausted, 'readiness.history.exhausted'), unsupported: nat(h.unsupported, 'readiness.history.unsupported') } : null,
+    trackerRunning: isObj(v.tracker) && typeof v.tracker.running === 'boolean' ? v.tracker.running : null }
 }
 
 /* ── Scope discovery (GET /portfolios/:id/analytics/scope) ── */
@@ -315,6 +352,7 @@ export interface Exposure {
   settlement: SettlementView
   /** Per held instrument, the lowest and highest contractual payout across the verified settlement outcomes of its
    *  event (gross, before basis). Absent for an instrument without a verified rule. */
+  marketPayouts: Record<string, { worst: Dec; best: Dec; positions: { instrument: string; account: string; venue: string }[] }>
   payouts: Record<string, { worst: Dec; best: Dec }>
   /** The verified settlement result's worst and best joint outcomes: per held instrument, its payout and the change
    *  from its reference value (gross, before basis). Null when the backend has no exact result for any subset. */
@@ -376,6 +414,22 @@ function readPayouts(v: unknown): Record<string, { worst: Dec; best: Dec }> {
   }
   return out
 }
+function readMarketPayouts(value: unknown): Exposure['marketPayouts'] {
+  if (!isObj(value) || !isObj(value.result)) return {}
+  const result = value.result
+  const source = Array.isArray(result.events) ? result : isObj(result.supportedSubset) ? result.supportedSubset : null
+  if (!source || !Array.isArray(source.events)) return {}
+  return Object.fromEntries(source.events.flatMap((event) => {
+    if (!isObj(event) || typeof event.id !== 'string' || !Array.isArray(event.outcomes)) return []
+    const outcomes = event.outcomes.filter((outcome) => isObj(outcome) && outcome.jointlyFeasible === true)
+      .flatMap((outcome) => isObj(outcome) && typeof outcome.payout === 'string' && readDecimal(outcome.payout) !== null ? [outcome] : [])
+      .sort((a, b) => Number(a.payout) - Number(b.payout))
+    if (!outcomes.length) return []
+    const positions = (Array.isArray(outcomes[0].contributions) ? outcomes[0].contributions : []).flatMap((item) => isObj(item) && typeof item.instrument === 'string'
+      && typeof item.account === 'string' && typeof item.venue === 'string' ? [{ instrument: item.instrument, account: item.account, venue: item.venue }] : [])
+    return [[event.id, { worst: outcomes[0].payout as Dec, best: outcomes.at(-1)!.payout as Dec, positions }]]
+  }))
+}
 function payoff(v: unknown): PayoffAfterBasis | null {
   return isObj(v) ? { basis: dec(v.basis, 'payoff.basis'), worst: dec(v.worst, 'payoff.worst'), best: dec(v.best, 'payoff.best') } : null
 }
@@ -417,7 +471,7 @@ export function readExposure(raw: unknown): Exposure {
           quantity: dec(o.quantity, f + '.quantity'), visibleBidQuantity: dec(o.visibleBidQuantity, f + '.visibleBidQuantity'), visibleBidValue: dec(o.visibleBidValue, f + '.visibleBidValue'),
           unpricedBeyondTopBid: dec(o.unpricedBeyondTopBid, f + '.unpricedBeyondTopBid'), relativeSpread: ratio(o.relativeSpread), absoluteSpread: optDec(o.absoluteSpread, f + '.absoluteSpread') } }) },
     settlement: settlementView(v.settlement),
-    payouts: readPayouts(v.settlement),
+    payouts: readPayouts(v.settlement), marketPayouts: readMarketPayouts(v.settlement),
     paths: readPaths(v.settlement),
     timeline: res && { undated: optNat(v.undatedPositions, 'undatedPositions'),
       buckets: (Array.isArray(res.buckets) ? res.buckets : []).map((b, i) => { const o = obj(b, `resolutionExposure.buckets[${i}]`)

@@ -52,7 +52,7 @@
   .po-row > :first-child { grid-column: 1 / -1; }
   .po-row > :nth-child(2) { grid-column: 1 / -1; font-size: var(--font-size-xs); color: var(--color-text-secondary); }
   .po-row > :nth-child(2) br { display: none; }
-  .po-row > :nth-child(2) small::before { content: ' · '; }
+  .po-row > :nth-child(2) small::before { content: ', '; }
   .po-row.h { display: none; }
   .po-row .po { min-width: 0; }
   .po-row.t > :nth-child(2) { display: none; }

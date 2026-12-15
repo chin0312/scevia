@@ -42,10 +42,10 @@ export function consolidatePerformance(evidence: Evidence[], rates: Rates, asset
           + (references[i]!.reportingValue === null ? subtotal.eligiblePositions : 0), 0) }
     }
     const carriedReferenceCount = points.reduce((total, { point }) => total + (point?.carriedReferenceCount ?? 0), 0)
-    const staleCarriedReferenceCount = points.reduce((total, { point }) => total + (point?.staleCarriedReferenceCount ?? 0), 0)
+    const lastObservationCount = points.reduce((total, { point }) => total + (point?.lastObservationCount ?? 0), 0)
     const oldestReferenceMarkAt = points.flatMap(({ point }) => point?.oldestReferenceMarkAt ?? []).sort().at(0) ?? null
     return { asOf: time, ...amounts, ...(!replay ? { marketReferenceQuality: {
-      carriedReferenceCount, staleCarriedReferenceCount, oldestReferenceMarkAt,
+      carriedReferenceCount, lastObservationCount, oldestReferenceMarkAt,
       valuationQuality: !completeFinancial || amounts.completeValue === null ? 'unavailable'
         : points.some(({ point }) => point?.valuationQuality === 'carry_forward_reference_estimate')
           ? 'carry_forward_reference_estimate' : 'reconstructed_selected_value',

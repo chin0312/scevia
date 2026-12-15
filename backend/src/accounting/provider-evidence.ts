@@ -6,6 +6,22 @@ import { activityFactOccurrences, cashBalanceSnapshots, cashMovements, dataCover
 import type { Evidence, FinancialObservation } from './model.js'
 
 const limit = 5001
+/**
+ * Ledger series are read in pages inside the caller's snapshot transaction, so a long history is processed in bounded
+ * segments instead of being refused at the first page. Beyond `maxRows` a series is reported as truncated (never
+ * silently cut), and the caller refuses the calculation as a work limit.
+ */
+const pageSize = 5000
+const maxRows = 50_000
+async function paged<T>(read: (offset: number) => Promise<T[]>) {
+  const rows: T[] = []
+  for (let offset = 0; offset < maxRows; offset += pageSize) {
+    const page = await read(offset)
+    rows.push(...page)
+    if (page.length < pageSize) return Object.assign(rows, { truncated: false })
+  }
+  return Object.assign(rows, { truncated: true })
+}
 const fixed = (value: string) => new Decimal(value).toFixed()
 const nullable = (value: string | null) => value === null ? null : fixed(value)
 
@@ -14,21 +30,21 @@ export async function loadProviderEvidence(db: Pick<Database, 'select' | 'select
     accountIds === undefined ? undefined : inArray(providerAccounts.id, accountIds))
   const account = { account: providerAccounts.id, venue: providerAccounts.providerCode }
   const source = { sourceRecordId: sourceRecords.id, payloadSha256: sourceRecords.payloadSha256 }
-  const tradeRows = await db.select({ ...account, ...source, row: fills, instrument: instruments.id, market: markets.id, event: markets.eventId, title: markets.title, externalInstrument: instruments.externalId }).from(fills)
+  const tradeRows = await paged((offset) => db.select({ ...account, ...source, row: fills, instrument: instruments.id, market: markets.id, event: markets.eventId, title: markets.title, externalInstrument: instruments.externalId }).from(fills)
       .innerJoin(providerAccounts, eq(fills.providerAccountId, providerAccounts.id))
       .innerJoin(instruments, eq(fills.instrumentId, instruments.id))
       .innerJoin(markets, eq(instruments.marketId, markets.id))
       .innerJoin(sourceRecords, eq(fills.sourceRecordId, sourceRecords.id))
-      .where(and(owned, lte(fills.occurredAt, asOf))).orderBy(fills.occurredAt, fills.id).limit(limit)
-  const cashRows = await db.select({ ...account, ...source, row: cashMovements }).from(cashMovements)
+      .where(and(owned, lte(fills.occurredAt, asOf))).orderBy(fills.occurredAt, fills.id).limit(pageSize).offset(offset))
+  const cashRows = await paged((offset) => db.select({ ...account, ...source, row: cashMovements }).from(cashMovements)
       .innerJoin(providerAccounts, eq(cashMovements.providerAccountId, providerAccounts.id))
       .innerJoin(sourceRecords, eq(cashMovements.sourceRecordId, sourceRecords.id))
-      .where(and(owned, lte(cashMovements.occurredAt, asOf))).orderBy(cashMovements.occurredAt, cashMovements.id).limit(limit)
-  const settlementRows = await db.select({ ...account, ...source, row: settlements, payload: sourceRecords.payload }).from(settlements)
+      .where(and(owned, lte(cashMovements.occurredAt, asOf))).orderBy(cashMovements.occurredAt, cashMovements.id).limit(pageSize).offset(offset))
+  const settlementRows = await paged((offset) => db.select({ ...account, ...source, row: settlements, payload: sourceRecords.payload }).from(settlements)
       .innerJoin(providerAccounts, eq(settlements.providerAccountId, providerAccounts.id))
       .innerJoin(sourceRecords, eq(settlements.sourceRecordId, sourceRecords.id))
-      .where(and(owned, lte(settlements.settledAt, asOf))).orderBy(settlements.settledAt, settlements.id).limit(limit)
-  const factRows = await db.select({ ...account, ...source, row: providerActivityFacts, instrument: instruments.id, payload: sourceRecords.payload, firstIngestedAt: sourceRecords.ingestedAt,
+      .where(and(owned, lte(settlements.settledAt, asOf))).orderBy(settlements.settledAt, settlements.id).limit(pageSize).offset(offset))
+  const factRows = await paged((offset) => db.select({ ...account, ...source, row: providerActivityFacts, instrument: instruments.id, payload: sourceRecords.payload, firstIngestedAt: sourceRecords.ingestedAt,
       largestObservedRunCount: sql<number | null>`(select max(observations) from ${activityFactOccurrences}
         where ${activityFactOccurrences.activityFactId} = ${providerActivityFacts.id})`.as('largest_observed_run_count'),
     }).from(providerActivityFacts)
@@ -36,11 +52,11 @@ export async function loadProviderEvidence(db: Pick<Database, 'select' | 'select
       .innerJoin(sourceRecords, eq(providerActivityFacts.sourceRecordId, sourceRecords.id))
       .leftJoin(markets, and(eq(providerAccounts.providerCode, markets.providerCode), eq(providerActivityFacts.externalMarketId, markets.externalId)))
       .leftJoin(instruments, and(eq(instruments.marketId, markets.id), eq(providerActivityFacts.externalInstrumentId, instruments.externalId)))
-      .where(owned).orderBy(providerActivityFacts.id).limit(limit)
-  const markRows = await db.select({ ...account, ...source, row: priceObservations }).from(priceObservations)
+      .where(owned).orderBy(providerActivityFacts.id).limit(pageSize).offset(offset))
+  const markRows = await paged((offset) => db.select({ ...account, ...source, row: priceObservations }).from(priceObservations)
       .innerJoin(providerAccounts, eq(priceObservations.providerAccountId, providerAccounts.id))
       .innerJoin(sourceRecords, eq(priceObservations.sourceRecordId, sourceRecords.id))
-      .where(and(owned, lte(priceObservations.observedAt, asOf))).orderBy(priceObservations.observedAt, priceObservations.id).limit(limit)
+      .where(and(owned, lte(priceObservations.observedAt, asOf))).orderBy(priceObservations.observedAt, priceObservations.id).limit(pageSize).offset(offset))
   const positions = await db.selectDistinctOn([positionSnapshots.providerAccountId, positionSnapshots.instrumentId], {
       ...account, sourceRecordId: positionSnapshots.sourceRecordId, instrument: positionSnapshots.instrumentId,
       syncRunId: positionSnapshots.syncRunId, asset: positionSnapshots.settlementAssetCode,
@@ -150,8 +166,8 @@ export async function loadProviderEvidence(db: Pick<Database, 'select' | 'select
     add(ref, { id: 'mark:' + row.id, timestamp: row.observedAt.toISOString(), type: 'mark',
       asset: row.assetCode, instrument: row.instrumentId, price: fixed(row.price) })
   }
-  const truncated = [tradeRows, cashRows, settlementRows, factRows, markRows, positions, balances, coverage, accounts]
-    .some((rows) => rows.length === limit) || positions.length === 501 || balances.length === 501
+  const truncated = [tradeRows, cashRows, settlementRows, factRows, markRows].some((rows) => rows.truncated)
+    || [coverage, accounts].some((rows) => rows.length === limit) || positions.length === 501 || balances.length === 501
   const activityEvidence = factRows.filter(({ row, firstIngestedAt }) => (row.occurredAt ?? firstIngestedAt) <= asOf)
     .map(({ account, venue, sourceRecordId, row, largestObservedRunCount }) => ({
       account, venue, sourceRecordId, occurredAt: row.occurredAt, classification: row.classification, activityType: row.activityType,

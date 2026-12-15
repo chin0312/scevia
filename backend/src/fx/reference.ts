@@ -7,7 +7,8 @@ import { polygonPusd } from '../providers/polymarket/collateral.js'
 import { solanaJupUsdMint } from '../providers/jupiter/prediction.js'
 import { fxReferences } from '../db/schema.js'
 
-export const reportingCurrency = z.enum(['USD', 'SGD', 'EUR', 'GBP', 'MYR'])
+const fiatReportingCurrencies = ['USD', 'SGD', 'EUR', 'GBP', 'MYR'] as const
+export const reportingCurrency = z.enum([...fiatReportingCurrencies, 'USDC'])
 export const fiatReferenceSource = z.enum(['ecb_euro_reference'])
 export const stablecoinReferenceSource = z.enum(['kraken_usdc_usd_ohlc', 'coingecko_polygon_pusd_usd', 'coingecko_polygon_pusd_usd_daily',
   'coingecko_solana_jupusd_usd', 'coingecko_solana_jupusd_usd_daily'])
@@ -41,7 +42,7 @@ export const referenceFamily = (source: string) => source === 'coingecko_polygon
 export const fxEvidenceMode = z.enum(['knowledge', 'retrospective'])
 export type FxMode = z.infer<typeof fxEvidenceMode>
 export const referenceInput = z.object({
-  base: z.enum(['USD', 'SGD', 'EUR', 'GBP', 'MYR', 'USDC', 'PUSD', 'JUPUSD']), quote: reportingCurrency,
+  base: z.enum(['USD', 'SGD', 'EUR', 'GBP', 'MYR', 'USDC', 'PUSD', 'JUPUSD']), quote: z.enum(fiatReportingCurrencies),
   rate: z.string().regex(/^\d{1,12}(?:\.\d{1,18})?$/).refine((rate) => new Decimal(rate).gt(0)),
   source: z.string().min(1).max(120), methodology: z.enum(['fiat_reference', 'stablecoin_market_reference']),
   tokenIdentity: z.union([z.object({ chain: z.literal('polygon-pos'), contract: z.enum([polygonPusd, defillamaContracts.USDC]),
@@ -87,11 +88,28 @@ export async function storeReferences(db: Pick<Database, 'insert'>, input: unkno
 
 export const fxAnchors = (times: string[]) => times.flatMap((time) => [new Date(Date.parse(time) - 1).toISOString(), time])
 
+/** Longest range `loadFx` resolves, in years of 366 daily clocks. */
+const maxFxYears = 10
+
 export async function loadFx(db: Pick<Database, 'select' | 'execute'>, from: string, through: string, scope: FxScope): Promise<FxRows> {
   const relevant = [...new Set([...scope.assets, scope.currency, 'EUR', 'USD'])]
   if (scope.assets.every((asset) => asset === scope.currency)) return []
   const day = 86_400_000
   const start = Date.parse(from); const end = Date.parse(through)
+  // A multi-year range is loaded in segments of at most 366 daily clocks, each a bounded query; the selected rows are
+  // merged by revision. Every clock is still resolved against its own evidence (no rate is averaged or interpolated).
+  if (end - start > 366 * day) {
+    if (end - start > maxFxYears * 366 * day) return Object.assign([], { truncated: true })
+    const merged = new Map<string, FxRows[number]>()
+    for (let segment = start; segment < end; segment += 366 * day) {
+      const segmentEnd = Math.min(end, segment + 366 * day)
+      const cutoffs = (scope.cutoffs ?? []).filter((at) => Date.parse(at) > segment && Date.parse(at) <= segmentEnd)
+      const rows = await loadFx(db, new Date(segment).toISOString(), new Date(segmentEnd).toISOString(), { ...scope, cutoffs })
+      if ((rows as { truncated?: boolean }).truncated) return Object.assign([], { truncated: true })
+      for (const row of rows) merged.set(row.revision, row)
+    }
+    return [...merged.values()]
+  }
   const daily: string[] = []
   for (let time = Math.floor(start / day) * day + day - 1; time < end && daily.length <= 366; time += day) {
     if (time > start) daily.push(new Date(time).toISOString())
@@ -177,6 +195,10 @@ export function selectRate(rows: FxRows, base: string, quote: string, asOf: stri
   }
   if (!path.length && !conflict && isStablecoin(base) && !['USD', 'EUR'].includes(quote)) {
     const a = edge(base, 'USD'); const b = edge('USD', 'EUR'); const c = edge('EUR', quote)
+    if (a && b && c) path = [a, b, c]
+  }
+  if (!path.length && !conflict && quote === 'USDC' && base !== 'USD' && base !== 'EUR') {
+    const a = edge(base, 'EUR'); const b = edge('EUR', 'USD'); const c = edge('USD', quote)
     if (a && b && c) path = [a, b, c]
   }
   const previous = directLastKnown as Orientation | null

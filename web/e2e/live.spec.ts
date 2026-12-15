@@ -19,7 +19,9 @@ async function backend(page: Page, override: Handler = () => undefined) {
     if (path === 'demo/refresh') { refreshed = true; return reply({ ...fx.demo, refresh: [{ status: 'observed' }, { status: 'observed' }] }) }
     // The authoritative Sample (GET /sample; /demo is its alias).
     if (path === 'sample' || path === 'demo') return reply(fx.demo)
-    if (path.endsWith('/tracking/valuation')) return reply(fx.valuation(q.get('currency') ?? 'USD', refreshed ? 'm2' : 'm1'))
+    // The Sample valued at its authorized capture: a refresh asks the backend to sweep its markets. (A continuously
+    // tracked Sample, valued at the request time, is never swept.)
+    if (path.endsWith('/tracking/valuation')) return reply({ ...fx.valuation(q.get('currency') ?? 'USD', refreshed ? 'm2' : 'm1'), valuationClock: 'authorized_capture' })
     if (path.endsWith('/analytics/scope')) return reply(fx.scope)
     if (path.endsWith('/analytics/denominations')) return reply(fx.denominations)
     if (path.endsWith('/analytics/performance')) return reply(fx.performance)
@@ -29,8 +31,11 @@ async function backend(page: Page, override: Handler = () => undefined) {
     if (path.endsWith('/analytics/allocation-history')) {
       const basis = q.get('basis'), dim = q.get('dimension')
       const fee = basis === 'fee_inclusive_basis'
-      const rows = dim === 'byUnderlyingSubject' ? [{ id: 'subject_nba', knownValue: '7.87', weight: '1',
-        positionKeys: [fx.BTC, fx.HYPE].map((m) => JSON.stringify(['hyperliquid', fx.ACCOUNT, m.instrument])) }]
+      const positionKey = (instrument: string) => JSON.stringify(['hyperliquid', fx.ACCOUNT, 'USDC', instrument])
+      const rows = dim === 'byPosition' ? [fx.BTC, fx.HYPE].map((row, index) => ({
+        id: positionKey(row.instrument), knownValue: fee ? ['2.5', '5'][index] : ['3.1991', '4.667775'][index], weight: fee ? ['0.333333', '0.666667'][index] : ['0.406657', '0.593343'][index],
+      })) : dim === 'byUnderlyingSubject' ? [{ id: 'subject_nba', knownValue: '7.87', weight: '1',
+        positionKeys: [fx.BTC, fx.HYPE].map((m) => positionKey(m.instrument)) }]
         : dim === 'byInstrument' ? (fee ? [{ id: fx.HYPE.instrument, knownValue: '5', weight: '0.666667' }, { id: fx.BTC.instrument, knownValue: '2.5', weight: '0.333333' }] : [{ id: fx.HYPE.instrument, knownValue: '4.667775', weight: '0.593343' }, { id: fx.BTC.instrument, knownValue: '3.1991', weight: '0.406657' }])
         : dim === 'byEvent' ? (fee ? [{ id: fx.HYPE.event, knownValue: '5', weight: '0.666667' }, { id: fx.BTC.event, knownValue: '2.5', weight: '0.333333' }] : [{ id: fx.HYPE.event, knownValue: '4.667775', weight: '0.593343' }, { id: fx.BTC.event, knownValue: '3.1991', weight: '0.406657' }])
         : basis === 'fee_inclusive_basis' ? [{ id: 'hyperliquid', knownValue: '7.5', weight: '1' }]
@@ -54,15 +59,15 @@ async function openDemo(page: Page, path = '/overview') {
   await page.locator('main h1').first().waitFor()
 }
 
-test('Overview: backend value in the reporting currency, native amounts, allocation weights and contract prices', async ({ page }) => {
+test('Overview: backend value and cash in the reporting currency, allocation weights and contract prices', async ({ page }) => {
   const calls = await backend(page)
   await openDemo(page)
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Portfolio overview')
   const hero = page.locator('.hero-card')
   await expect(hero.locator('.hero-fig')).toHaveText('$99.21USD') // the backend's converted value, not a fixture rate
-  await expect(page.locator('.tiles')).toContainText('Hyperliquid 91 USDC')
+  await expect(page.locator('.tiles')).toContainText('Hyperliquid $91')
   await page.locator('.tile', { hasText: 'Cash' }).getByRole('button', { name: 'By account' }).click()
-  await expect(page.getByRole('dialog')).toContainText('91.35 USDC') // exact native balance per account
+  await expect(page.getByRole('dialog')).toContainText('$91.34') // converted account balance
   await page.keyboard.press('Escape')
   // Capital committed is the backend's fee-inclusive basis of open positions (allocation history at the cutoff).
   await expect(page.locator('.tile', { hasText: 'Capital committed' }).locator('.v')).toContainText('7.50')
@@ -80,6 +85,119 @@ test('Overview: backend value in the reporting currency, native amounts, allocat
   expect(calls.filter((c) => c.includes('/analytics/exposure')).every((c) => c.includes('asOf=' + encodeURIComponent(fx.AS_OF)))).toBe(true)
 })
 
+test('Overview: closed positions are backend episodes, paged and filtered on the server; the drawer scopes transactions to the episode', async ({ page }) => {
+  const ep = { id: 'b'.repeat(32), venue: 'hyperliquid', account: fx.ACCOUNT, asset: 'USDC', instrument: fx.BTC.instrument, status: 'closed', opening: 'recorded_entry',
+    openedAt: '2026-12-01T10:00:00Z', closedAt: fx.AS_OF, lastActivityAt: fx.AS_OF, closing: 'exit', entries: 1, exits: 1, acquiredQuantity: '5', releasedQuantity: '5', quantity: '0',
+    grossAcquisitionCost: '1', acquisitionFees: null, feeInclusiveAcquisitionCost: null, exitFees: null, fees: null, exitProceeds: '1.25', grossRealized: '0.25', netRealized: null,
+    returnOnCost: null, grossReturnOnCost: '0.25', durationMs: '86400000', settlement: { status: 'not_held_to_settlement', resolvedAt: null, entitled: '0', paid: '0', pending: '0', paidAt: null },
+    eligibility: 'fee_unavailable', history: 'declared_complete', amountEvidence: ['provider_reported'], title: fx.BTC.title, outcome: 'yes', market: null, event: null, category: 'Crypto', reporting: null }
+  const events = [{ eventId: 'e1', type: 'buy', at: '2026-12-01T10:00:00Z', quantityDelta: '5', realized: null, price: '0.2', evidence: 'provider_reported' },
+    { eventId: 'e2', type: 'sell', at: fx.AS_OF, quantityDelta: '-5', realized: '0.25', price: '0.25', evidence: 'provider_reported' }]
+  const calls = await backend(page, (path, q) => {
+    if (path.endsWith('/analytics/position-episodes')) return { body: { from: q.get('from'), asOf: q.get('asOf'), reportingCurrency: null,
+      activity: { executions: [], distinctMarkets: 1, distinctEvents: 0 }, statistics: [], reporting: null, openEpisodes: 0, historyCoverage: { declaredComplete: 1, notDeclared: 0 },
+      pagination: { offset: Number(q.get('offset') ?? 0), limit: 25, total: 1 }, items: [ep] } }
+    if (path.endsWith('/accounting/position-detail')) return { body: { asOf: fx.AS_OF, mode: 'sample', episodes: [{ ...ep, events }], episode: ep.id,
+      transactions: { total: 1, offset: 0, items: [{ key: 'record-1', inclusion: 'included',
+        observation: { type: 'sell', timestamp: fx.AS_OF, asset: 'USDC', quantity: '5', price: '0.25', amount: '1.25', fee: null } }] } } }
+    return undefined
+  })
+  await openDemo(page)
+  await page.getByRole('tab', { name: 'Closed positions' }).click()
+  const table = page.getByRole('table', { name: 'Closed positions' })
+  await expect(table.locator('tbody tr')).toHaveCount(1)
+  // A result that needs an unknown fee is excluded and says why, instead of showing a figure.
+  await expect(table).toContainText('unknown fees')
+  await page.getByRole('combobox', { name: 'Result' }).selectOption('Profitable')
+  await expect.poll(() => calls.some((c) => c.includes('position-episodes?') && c.includes('result=profitable'))).toBe(true)
+  await table.getByRole('button', { name: fx.BTC.title }).click()
+  const drawer = page.getByRole('dialog')
+  await expect(drawer).toContainText('−5 contracts at 0.25')
+  await drawer.getByRole('tab', { name: 'Transactions' }).click()
+  const history = drawer.getByRole('table', { name: 'Position transactions' })
+  await expect(history).toContainText('1.25 USDC')
+  await expect(history.getByLabel('Fee not recorded')).toBeVisible()
+  const call = calls.find((entry) => entry.includes('position-detail?') && entry.includes('limit=25'))
+  const query = new URLSearchParams(call?.split('?')[1])
+  expect(query.get('account')).toBe(fx.ACCOUNT)
+  expect(query.get('instrumentId')).toBe(fx.BTC.instrument)
+  expect(query.get('episode')).toBe(ep.id)
+  expect(query.get('asOf')).toBe(fx.AS_OF)
+})
+
+test('Analytics: trading statistics and the daily realized calendar read the backend; an incomplete day has no figure', async ({ page }) => {
+  const stats = { closed: 3, eligible: 2, excluded: [{ reason: 'fee_unavailable', count: 1 }], profitable: 1, losing: 1, breakeven: 0, winRate: '0.5', netRealized: '7',
+    sumOfGains: '18', sumOfLosses: '11', averageGain: '18', averageLoss: '-11', largestGain: '18', largestLoss: '-11', profitFactor: '1.636363636', profitFactorReason: null, expectancy: '3.5',
+    returnOnCost: { episodes: 2, value: '0.1', averageEpisodeReturn: '0.12' }, holding: { measured: 2, unmeasured: 0, meanMs: '86400000', medianMs: '86400000' },
+    gross: { episodes: 2, realized: '9' }, fees: { episodes: 2, unknown: 0, total: '2' } }
+  const asset = (a: string, status: string, net: string | null, rep: string | null) => ({ asset: a, status, netRealized: net, trading: net ?? '0', settlement: '0', other: '0',
+    postings: status === 'executions_without_realization' ? 0 : 1, unknownPostings: 0, executions: 1, reporting: { netRealized: rep, missingReference: rep == null ? 1 : 0 } })
+  const calls = await backend(page, (path, q) => {
+    if (path.endsWith('/tracking/valuation')) {
+      const report = fx.valuation(q.get('currency') ?? 'USD')
+      return { body: { ...report, cash: report.cash.map((row) => ({ ...row, openingInventoryAt: '2026-12-04T10:40:00.000Z' })) } }
+    }
+    if (path.endsWith('/analytics/reporting-performance')) return { status: 503, body: { error: { code: 'unavailable' } } }
+    if (path.endsWith('/analytics/position-episodes')) return { body: { from: q.get('from'), asOf: q.get('asOf'), reportingCurrency: 'USD',
+      tradingRealized: { amount: '4', known: 1, missing: 0, net: null, unrealized: null, unrealizedChange: null,
+        points: [{ at: q.get('from'), amount: '0' }, { at: q.get('asOf'), amount: '4' }] },
+      activity: { reportingVolume: { total: '20', complete: true, sides: { buy: { amount: '10', complete: true }, sell: { amount: '10', complete: true } } }, executions: [{ asset: 'USDC', executions: 4, buys: 2, sells: 2, completeSetConversions: 0, excludedUnposted: 0, distinctInstruments: 2, activeDays: 3,
+        firstExecutionAt: '2026-12-02T10:00:00Z', lastExecutionAt: '2026-12-04T10:00:00Z',
+        volume: { total: '20', buy: '10', sell: '10', measuredExecutions: 4, unavailableExecutions: 0, completeness: 'complete', qualification: 'recorded' },
+        amountEvidence: [{ evidence: 'provider_reported', executions: 4, volume: '20' }], fees: { knownExecutionFees: '0.2', executionsWithUnknownFee: 0, completeness: 'complete' },
+        reporting: { total: '20', buy: '10', sell: '10', missingReference: 0, completeness: 'complete' } }], distinctMarkets: 2, distinctEvents: 1 },
+      statistics: [{ asset: 'USDC', ...stats }], reporting: { currency: 'USD', missingReference: 0, completeness: 'complete', statistics: stats },
+      openEpisodes: 1, historyCoverage: { declaredComplete: 1, notDeclared: 0 }, pagination: { offset: 0, limit: 25, total: 0 }, items: [] } }
+    if (path.endsWith('/analytics/realized-calendar')) return { body: { month: q.get('month'), from: '2026-12-01T00:00:00.000Z', through: q.get('asOf'), firstActivityAt: '2026-12-02T10:00:00Z',
+      historyCoverage: { declaredComplete: 1, total: 1 }, reporting: { currency: 'USD', missingReference: 1, netRealized: null, knownSubtotal: null, postings: 1, completeness: 'no_known_amounts' },
+      totals: [{ asset: 'USDC', netRealized: '1', knownSubtotal: '1', postings: 1, completeness: 'complete', realizedDays: 1, unknownPostings: 0 }],
+      days: [{ day: '2026-12-02', reporting: { netRealized: null, postings: 0, completeness: 'no_realization' }, assets: [asset('USDC', 'executions_without_realization', null, null)] },
+        { day: '2026-12-05', reporting: { netRealized: '0', postings: 0, completeness: 'no_realization' }, assets: [asset('USDC', 'executions_without_realization', '0', '0')] },
+        { day: '2026-12-06', reporting: { netRealized: null, postings: 1, completeness: 'no_known_amounts' }, assets: [asset('USDC', 'complete', '1', null)] }] } }
+    // The day drill-down lists the actual postings: two partial exits (+0.4 and +0.6), never the position's total.
+    if (path.endsWith('/analytics/realized-day')) return { body: { day: q.get('day'), summary: { day: q.get('day'), assets: [asset('USDC', 'complete', '1', null)] },
+      pagination: { total: 2, offset: 0, limit: 25 }, items: ['0.4', '0.6'].map((realized, k) => ({ eventId: 'e' + k, kind: 'trading', type: 'sell', at: `2026-12-06T0${k + 1}:00:00.000Z`,
+        venue: 'polymarket', account: 'a', asset: 'USDC', instrument: 'i1', quantityDelta: '-2', price: '0.7', fee: null, feeAsset: null, realized, resultKnown: true, reporting: null,
+        episodes: [], market: 'm1', title: 'Partial exit market', outcome: 'yes' })) } }
+    return undefined
+  })
+  await openDemo(page, '/analytics')
+  const card = page.locator('#performance-report')
+  await expect(card.locator('.hl-tile', { hasText: 'Realized P&L' })).toContainText('+$4.00')
+  await expect(card.getByRole('tab', { name: 'Realized P&L' })).toHaveAttribute('aria-selected', 'true')
+  await expect(card.getByLabel('Trading highlights')).toContainText('50%')
+  await expect(page.locator('#closed-positions')).not.toHaveAttribute('open', '')
+  expect(calls.some((call) => call.includes('view=items'))).toBe(false)
+  await expect(page.locator('#performance')).toContainText('Closed positions')
+  const details = page.locator('#trading-detail')
+  await expect(details).not.toHaveAttribute('open', '')
+  await page.getByRole('link', { name: 'Trading statistics', exact: true }).click()
+  await expect(details).toHaveAttribute('open', '')
+  await expect(details.getByRole('row', { name: /^Profit factor/ })).toContainText('1.64')
+  await expect(details.getByRole('row', { name: /^Position win rate/ })).toContainText('50%')
+  const statsTable = details.getByRole('table', { name: 'Trading activity and daily results' })
+  await expect(statsTable.getByRole('row', { name: /^Buy volume/ })).toContainText('$10.00')
+  await expect(statsTable.getByRole('row', { name: /^Sell volume/ })).toContainText('$10.00')
+  await expect(statsTable).not.toContainText('·')
+  expect(await card.evaluate((el) => Boolean(el.compareDocumentPosition(document.querySelector('#pnl-calendar')!) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true)
+  const cal = page.locator('#pnl-calendar')
+  // A day without a USD reference has no figure; a day before the Analytics period can't be opened.
+  await expect(cal.getByRole('gridcell', { name: /^Dec 6, 2026: result in the day breakdown, incomplete/ })).toContainText('—')
+  await expect(cal.getByRole('gridcell', { name: /^Dec 5, 2026:.*0\.00/ })).toContainText('$0.00')
+  await expect(cal.getByRole('gridcell', { name: /^Dec 2, 2026: outside the period/ })).toBeDisabled()
+  await expect(cal).not.toContainText('+1.00 USDC')
+  await cal.getByRole('gridcell', { name: /^Dec 6, 2026/ }).click()
+  await expect(cal).not.toContainText('+1.00 USDC')
+  const postings = cal.getByRole('table', { name: /^Postings on Dec 6, 2026/ })
+  await expect(postings.getByRole('row')).toHaveCount(3)
+  await expect(postings.locator('tbody tr').first().locator('td').last()).toHaveText('—')
+  await expect(postings.locator('tbody tr').last().locator('td').last()).toHaveText('—')
+  // Statistics read the summary view once; the calendar is bounded by the same period.
+  expect(calls.some((c) => c.includes('position-episodes?') && c.includes('view=summary'))).toBe(true)
+  expect(calls.some((c) => c.includes('realized-calendar?') && c.includes('month=2026-12') && c.includes('from='))).toBe(true)
+  expect(calls.some((c) => c.includes('realized-day?') && c.includes('day=2026-12-06'))).toBe(true)
+})
+
 test('reporting currency: backend FX per currency, no figure or zero P&L without a reference, recovery to USD, no workspace reload', async ({ page }) => {
   const calls = await backend(page)
   await openDemo(page)
@@ -90,13 +208,15 @@ test('reporting currency: backend FX per currency, no figure or zero P&L without
   await page.getByLabel('Reporting currency').selectOption('EUR')
   await page.getByRole('button', { name: 'Done' }).click()
   await expect(page.locator('.hero-fig')).toHaveText('€94.37EUR')
-  expect(calls).toContain(`GET portfolios/${fx.PORTFOLIO}/tracking/valuation?currency=EUR`)
+  // The converted read is pinned to the USD read's instant so both describe the same evidence.
+  expect(calls.some((c) => c.startsWith(`GET portfolios/${fx.PORTFOLIO}/tracking/valuation?currency=EUR`))).toBe(true)
   await page.getByRole('button', { name: 'Settings' }).click()
   await page.getByLabel('Reporting currency').selectOption('GBP')
   await page.getByRole('button', { name: 'Done' }).click()
   await expect(page.locator('.hero-fig')).toHaveText('—')
   await expect(page.locator('.hero-card')).toContainText('No qualified GBP reference for USDC, so the whole portfolio can’t be valued or its P&L measured in GBP')
-  await expect(page.locator('.hero-card')).toContainText('99.22 USDC') // native stays
+  // One reporting currency: no native amounts are offered in place of the missing GBP value.
+  await expect(page.locator('.hero-card')).not.toContainText('99.22 USDC')
   // Missing conversion is never a zero result (Issue #18): no P&L figure, no direction.
   for (const label of [/^Realized P&L/, /^Unrealized P&L/]) await expect(page.locator('.tile').filter({ has: page.locator('.l', { hasText: label }) }).locator('.v')).toHaveText('—')
   await expect(page.locator('.hero-card')).not.toContainText('£0.00')
@@ -110,20 +230,31 @@ test('Analytics: the performance report reads the backend; unavailable TWR stays
   await backend(page)
   await openDemo(page, '/analytics')
   const hl = page.locator('#highlights')
-  await expect(hl.locator('.hl-tile', { hasText: 'Time-weighted return' }).locator('.v')).toHaveText('Unavailable')
+  await expect(hl.locator('.hl-tile', { hasText: 'Time-weighted return' }).locator('.v')).toHaveText('—')
   await expect(hl.locator('.hl-tile', { hasText: 'Maximum drawdown' }).locator('.v')).toHaveText('−1.28%')
   await expect(page.locator('#returns svg').first()).toBeVisible()
   // Sections the backend can't support aren't shown as placeholders.
   for (const id of ['#costs', '#windows', '#periodic', '#more']) await expect(page.locator(id)).toHaveCount(0)
 })
 
-test('Analytics: the attribution bridge comes from the backend’s tracked results', async ({ page }) => {
-  await backend(page)
+test('Analytics: the attribution bridge comes from the same trading results as Analytics and Overview', async ({ page }) => {
+  await backend(page, (path, query) => path.endsWith('/analytics/position-episodes') ? { body: {
+    items: [], activity: { distinctMarkets: 0, distinctEvents: 0, executions: [] },
+    tradingRealized: { amount: '0', known: 0, missing: 0, net: '-1.23', unrealized: '-1.23', unrealizedChange: '-1.23',
+      attribution: { exits: '0', grossExits: '0', exitFees: '0', otherRealized: '0' }, points: [],
+      netPoints: [{ at: query.get('from'), amount: '0' }, { at: query.get('asOf'), amount: '-1.23' }] },
+  } } : undefined)
   await openDemo(page, '/analytics')
   const attr = page.locator('#attribution')
   await expect(attr).toContainText('Change in unrealized')
-  // Net P&L over the period: tracked net unrealized moved from 0 to −0.78 USD, nothing realized.
-  await expect(attr.getByRole('group', { name: 'Net P&L bridge' }).or(attr.locator('.attr-bridge'))).toContainText('−$0.78')
+  await expect(page.locator('#highlights .hl-tile').first()).toContainText('−$1.23')
+  await expect(attr.getByRole('group', { name: 'Net P&L bridge' }).or(attr.locator('.attr-bridge'))).toContainText('−$1.23')
+  await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Overview' }).click()
+  // Analytics has its own Net P&L tab: wait for Overview's hero before choosing its chart.
+  await expect(page.locator('.hero-fig')).toHaveText('$99.21USD')
+  await page.getByRole('tab', { name: 'Net P&L' }).click()
+  await expect(page.locator('.hero-fig')).toHaveText('−$1.23USD')
+  await expect(page.getByRole('img', { name: 'Cumulative net P&L' })).toBeVisible()
 })
 
 test('Analytics: trade results grouped by the backend, exit fills paged on the server; consolidated reporting', async ({ page }) => {
@@ -142,7 +273,9 @@ test('Analytics: trade results grouped by the backend, exit fills paged on the s
   })
   await openDemo(page, '/analytics')
   const research = page.locator('#research')
-  await expect(research.getByRole('tab')).toHaveText(['Cohorts', 'Scatter', 'Matrix', 'Calibration', 'Trade results'])
+  await expect(research.getByRole('tab')).toHaveText(['Trade results', 'Cohorts', 'Scatter', 'Matrix', 'Calibration'])
+  await expect(research.getByRole('tab', { name: 'Trade results' })).toHaveAttribute('aria-selected', 'true')
+  await research.getByRole('tab', { name: 'Cohorts' }).click()
   const preset = research.getByRole('radiogroup', { name: 'Cohort preset' })
   await preset.getByRole('radio', { name: 'Custom' }).click()
   await expect(research).toContainText('Hyperliquid')
@@ -166,21 +299,102 @@ test('Analytics: trade results grouped by the backend, exit fills paged on the s
   await expect(research).toContainText('3 of 5 verified settlements')
   await expect(research).toContainText('excluded, not counted as losses')
   expect(calls.some((c) => c.includes('resolved-positions?') && c.includes('side=no'))).toBe(true)
-  // Maker/Taker uses the fill role the venue reported; with no reported role it says so instead of guessing a split.
+  // Maker/Taker needs a fill role the venue reported. With no reported role in scope it isn't offered (no guessed split),
+  // and the Liquidity role grouping is absent from Custom cohorts and the matrix.
   await research.getByRole('tab', { name: 'Cohorts' }).click()
-  await preset.getByRole('radio', { name: 'Maker/Taker' }).click()
-  await expect(research).toContainText('No exit in this period has a reported maker or taker role')
+  await expect(preset.getByRole('radio', { name: 'Maker/Taker' })).toHaveCount(0)
+  await preset.getByRole('radio', { name: 'Custom' }).click()
+  await expect(research.getByLabel('Group by').locator('option', { hasText: 'Liquidity role' })).toHaveCount(0)
   await preset.getByRole('radio', { name: 'Entry price' }).click()
   // Trade results: the fills themselves, paged on the server.
   await research.getByRole('tab', { name: 'Trade results' }).click()
   await expect(research.getByRole('table', { name: 'Exit fills' }).locator('tbody tr')).toHaveCount(25)
   await research.getByRole('button', { name: 'Next' }).click()
   await expect(research.getByRole('table', { name: 'Exit fills' }).locator('tbody tr')).toHaveCount(5)
+  // Execution activity is read from the episode statistics card, not repeated in Trade research.
+  await expect(research.getByRole('table', { name: 'Recorded executions' })).toHaveCount(0)
   expect(calls.some((c) => c.includes('trade-research?') && c.includes('offset=25'))).toBe(true)
   // Attribution: realized results grouped by the backend's trade research, in the reporting currency.
   const attr = page.locator('#attribution')
   await expect(attr.getByRole('table')).toContainText('+$5.40')
-  await expect(attr).toContainText('Change in unrealized')
+})
+
+test('Analytics: one calendar drills from annual P&L to monthly returns and daily activity', async ({ page }) => {
+  await backend(page, (path, q) => {
+    if (path.endsWith('/analytics/reporting-performance')) {
+      const report = reportingPerformance('USD')
+      return { body: { ...report, history: report.history.map((point, index) => ({ ...point, asOf: index === 0 ? q.get('from') : index === 2 ? q.get('asOf') : point.asOf, twr: ['0', '0.005', '-0.0078'][index] })) } }
+    }
+    if (path.endsWith('/analytics/realized-periods')) {
+      return { body: { items: [{ period: q.get('group') === 'year' ? '2026' : q.get('group') === 'week' ? '2026-11-30' : '2026-12', totals: [],
+        reporting: { postings: 1, netRealized: '0', knownSubtotal: '0', completeness: 'complete' } }] } }
+    }
+    if (path.endsWith('/analytics/realized-calendar')) return { body: { days: [], totals: [] } }
+  })
+  await openDemo(page, '/analytics')
+  const calendar = page.locator('#pnl-calendar')
+  await expect(calendar.getByRole('radio', { name: 'Daily' })).toBeChecked()
+  await calendar.getByRole('radio', { name: 'Weekly' }).click()
+  const weekly = calendar.getByRole('list', { name: 'Weekly realized P&L' }).getByRole('listitem')
+  await expect(weekly).toContainText('Nov 30–Dec 6')
+  await weekly.click()
+  await expect(calendar.getByRole('grid', { name: /December 2026/ })).toBeVisible()
+  await calendar.getByRole('radio', { name: 'Annually' }).click()
+  const annual = calendar.getByRole('list', { name: 'Annual realized P&L' }).getByRole('listitem')
+  await expect(annual).toContainText('0.00 USD')
+  await annual.click()
+  await expect(calendar.getByRole('radio', { name: 'Monthly' })).toBeChecked()
+  await calendar.getByRole('radio', { name: 'Return' }).click()
+  const december = calendar.getByRole('list', { name: 'Monthly returns' }).getByRole('listitem')
+  await expect(december).toContainText('−0.78%')
+  await page.setViewportSize({ width: 390, height: 900 })
+  await december.click()
+  await expect(calendar.getByRole('radio', { name: 'Daily' })).toBeChecked()
+  await expect(calendar.getByRole('grid', { name: /December 2026/ })).toBeVisible()
+  await page.goto('/analytics#monthly')
+  await expect(calendar.getByRole('radio', { name: 'Monthly' })).toBeChecked()
+})
+
+test('Analytics: older history loads only through the annual calendar and drills to its year', async ({ page }) => {
+  const calls = await backend(page, (path, q) => {
+    if (path.endsWith('/tracking/valuation')) {
+      const valuation = fx.valuation(q.get('currency') ?? 'USD')
+      return { body: { ...valuation, cash: valuation.cash.map((row) => ({ ...row, openingInventoryAt: '2024-01-01T00:00:00Z' })) } }
+    }
+    if (path.endsWith('/analytics/realized-periods')) {
+      const year = q.get('group') === 'year'
+      return { body: { items: (year ? ['2024', '2025', '2026'] : ['2025-03']).map((period) => ({ period, totals: [],
+        reporting: { postings: 1, netRealized: '2', knownSubtotal: '2', completeness: 'complete' } })) } }
+    }
+  })
+  await openDemo(page, '/analytics')
+  await page.getByRole('radio', { name: 'All', exact: true }).click()
+  // Valuation reports now cover the whole history (segmented up to ten years), so All starts at the first record.
+  await expect(page.getByText('History from Jan 1, 2024', { exact: false })).toBeVisible()
+  const calendar = page.locator('#pnl-calendar')
+  await expect(calendar.getByRole('radio', { name: 'Daily' })).toBeChecked()
+  expect(calls.some((call) => call.includes('/analytics/realized-periods'))).toBe(false)
+  await calendar.getByRole('radio', { name: 'Annually' }).click()
+  await calendar.getByRole('listitem').filter({ hasText: '2025' }).click()
+  await expect(calendar.getByRole('radio', { name: 'Monthly' })).toBeChecked()
+  await expect(calendar.getByRole('listitem', { name: /Mar 2025/ })).toBeVisible()
+  expect(calls.some((call) => call.includes('/analytics/realized-periods') && call.includes('group=year') && call.includes('2023-12-31T23%3A59%3A59.999Z'))).toBe(true)
+  expect(calls.some((call) => call.includes('/analytics/realized-periods') && call.includes('group=month') && call.includes('2025-12-31'))).toBe(true)
+})
+
+test('Analytics: an earlier valuation cannot stand in for missing period-end P&L', async ({ page }) => {
+  await backend(page, (path) => {
+    if (!path.endsWith('/analytics/reporting-performance')) return
+    const report = reportingPerformance('USD')
+    report.history[2].trackedHoldings.netUnrealized.unavailablePositions = 1
+    return { body: report }
+  })
+  await openDemo(page, '/analytics')
+  const summary = page.locator('#highlights')
+  await expect(summary).toContainText('Realized P&L')
+  await expect(summary.locator('.hl-tile', { hasText: 'Net P&L' }).locator('.v')).toHaveText('—')
+  await expect(page.locator('#returns').getByRole('tab', { name: 'Net P&L' })).toBeVisible()
+  await expect(page.getByText(/Over this period you made/)).toHaveCount(0)
 })
 
 test('Risk: backend event concentration on committed capital and market value; verified settlement only', async ({ page }) => {
@@ -194,18 +408,45 @@ test('Risk: backend event concentration on committed capital and market value; v
   await expect(conc.locator('.conc-stats')).toContainText('Effective events1.9')
   await expect(conc).toContainText('59.3%')
   // No verified payout rule covers these markets: no payout is modelled or guessed.
-  await expect(page.locator('#settlement')).toContainText('No verified payout rule covers these markets.')
-  await expect(page.locator('#settlement')).not.toContainText('Gross payout')
-  await expect(page.locator('#payoffs')).toContainText('Unverified rule')
+  await expect(page.locator('#settlement-area')).toContainText('Portfolio settlement needs outcome rules')
+  await expect(page.locator('#settlement')).toHaveCount(0)
+  await expect(page.locator('#payoffs')).toHaveCount(0)
+  await expect(page.locator('.rail a[href="#settlement"]')).toHaveCount(0)
+  await expect(page.locator('#ladder')).toContainText('7.50')
   // Liquidity appears only where the backend observed order books: indicative top-of-book coverage, never proceeds.
   await expect(page.locator('#liquidity')).toContainText('Covered at top bid')
 })
 
-test('Overlap: compare portfolios reads the backend weighted overlap; relationships come from reviewed event detail', async ({ page }) => {
+test('Risk: reviewed payouts remain visible without a cost basis or current valuation', async ({ page }) => {
+  const positions = [fx.BTC, fx.HYPE].map(({ instrument, market }) => ({
+    instrument, market, venue: 'hyperliquid', account: fx.ACCOUNT, asset: 'USDC', supported: true,
+  }))
+  await backend(page, (path, q) => {
+    if (path.endsWith('/analytics/allocation-history') && q.get('dimension') === 'byPosition') {
+      return { body: { items: [], total: 0, offset: 0, limit: 1 } }
+    }
+    if (path.endsWith('/analytics/settlement')) {
+      const outcome = (payout: string) => ({ contributions: positions.map((position) => ({ ...position, payout })) })
+      return { body: { currency: 'USD', asOf: fx.AS_OF, positions,
+        result: { status: 'exact', worst: outcome('0'), best: outcome('10'), feasibleCountExact: '2' } } }
+    }
+  })
+  await openDemo(page, '/risk')
+  const settlement = page.locator('#settlement')
+  await expect(settlement.getByRole('img', { name: /Feasible settlement value of holdings: worst / })).toBeVisible()
+  await expect(settlement).toContainText('Gross payout')
+  await expect(settlement.getByRole('columnheader', { name: 'Outcome' })).toBeVisible()
+  await expect(settlement).not.toContainText(/Today|Settlement P&L|Change from current value/)
+})
+
+test('Overlap: compares backend weighted exposure and offers correlation without standalone relation tabs', async ({ page }) => {
   const btcEvent = { event: { id: fx.BTC.event, providerCode: 'hyperliquid', name: fx.BTC.title }, identity: { kind: 'canonical', nativeId: 'btc' }, navigation: { kind: 'venue', url: 'https://app.hyperliquid.xyz/' }, markets: [],
     relationships: [{ eventAId: fx.BTC.event, eventBId: fx.HYPE.event, relationshipClass: 'mutually_exclusive', review: 'confirmed' }] }
   // Held events' details are read together (one batch); only the BTC event is readable.
-  const calls = await backend(page, (path, q, method) => path === `market-events/${fx.BTC.event}` ? { body: btcEvent }
+  const calls = await backend(page, (path, q, method) => path.endsWith('/analytics/exposure') ? { body: {
+    ...fx.exposure, exposure: { ...fx.exposure.exposure, instruments: fx.exposure.exposure.instruments.map((row) =>
+      row.instrument === fx.BTC.instrument ? { ...row, lifecycle: 'closed' } : row) },
+  } } : path === `market-events/${fx.BTC.event}` ? { body: btcEvent }
     : path === 'market-events/details' ? { body: { items: (q.get('ids') ?? '').split(',').map((id) => (id === fx.BTC.event ? { id, status: 'available', detail: btcEvent } : { id, status: 'not_found' })) } }
     : (method === 'POST' && path.endsWith('/analytics/overlap')
     ? { body: { asOf: '2026-12-01T00:00:00Z', asset: 'USDC', dimension: 'byEvent', basis: 'selected_tracked_open_positions_native_marked_value_excluding_cash', ratio: '0.42', methodology: 'sum_minimum_weights_on_selected_marked_positions', coverage: 'comparable_known_subset',
@@ -213,7 +454,7 @@ test('Overlap: compare portfolios reads the backend weighted overlap; relationsh
       rows: [{ id: 'e1', leftWeight: '0.42', rightWeight: '0.5', sharedWeight: '0.42' }] } } : undefined))
   await openDemo(page, '/risk')
   const card = page.locator('#overlap')
-  await expect(card.getByRole('tablist', { name: 'Overlap views' }).getByRole('tab')).toHaveText(['Within portfolio', 'Compare events and markets', 'Compare portfolios', 'Relationships', 'Correlation'])
+  await expect(card.getByRole('tablist', { name: 'Overlap views' }).getByRole('tab')).toHaveText(['Within portfolio', 'Compare portfolios', 'Correlation'])
   // Classification follows the backend's subject and exact position keys, even when the titles differ.
   await card.getByRole('radiogroup', { name: 'Overlap level' }).getByRole('radio', { name: 'Underlying' }).click()
   await expect(card).toContainText('NBA')
@@ -222,13 +463,6 @@ test('Overlap: compare portfolios reads the backend weighted overlap; relationsh
   await expect(card.locator('.ov-big').first()).toHaveText('42.0%')
   await expect(card).toContainText('Known subset')
   expect(calls.some((c) => c.startsWith('POST ') && c.includes('/analytics/overlap'))).toBe(true)
-  await card.getByRole('tab', { name: 'Relationships' }).click()
-  await expect(card).toContainText('isn’t independence')
-  // One event's detail was answered with a reviewed relationship; the other couldn't be read and stays unknown.
-  expect(calls.some((c) => c === `GET market-events/${fx.BTC.event}` || (c.startsWith('GET market-events/details') && c.includes(fx.BTC.event)))).toBe(true)
-  await expect(card).toContainText('couldn’t be checked for reviewed relationships')
-  await card.getByRole('button', { name: /Mutually exclusive|exclusive/i }).first().click()
-  await expect(card).toContainText('Maintainer-reviewed by the backend')
   await card.getByRole('tab', { name: 'Correlation' }).click()
   // The fixture's markets aren't catalog UUIDs, so no canonical instrument is known: nothing is compared or estimated.
   await expect(card).toContainText('nothing is carried forward or interpolated')
@@ -290,7 +524,7 @@ test('refresh: a failed refresh keeps the previous backend result, labelled as n
   await expect(page.locator('.hero-fig')).toHaveText('$99.21USD')
   await page.getByRole('button', { name: /^Data status/ }).click()
   await page.getByRole('menuitem', { name: 'Refresh now' }).click()
-  await expect(page.locator('.live-notes')).toContainText('The last refresh failed. These are the previous backend results')
+  await expect(page.locator('.live-notes')).toContainText('The last refresh failed. These are the previous results')
   await expect(page.locator('.hero-fig')).toHaveText('$99.21USD')
 })
 
@@ -327,7 +561,7 @@ test('records: Overview history and Portfolio › Transactions read backend reco
   await history.getByRole('button', { name: /View all transactions/ }).click()
   await expect(page).toHaveURL(/\/portfolio\/transactions/)
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Transactions')
-  await expect(page.locator('main')).toContainText('These records are hypothetical and kept apart from your actual portfolios')
+  await expect(page.locator('main')).toContainText('These are simulated trades on real markets, kept apart from your actual portfolios')
   await page.getByLabel('Type').selectOption('buy')
   await expect(page.locator('.rec-table tbody tr')).toHaveCount(1)
   expect(calls.some((c) => c.includes('/accounting/records?') && c.includes('type=buy'))).toBe(true)
@@ -429,7 +663,7 @@ test('manual record: the backend previews the effect, confirm is bound to that r
   await dlg.getByLabel('Account', { exact: true }).selectOption(MANUAL.id)
   await dlg.getByLabel('Amount').fill('25')
   await dlg.getByRole('button', { name: 'Review' }).click()
-  await expect(dlg.getByLabel('Backend preview')).toContainText('10 → 35')
+  await expect(dlg.getByLabel('Preview')).toContainText('10 → 35')
   await dlg.getByRole('button', { name: 'Save transaction' }).click()
   await expect(dlg).toContainText('Nothing was saved')
   await dlg.getByRole('button', { name: 'Preview again' }).click()
@@ -614,8 +848,12 @@ test('Scenario Lab: a frozen backend baseline, an explicit change with an unknow
   await expect(pick.getByText(/^Start, /).first()).toBeVisible()
   await expect(page.getByLabel('Value at reference marks, absolute')).toContainText(/Trim HYPE\s*100 USD/)
   await expect(page.getByRole('heading', { name: 'Capital deployment' })).toBeVisible()
-  // The frozen fixture has no category evidence for every held instrument.
-  await expect(page.getByRole('heading', { name: 'Allocation by category' })).toHaveCount(0)
+  // Composition stays available when a category is missing: those positions keep their own group.
+  await expect(page.getByRole('heading', { name: 'Composition' })).toBeVisible()
+  await expect(page.getByRole('group', { name: 'Category composition by scenario' })).toBeVisible()
+  await page.getByRole('radio', { name: 'Platform' }).check()
+  await expect(page.getByRole('group', { name: 'Platform composition by scenario' })).toBeVisible()
+  await page.getByRole('radio', { name: 'Category' }).check()
   await expect(page.getByRole('heading', { name: /Detailed comparison/ })).toBeVisible()
   await page.getByRole('radio', { name: '% of own start' }).check()
   await expect(page.getByLabel('Value at reference marks, % of own start')).toContainText('−0.3%')
@@ -732,6 +970,8 @@ test('Analytics: benchmarks are requested only once selected, compared on the re
     return undefined
   })
   await openDemo(page, '/analytics')
+  await expect(page.getByRole('button', { name: 'Compare with an asset' })).toHaveCount(0)
+  await page.getByRole('tab', { name: 'Return', exact: true }).click()
   const open = page.getByRole('button', { name: 'Compare with an asset' })
   await expect(open).toBeVisible()
   expect(calls.some((c) => c.includes('benchmark'))).toBe(false)

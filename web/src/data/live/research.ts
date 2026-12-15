@@ -18,7 +18,7 @@ const arr = (v: unknown) => (Array.isArray(v) ? v.filter(isObj) : [])
 export const RESEARCH_GROUPS = ['venue', 'market', 'event', 'category', 'outcome', 'entryExecutionPriceBand', 'entryBasisBand', 'holdingDurationBand', 'exitQuantityBand', 'preExitPositionSizeBand', 'region', 'subcategory', 'contractType', 'account'] as const
 /** `liquidityRole` (maker, taker or unknown, from each exit's reported fill role) is offered only when the period has role evidence. */
 export type ResearchGroup = (typeof RESEARCH_GROUPS)[number] | 'liquidityRole'
-export interface ExitFill { id: string; at: string; venue: string; asset: string | null; reportingNet: string | null; account: string | null; market: string | null; event: string | null; category: string | null; instrument: string | null; title: string | null; outcome: string | null
+export interface ExitFill { id: string; at: string; venue: string; asset: string | null; reportingNet: string | null; reportingAmounts?: { gross: string | null; execution: string | null; entry: string | null; basis: string | null; fee: string | null }; account: string | null; market: string | null; event: string | null; category: string | null; instrument: string | null; title: string | null; outcome: string | null
   /** Null when the backend returned no valid quantity or notional (never substituted with zero). */
   quantity: string | null; executionNotional: string | null; notionalBasis: string | null; fee: string | null; realized: string | null; costBasis: string | null; realizedReturn: string | null; posted: boolean
   /** Before fees: gross realized result, gross (execution) cost basis released and its per-contract average. */
@@ -28,11 +28,11 @@ export interface ExitFill { id: string; at: string; venue: string; asset: string
   entryExecutionPriceBand: string | null; meanAcquisitionAgeMs: string | null; holdingDurationBand: string | null
   /** The exit's fill role as the venue reported it; 'unknown' when not reported. */
   liquidityRole: 'maker' | 'taker' | 'unknown' }
-export interface ResearchGroupRow { id: string | null; secondaryId: string | null; sampleCount: number; eligibleCount: number; winningCount: number; excludedCount: number; winRate: string | null; knownNetRealized: string | null }
-export interface TradeResearch { from: string; asOf: string; sampleCount: number; postedCount: number; missingBasis: number; missingFee: number; availability: string; groups: ResearchGroupRow[]; items: ExitFill[]; total: number; offset: number; limit: number
+export interface ResearchGroupRow { title?: string | null; venue?: string | null; id: string | null; secondaryId: string | null; sampleCount: number; eligibleCount: number; winningCount: number; excludedCount: number; winRate: string | null; knownNetRealized: string | null }
+export interface TradeResearch { totalNetRealized?: string | null; from: string; asOf: string; sampleCount: number; postedCount: number; missingBasis: number; missingFee: number; availability: string; groups: ResearchGroupRow[]; items: ExitFill[]; total: number; offset: number; limit: number
   methodology: string | null; cohortBoundaries: string | null; evidenceRevision: string | null
   holdingDuration: { methodology: string | null; available: number; unavailable: number } | null
-  distribution: { basis: string | null; gains: number; losses: number; breakeven: number; unavailable: number } | null
+  distribution: { basis: string | null; winRate: string | null; gains: number; losses: number; breakeven: number; unavailable: number } | null
   largestGains: ExitFill[]; largestLosses: ExitFill[]
   dailyExitActivity: { day: string; exits: number }[]
   categoryCoverage: { labeled: number; unlabeled: number } | null
@@ -43,7 +43,7 @@ const fill = (i: Obj): ExitFill | null => {
   const id = s(i.id), at = s(i.at), venue = s(i.venue)
   if (!id || !at || !venue) return null // a fill without identity, time or venue is dropped, not shown with placeholders
   const rep = isObj(i.reporting) ? i.reporting : null
-  return { id, at, venue, asset: s(i.asset), reportingNet: rep ? s(rep.netRealized) : null, account: s(i.account), market: s(i.market), event: s(i.event), category: s(i.category), instrument: s(i.instrument), title: s(i.title), outcome: s(i.outcome),
+  return { id, at, venue, asset: s(i.asset), reportingNet: rep ? s(rep.netRealized) : null, reportingAmounts: rep ? { gross: s(rep.grossRealized), execution: s(rep.executionNotional), entry: s(rep.entryPrice), basis: s(rep.costBasis), fee: s(rep.fee) } : undefined, account: s(i.account), market: s(i.market), event: s(i.event), category: s(i.category), instrument: s(i.instrument), title: s(i.title), outcome: s(i.outcome),
     quantity: s(i.quantity), executionNotional: s(i.executionNotional), notionalBasis: s(i.notionalBasis), fee: s(i.fee), realized: s(i.realized), costBasis: s(i.costBasis), realizedReturn: s(i.realizedReturn), posted: i.posted === true,
     grossRealized: s(i.grossRealized), grossCostBasis: s(i.grossCostBasis), averageEntryExecutionPrice: s(i.averageEntryExecutionPrice), basisPerContract: s(i.basisPerContract),
     entryBasisBand: s(i.entryBasisBand), exitQuantityBand: s(i.exitQuantityBand) ?? s(i.positionSizeBand), positionSizeBeforeExit: s(i.positionSizeBeforeExit), preExitPositionSizeBand: s(i.preExitPositionSizeBand),
@@ -52,20 +52,20 @@ const fill = (i: Obj): ExitFill | null => {
 }
 const fills = (v: unknown) => arr(v).map(fill).filter((x): x is ExitFill => !!x)
 
-export async function readTradeResearch(portfolioId: string, q: { asset: string | null; currency?: string | null; venue?: string | null; region?: string; asOf: string; from: string; groupBy: ResearchGroup; secondaryGroupBy?: ResearchGroup; category?: string; offset: number; limit: number }, transport: typeof fetch = fetch): Promise<TradeResearch> {
-  const p = new URLSearchParams({ ...(q.asset ? { asset: q.asset } : {}), ...(q.currency ? { currency: q.currency } : {}), asOf: q.asOf, from: q.from, groupBy: q.groupBy, offset: String(q.offset), limit: String(q.limit), ...(q.secondaryGroupBy ? { secondaryGroupBy: q.secondaryGroupBy } : {}), ...(q.category ? { category: q.category } : {}), ...(q.venue ? { venue: q.venue } : {}), ...(q.region ? { region: q.region } : {}) })
+export async function readTradeResearch(portfolioId: string, q: { asset: string | null; currency?: string | null; venue?: string | null; region?: string; asOf: string; from: string; groupBy: ResearchGroup; secondaryGroupBy?: ResearchGroup; category?: string; translation?: 'cutoff'; fxAsOf?: string; rateEvidenceMode?: 'retrospective'; groupId?: string; groupMissing?: boolean; order?: 'net_ascending'; offset: number; limit: number }, transport: typeof fetch = fetch): Promise<TradeResearch> {
+  const p = new URLSearchParams({ ...(q.asset ? { asset: q.asset } : {}), ...(q.currency ? { currency: q.currency } : {}), asOf: q.asOf, from: q.from, groupBy: q.groupBy, offset: String(q.offset), limit: String(q.limit), ...(q.secondaryGroupBy ? { secondaryGroupBy: q.secondaryGroupBy } : {}), ...(q.category ? { category: q.category } : {}), ...(q.venue ? { venue: q.venue } : {}), ...(q.region ? { region: q.region } : {}), ...(q.groupId !== undefined ? { groupId: q.groupId } : {}), ...(q.translation ? { translation: q.translation } : {}), ...(q.fxAsOf ? { fxAsOf: q.fxAsOf } : {}), ...(q.rateEvidenceMode ? { rateEvidenceMode: q.rateEvidenceMode } : {}), ...(q.groupMissing ? { groupMissing: 'true' } : {}), ...(q.order ? { order: q.order } : {}) })
   const r = await backendRequest(`portfolios/${encodeURIComponent(portfolioId)}/analytics/trade-research?${p}`, undefined, transport)
   if (!isObj(r) || !Array.isArray(r.groups) || !Array.isArray(r.items)) throw new ContractError('trade_research')
   const pg = isObj(r.pagination) ? r.pagination : {}
   const hd = isObj(r.holdingDuration) ? r.holdingDuration : null, dist = isObj(r.distribution) ? r.distribution : null, cov = isObj(r.categoryCoverage) ? r.categoryCoverage : null
   return {
-    from: s(r.from) ?? q.from, asOf: s(r.asOf) ?? q.asOf, sampleCount: cnt(r.sampleCount, 'sampleCount'), postedCount: cnt(r.postedCount, 'postedCount'), missingBasis: cnt(r.missingBasis, 'missingBasis'), missingFee: cnt(r.missingFee, 'missingFee'), availability: s(r.availability) ?? 'unknown',
-    groups: arr(r.groups).map((g) => ({ id: s(g.id), secondaryId: s(g.secondaryId), sampleCount: cnt(g.sampleCount, 'groups.sampleCount'), eligibleCount: cnt(g.eligibleCount, 'groups.eligibleCount'), winningCount: cnt(g.winningCount, 'groups.winningCount'), excludedCount: cnt(g.excludedCount, 'groups.excludedCount'), winRate: s(g.winRate), knownNetRealized: s(g.knownNetRealized) })),
+    totalNetRealized: s(r.totalNetRealized), from: s(r.from) ?? q.from, asOf: s(r.asOf) ?? q.asOf, sampleCount: cnt(r.sampleCount, 'sampleCount'), postedCount: cnt(r.postedCount, 'postedCount'), missingBasis: cnt(r.missingBasis, 'missingBasis'), missingFee: cnt(r.missingFee, 'missingFee'), availability: s(r.availability) ?? 'unknown',
+    groups: arr(r.groups).map((g) => ({ title: s(g.title), venue: s(g.venue), id: s(g.id), secondaryId: s(g.secondaryId), sampleCount: cnt(g.sampleCount, 'groups.sampleCount'), eligibleCount: cnt(g.eligibleCount, 'groups.eligibleCount'), winningCount: cnt(g.winningCount, 'groups.winningCount'), excludedCount: cnt(g.excludedCount, 'groups.excludedCount'), winRate: s(g.winRate), knownNetRealized: s(g.knownNetRealized) })),
     items: fills(r.items),
     total: cnt(pg.total, 'pagination.total'), offset: cnt(pg.offset ?? q.offset, 'pagination.offset'), limit: optCnt(pg.limit) ?? q.limit,
     methodology: s(r.methodology), cohortBoundaries: s(r.cohortBoundaries), evidenceRevision: s(r.evidenceRevision),
     holdingDuration: hd && optCnt(hd.available) != null && optCnt(hd.unavailable) != null ? { methodology: s(hd.methodology), available: optCnt(hd.available)!, unavailable: optCnt(hd.unavailable)! } : null,
-    distribution: dist && [dist.gains, dist.losses, dist.breakeven, dist.unavailable].every((x) => optCnt(x) != null) ? { basis: s(dist.basis), gains: dist.gains as number, losses: dist.losses as number, breakeven: dist.breakeven as number, unavailable: dist.unavailable as number } : null,
+    distribution: dist && [dist.gains, dist.losses, dist.breakeven, dist.unavailable].every((x) => optCnt(x) != null) ? { basis: s(dist.basis), winRate: s(dist.winRate), gains: dist.gains as number, losses: dist.losses as number, breakeven: dist.breakeven as number, unavailable: dist.unavailable as number } : null,
     largestGains: fills(r.largestGains), largestLosses: fills(r.largestLosses),
     dailyExitActivity: arr(r.dailyExitActivity).flatMap((d) => { const day = s(d.day), exits = optCnt(d.exits); return day && exits != null ? [{ day, exits }] : [] }),
     liquidityRoleCoverage: (() => { const c = isObj(r.liquidityRoleCoverage) ? r.liquidityRoleCoverage : null; const m = optCnt(c?.maker), t = optCnt(c?.taker), u = optCnt(c?.unknown); return m != null && t != null && u != null ? { maker: m, taker: t, unknown: u } : null })(),
@@ -75,7 +75,7 @@ export async function readTradeResearch(portfolioId: string, q: { asset: string 
 
 /** One consolidated point in the reporting currency: the backend's complete value (null when some asset has no
  *  conversion or valuation) and its known subtotal, with the point's own eligibility. */
-export interface ReportingPoint { marketQuality?: { carried: number; staleCarried: number }; asOf: string; completeValue: string | null; knownSubtotal: string | null; eligible: boolean; reason: string | null; twr: string | null; drawdown: string | null
+export interface ReportingPoint { marketQuality?: { carried: number; lastObserved: number }; asOf: string; completeValue: string | null; knownSubtotal: string | null; eligible: boolean; reason: string | null; twr: string | null; drawdown: string | null
   /** Tracked holdings at the point, in the reporting currency (known subtotals; positions not included are counted). */
   realized: TrackedTotal; unrealized: TrackedTotal; marked: TrackedTotal; grossRealized: TrackedTotal
   /** The backend's trailing windows ending at this point (7 … 365 days); a window without an exact boundary keeps its coverage. */
@@ -97,7 +97,7 @@ export interface ReportingPerformance {
 const total = (v: unknown): TrackedTotal => (isObj(v) ? { knownSubtotal: s(v.knownSubtotal), unavailablePositions: optCnt(v.unavailablePositions) } : { knownSubtotal: null, unavailablePositions: null })
 const point = (o: Obj): ReportingPoint | null => { const asOf = s(o.asOf); return asOf ? { asOf, completeValue: s(o.completeValue), knownSubtotal: s(o.knownSubtotal), eligible: o.eligible === true, reason: s(o.ineligibleReason),
   ...(isObj(o.marketReferenceQuality) ? { marketQuality: { carried: optCnt(o.marketReferenceQuality.carriedReferenceCount) ?? 0,
-    staleCarried: optCnt(o.marketReferenceQuality.staleCarriedReferenceCount) ?? 0 } } : {}),
+    lastObserved: optCnt(o.marketReferenceQuality.lastObservationCount) ?? 0 } } : {}),
   twr: s(o.twr), drawdown: isObj(o.drawdown) ? s(o.drawdown.value) : s(o.drawdown),
   ...(() => { const th = isObj(o.trackedHoldings) ? o.trackedHoldings : {}; return { realized: total(th.netRealized), unrealized: total(th.netUnrealized), marked: total(th.markedValue), grossRealized: total(th.grossRealized) } })(),
   rolling: arr(o.rollingReturns).flatMap((t) => (typeof t.windowDays === 'number' ? [{ windowDays: t.windowDays, from: s(t.from), value: s(t.value), coverage: s(t.coverage) }] : [])) } : null }
@@ -118,8 +118,8 @@ export function readReportingResponse(r: unknown): ReportingPerformance {
 }
 const reportingCache = new Map<string, Promise<ReportingPerformance>>()
 /** Cached per portfolio, cutoff, range and currency (the page and Analytics read the same period). */
-export function readReportingPerformance(portfolioId: string, q: { from: string; asOf: string; currency: string }, transport: typeof fetch = fetch): Promise<ReportingPerformance> {
-  const key = portfolioId + '?' + new URLSearchParams(q)
+export function readReportingPerformance(portfolioId: string, q: { from: string; asOf: string; currency: string; venue?: string; accounts?: string; asset?: string }, transport: typeof fetch = fetch, revision?: string): Promise<ReportingPerformance> {
+  const key = JSON.stringify([portfolioId, new URLSearchParams(q).toString(), revision])
   let p = reportingCache.get(key)
   if (!p) {
     p = backendRequest(`portfolios/${encodeURIComponent(portfolioId)}/analytics/reporting-performance?${new URLSearchParams(q)}`, undefined, transport).then(readReportingResponse)

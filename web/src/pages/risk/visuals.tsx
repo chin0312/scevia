@@ -89,24 +89,23 @@ export function ConcentrationCurve({ groups, noun, onPick, fmt = usd }: { groups
 
 /** Worst and best feasible settlement value against today's marked value of the same holdings. The figures sit in a
  *  row above a proportional axis, so labels never collide (identical, very large or negative values included).
- *  `current` is null when today's value of those same holdings isn't known; it is then shown as unavailable rather
- *  than compared with a different scope. */
-export function SettlementRange({ worst, best, current, path, partial, fmt = usd, axis = kfmt }: { worst: number; best: number; current: number | null; path: string; partial: boolean; fmt?: (v: number) => string; axis?: (v: number) => string }) {
+ *  `current` is null when today's value of those same holdings isn't known; the comparison is omitted. */
+export function SettlementRange({ worst, best, current, path, partial, includesCash = true, fmt = usd, axis = kfmt }: { worst: number; best: number; current: number | null; path: string; partial: boolean; includesCash?: boolean; fmt?: (v: number) => string; axis?: (v: number) => string }) {
   const [wrap, w] = useWidth<HTMLDivElement>(600)
   const h = 46, P = { l: 12, r: 12 }
   const vals = [worst, best, ...(current == null ? [] : [current])]
   const nt = niceTicks(Math.min(...vals), Math.max(...vals), w < 480 ? 3 : 5)
   const sx = (v: number) => P.l + ((v - nt.lo) / (nt.hi - nt.lo)) * (w - P.l - P.r)
-  const scope = partial ? 'supported holdings and cash' : 'holdings and cash'
+  const scope = (partial ? 'supported holdings' : 'holdings') + (includesCash ? ' and cash' : '')
   return (
     <div className="settle-range">
       <dl className="sr-metrics" aria-label={`Settlement value of ${scope}`}>
         <div className={cx('sr-m', path === 'Worst case' && 'sel')}><dt><i className="sr-key worst" />Worst</dt><dd>{fmt(worst)}</dd></div>
-        <div className="sr-m"><dt><i className="sr-key now" />Today{partial ? ', same holdings' : ''}</dt><dd className={current == null ? 't3' : undefined}>{current == null ? 'Unavailable' : fmt(current)}</dd></div>
+        {current != null && <div className="sr-m"><dt><i className="sr-key now" />Today{partial ? ', same holdings' : ''}</dt><dd>{fmt(current)}</dd></div>}
         <div className={cx('sr-m', path === 'Best case' && 'sel')}><dt><i className="sr-key best" />Best</dt><dd>{fmt(best)}</dd></div>
       </dl>
       <div className="chart" ref={wrap}>
-        <svg role="img" aria-label={`Feasible settlement value of ${scope}: worst ${fmt(worst)}, best ${fmt(best)}, ${current == null ? 'today’s value of the same holdings unavailable' : `today’s marked value of the same holdings ${fmt(current)}`}. Showing the ${path.toLowerCase()} path`} viewBox={`0 0 ${w} ${h}`} width="100%">
+        <svg role="img" aria-label={`Feasible settlement value of ${scope}: worst ${fmt(worst)}, best ${fmt(best)}${current == null ? '' : `, today’s marked value of the same holdings ${fmt(current)}`}. Showing the ${path.toLowerCase()} path`} viewBox={`0 0 ${w} ${h}`} width="100%">
           <g className="axis">{nt.ticks.map((t) => <g key={t}><line className={t === 0 ? 'zero' : 'grid-l'} x1={sx(t)} x2={sx(t)} y1={4} y2={26} /><text x={sx(t)} y={h - 4} textAnchor={sx(t) < 30 ? 'start' : sx(t) > w - 30 ? 'end' : 'middle'}>{axis(t)}</text></g>)}</g>
           <rect className="sr-band" x={sx(worst)} y={10} width={Math.max(2, sx(best) - sx(worst))} height={10} rx={5} />
           <line className={path === 'Worst case' ? 'sr-sel' : 'sr-end'} x1={sx(worst)} x2={sx(worst)} y1={4} y2={26} />

@@ -1,11 +1,25 @@
 import { lifecycleAt } from './lifecycle.js'
-import { and, or, desc, eq, gt, inArray, lte, notInArray, sql } from 'drizzle-orm'
+import { and, or, desc, eq, gt, inArray, isNull, lte, ne, notInArray, sql } from 'drizzle-orm'
 import { Decimal } from 'decimal.js'
 import { canonicalInstrumentKeys, instrumentKey } from '../analytics/scope.js'
 import type { Evidence } from '../accounting/model.js'
 import type { Database } from '../db/client.js'
-import { instruments, markets, marketTracking, sharedMarketObservations } from '../db/schema.js'
+import { historyRecoveryJobs, instruments, markets, marketTracking, sharedMarketObservations } from '../db/schema.js'
 import { liveReferenceExpired } from './freshness.js'
+
+const dailyPage = 5000
+
+/**
+ * The valuation eligibility of a shared market observation as historical (retrospective) evidence, shared by valuation
+ * and by history-gap recovery so a recovered day is exactly a day valuation can use: execution evidence never values a
+ * holding, a price must exist, and an archival close is available at its effective time while any other observation is
+ * available only once it was both effective and retrieved.
+ */
+export const qualifiedHistoricalMark = sql`${sharedMarketObservations.method} <> 'historical_execution' and ${sharedMarketObservations.price} is not null`
+export const historicalMarkAvailability = sql`case when ${sharedMarketObservations.method} in ('historical_close', 'historical_sample')
+  then ${sharedMarketObservations.effectiveAt} else greatest(${sharedMarketObservations.effectiveAt}, ${sharedMarketObservations.retrievedAt}) end`
+const maxDailyMarks = 60_000
+const maxProjected = 120_000
 
 export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'selectDistinctOn' | 'execute'>, evidence: Evidence[], cutoff: string, from: string | undefined, demo?: { revision: string; catalogRevision?: string; dataset: import('../demo/dataset.js').DemoDataset } | null,
   reported: Array<{ instrument: string; asset: string | null }> = [], retrospective = false) {
@@ -70,13 +84,24 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
     if (liveReferenceExpired(row, cutoff)) continue
     reportedMarks.set(JSON.stringify([row.instrumentId, row.asset]), row)
   }
-  const availability = retrospective
-    ? sql`case when ${table.method} in ('historical_close', 'historical_sample') then ${table.effectiveAt} else greatest(${table.effectiveAt}, ${table.retrievedAt}) end`
-    : sql`greatest(${table.effectiveAt}, ${table.retrievedAt})`
-  const day = sql`date_trunc('day', ${availability} AT TIME ZONE 'UTC')`
-  const daily = from && scoped.size ? await db.selectDistinctOn([table.instrumentId, table.asset, day], { row: table }).from(table)
-    .where(and(eligible(cutoff), inArray(table.instrumentId, [...scoped.keys()]), gt(availability, new Date(from))))
-    .orderBy(table.instrumentId, table.asset, day, desc(table.effectiveAt), desc(table.id)).limit(5001) : []
+  const availability = retrospective ? historicalMarkAvailability : sql`greatest(${table.effectiveAt}, ${table.retrievedAt})`
+  // One mark per UTC day; a period of up to two days (1D) keeps one per hour, matching its hourly closes.
+  const unit = from && Date.parse(cutoff) - Date.parse(from) <= 2 * 86_400_000 ? sql.raw(`'hour'`) : sql.raw(`'day'`)
+  const day = sql`date_trunc(${unit}, ${availability} AT TIME ZONE 'UTC')`
+  // Daily marks are read in bounded pages within the caller's snapshot, so multi-year periods are processed in segments
+  // rather than refused at the first page; beyond `maxDailyMarks` the projection reports truncation.
+  const daily: Array<{ row: typeof table.$inferSelect }> = []
+  let dailyTruncated = false
+  if (from && scoped.size) {
+    for (let offset = 0; ; offset += dailyPage) {
+      if (offset >= maxDailyMarks) { dailyTruncated = true; break }
+      const page = await db.selectDistinctOn([table.instrumentId, table.asset, day], { row: table }).from(table)
+        .where(and(eligible(cutoff), inArray(table.instrumentId, [...scoped.keys()]), gt(availability, new Date(from))))
+        .orderBy(table.instrumentId, table.asset, day, desc(table.effectiveAt), desc(table.id)).limit(dailyPage).offset(offset)
+      daily.push(...page)
+      if (page.length < dailyPage) break
+    }
+  }
   const boundaries = from ? [...new Set(evidence.filter(({ observation }) => ['deposit', 'withdrawal'].includes(observation.type)
     && observation.timestamp > from && observation.timestamp <= cutoff).map(({ observation }) => observation.timestamp))] : []
   const anchors = from ? await latestAt(from) : []
@@ -117,7 +142,7 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
       const effective = row.effectiveAt.getTime()
       if (effective < (sourceTimes.get(key) ?? 0)) continue
       sourceTimes.set(key, effective)
-      if (projected.length === 5000) return { evidence: projected, truncated: true, reportedMarks }
+      if (projected.length === maxProjected) return { evidence: projected, truncated: true, reportedMarks }
       projected.push({ batchId: row.id, row: 0, marketReference: { source: row.source, method: row.method, revision: row.revision,
         retrievedAt: row.retrievedAt.toISOString(), observedAt: row.observedAt?.toISOString() ?? null,
         ...(row.liquidity ? { liquidity: row.liquidity } : {}) }, observation: { ...scope, id: 'shared-mark:' + row.id, type: 'mark',
@@ -131,7 +156,7 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
     for (const item of history.filter((row, index) => row.lifecycle === 'unknown' && !row.tradingClosesAt
       && (index === 0 || history[index - 1]!.lifecycle !== 'unknown' || history[index - 1]!.tradingClosesAt))) {
       for (const scope of scoped.get(instrument)?.values() ?? []) {
-        if (projected.length === 5000) return { evidence: projected, truncated: true, reportedMarks }
+        if (projected.length === maxProjected) return { evidence: projected, truncated: true, reportedMarks }
         projected.push({ batchId: item.revision, row: 0, marketReference: { source: 'hyperliquid_outcome_book',
           method: 'catalog_presence_unverified', revision: item.revision, retrievedAt: item.retrievedAt.toISOString(), observedAt: null },
         observation: { ...scope, id: 'outcome-absent:' + item.revision + ':' + instrument, type: 'mark',
@@ -143,11 +168,33 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
     const closedAt = retrospective || close.known <= close.time ? close.time : close.known
     if (closedAt > new Date(cutoff)) continue
     for (const scope of scoped.get(instrument)?.values() ?? []) {
-      if (projected.length === 5000) return { evidence: projected, truncated: true, reportedMarks }
+      if (projected.length === maxProjected) return { evidence: projected, truncated: true, reportedMarks }
       projected.push({ batchId: close.revision, row: 0, marketReference: { source: close.provider === 'manifold' ? 'manifold_cpmm' : close.provider === 'hyperliquid' ? 'hyperliquid_outcome_book' : 'jupiter_forecast',
         method: 'trading_window_closed', revision: close.revision, retrievedAt: close.known.toISOString(), observedAt: null },
       observation: { ...scope, id: 'jupiter-close:' + instrument, type: 'mark', terminalMarketReference: true,
         timestamp: closedAt.toISOString(), sequence: null, price: null, quantity: null, amount: null, fee: null, feeAsset: null } })
+    }
+  }
+  // Checked archive ranges (history recovery completed or exhausted): evidence for the carry-forward policy that the
+  // provider published no newer qualified price over the range (accounting/ledger.ts). Not a price.
+  if (scoped.size) {
+    const checks = await db.select({ id: historyRecoveryJobs.id, instrument: historyRecoveryJobs.instrumentId, asset: historyRecoveryJobs.quote,
+      provider: historyRecoveryJobs.provider, from: historyRecoveryJobs.rangeFrom, through: historyRecoveryJobs.rangeThrough,
+      status: historyRecoveryJobs.status, completedAt: historyRecoveryJobs.completedAt }).from(historyRecoveryJobs)
+      .where(and(inArray(historyRecoveryJobs.instrumentId, [...scoped.keys()]), inArray(historyRecoveryJobs.kind, ['market_daily', 'market_hourly']),
+        inArray(historyRecoveryJobs.status, ['complete', 'exhausted']), lte(historyRecoveryJobs.rangeFrom, new Date(cutoff)),
+        // An empty answer from a source whose archive can't vouch for its coverage is not a check.
+        or(isNull(historyRecoveryJobs.lastFailure), ne(historyRecoveryJobs.lastFailure, 'provider_coverage_unverified')),
+        retrospective ? undefined : lte(historyRecoveryJobs.completedAt, new Date(cutoff)))).limit(20_000)
+    for (const check of checks) {
+      for (const scope of scoped.get(check.instrument!)?.values() ?? []) {
+        if (scope.asset !== check.asset) continue
+        if (projected.length === maxProjected) return { evidence: projected, truncated: true, reportedMarks }
+        projected.push({ batchId: check.id, row: 0, marketReference: { source: check.provider + '_archive', method: 'archive_checked',
+          revision: check.id + ':' + check.status, retrievedAt: (check.completedAt ?? check.through).toISOString(), observedAt: null },
+        observation: { ...scope, id: 'archive-checked:' + check.id, type: 'mark', timestamp: check.from.toISOString(),
+          coveredThrough: check.through.toISOString(), sequence: null, price: null, quantity: null, amount: null, fee: null, feeAsset: null } })
+      }
     }
   }
   if (!demo && scoped.size) {
@@ -161,7 +208,7 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
       const proof = event?.resolution ?? (!journal.has(market.marketId) ? market.resolution : null)
       if (!proof || !observedAt || observedAt > cutoff) continue
       for (const scope of scoped.get(instrument)!.values()) {
-        if (projected.length === 5000) return { evidence: projected, truncated: true, reportedMarks }
+        if (projected.length === maxProjected) return { evidence: projected, truncated: true, reportedMarks }
         projected.push({ batchId: market.marketId, row: 0, marketReference: { source: proof.source ?? 'kalshi_trade_api',
           method: 'verified_resolution', revision: market.marketId + ':' + proof.knownAt,
           retrievedAt: observedAt, observedAt: proof.settlementTime ?? null }, observation: { ...scope,
@@ -170,5 +217,5 @@ export async function sharedTrackingEvidence(db: Pick<Database, 'select' | 'sele
       }
     }
   }
-  return { evidence: projected, truncated: latest.length === 5001 || daily.length === 5001 || boundaryLimit, reportedMarks }
+  return { evidence: projected, truncated: latest.length === 5001 || dailyTruncated || boundaryLimit, reportedMarks }
 }

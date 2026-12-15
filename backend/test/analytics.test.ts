@@ -40,6 +40,9 @@ describe('independent analytics examples', () => {
     // USDC at 2 per USD: both YES pays 100 + 20 × 2; both NO pays nothing; mixed paths are infeasible.
     expect(jointSettlement(parts('2'), 'USD')).toMatchObject({ status: 'exact', feasible: 2, reference: '80',
       worst: { payout: '0' }, best: { payout: '140' } })
+    expect(jointSettlement(parts('1.00020004000800160032006401280256051210242048409681936387277'), 'USDC')).toMatchObject({
+      status: 'exact', worst: { payout: '0' },
+    })
     expect(jointSettlement(parts(null), 'USD')).toMatchObject({ status: 'unavailable', reason: 'missing_fx_reference' })
   })
 

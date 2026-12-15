@@ -723,7 +723,49 @@ export const marketTracking = scevia.table('market_tracking', {
   quoteAt: timestamp('quote_at', { withTimezone: true }),
   quoteStatus: text('quote_status'),
   resolution: jsonb('resolution').$type<TrackedResolution>(),
+  /** Consecutive attempts that produced no new qualified quote for an open market (independent of request success). */
+  quoteFailures: integer('quote_failures').default(0).notNull(),
+  /** Why the latest attempt produced no qualified quote: rate_limited, provider_error, missing_orderbook, ... */
+  quoteReason: text('quote_reason'),
+  lastFailure: text('last_failure'),
+  lastFailureAt: timestamp('last_failure_at', { withTimezone: true }),
 }, (table) => [index('market_tracking_due_idx').on(table.nextAttemptAt)])
+
+/**
+ * Durable history-gap recovery work. One row per series and missing range; detection never duplicates an open job.
+ * Recovery only acquires authorized provider history through the existing adapters; it never writes a price itself.
+ */
+export const historyRecoveryJobs = scevia.table('history_recovery_jobs', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  dedupeKey: text('dedupe_key').notNull(),
+  kind: text('kind').notNull(),
+  provider: text('provider').notNull(),
+  instrumentId: uuid('instrument_id').references(() => instruments.id, { onDelete: 'cascade' }),
+  base: text('base'),
+  quote: text('quote'),
+  rangeFrom: timestamp('range_from', { withTimezone: true }).notNull(),
+  rangeThrough: timestamp('range_through', { withTimezone: true }).notNull(),
+  missingDays: integer('missing_days').notNull(),
+  status: text('status').notNull().default('pending'),
+  attempts: integer('attempts').default(0).notNull(),
+  failures: integer('failures').default(0).notNull(),
+  lastFailure: text('last_failure'),
+  cursor: text('cursor'),
+  observationsBefore: integer('observations_before'),
+  observationsAfter: integer('observations_after'),
+  remainingDays: integer('remaining_days'),
+  nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).defaultNow().notNull(),
+  leaseUntil: timestamp('lease_until', { withTimezone: true }),
+  leaseToken: uuid('lease_token'),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  completedAt: timestamp('completed_at', { withTimezone: true }),
+  /** How many times detection reopened this range after it was exhausted or failed (bounded, with backoff). */
+  reopens: integer('reopens').default(0).notNull(),
+  /** The coverage policy version the job was last evaluated under; a newer policy re-evaluates it. */
+  policy: integer('policy').default(1).notNull(),
+}, (table) => [uniqueIndex('history_recovery_jobs_dedupe_unique').on(table.dedupeKey),
+  index('history_recovery_jobs_due_idx').on(table.status, table.nextAttemptAt)])
 
 export const marketWatches = scevia.table('market_watches', {
   portfolioId: uuid('portfolio_id').notNull().references(() => portfolios.id, { onDelete: 'cascade' }),

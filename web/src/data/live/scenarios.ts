@@ -241,8 +241,10 @@ export async function listBundles(root: ScenarioRoot, t: typeof fetch = fetch): 
   return arr(r.items).flatMap((x) => (s(x.id) ? [savedOf(x)] : []))
 }
 /** A saved bundle re-evaluated against its own frozen component baselines. */
-export async function readBundle(root: ScenarioRoot, id: string, t: typeof fetch = fetch) {
-  const r = await backendRequest(`${bundles(root)}/${enc(id)}`, undefined, t)
+/** A saved scenario. With `currency`, the backend re-expresses its result in that reporting currency at the
+ *  scenario's own frozen cutoff; the saved scenario is unchanged. */
+export async function readBundle(root: ScenarioRoot, id: string, currency?: string, t: typeof fetch = fetch) {
+  const r = await backendRequest(`${bundles(root)}/${enc(id)}${currency ? '?' + new URLSearchParams({ currency }) : ''}`, undefined, t)
   if (!isObj(r) || !isObj(r.result)) throw new ContractError('denomination_scenario')
   const frozen = isObj(r.frozen) ? r.frozen : {}
   return { ...savedOf(r), result: readDenominations(r.result),

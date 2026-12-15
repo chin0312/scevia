@@ -262,7 +262,8 @@ export class JupiterPredictionService {
   }
 
   async search(term: string, signal: AbortSignal, provider: 'polymarket' | 'kalshi' = 'polymarket') {
-    const query = new URLSearchParams({ query: z.string().trim().min(1).max(100).parse(term), limit: '10', provider })
+    // Search omits each event's markets unless asked, which would leave every result without a tradable market.
+    const query = new URLSearchParams({ query: z.string().trim().min(1).max(100).parse(term), limit: '10', provider, includeMarkets: 'true' })
     const page = z.object({ data: z.array(z.unknown()).max(20) }).parse(await this.get('/events/search?' + query, signal, 2_000_000))
     return this.normalizeEvents(page.data, new Date())
   }

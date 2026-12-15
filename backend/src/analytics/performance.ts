@@ -189,18 +189,18 @@ function valuation(replay: ValuationReplay, accounts: string[], asset: string, o
   const complete = coversAccounts(balances, accounts, scopes) && balances.every((bucket) => bucket.referencePortfolioValue !== null)
   const openMarked = replay.holdings.filter((row) => row.asset === asset && decimal(row.quantity).gt(0) && row.markAt !== null)
   const markTimes = openMarked.map((row) => row.markAt!).sort()
-  const carriedReferenceCount = openMarked.filter((row) => row.valuationQualification === 'carried_forward_reference').length
-  const staleCarriedReferenceCount = openMarked.filter((row) => row.valuationQualification === 'stale_carried_reference').length
+  const carriedReferenceCount = openMarked.filter((row) => row.valuationQualification === 'provisional_reference').length
+  const lastObservationCount = openMarked.filter((row) => row.valuationQualification === 'last_observation').length
   return {
     asOf: replay.asOf, accounts: balances.length,
     trackedHoldings: trackedTotals(replay.holdings.filter((row) => row.asset === asset)),
     knownValue: balances.some((bucket) => bucket.referencePortfolioValue !== null)
       ? sum(balances.flatMap((bucket) => bucket.referencePortfolioValue ?? [])).toFixed() : null,
     value: complete ? sum(balances.map((bucket) => bucket.referencePortfolioValue!)).toFixed() : null,
-    oldestReferenceMarkAt: markTimes[0] ?? null, carriedReferenceCount, staleCarriedReferenceCount,
+    oldestReferenceMarkAt: markTimes[0] ?? null, carriedReferenceCount, lastObservationCount,
     staleReferenceCount: markTimes.filter((time) => Date.parse(replay.asOf) - Date.parse(time) > dayMs).length,
     valuationQuality: !complete ? 'unavailable' as const
-      : carriedReferenceCount > 0 || staleCarriedReferenceCount > 0 || markTimes.some((time) => time !== replay.asOf)
+      : carriedReferenceCount > 0 || lastObservationCount > 0 || markTimes.some((time) => time !== replay.asOf)
         ? 'carry_forward_reference_estimate' as const : 'reconstructed_selected_value' as const,
     returnEligible: complete && balances.every((bucket) => ['user_declared_complete', 'simulated_ledger_complete'].includes(bucket.historyCoverage)
       && bucket.historyFrom !== null && bucket.historyFrom <= openingCutoff && bucket.netContributions !== null),
@@ -213,12 +213,18 @@ function valuation(replay: ValuationReplay, accounts: string[], asset: string, o
   }
 }
 
+/**
+ * Longest analysed period (ten years of daily valuations). Work stays bounded by the replay limits below and by the
+ * checkpointed historical projection, which carries ledger state forward instead of replaying from inception per day.
+ */
+export const MAX_ANALYTICS_DAYS = 10 * 366
+
 export function analyzePerformance(evidence: Evidence[], accounts: string[], asset: string, from: string, through: string, selectedScopes?: AccountIdentity[], requestedCutoffs: string[] = [],
   projectAt?: (cutoff: string) => Replay, options: AccountingOptions = {}) {
   const start = Date.parse(from)
   const end = Date.parse(through)
   const days = Math.floor((end - start) / dayMs) + 1
-  if (days < 1 || days > 366) throw new Error('analytics_range_limit')
+  if (days < 1 || days > MAX_ANALYTICS_DAYS) throw new Error('analytics_range_limit')
   const cache = new Map<string, ReturnType<typeof valuation>>()
   let replayCount = 0
   let replayWork = 0

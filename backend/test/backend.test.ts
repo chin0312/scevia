@@ -19,7 +19,7 @@ import { KalshiMarketDataService } from '../src/providers/kalshi/market-data.js'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { snapshotClock } from '../src/http/read-cache.js'
 import { harness as readCacheHarness, json } from './read-cache-harness.js'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, count, eq, sql } from 'drizzle-orm'
 import { Pool } from 'pg'
 import { createDatabase, type Database } from '../src/db/client.js'
 import { runMigrations } from '../src/db/migrate.js'
@@ -65,6 +65,7 @@ import { assertSafeTestDatabaseUrl } from '../scripts/safety.js'
 import type { CoverageEntity, EntityCoverageReport, NormalizedRecord, ProviderCapabilities } from '../src/domain/model.js'
 import type { ServerConfig } from '../src/config.js'
 
+const OPERATOR = 'operator-token-for-tests-0123456789abcdef'
 const OWNER_ID = '00000000-0000-4000-8000-000000000001'
 const OTHER_OWNER_ID = '00000000-0000-4000-8000-000000000002'
 const PORTFOLIO_ID = '00000000-0000-4000-8000-000000000101'
@@ -171,7 +172,8 @@ describe('migrations and canonical persistence', () => {
     const evaluated = await request('POST', root + '/evaluate?detail=full', configuration)
     expect(evaluated.statusCode, evaluated.body).toBe(200)
     const preview = evaluated.json()
-    expect(preview.result).toMatchObject({ status: 'evaluated', funding: { status: 'funded', buckets: [{ closingCash: '108', minimumKnownCash: '79' }] },
+    expect(preview.result).toMatchObject({ status: 'evaluated', funding: { status: 'funded', buckets: [{ closingCash: '108', minimumKnownCash: '79', minimumKnownCashAt: at(2),
+      reporting: { currency: 'USD', capital: '100', closingCash: '108', minimumKnownCash: '79', knownAdditionalCapital: '0' } }] },
       summary: { starting: '100', ending: '108', investmentGain: '8', totalReturn: '0.08', twr: '0.08', maximumDrawdown: '-0.06',
         fees: { reportingValue: '2' } } })
     expect(preview.result.history.find((point: { asOf: string }) => point.asOf === at(2))).toMatchObject({
@@ -406,6 +408,10 @@ describe('migrations and canonical persistence', () => {
     const known = await single()
     expect(known.statusCode, known.body).toBe(200)
     const current = await app.inject({ method: 'GET', url: prefix + '/tracking/valuation', headers })
+    // A runtime without the tracking worker says so: nothing here keeps quotes current, so a client may sweep.
+    const readiness = await app.inject({ method: 'GET', url: prefix + '/tracking/readiness', headers })
+    expect(readiness.statusCode, readiness.body).toBe(200)
+    expect(readiness.json()).toMatchObject({ clock: 'request_time', tracker: { running: false } })
     await database.insert(providerAccounts).values({ portfolioId: PORTFOLIO_ID, providerCode: 'polymarket', label: 'Unsynchronized',
       kind: 'public_wallet', externalAccountId: '0x' + 'c'.repeat(40) })
     const partial = await app.inject({ method: 'GET', url: prefix + '/tracking/valuation', headers })
@@ -641,16 +647,20 @@ describe('migrations and canonical persistence', () => {
     const convertedUrl = url + '?currency=SGD'
     const firstFx = (await app.inject({ method: 'GET', url: convertedUrl, headers })).json()
     expect(firstFx.reporting).toMatchObject({ completeValue: '123.6', fundsTransferable: false })
+    expect(firstFx.cash).toContainEqual(expect.objectContaining({ balance: '96', reporting: { balance: '115.2', portfolioValue: '123.6' } }))
+    expect(firstFx.holdings).toContainEqual(expect.objectContaining({ marketValue: '7', reporting: { value: '8.4', basis: '4.8', unrealized: '3.6' } }))
     await fixtureRate('1.3', 1000)
     const secondFx = (await app.inject({ method: 'GET', url: convertedUrl, headers })).json()
     expect(secondFx).toMatchObject({ reporting: { completeValue: '133.9' }, financialRevision: firstFx.financialRevision,
-      marketRevision: firstFx.marketRevision, cash: firstFx.cash })
+      marketRevision: firstFx.marketRevision })
+    expect(secondFx.cash).toContainEqual(expect.objectContaining({ balance: '96', reporting: { balance: '124.8', portfolioValue: '133.9' } }))
     expect(secondFx.fxRevision).not.toBe(firstFx.fxRevision)
     expect(secondFx.revision).not.toBe(firstFx.revision)
 
     const replayed = (await app.inject({ method: 'GET', url: roots[0] + '/accounting?view=detail', headers })).json()
-    expect(updated.cash).toEqual(replayed.cash)
-    expect(updated.holdings).toEqual(replayed.holdings)
+    const nativeFields = (rows: { reporting: unknown }[]) => rows.map(({ reporting: _reporting, ...row }) => row)
+    expect(nativeFields(updated.cash)).toEqual(replayed.cash)
+    expect(nativeFields(updated.holdings)).toEqual(replayed.holdings)
     const open = (await app.inject({ method: 'GET', url: roots[0] + '/accounting/records', headers })).json()
     const trade = open.items.find((row: { original: { id: string } }) => row.original.id === 'buy')
     const changes = { changes: [{ key: trade.key, action: 'exclude' }] }
@@ -1000,6 +1010,15 @@ describe('migrations and canonical persistence', () => {
       const saved = await post('/scenarios/denomination-scenarios', { ...mixed, name: 'Demo mixed',
         previewDigest: mixedResult.json().previewDigest })
       expect(saved.statusCode, saved.body).toBe(201)
+      // A saved scenario can be re-expressed in another reporting currency at its own frozen cutoff; nothing saved changes.
+      const savedPath = '/v1/portfolios/' + portfolioId + '/scenarios/denomination-scenarios/' + saved.json().id
+      const inEur = await app.inject({ method: 'GET', url: savedPath + '?currency=EUR', headers })
+      expect(inEur.statusCode, inEur.body).toBe(200)
+      expect(inEur.json()).toMatchObject({ expressedIn: 'EUR', revision: 1 })
+      const asSaved = await app.inject({ method: 'GET', url: savedPath, headers })
+      expect(asSaved.json().expressedIn).toBeUndefined()
+      expect(asSaved.json().revision).toBe(1)
+      expect((await app.inject({ method: 'GET', url: savedPath + '?currency=XYZ', headers })).statusCode).toBe(422)
       const rebasePath = '/scenarios/denomination-scenarios/' + saved.json().id + '/rebase'
       const reviewed = await post(rebasePath, { revision: 1, asOf: '2026-11-26T03:00:00Z' })
       expect(reviewed.statusCode, reviewed.body).toBe(200)
@@ -1137,6 +1156,41 @@ describe('migrations and canonical persistence', () => {
     } finally {
       await rm(directory, { recursive: true, force: true })
     }
+  })
+
+  it('recognizes realized P&L at the posting time in an hourly Net P&L series', async () => {
+    const app = await createTestApp()
+    const headers = { authorization: `Bearer ${TOKEN}` }
+    const portfolio = await app.inject({ method: 'POST', url: '/v1/portfolios', headers, payload: { name: 'Intraday net' } })
+    const base = '/v1/portfolios/' + portfolio.json().id
+    // Basis $40 (100 at 0.40), worth $50 at the period start, sold at noon for $60: realized +20, unrealized −10, net +10.
+    const csv = ['venue,account,id,timestamp,sequence,type,instrument,asset,quantity,price,amount,fee,fee_asset',
+      'independent,local,cash,2026-11-24T00:00:00Z,,opening_cash,,USD,,,100,,',
+      'independent,local,inventory,2026-11-24T00:00:00Z,,opening_inventory,,USD,,,,,',
+      'independent,local,entry,2026-11-24T10:00:00Z,,buy,intraday:yes,USD,100,0.40,,0,',
+      'independent,local,mark,2026-11-24T17:00:00Z,,mark,intraday:yes,USD,,0.50,,,',
+      'independent,local,exit-1,2026-11-25T12:00:00Z,,sell,intraday:yes,USD,40,0.60,,0,',
+      'independent,local,exit-2,2026-11-25T12:30:00Z,,sell,intraday:yes,USD,60,0.60,,0,'].join('\n')
+    const preview = await app.inject({ method: 'POST', url: base + '/imports/preview', headers, payload: { csv } })
+    expect(preview.statusCode, preview.body).toBe(200)
+    const { batchId, reviewRevision } = preview.json()
+    expect((await app.inject({ method: 'POST', url: base + '/imports/' + batchId + '/confirm?reviewRevision=' + reviewRevision, headers })).statusCode).toBe(200)
+    // A trailing 24 hours that crosses UTC midnight.
+    const query = new URLSearchParams({ from: '2026-11-24T18:00:00.000Z', asOf: '2026-11-25T18:00:00.000Z', asset: 'USD', currency: 'USD', translation: 'cutoff',
+      view: 'summary', valuationEvidenceMode: 'retrospective', netSeries: 'daily' })
+    const response = await app.inject({ method: 'GET', url: base + '/analytics/position-episodes?' + query, headers })
+    expect(response.statusCode, response.body).toBe(200)
+    const trading = response.json().tradingRealized
+    expect(trading).toMatchObject({ amount: '20', unrealizedChange: '-10', net: '10' })
+    const points = trading.netPoints as Array<{ at: string; amount: string | null }>
+    const value = (at: string) => points.find((point) => point.at === at)?.amount
+    expect(points).toHaveLength(26)
+    expect(value('2026-11-24T23:59:59.999Z')).toBe('0')
+    expect(value('2026-11-25T11:59:59.999Z')).toBe('0')
+    // Both exits (one partial) land in the 12:00 hour: realized +20 against the −10 unrealized change, never −10 alone.
+    expect(value('2026-11-25T12:59:59.999Z')).toBe('10')
+    expect(value('2026-11-25T17:59:59.999Z')).toBe('10')
+    expect(points.at(-1)).toEqual({ at: '2026-11-25T18:00:00.000Z', amount: trading.net })
   })
 
   it('requires only reporting rates for the native buckets present', async () => {
@@ -3599,6 +3653,12 @@ describe('provider contracts and API security', () => {
     expect(body.comparison.benchmarks.map((b: { id: string }) => b.id)).toEqual(['bitcoin'])
     expect(JSON.stringify(body)).not.toContain('fixture-key')
 
+    const usdc = await enabled.inject({ method: 'GET', url: url(PORTFOLIO_ID, 'bitcoin').replace('currency=USD', 'currency=USDC'), headers: auth })
+    expect(usdc.statusCode, usdc.body).toBe(200)
+    expect(usdc.json()).toMatchObject({ currency: 'USDC', provider: { quoteTranslation: 'usd_to_usdc_at_each_valuation' } })
+    const benchmarkCalls = transport.mock.calls.map(([input]) => new URL(String(input))).filter((url) => url.pathname.endsWith('/market_chart/range'))
+    expect(benchmarkCalls.every((request) => request.searchParams.get('vs_currency') === 'usd')).toBe(true)
+
     const allFailed = await enabled.inject({ method: 'GET', url: url(PORTFOLIO_ID, 'limited'), headers: auth })
     expect(allFailed.statusCode).toBe(503)
     expect(allFailed.headers['retry-after']).toBe('90')
@@ -4667,6 +4727,301 @@ it('tracks catalog-backed manual records and derives exact posted exit-fill rese
   expect(translated.json()).toMatchObject({ asset: null, reportingCurrency: 'EUR',
     groups: [{ knownNetRealized: '0.00426' }], items: [{ asset: 'USD', realized: '0.005325',
       reporting: { netRealized: '0.00426', reference: { rate: '0.8' } } }] })
+  expect(translated.json()).not.toHaveProperty('executionActivity')
+
+  // Position episodes and execution activity: all posted executions in scope, independent of exit-fill filters.
+  const read = (path: string, query: Record<string, string>) => app.inject({ method: 'GET', url: prefix + path + '?' + new URLSearchParams(query), headers })
+  const scope = { accounts: accountId, from: '2026-11-25T00:00:00Z', asOf: '2026-11-25T06:00:00Z' }
+  const tradingScope = { ...scope, currency: 'EUR', translation: 'cutoff', fxAsOf: '2026-11-25T06:00:00Z' }
+  const [tradingSummary, tradingWeeks, tradingCalendar, tradingDay] = await Promise.all([
+    read('/analytics/position-episodes', { ...tradingScope, view: 'summary' }),
+    read('/analytics/realized-periods', { ...tradingScope, group: 'week' }),
+    read('/analytics/realized-calendar', { ...tradingScope, month: '2026-11' }),
+    read('/analytics/realized-day', { ...tradingScope, day: '2026-11-25' }),
+  ])
+  for (const response of [tradingSummary, tradingWeeks, tradingCalendar, tradingDay]) expect(response.statusCode, response.body).toBe(200)
+  expect(tradingSummary.json().tradingRealized).toMatchObject({ amount: '0.0026625', known: 1, missing: 0 })
+  expect(tradingWeeks.json().items[0].reporting).toMatchObject({ netRealized: '0.0026625' })
+  expect(tradingCalendar.json().reporting.netRealized).toBe('0.0026625')
+  expect(tradingDay.json().items.find((row: { type: string }) => row.type === 'sell').reporting.realized).toBe('0.0026625')
+  const group = await read('/analytics/trade-research', { ...scope, currency: 'EUR', groupBy: 'market', groupId: market!.id, order: 'net_ascending', limit: '1' })
+  expect(group.statusCode, group.body).toBe(200)
+  expect(group.json()).toMatchObject({ totalNetRealized: '0.00426', pagination: { total: 1 }, groups: [{ title: 'Catalog fixture', sampleCount: 1 }] })
+  const anotherPage = await read('/analytics/trade-research', { ...scope, currency: 'EUR', groupBy: 'market', groupId: market!.id, order: 'net_ascending', offset: '1', limit: '1' })
+  expect(anotherPage.json()).toMatchObject({ pagination: { total: 1 }, items: [] })
+  const missingGroup = await read('/analytics/trade-research', { ...scope, currency: 'EUR', groupBy: 'market', groupMissing: 'true' })
+  expect(missingGroup.json()).toMatchObject({ totalNetRealized: null, pagination: { total: 0 }, items: [] })
+  // Records in a reporting currency: each amount and fee at its own timestamp; native values are unchanged.
+  const listed = await read('/accounting/records', { account: accountId, currency: 'EUR' })
+  expect(listed.statusCode, listed.body).toBe(200)
+  const byType = new Map(listed.json().items.map((row: { adjusted: { type: string } }) => [row.adjusted.type, row]))
+  expect(byType.get('opening_position')).toMatchObject({ adjusted: { amount: '4.664798', asset: 'USD' }, reporting: { currency: 'EUR', amount: '3.7318384' } })
+  expect(byType.get('sell')).toMatchObject({ adjusted: { fee: '0.2' }, reporting: { currency: 'EUR', fee: '0.16' } })
+  const sell = byType.get('sell') as { adjusted: { amount: string | null; quantity: string; price: string }; reporting: { amount: string | null; amountBasis: string } }
+  expect(sell.reporting.amountBasis).toBe(sell.adjusted.amount != null ? 'recorded' : 'quantity_times_price')
+  expect(sell.reporting.amount).not.toBeNull()
+  expect(byType.get('opening_position')).toMatchObject({ reporting: { amountBasis: 'recorded' } })
+  expect((await read('/accounting/records', { account: accountId })).json().items[0]).not.toHaveProperty('reporting')
+  const episodes = await read('/analytics/position-episodes', { ...scope, currency: 'EUR' })
+  expect(episodes.statusCode, episodes.body).toBe(200)
+  expect(episodes.json()).toMatchObject({ reportingCurrency: 'EUR',
+    activity: { executions: [{ asset: 'USD', executions: 1, buys: 0, sells: 1, volume: { total: '4.870123', sell: '4.870123', completeness: 'complete', qualification: 'recorded' },
+      amountEvidence: [{ evidence: 'user_declared', executions: 1, volume: '4.870123' }], fees: { knownExecutionFees: '0.2' },
+      reporting: { total: '3.8960984', completeness: 'complete' } }], distinctMarkets: 1, distinctEvents: 1 },
+    statistics: [{ asset: 'USD', closed: 1, eligible: 1, profitable: 1, netRealized: '0.005325', profitFactorReason: 'no_losing_episodes', holding: { measured: 0 } }],
+    reporting: { currency: 'EUR', missingReference: 0, statistics: { netRealized: '0.00426' } },
+    pagination: { total: 1 }, items: [{ title: 'Catalog fixture', outcome: 'yes', opening: 'declared_opening', closing: 'exit', status: 'closed',
+      openedAt: '2026-11-25T02:00:00.000Z', closedAt: '2026-11-25T03:00:00.000Z', netRealized: '0.005325', grossRealized: null, durationMs: null,
+      feeInclusiveAcquisitionCost: '4.664798', exitProceeds: '4.870123', exitFees: '0.2', eligibility: 'eligible', reporting: { netRealized: '0.00426' } }] })
+  const episodeId = episodes.json().items[0].id
+  expect((await read('/analytics/position-episodes', { ...scope, search: 'nothing like this' })).json()).toMatchObject({ pagination: { total: 0 }, items: [] })
+  expect((await read('/analytics/position-episodes', { ...scope, status: 'open' })).json()).toMatchObject({ pagination: { total: 0 } })
+  expect((await read('/analytics/position-episodes', { ...scope, from: '2026-11-25T03:00:00Z' })).json()).toMatchObject({ statistics: [], activity: { executions: [] } })
+  expect((await read('/analytics/position-episodes', { ...scope, from: '2026-11-25T07:00:00Z' })).statusCode).toBe(422)
+  const calendar = await read('/analytics/realized-calendar', { accounts: accountId, asOf: '2026-11-25T06:00:00Z', month: '2026-11', currency: 'EUR' })
+  expect(calendar.statusCode, calendar.body).toBe(200)
+  expect(calendar.json()).toMatchObject({ timezone: 'UTC', from: '2026-11-01T00:00:00.000Z', through: '2026-11-25T06:00:00.000Z',
+    days: [{ day: '2026-11-25', assets: [{ asset: 'USD', status: 'complete', netRealized: '0.005325', trading: '0.005325', executions: 1, reporting: { netRealized: '0.00426' } }] }],
+    totals: [{ asset: 'USD', netRealized: '0.005325', completeness: 'complete' }], reporting: { netRealized: '0.00426' } })
+  for (const group of ['week', 'month', 'year']) {
+    const result = await read('/analytics/realized-periods', { ...scope, currency: 'EUR', group,
+      from: group === 'year' ? '2024-01-01T00:00:00Z' : scope.from })
+    expect(result.statusCode, result.body).toBe(200)
+    expect(result.json().items).toEqual([expect.objectContaining({
+      period: group === 'year' ? '2026' : group === 'week' ? '2026-11-23' : '2026-11',
+      totals: [expect.objectContaining({ asset: 'USD', netRealized: calendar.json().totals[0].netRealized })],
+      reporting: expect.objectContaining({ netRealized: calendar.json().reporting.netRealized }),
+    })])
+  }
+  // Multi-year periods are processed in bounded segments: three years of months is accepted, beyond ten years is refused.
+  const multiYear = await read('/analytics/realized-periods', { ...scope, group: 'month', from: '2024-01-01T00:00:00Z' })
+  expect(multiYear.statusCode, multiYear.body).toBe(200)
+  expect(multiYear.json().items.at(-1)).toMatchObject({ period: '2026-11' })
+  expect((await read('/analytics/realized-periods', { ...scope, group: 'month', from: '2015-01-01T00:00:00Z' })).statusCode).toBe(422)
+  const missing = await read('/analytics/realized-periods', { ...scope, group: 'year', currency: 'GBP' })
+  expect(missing.json().items[0]).toMatchObject({ totals: [{ netRealized: '0.005325' }], reporting: { netRealized: null, knownSubtotal: null } })
+  expect((await read('/analytics/realized-calendar', { accounts: accountId, asOf: '2026-11-25T06:00:00Z', month: '2026-12' })).statusCode).toBe(422)
+  const detail = await read('/accounting/position-detail', { instrumentId: instrument!.id, account: accountId, asOf: '2026-11-25T06:00:00Z', episode: episodeId })
+  expect(detail.statusCode, detail.body).toBe(200)
+  expect(detail.json()).toMatchObject({ episode: episodeId, episodes: [{ id: episodeId, events: [{ type: 'opening_position', price: null }, { type: 'sell', price: '0.71', evidence: 'user_declared' }] }],
+    transactions: { total: 2, membership: 'ledger_event_sources', unassociated: { total: 0 },
+      items: [{ association: 'posted_event', episodes: [episodeId] }, { association: 'posted_event', episodes: [episodeId] }] } })
+  expect((await read('/accounting/position-detail', { instrumentId: instrument!.id, account: accountId, episode: 'f'.repeat(32) })).statusCode).toBe(404)
+
+  // Summary and list views of the same analysis; day-level statistics; active days as a union of dates.
+  const summary = (await read('/analytics/position-episodes', { ...scope, currency: 'EUR', view: 'summary' })).json()
+  expect(summary).toMatchObject({ activity: { activeTradingDays: 1 }, items: [], pagination: null,
+    days: { byAsset: [{ asset: 'USD', realizedDays: 1, profitableDays: 1, dayWinRate: '1', bestDay: { day: '2026-11-25', value: '0.005325' } }],
+      reporting: { currency: 'EUR', realizedDays: 1, bestDay: { value: '0.00426' } } },
+    statistics: [{ aligned: { episodes: 0 } }] })
+  expect((await read('/analytics/position-episodes', { ...scope, view: 'items' })).json()).not.toHaveProperty('statistics')
+  // The calendar respects the analysis period, and the day drill-down lists the postings that make up the day.
+  expect((await read('/analytics/realized-calendar', { accounts: accountId, asOf: '2026-11-25T06:00:00Z', month: '2026-11', from: '2026-11-25T03:00:00Z' })).json())
+    .toMatchObject({ days: [], period: { from: '2026-11-25T03:00:00.000Z' } })
+  expect((await read('/analytics/realized-calendar', { accounts: accountId, asOf: '2026-11-25T06:00:00Z', month: '2026-10', from: '2026-11-01T00:00:00Z' })).statusCode).toBe(422)
+  const day = await read('/analytics/realized-day', { accounts: accountId, asOf: '2026-11-25T06:00:00Z', day: '2026-11-25', currency: 'EUR' })
+  expect(day.statusCode, day.body).toBe(200)
+  expect(day.json()).toMatchObject({ timezone: 'UTC', pagination: { total: 1 }, summary: { assets: [{ netRealized: '0.005325' }] },
+    items: [{ kind: 'trading', type: 'sell', realized: '0.005325', price: '0.71', episodes: [episodeId], title: 'Catalog fixture', reporting: { realized: '0.00426' } }] })
+  // The export carries the whole filtered population in the request's scope.
+  const exported = await read('/analytics/position-episodes/export', { ...scope, currency: 'EUR' })
+  expect(exported.statusCode, exported.body).toBe(200)
+  const lines = exported.json().csv.trim().split('\n')
+  expect(exported.json()).toMatchObject({ rows: 1, hypothetical: false })
+  expect(lines[0]).toContain('episode_id,platform,account,market,outcome')
+  expect(lines[1]).toContain(episodeId)
+  expect(lines[1]).toContain('Catalog fixture')
+  expect(lines[0]).toContain('net_realized_EUR_at_close')
+  expect((await read('/analytics/position-episodes/export', { ...scope, search: 'nothing like this' })).json()).toMatchObject({ rows: 0 })
+
+  // Stored reference history of the episode: read-only (no acquisition, no writes), the episode's own window, cut off at asOf.
+  const { sharedMarketObservations: observations, marketHistoryWindows } = await import('../src/db/schema.js')
+  const quote = (at: string, price: string, method: string) => ({ instrumentId: instrument!.id, asset: 'USD', price, observedAt: new Date(at), effectiveAt: new Date(at),
+    retrievedAt: new Date('2026-11-25T05:00:00Z'), method, source: 'history_fixture', revision: 'history-fixture-' + at + method })
+  await database.insert(observations).values([quote('2026-11-25T01:00:00Z', '0.68', 'historical_sample'), quote('2026-11-25T02:30:00Z', '0.7', 'historical_close'),
+    quote('2026-11-25T02:45:00Z', '0.99', 'poll'), quote('2026-11-25T09:00:00Z', '0.75', 'historical_sample')])
+  const counts = async () => [(await database.select({ n: count() }).from(observations))[0].n, (await database.select({ n: count() }).from(marketHistoryWindows))[0].n]
+  const before = await counts()
+  const stored = await read('/analytics/episode-reference-history', { accounts: accountId, asOf: '2026-11-25T06:00:00Z', episode: episodeId })
+  expect(stored.statusCode, stored.body).toBe(200)
+  expect(stored.json()).toMatchObject({ identity: 'catalog_verified', instrumentId: instrument!.id, acquisition: 'none_stored_observations_only', nextCursor: null,
+    window: { from: '2026-11-24T02:00:00.000Z', through: '2026-11-25T06:00:00.000Z' } })
+  expect(stored.json().observations.map((row: { price: string }) => Number(row.price))).toEqual([0.68, 0.7])
+  expect(await counts()).toEqual(before)
+  expect((await read('/analytics/episode-reference-history', { accounts: accountId, asOf: '2026-11-25T06:00:00Z', episode: 'f'.repeat(32) })).statusCode).toBe(404)
+  expect((await read('/analytics/episode-reference-history', { accounts: accountId, asOf: '2026-11-25T06:00:00Z', episode: episodeId, cursor: 'not-a-cursor' })).statusCode).toBe(422)
+  const position = (await read('/analytics/episode-reference-history', { accounts: accountId, asOf: '2026-11-25T06:00:00Z', instrument: instrument!.id, account: accountId })).json()
+  expect(position).toMatchObject({ episode: null, identity: 'catalog_verified', window: { from: '2026-10-26T06:00:00.000Z', through: '2026-11-25T06:00:00.000Z' } })
+  expect(position.observations).toHaveLength(2)
+  expect((await read('/analytics/episode-reference-history', { asOf: '2026-11-25T06:00:00Z', instrument: instrument!.id })).statusCode).toBe(422)
+  const sharedTime = '2026-11-25T02:30:00Z'
+  await database.insert(observations).values(Array.from({ length: 500 }, (_, index) => ({
+    ...quote(sharedTime, '0.71', 'historical_close'), retrievedAt: new Date('2026-11-26T05:00:00Z'),
+    revision: 'same-time-revision-' + String(index).padStart(3, '0'),
+  })))
+  const beforePages = await counts()
+  const historyQuery = { asOf: '2026-11-25T06:00:00Z', episode: episodeId, accounts: accountId }
+  const firstPage = (await read('/analytics/episode-reference-history', historyQuery)).json()
+  expect(firstPage.observations).toHaveLength(500)
+  const nextPage = (await read('/analytics/episode-reference-history', { ...historyQuery, cursor: firstPage.nextCursor })).json()
+  expect(nextPage.observations).toHaveLength(2)
+  expect(nextPage).toMatchObject({ evidenceMode: 'retrospective_reference_history', nextCursor: null,
+    observations: [{ revision: 'same-time-revision-498', availableAtCutoff: false }, { revision: 'same-time-revision-499', availableAtCutoff: false }] })
+  expect(new Set([...firstPage.observations, ...nextPage.observations].map((row) => row.revision)).size).toBe(502)
+  expect(await counts()).toEqual(beforePages)
+
+  await database.insert(sharedMarketObservations).values([
+    { price: '0.7', at: '2026-11-25T02:15:00Z' },
+    { price: '0.75', at: '2026-11-25T02:45:00Z' },
+  ].map(({ price, at }) => ({
+    price, instrumentId: instrument!.id, asset: 'USD', method: 'book_midpoint', source: 'kalshi_trade_api',
+    revision: 'manual-catalog-mark-' + at, effectiveAt: new Date(at), retrievedAt: new Date(at), observedAt: new Date(at),
+  })))
+  const markedPeriod = await read('/analytics/position-episodes', {
+    ...scope, from: '2026-11-25T02:29:00Z', currency: 'USD', translation: 'cutoff', view: 'summary',
+  })
+  expect(markedPeriod.statusCode, markedPeriod.body).toBe(200)
+  expect(markedPeriod.json().tradingRealized).toMatchObject({
+    valuationEvidenceMode: 'knowledge', amount: '0.005325', unrealized: '0', unrealizedChange: '-0.137202', net: '-0.131877',
+  })
+  await database.insert(sharedMarketObservations).values({
+    instrumentId: instrument!.id, asset: 'USD', method: 'historical_close', source: 'kalshi_historical_reference',
+    revision: 'manual-catalog-archive', price: '0.74', effectiveAt: new Date('2026-11-25T02:27:00Z'),
+    observedAt: new Date('2026-11-25T02:27:00Z'), retrievedAt: new Date('2026-11-25T04:30:00Z'),
+  })
+  const afterArchive = await read('/analytics/position-episodes', {
+    ...scope, from: '2026-11-25T02:29:00Z', currency: 'USD', translation: 'cutoff', view: 'summary',
+  })
+  const retrospective = await read('/analytics/position-episodes', {
+    ...scope, from: '2026-11-25T02:29:00Z', currency: 'USD', translation: 'cutoff', view: 'summary', valuationEvidenceMode: 'retrospective', netSeries: 'daily',
+  })
+  expect(afterArchive.statusCode, afterArchive.body).toBe(200)
+  expect(retrospective.statusCode, retrospective.body).toBe(200)
+  expect(afterArchive.json().tradingRealized).toEqual(markedPeriod.json().tradingRealized)
+  expect(retrospective.json().tradingRealized).toMatchObject({
+    valuationEvidenceMode: 'retrospective', amount: '0.005325', unrealized: '0', unrealizedChange: '-0.411602', net: '-0.406277',
+    months: [{ month: '2026-11', amount: '0.005325' }],
+  })
+  // A period of under two days is drawn at hourly closes; it starts at zero and ends at the headline Net P&L.
+  const hourly = retrospective.json().tradingRealized.netPoints as Array<{ at: string; amount: string | null }>
+  expect(hourly[0]).toEqual({ at: '2026-11-25T02:29:00.000Z', amount: '0' })
+  expect(hourly.at(-1)).toEqual({ at: '2026-11-25T06:00:00.000Z', amount: '-0.406277' })
+  expect(hourly.slice(1, -1).map((point) => point.at)).toEqual(['02', '03', '04', '05'].map((hour) => `2026-11-25T${hour}:59:59.999Z`))
+
+  await database.execute(sql`
+    insert into scevia.fx_references (base, quote, rate, source, methodology, observed_at, retrieved_at, revision)
+    values ('EUR','USD',2,'ecb_euro_reference','fiat_reference','2026-11-24T00:00:00Z','2026-11-26T15:00:00Z','retrospective-ecb-usd'),
+      ('EUR','GBP',0.8,'ecb_euro_reference','fiat_reference','2026-11-24T00:00:00Z','2026-11-26T15:00:00Z','retrospective-ecb-gbp')
+  `)
+  const sterling = { ...scope, currency: 'GBP', translation: 'cutoff', rateEvidenceMode: 'retrospective' }
+  const [strictFx, closedFx, monthFx, weekFx] = await Promise.all([
+    read('/analytics/position-episodes', { ...sterling, view: 'summary', rateEvidenceMode: 'knowledge' }),
+    read('/analytics/position-episodes', { ...sterling, view: 'summary' }),
+    read('/analytics/realized-calendar', { ...sterling, month: '2026-11' }),
+    read('/analytics/realized-periods', { ...sterling, group: 'week' }),
+  ])
+  for (const response of [strictFx, closedFx, monthFx, weekFx]) expect(response.statusCode, response.body).toBe(200)
+  expect(strictFx.json().tradingRealized).toMatchObject({ amount: null, known: 0, missing: 1 })
+  expect(closedFx.json().tradingRealized).toMatchObject({ amount: '0.00213', known: 1, missing: 0,
+    attribution: { exits: '0.00213', otherRealized: '0' } })
+  expect(monthFx.json().reporting.netRealized).toBe('0.00213')
+  expect(weekFx.json().items[0].reporting.netRealized).toBe('0.00213')
+})
+
+it('reconciles Actual Risk by position, instrument and catalog event without duplicating accounts or denominations', async () => {
+  const app = await createTestApp()
+  const headers = { authorization: 'Bearer ' + TOKEN }
+  const prefix = '/v1/portfolios/' + PORTFOLIO_ID
+  const from = '2026-11-25T00:00:00.000Z', asOf = '2026-11-25T06:00:00.000Z'
+  const createEvent = async (venue: string, externalId: string) =>
+    (await database.insert(events).values({ providerCode: venue, externalId, name: externalId }).returning())[0]
+  const createMarket = async (eventId: string, venue: string, asset: string, externalId: string, title = externalId) => {
+    const [market] = await database.insert(markets).values({ providerCode: venue, eventId, externalId, title, settlementAssetCode: asset, lifecycle: 'open' }).returning()
+    const [yes, no] = await database.insert(instruments).values((['yes', 'no'] as const).map((outcomeType) => ({
+      marketId: market!.id, externalId: externalId + ':' + outcomeType, outcomeName: outcomeType.toUpperCase(), outcomeType, settlementAssetCode: asset,
+    }))).returning()
+    return { market: market!, yes: yes!.id, no: no!.id }
+  }
+  const usd = (await createEvent('kalshi', 'KX-POSITION-RISK'))!
+  const jup = (await createEvent('jupiter', 'JUP-POSITION-RISK'))!
+  const untouched = (await createEvent('kalshi', 'KX-UNPOSTED'))!
+  const multi = await createMarket(usd.id, 'kalshi', 'USD', 'KX-LEGS', ' \t=1+1')
+  const same = await createMarket(usd.id, 'kalshi', 'USD', 'KX-SECOND-MARKET')
+  const missing = await createMarket(untouched.id, 'kalshi', 'USD', 'KX-UNKNOWN')
+  const unposted = await createMarket(untouched.id, 'kalshi', 'USD', 'KX-NO-POST')
+  const alt = await createMarket(jup.id, 'jupiter', 'JUPUSD', 'JUP-LEGS')
+  await database.insert(reviewedBinaryRules).values({ marketId: multi.market.id, yesInstrumentId: multi.yes, noInstrumentId: multi.no,
+    assetCode: 'USD', reviewedAt: new Date(from), evidence: 'Fixture binary payout review' })
+  const account = async (venue: string, suffix: string) => (await database.insert(providerAccounts).values({
+    portfolioId: PORTFOLIO_ID, providerCode: venue, externalAccountId: 'position-risk-' + suffix, label: suffix, kind: 'file_import',
+  }).returning())[0]!.id
+  const a = await account('kalshi', 'a'), b = await account('kalshi', 'b'), c = await account('jupiter', 'c')
+  const now = new Date()
+  const insert = async (id: string, venue: string, asset: string, rows: Array<{
+    type: 'buy' | 'sell' | 'opening_position'; instrument: string; quantity: string; price?: string; amount?: string
+  }>) => {
+    await database.insert(financialImportBatches).values({
+      portfolioId: PORTFOLIO_ID, associatedAccountId: id, contentHash: 'risk-cases-' + id,
+      manual: true, confirmedAt: now, expiresAt: now,
+      observations: rows.map((row, idx) => ({ ...row, id: 'risk-case-' + idx, venue, account: id, asset, canonicalInstrumentId: row.instrument,
+        timestamp: '2026-11-25T0' + (idx + 1) + ':00:00.000Z', amount: row.amount ?? null, price: row.price ?? null,
+        fee: '0', feeAsset: null, sequence: null })),
+    })
+  }
+  await insert(a, 'kalshi', 'USD', [
+    { type: 'opening_position', instrument: multi.yes, quantity: '100', amount: '50' },
+    { type: 'sell', instrument: multi.yes, quantity: '40', price: '0.1' },
+    { type: 'buy', instrument: multi.no, quantity: '20', price: '0.5' },
+    { type: 'buy', instrument: same.yes, quantity: '40', price: '0.5' },
+    { type: 'opening_position', instrument: missing.yes, quantity: '5' },
+    { type: 'sell', instrument: unposted.yes, quantity: '5', price: '0.5' },
+    { type: 'sell', instrument: multi.yes, quantity: '60', price: '0.1' },
+  ])
+  await insert(b, 'kalshi', 'USD', [{ type: 'buy', instrument: multi.yes, quantity: '100', price: '0.7' }])
+  await insert(c, 'jupiter', 'JUPUSD', [{ type: 'buy', instrument: alt.yes, quantity: '100', price: '0.3' }])
+  const read = async (path: string, query: Record<string, string> = {}) => {
+    const result = await app.inject({ url: prefix + '/analytics/' + path + '?' + new URLSearchParams({ from, asOf, accounts: [a, b, c].join(','), ...query }), headers })
+    expect(result.statusCode, result.body).toBe(200)
+    return result.json()
+  }
+  const alloc = async (dimension: string, scope: Record<string, string> = { currency: 'USD' }) =>
+    (await read('allocation-history', { ...scope, from: asOf, dimension, basis: 'fee_inclusive_basis' })).items[0]
+  const positionRows = await alloc('byPosition')
+  expect(positionRows).toMatchObject({ denominator: '130', unavailablePositions: 1, missingConversions: 1 })
+  expect(positionRows.rows.map((row: { id: string; knownValue: string }) => [row.id, row.knownValue])).toEqual(expect.arrayContaining([
+    [JSON.stringify(['kalshi', a, 'USD', multi.yes]), '30'], [JSON.stringify(['kalshi', b, 'USD', multi.yes]), '70'],
+    [JSON.stringify(['kalshi', a, 'USD', multi.no]), '10'], [JSON.stringify(['kalshi', a, 'USD', same.yes]), '20'],
+  ]))
+  expect(positionRows.rows).toHaveLength(4)
+  expect(await alloc('byInstrument')).toMatchObject({ denominator: '130', rows: expect.arrayContaining([
+    expect.objectContaining({ id: multi.yes, knownValue: '100' }), expect.objectContaining({ id: multi.no, knownValue: '10' }),
+    expect.objectContaining({ id: same.yes, knownValue: '20' }),
+  ]) })
+  expect(await alloc('byEvent')).toMatchObject({ denominator: '130', rows: [{ id: usd.id, knownValue: '130', weight: '1' }] })
+  expect(await alloc('byPosition', { asset: 'JUPUSD' })).toMatchObject({ denominator: '30', rows: [
+    { id: JSON.stringify(['jupiter', c, 'JUPUSD', alt.yes]), knownValue: '30' },
+  ] })
+  const analytics = await read('position-episodes', { view: 'summary' })
+  expect(analytics.activity).toMatchObject({ distinctInstruments: 4, distinctMarkets: 3, distinctEvents: 2, executions: [
+    { asset: 'JUPUSD', executions: 1, volume: { total: null } },
+    { asset: 'USD', executions: 4, excludedUnposted: 1, volume: { total: '84', unavailableExecutions: 1 } },
+  ] })
+  const exported = await read('position-episodes/export', { asOf: '2026-11-25T07:00:00.000Z', account: a })
+  expect(exported).toMatchObject({ mode: 'actual', hypothetical: false, rows: 1 })
+  const cells = exported.csv.trimEnd().split('\n')[1].split(',')
+  expect(cells[3]).toBe("' \t=1+1")
+  expect(cells[22]).toBe('-40')
+  expect(cells[23]).toBe('-0.8')
+})
+
+it('escapes untrusted spreadsheet text while exporting signed decimal amounts as numbers', async () => {
+  const { csvText, csvNumber } = await import('../src/analytics/csv.js')
+  for (const title of ['=1+1', ' +1+1', '\t-1+1', '\u0000\u200b @SUM(1)', '＝1+1']) {
+    expect(csvText(title)).toBe("'" + title)
+  }
+  expect(csvText(' \r\n=1+1')).toBe('"\' \r\n=1+1"')
+  expect(csvText('Title, "quoted"')).toBe('"Title, ""quoted"""')
+  expect(['-12.34', '-0.125', '15.5', '0.123'].map(csvNumber)).toEqual(['-12.34', '-0.125', '15.5', '0.123'])
 })
 
 it('resumes a paginated Solana backfill inside the same finalized slot after restart and failure', async () => {
@@ -5084,6 +5439,9 @@ it('projects verified Paper settlement exactly once and exposes explicit aligned
   const journal = (await get(root + '/accounting/records?type=redemption')).json()
   expect(journal).toMatchObject({ total: 1, items: [{ adjusted: { resolutionEvidenceRevision: 'paper-supported' },
     postedEffect: { cashDelta: '8' } }] })
+  const paperExport = await get(root + '/analytics/position-episodes/export?' + new URLSearchParams({ from: at(0), asOf: at(6000), asset: 'USD' }))
+  expect(paperExport.statusCode, paperExport.body).toBe(200)
+  expect(paperExport.json()).toMatchObject({ mode: 'paper', hypothetical: true, csv: expect.stringMatching(/^# Paper portfolio:/) })
   const resolved = await get(root + '/analytics/resolved-positions?' + new URLSearchParams({ from: at(0), asOf: at(6000), asset: 'USD' }))
   expect(resolved.statusCode, resolved.body).toBe(200)
   expect(resolved.json()).toMatchObject({ sampleCount: 1, eligibleCount: 1, resolutionWinRate: '1', items: [
@@ -5414,13 +5772,42 @@ it('serves an unauthenticated public demo read-only: reads and stateless computa
   openApps.push(app)
   const listed = await app.inject({ url: '/v1/portfolios' })
   expect(listed.statusCode, listed.body).toBe(200)
+  // A held market resolving within a week yields a notification without any visitor write.
+  const { automaticMarketWatches, operationalNotifications } = await import('../src/db/schema.js')
+  const [soonEvent] = await database.insert(events).values({ providerCode: 'kalshi', externalId: 'KX-SOON-E', name: 'Soon', resolvesAt: new Date(Date.now() + 86_400_000) }).returning()
+  const [soon] = await database.insert(markets).values({ providerCode: 'kalshi', eventId: soonEvent!.id, externalId: 'KX-SOON', title: 'Soon',
+    lifecycle: 'open', settlementAssetCode: 'USD' }).returning()
+  await database.insert(marketTracking).values({ marketId: soon!.id })
+  await database.insert(automaticMarketWatches).values({ portfolioId: PORTFOLIO_ID, marketId: soon!.id })
+  const storedBefore = (await database.select().from(operationalNotifications)).length
+  const inbox = await app.inject('/v1/notifications')
+  expect(inbox.statusCode, inbox.body).toBe(200)
+  const hint = inbox.json().items.find((row: { kind: string; marketId: string }) => row.kind === 'upcoming_resolution_schedule_hint' && row.marketId === soon!.id)
+  expect(hint).toMatchObject({ portfolioId: PORTFOLIO_ID, readAt: null, id: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/) })
+  // The derived identifier is stable across requests, and nothing was persisted.
+  expect((await app.inject('/v1/notifications')).json().items.find((row: { id: string }) => row.id === hint.id)).toBeDefined()
+  expect((await database.select().from(operationalNotifications)).length).toBe(storedBefore)
+  // A request-time valuation can be pinned to an earlier instant within a day, never to the future or further back.
+  const valuationUrl = `/v1/portfolios/${PORTFOLIO_ID}/tracking/valuation?`
+  const pinnedAt = new Date(Date.now() - 60_000).toISOString()
+  const pinnedValuation = await app.inject({ url: valuationUrl + new URLSearchParams({ asOf: pinnedAt }) })
+  expect(pinnedValuation.statusCode, pinnedValuation.body).toBe(200)
+  expect(pinnedValuation.json().asOf).toBe(pinnedAt)
+  for (const asOf of [new Date(Date.now() + 60_000).toISOString(), new Date(Date.now() - 2 * 86_400_000).toISOString()]) {
+    expect((await app.inject({ url: valuationUrl + new URLSearchParams({ asOf }) })).statusCode).toBe(422)
+  }
   for (const [method, url, body] of [['POST', '/v1/portfolios', { name: 'Visitor' }], ['PUT', '/v1/preferences/reporting', { currency: 'EUR' }],
     ['POST', `/v1/portfolios/${PORTFOLIO_ID}/scenarios`, {}], ['POST', '/v1/demo/refresh', {}], ['POST', '/v1/demo', {}], ['POST', '/v1/sample', {}],
-    ['POST', '/v1/simulations', {}], ['POST', `/v1/simulations/${PORTFOLIO_ID}/replays`, {}], ['POST', '/v1/notifications/read-all', {}]] as const) {
+    ['POST', '/v1/simulations', {}], ['POST', `/v1/simulations/${PORTFOLIO_ID}/replays`, {}], ['POST', '/v1/notifications/read-all', {}],
+    // Reference-history acquisition persists observations on a cache miss, so it stays behind the read-only gate.
+    ['POST', '/v1/market-references/history', { instrumentId: crypto.randomUUID(), from: '2026-11-01T00:00:00Z', through: '2026-11-02T00:00:00Z' }]] as const) {
     const refused = await app.inject({ method, url, payload: body })
     expect(refused.statusCode, url).toBe(403)
     expect(refused.json().error.code).toBe('read_only_demo')
   }
+  // The stored, read-only episode reference history is a GET: it reaches its own validation (no acquisition, no writes).
+  const storedHistory = await app.inject({ url: `/v1/portfolios/${PORTFOLIO_ID}/analytics/episode-reference-history?episode=${'f'.repeat(32)}&asOf=2026-11-25T06:00:00Z` })
+  expect(storedHistory.statusCode, storedHistory.body).not.toBe(403)
   // A stateless computation reaches its own validation instead of the read-only gate.
   const preview = await app.inject({ method: 'POST', url: `/v1/portfolios/${PORTFOLIO_ID}/scenarios/baseline`, payload: {} })
   const replay = await app.inject({ method: 'POST', url: `/v1/simulations/${PORTFOLIO_ID}/replays/evaluate`, payload: {} })
@@ -5598,4 +5985,246 @@ it('records reviewed event classifications and settlement constraints once, and 
   expect(stored.json()).toMatchObject({ leftMarketId: [a.market, b.market].sort()[0], kind: 'exclusive' })
   expect((await put('/v1/reviewed-settlement-constraints', { ...constraint, leftMarketId: a.market, rightMarketId: b.market })).statusCode).toBe(200)
   expect((await database.select().from(reviewedSettlementConstraints)).filter((row) => [a.market, b.market].includes(row.leftMarketId))).toHaveLength(1)
+})
+
+it('keeps annual returns, cache entries and cross-year realized weeks scoped to the selected venue', async () => {
+  const app = await buildApp({ database, config: testConfig() })
+  openApps.push(app)
+  const [portfolio] = await database.insert(portfolios).values({ ownerId: OWNER_ID, name: 'Scoped calendar fixture' }).returning()
+  for (const venue of ['kalshi', 'hyperliquid'] as const) {
+    const [account] = await database.insert(providerAccounts).values({ portfolioId: portfolio!.id, providerCode: venue, externalAccountId: 'calendar-scope-fixture', label: venue, kind: 'file_import' }).returning()
+    const [event] = await database.insert(events).values({ providerCode: venue, externalId: 'CALENDAR-SCOPE-E', name: 'Calendar scope fixture' }).returning()
+    const [market] = await database.insert(markets).values({ providerCode: venue, eventId: event!.id, externalId: 'CALENDAR-SCOPE-M', title: 'Calendar scope fixture', settlementAssetCode: 'USD' }).returning()
+    const [instrument] = await database.insert(instruments).values({ marketId: market!.id, externalId: 'CALENDAR-SCOPE-YES', outcomeName: 'Yes', outcomeType: 'yes', settlementAssetCode: 'USD' }).returning()
+    const row = { venue, account: account!.id, asset: 'USD' }
+    const orders = (day: string, exit: string) => [
+      { ...row, id: day + '-open', type: 'buy', timestamp: day + 'T11:00:00.000Z', instrument: instrument!.id, quantity: '10', price: '0.4', declaredNotional: '4', fee: '0' },
+      { ...row, id: day + '-close', type: 'sell', timestamp: day + 'T12:00:00.000Z', instrument: instrument!.id, quantity: '10', price: '0.' + exit, declaredNotional: exit, fee: '0' },
+    ]
+    await database.insert(financialImportBatches).values({ portfolioId: portfolio!.id, associatedAccountId: account!.id, contentHash: 'scope-' + venue, manual: true,
+      observations: [
+        { ...row, id: 'opening-cash', type: 'opening_cash', timestamp: '2024-12-20T00:00:00.000Z', amount: '100' },
+        { ...row, id: 'opening-inventory', type: 'opening_inventory', timestamp: '2024-12-20T00:00:00.000Z' },
+        { ...row, id: 'history', type: 'history_complete', timestamp: '2024-12-20T00:00:00.000Z', coveredThrough: '2026-02-01T00:00:00.000Z' },
+        ...orders('2025-12-31', venue === 'kalshi' ? '6' : '5'),
+        ...orders('2026-01-01', venue === 'kalshi' ? '7' : '3'),
+        ...orders('2026-01-07', '4'),
+      ], expiresAt: new Date(), confirmedAt: new Date() })
+  }
+  const headers = { authorization: `Bearer ${TOKEN}` }
+  const read = (path: string, query: Record<string, string>) => app.inject({ method: 'GET', url: '/v1/portfolios/' + portfolio!.id + '/analytics/' + path + '?' + new URLSearchParams(query), headers })
+  for (const [venue, expected] of [['', '0.015'], ['kalshi', '0.02'], ['hyperliquid', '0.01'], ['', '0.015']]) {
+    const response = await read('reporting-performance', { currency: 'USD', from: '2025-01-01T00:00:00Z', asOf: '2025-12-31T23:59:59.999Z', ...(venue ? { venue, asset: 'USD' } : {}) })
+    expect(response.statusCode, response.body).toBe(200)
+    expect(response.json().twr).toBe(expected)
+  }
+  const scope = { currency: 'USD', from: '2025-12-20T00:00:00Z', asOf: '2026-02-01T00:00:00Z', through: '2026-01-14T00:00:00Z' }
+  const weeks = await read('realized-periods', { ...scope, group: 'week' })
+  expect(weeks.statusCode, weeks.body).toBe(200)
+  expect(weeks.json().items.map((item: { period: string; reporting: { netRealized: string } }) => [item.period, item.reporting.netRealized]))
+    .toEqual([['2025-12-29', '5'], ['2026-01-05', '0']])
+  for (const [day, result] of [['2025-12-31', '3'], ['2026-01-01', '2'], ['2026-01-07', '0']]) {
+    const posting = await read('realized-day', { ...scope, day: day! })
+    expect(posting.json().summary.reporting.netRealized).toBe(result)
+  }
+})
+
+it('claims held markets by quote deadline before watchlists and keeps quote failures apart from request success', async () => {
+  const { automaticMarketWatches, marketWatches } = await import('../src/db/schema.js')
+  const make = async (ticker: string) => {
+    const [event] = await database.insert(events).values({ providerCode: 'kalshi', externalId: ticker + '-E', name: ticker }).returning()
+    const [market] = await database.insert(markets).values({ providerCode: 'kalshi', eventId: event!.id, externalId: ticker, title: ticker,
+      lifecycle: 'open', settlementAssetCode: 'USD' }).returning()
+    await database.insert(instruments).values(['yes', 'no'].map((side) => ({ marketId: market!.id, externalId: ticker + ':' + side,
+      outcomeName: side, outcomeType: side, settlementAssetCode: 'USD' })))
+    return market!
+  }
+  const watched = await make('KX-WATCH'), failing = await make('KX-FAILING'), qualified = await make('KX-QUALIFIED')
+  const due = new Date(Date.now() - 60_000)
+  // The watchlist market has been due longest; the held markets still go first.
+  await database.insert(marketTracking).values([
+    { marketId: watched.id, nextAttemptAt: new Date(due.getTime() - 600_000) },
+    { marketId: failing.id, nextAttemptAt: due, lifecycle: 'open', quoteStatus: 'missing', quoteFailures: 2 },
+    { marketId: qualified.id, nextAttemptAt: due, lifecycle: 'open', quoteStatus: 'observed', quoteFailures: 0 },
+  ])
+  await database.insert(marketWatches).values({ portfolioId: PORTFOLIO_ID, marketId: watched.id })
+  await database.insert(automaticMarketWatches).values([failing.id, qualified.id].map((marketId) => ({ portfolioId: PORTFOLIO_ID, marketId })))
+  const order: string[] = []
+  const now = () => new Date().toISOString()
+  const lookup = vi.fn(async (ticker: string) => {
+    order.push(ticker)
+    const item = kalshiMarketChoice({ ticker, event_ticker: ticker + '-E', title: ticker, status: 'active', market_type: 'binary',
+      notional_value_dollars: '1' }, now())
+    // Only the qualified market returns a two-sided book; the others answer without a quote.
+    return ticker === 'KX-QUALIFIED' ? { ...item, outcomes: item.outcomes.map((outcome) => ({ ...outcome,
+      quote: { value: '0.5', retrievedAt: now(), observedAt: null, provenance: 'provider_book_midpoint' } })) } : item
+  })
+  const worker = new TrackingWorker(database, { kalshi: { lookup }, accountIds: [], marketIntervalMs: 300_000, accountIntervalMs: 300_000,
+    ingestion: { syncProviderAccount: vi.fn() } })
+  const signal = new AbortController().signal
+  while (await worker.market(signal)) { /* drain due jobs */ }
+  expect(order).toEqual(['KX-QUALIFIED', 'KX-FAILING', 'KX-WATCH'])
+  const rows = new Map((await database.select().from(marketTracking)).map((row) => [row.marketId, row]))
+  const deadline = (id: string) => rows.get(id)!.nextAttemptAt.getTime() - rows.get(id)!.lastAttemptAt!.getTime()
+  // A qualified quote is refreshed before its 360 s freshness window ends (not after the 300 s + jitter cadence).
+  expect(rows.get(qualified.id)).toMatchObject({ failures: 0, quoteFailures: 0, quoteStatus: 'observed' })
+  expect(deadline(qualified.id)).toBeLessThanOrEqual(240_000)
+  // The request succeeded but produced no quote: request failures stay 0, quote failures accumulate with a cause.
+  expect(rows.get(failing.id)).toMatchObject({ failures: 0, quoteFailures: 3, quoteReason: 'missing_orderbook' })
+  expect(rows.get(failing.id)!.lastSuccessAt).toBeInstanceOf(Date)
+  expect(deadline(failing.id)).toBeLessThanOrEqual(Math.floor(240_000 * 1.15))
+  expect(rows.get(watched.id)).toMatchObject({ failures: 0, quoteFailures: 1, quoteReason: 'missing_orderbook' })
+  // A provider failure is classified and retried by cause.
+  lookup.mockRejectedValueOnce(new ProviderAdapterError('jupiter_rate_limited', true))
+  await database.update(marketTracking).set({ nextAttemptAt: due }).where(eq(marketTracking.marketId, qualified.id))
+  await worker.market(signal)
+  const [limited] = await database.select().from(marketTracking).where(eq(marketTracking.marketId, qualified.id))
+  expect(limited).toMatchObject({ failures: 1, quoteReason: 'rate_limited', lastFailure: 'jupiter_rate_limited' })
+  expect(limited!.nextAttemptAt.getTime() - limited!.lastFailureAt!.getTime()).toBeGreaterThanOrEqual(60_000)
+})
+
+it('lets the public demo acquire through a separate writer while every request stays read-only', async () => {
+  const fixture = { ticker: 'KX-DEMO', event_ticker: 'KX-DEMO-E', title: 'Demo fixture', market_type: 'binary', status: 'active',
+    yes_bid_dollars: '0.46', yes_ask_dollars: '0.54', notional_value_dollars: '1' }
+  const [event] = await database.insert(events).values({ providerCode: 'kalshi', externalId: fixture.event_ticker, name: fixture.title }).returning()
+  const [market] = await database.insert(markets).values({ providerCode: 'kalshi', eventId: event!.id, externalId: fixture.ticker,
+    title: fixture.title, lifecycle: 'open', settlementAssetCode: 'USD' }).returning()
+  await database.insert(instruments).values(['yes', 'no'].map((side) => ({ marketId: market!.id, externalId: fixture.ticker + ':' + side,
+    outcomeName: side, outcomeType: side, settlementAssetCode: 'USD' })))
+  const { automaticMarketWatches } = await import('../src/db/schema.js')
+  await database.insert(marketTracking).values({ marketId: market!.id })
+  await database.insert(automaticMarketWatches).values({ portfolioId: PORTFOLIO_ID, marketId: market!.id })
+  const config = loadConfig({ NODE_ENV: 'production', DEPLOYMENT_PROFILE: 'hosted_demo', AUTH_MODE: 'public_demo', PUBLIC_DEMO_PRINCIPAL_ID: OWNER_ID,
+    DATABASE_URL: 'postgresql://fixture@localhost/fixture', DB_SSL: 'true', HOST: '0.0.0.0', CORS_ORIGINS: 'https://scevia.example.test',
+    KALSHI_ENVIRONMENT: 'production', HOSTED_KALSHI_MARKET_DATA_AUTHORIZED: 'YES', HOSTED_MARKET_TRACKING_AUTHORIZED: 'YES', MARKET_TRACKING_RETENTION_DAYS: '30' })
+  const transport = vi.fn(async (url: URL, request: RequestInit) => {
+    expect(request.method).toBe('GET')
+    expect(new Headers(request.headers).has('KALSHI-ACCESS-KEY')).toBe(false)
+    const path = url.pathname.replace('/trade-api/v2', '')
+    if (path === '/markets/KX-DEMO') return Response.json({ market: fixture })
+    if (path === '/markets/KX-DEMO/orderbook') return Response.json({ orderbook_fp: { yes_dollars: [['0.46', '10']], no_dollars: [['0.46', '10']] } })
+    if (path === '/markets') return Response.json({ cursor: '', markets: [fixture] })
+    throw new Error('unexpected provider request ' + path)
+  })
+  const reader = createDatabase({ url: process.env.TEST_DATABASE_URL!, ssl: false }, 1, true)
+  const writer = createDatabase({ url: process.env.TEST_DATABASE_URL!, ssl: false }, 1)
+  try {
+    const app = await buildApp({ database: reader.database, acquisitionDatabase: writer.database, config: { ...config, operationsToken: OPERATOR }, kalshiTransport: transport })
+    openApps.push(app)
+    try {
+      await app.listen({ host: '127.0.0.1', port: 0 })
+      await vi.waitFor(async () => {
+        const [job] = await database.select().from(marketTracking).where(eq(marketTracking.marketId, market!.id))
+        // The worker's claim, lease release and outcome were written through the acquisition pool.
+        expect(job).toMatchObject({ failures: 0, leaseToken: null, lifecycle: 'open' })
+        expect(job?.lastSuccessAt).toBeInstanceOf(Date)
+      }, { timeout: 5000 })
+      // Visitors still cannot write, and the request pool itself refuses writes.
+      for (const [method, url, payload] of [['POST', '/v1/portfolios', { name: 'Visitor' }],
+        ['POST', `/v1/portfolios/${PORTFOLIO_ID}/tracking/reconcile`, {}],
+        ['POST', '/v1/market-references/history', { instrumentId: crypto.randomUUID(), from: '2026-11-01T00:00:00Z', through: '2026-11-02T00:00:00Z' }]] as const) {
+        const refused = await app.inject({ method, url, payload })
+        expect(refused.statusCode, url).toBe(403)
+        expect(refused.json().error.code).toBe('read_only_demo')
+      }
+      // PGlite's socket server ignores startup options; PostgreSQL enforces the read-only session itself.
+      if (process.env.TEST_DATABASE_MODE === 'postgres') {
+        await expect(reader.pool.query('insert into scevia.users (auth_subject) values ($1)', ['visitor'])).rejects.toThrow(/read-only/)
+      }
+      // Operations health is served only with the operator token: never to visitors, never to a wrong token.
+      expect((await app.inject('/opsz/tracking')).statusCode).toBe(404)
+      expect((await app.inject({ url: '/opsz/tracking', headers: { authorization: 'Bearer ' + 'x'.repeat(40) } })).statusCode).toBe(404)
+      const health = await app.inject({ url: '/opsz/tracking', headers: { authorization: 'Bearer ' + OPERATOR } })
+      expect(health.statusCode, health.body).toBe(200)
+      // Startup demand reconciliation removed the fixture's automatic watch (the portfolio holds nothing), so no market
+      // is held; the health query itself succeeded through the acquisition pool.
+      expect(health.json()).toMatchObject({ tracking: { running: true }, quotes: [] })
+      // Readiness tells clients the worker keeps quotes current, so they don't sweep on a refresh. (PGlite's socket
+      // server serves one connection, held by the running worker here, so the request pool is read on PostgreSQL.)
+      if (process.env.TEST_DATABASE_MODE === 'postgres') {
+        const readiness = await app.inject(`/v1/portfolios/${PORTFOLIO_ID}/tracking/readiness`)
+        expect(readiness.statusCode, readiness.body).toBe(200)
+        expect(readiness.json()).toMatchObject({ clock: 'request_time', tracker: { running: true } })
+      }
+    } finally { await app.close(); openApps.splice(openApps.indexOf(app), 1) }
+    // Notifications for a held market resolving within a week are served on the read-only session (issue #30). A second
+    // app without the tracker keeps the watch in place (demand reconciliation would remove it: nothing is held).
+    if (process.env.TEST_DATABASE_MODE === 'postgres') {
+      const { tracking: _tracking, ...quiet } = config
+      const visitor = await buildApp({ database: reader.database, config: quiet })
+      openApps.push(visitor)
+      try {
+        await database.update(events).set({ resolvesAt: new Date(Date.now() + 86_400_000) }).where(eq(events.id, event!.id))
+        await database.insert(automaticMarketWatches).values({ portfolioId: PORTFOLIO_ID, marketId: market!.id }).onConflictDoNothing()
+        const inbox = await visitor.inject('/v1/notifications')
+        expect(inbox.statusCode, inbox.body).toBe(200)
+        expect(inbox.json().items).toContainEqual(expect.objectContaining({ kind: 'upcoming_resolution_schedule_hint', marketId: market!.id, readAt: null }))
+      } finally { await visitor.close(); openApps.splice(openApps.indexOf(visitor), 1) }
+    }
+  } finally {
+    await reader.pool.end()
+    await writer.pool.end()
+  }
+})
+
+it('keeps a held quote inside its freshness window across an accelerated 12-hour run with outage, rate limit and restart', async () => {
+  const { automaticMarketWatches } = await import('../src/db/schema.js')
+  const ticker = 'KX-SOAK'
+  const [event] = await database.insert(events).values({ providerCode: 'kalshi', externalId: ticker + '-E', name: ticker }).returning()
+  const [market] = await database.insert(markets).values({ providerCode: 'kalshi', eventId: event!.id, externalId: ticker, title: ticker,
+    lifecycle: 'open', settlementAssetCode: 'USD' }).returning()
+  await database.insert(instruments).values(['yes', 'no'].map((side) => ({ marketId: market!.id, externalId: ticker + ':' + side,
+    outcomeName: side, outcomeType: side, settlementAssetCode: 'USD' })))
+  const start = Date.parse('2026-12-01T00:00:00.000Z')
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(start)
+  onTestFinished(() => { vi.useRealTimers() })
+  await database.insert(marketTracking).values({ marketId: market!.id, nextAttemptAt: new Date(start) })
+  await database.insert(automaticMarketWatches).values({ portfolioId: PORTFOLIO_ID, marketId: market!.id })
+  const minute = 60_000
+  // Failure schedule (minutes from start): a provider outage, then a rate-limited hour.
+  const outage = [120, 180] as const, limited = [300, 330] as const
+  const inside = (t: number, [a, b]: readonly [number, number]) => t >= a * minute && t < b * minute
+  let calls = 0
+  const lookup = vi.fn(async () => {
+    calls += 1
+    const elapsed = Date.now() - start
+    if (inside(elapsed, outage)) throw new Error('fixture_provider_outage')
+    if (inside(elapsed, limited)) throw new Error('provider_budget_exceeded')
+    const at = new Date().toISOString()
+    const item = kalshiMarketChoice({ ticker, event_ticker: ticker + '-E', title: ticker, status: 'active', market_type: 'binary', notional_value_dollars: '1' }, at)
+    return { ...item, outcomes: item.outcomes.map((outcome) => ({ ...outcome, quote: { value: '0.5', retrievedAt: at, observedAt: null, provenance: 'provider_book_midpoint' } })) }
+  })
+  const options = { kalshi: { lookup }, accountIds: [], marketIntervalMs: 300_000, accountIntervalMs: 300_000, ingestion: { syncProviderAccount: vi.fn() } }
+  let worker = new TrackingWorker(database, options)
+  const signal = new AbortController().signal
+  const step = 30_000, total = 12 * 60 * minute, restartAt = 480 * minute
+  const freshness: Array<{ t: number; fresh: boolean }> = []
+  for (let t = 0; t <= total; t += step) {
+    vi.setSystemTime(start + t)
+    if (t === restartAt) {
+      // The process dies holding a lease; a new process starts with no in-memory state.
+      await database.update(marketTracking).set({ leaseToken: crypto.randomUUID(), leaseUntil: new Date(start + t + 180_000), nextAttemptAt: new Date(start + t) })
+      worker = new TrackingWorker(database, options)
+    }
+    for (let guard = 0; guard < 5 && await worker.market(signal, new Date(start + t)); guard += 1) { /* drain due work */ }
+    const [row] = await database.select().from(marketTracking).where(eq(marketTracking.marketId, market!.id))
+    freshness.push({ t, fresh: Boolean(row?.quoteAt && start + t - row.quoteAt.getTime() <= 360_000) })
+  }
+  const disturbed = (t: number) => inside(t, [outage[0], outage[1] + 12]) || inside(t, [limited[0], limited[1] + 17])
+    || (t >= restartAt && t < restartAt + 4 * minute)
+  const normal = freshness.filter((row) => !disturbed(row.t))
+  // Outside the injected failures (plus bounded recovery time) the held quote is always within its freshness window.
+  expect(normal.filter((row) => row.fresh).length / normal.length).toBe(1)
+  const recovery = (from: number) => (freshness.find((row) => row.t >= from && row.fresh)?.t ?? Infinity) - from
+  expect(recovery(outage[1] * minute)).toBeLessThanOrEqual(11 * minute)
+  expect(recovery(limited[1] * minute)).toBeLessThanOrEqual(16 * minute)
+  expect(recovery(restartAt)).toBeLessThanOrEqual(4 * minute)
+  // Polling stays at the deadline cadence (about every 4 minutes), not every tick: 12 hours is a few hundred requests.
+  expect(calls).toBeLessThan(260)
+  const [final] = await database.select().from(marketTracking).where(eq(marketTracking.marketId, market!.id))
+  expect(final).toMatchObject({ failures: 0, quoteFailures: 0, quoteStatus: 'observed', leaseToken: null })
+  if (process.env.TRACKING_BENCHMARK === 'YES') process.stdout.write(JSON.stringify({ harness: { calls,
+    freshShare: freshness.filter((row) => row.fresh).length / freshness.length, outageRecoveryMs: recovery(outage[1] * minute),
+    rateLimitRecoveryMs: recovery(limited[1] * minute), restartRecoveryMs: recovery(restartAt) } }) + '\n')
 })

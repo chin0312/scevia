@@ -34,12 +34,13 @@ export function TimeChart({ label, series, bars = [], markers = [], domain, h = 
 }) {
   const [wrap, w] = useWidth<HTMLDivElement>(720)
   const clip = `tc-${useId().replace(/:/g, '')}`
-  const P = { l: 56, r: 12, t: 10, b: 24 }
   const pts = series.map((s) => s.points)
-  const dom = timeDomain([...pts, ...bars.map((b) => [{ t: b.from, v: 0 }, { t: b.to, v: 0 }])], domain)
-  const x = scaleTime(dom, [P.l, w - P.r])
   const vd = valueDomain([...pts.flat().map((p) => p.v), ...bars.map((b) => b.v)], includeZero)
   const nt = niceTicks(vd[0], vd[1], 4)
+  // The value gutter fits the longest tick label (a currency code such as USDC is wider than a symbol).
+  const P = { l: Math.max(56, Math.ceil(Math.max(...nt.ticks.map((t) => yFmt(t).length)) * 6.2) + 14), r: 12, t: 10, b: 24 }
+  const dom = timeDomain([...pts, ...bars.map((b) => [{ t: b.from, v: 0 }, { t: b.to, v: 0 }])], domain)
+  const x = scaleTime(dom, [P.l, w - P.r])
   const y = (v: number) => P.t + (1 - (v - nt.lo) / (nt.hi - nt.lo)) * (h - P.t - P.b)
   const dates = observationDates(pts.length ? pts : [[]])
   const [localHover, setLocalHover] = useState<string | null>(null)

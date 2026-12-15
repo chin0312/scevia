@@ -2,7 +2,7 @@
    qualifiers (estimate, stale, unavailable with reason), per-request failure notes and the reporting-currency view.
    Nothing here calculates a financial result; amounts are the backend's, and a missing one is unavailable. */
 import { count } from '../../lib/text'
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { readDecimal } from '../../data/workspace'
 import { FAILURE_TEXT, failureKind, reportingValuation, type LivePortfolio, type LiveScope, type Outcome, type TrackingState } from '../../data/liveWorkspace'
 import type { Exposure, Quality, Valuation } from '../../data/live/contracts'
@@ -27,6 +27,14 @@ export const venueName = (v: string) => VENUE[v] ?? v
 export const day = (t: string | null, opts: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', year: 'numeric' }) => (t && Number.isFinite(Date.parse(t)) ? new Date(t).toLocaleDateString('en-US', { ...opts, timeZone: 'UTC' }) : 'Unavailable')
 /** A backend timestamp with its UTC time ("Dec 6, 2026, 10:46 UTC"). */
 export const instant = (t: string | null) => (t && Number.isFinite(Date.parse(t)) ? `${day(t)}, ${new Date(t).toISOString().slice(11, 16)} UTC` : 'Unavailable')
+/** Discloses a chart point valued with carried-forward references (the documented last-observation policy): how many
+ *  holdings used a reference past its freshness window, and how many were older than 7 days. Nothing when all current. */
+export function carriedNote(point: { carried?: number; lastObserved?: number }) {
+  const carried = point.carried ?? 0, observed = point.lastObserved ?? 0
+  if (!carried && !observed) return null
+  const plural = (n: number) => `${n} position${n === 1 ? '' : 's'}`
+  return <div className="t3">{[observed ? `${plural(observed)} at the last observed price` : '', carried ? `${plural(carried)} at a provisional price while history is recovered` : ''].filter(Boolean).join(', ')}</div>
+}
 /** Chart axis values for an amount in its own asset (the chart names the asset). */
 export const axis = (x: number) => x.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
@@ -79,6 +87,18 @@ export function useRead<T>(key: string | null, read: () => Promise<T>) {
   return { value: cur?.v ?? null, error: cur?.error ?? null, loading: key != null && !cur, retry: () => setTick((t) => t + 1) }
 }
 
+export function useApproachingSection(enabled = true) {
+  const ref = useRef<HTMLElement>(null)
+  const [ready, setReady] = useState(false)
+  useEffect(() => {
+    if (!enabled || ready || !ref.current) return
+    const observer = new IntersectionObserver(([entry]) => { if (entry.isIntersecting) setReady(true) }, { rootMargin: '100px' })
+    observer.observe(ref.current)
+    return () => observer.disconnect()
+  }, [enabled, ready])
+  return { ref, ready }
+}
+
 export function useLive(): LivePortfolio {
   const { snapshot } = useActiveWorkspace()
   return snapshot.live!
@@ -119,20 +139,20 @@ export function useWholeScopes(live: LivePortfolio, history: boolean): LiveScope
   return live.scopes.map((sc) => (sc.performance.ok || sc.performance.code !== 'load_on_platform_selection' ? sc
     : { ...sc, performance: { ok: false, kind: 'not_eligible', code: 'loading_scope' } }))
 }
-export function useScope(live: LivePortfolio, history = true) {
+export function useScope(live: LivePortfolio, history = true, loadNative = true) {
   const venues = live.venues.map((v) => v.venue).sort((a, b) => VENUE_ORDER.indexOf(a) - VENUE_ORDER.indexOf(b) || a.localeCompare(b))
   const chosen = useSyncExternalStore(subscribeScope, () => scopeChoice.get(live.portfolioId) ?? ALL_ASSETS)
   const venue = venues.includes(chosen) && venues.length > 1 ? chosen : null
   const [loaded, setLoaded] = useState<{ loader: LivePortfolio['loadVenue']; venue: string; scopes: LiveScope[] }>()
   const loader = live.loadVenue
   useEffect(() => {
-    if (!loader || !venue) return
+    if (!loader || !venue || !loadNative) return
     let active = true
     void loader(venue, history).then((scopes) => {
       if (active) setLoaded({ loader, venue, scopes })
     }, () => undefined)
     return () => { active = false }
-  }, [loader, venue, history])
+  }, [loader, venue, history, loadNative])
   const own = venue
     ? loaded && loaded.loader === loader && loaded.venue === venue ? loaded.scopes : live.venues.find((v) => v.venue === venue)!.scopes
     : live.scopes
@@ -192,7 +212,8 @@ const REFRESH_STATUS: Record<string, string> = { refresh_pending: 'still being a
 export function LiveNotices({ live, scope }: { live: LivePortfolio; scope?: LiveScope }) {
   const { snapshot } = useActiveWorkspace()
   const out: ReactNode[] = []
-  if (snapshot.reason === 'refresh_failed') out.push(<Callout key="stale" tone="warn">The last refresh failed. These are the previous backend results, valued {instant(live.valuation.asOf)}.</Callout>)
+  if (snapshot.reason === 'last_complete_snapshot' && live.heldFrom) out.push(<Callout key="held" tone="warn">Current quotes are interrupted, so these are the last complete figures, valued {instant(live.heldFrom.asOf)}. They update when quotes return.</Callout>)
+  if (snapshot.reason === 'refresh_failed') out.push(<Callout key="stale" tone="warn">The last refresh failed. These are the previous results, valued {instant(live.valuation.asOf)}.</Callout>)
   if (live.refresh) {
     const r = live.refresh, st = r.statuses
     const parts = Object.entries(st).filter(([k]) => k !== 'observed').map(([k, n]) => `${n} ${REFRESH_STATUS[k] ?? k.replaceAll('_', ' ')}`)

@@ -133,7 +133,7 @@ export default function Overview() {
       </SectionRail>
 
       <main>
-        <PageHead caption={[paper && snapshot.summary.paper ? `Paper portfolio, tracked since ${fmtDate(snapshot.summary.paper.inceptionAt.slice(0, 10), { month: 'short', day: 'numeric', year: 'numeric' })}` : null, f === 'all' ? null : `${plat} only`].filter(Boolean).join(' · ') || undefined} title="Portfolio overview"
+        <PageHead caption={[paper && snapshot.summary.paper ? `Paper portfolio, tracked since ${fmtDate(snapshot.summary.paper.inceptionAt.slice(0, 10), { month: 'short', day: 'numeric', year: 'numeric' })}` : null, f === 'all' ? null : `${plat} only`].filter(Boolean).join(', ') || undefined} title="Portfolio overview"
           actions={<VenueFilter venues={vf.venues} f={f} setF={vf.setF} counts={(x) => account(x).openCount} />} />
 
         <div className="grid g-21 ov-hero">

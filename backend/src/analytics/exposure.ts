@@ -310,7 +310,7 @@ export function jointSettlement(parts: Array<{ asset: string; rate: string | nul
         const rate = rates.get(part.asset)
         if (!rate) return { status: 'unavailable' as const, reason: 'missing_fx_reference' }
         groups.set(group.id, { ...group, asset: currency, unitPayout: new D(group.unitPayout ?? '1').mul(rate).toFixed(),
-          legs: group.legs.map((leg) => ({ ...leg, mark: leg.mark === null ? null : new D(leg.mark).mul(rate).toFixed() })) })
+          legs: group.legs.map((leg) => ({ ...leg, asset: part.asset, mark: leg.mark === null ? null : new D(leg.mark).mul(rate).toFixed() })) })
       } else if (!groups.get(group.id)?.legs.length) groups.set(group.id, { ...group, asset: currency, unitPayout: '1', legs: [] })
     }
   }
@@ -319,6 +319,6 @@ export function jointSettlement(parts: Array<{ asset: string; rate: string | nul
   const missing = [...new Set(parts.flatMap((part) => part.jointInputs.missing))].filter((id) => !groups.has(id))
   const ids = new Set([...groups.keys(), ...missing])
   return settlementRisk([...groups.values()], [...constraints.values()].filter((edge) => ids.has(edge.left) && ids.has(edge.right))
-    .map(({ left, right, kind }) => ({ left, right, kind })), missing)
+    .map(({ left, right, kind }) => ({ left, right, kind })), missing, true)
 }
 

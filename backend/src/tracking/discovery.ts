@@ -60,10 +60,12 @@ function acquisitionFailure(error: unknown) {
 export function registerMarketEvidence(app: FastifyInstance, db: Database,
   kalshi?: Pick<KalshiMarketDataService, 'lookup'> & Partial<Pick<KalshiMarketDataService, 'depth' | 'resolve' | 'list' | 'eventPage'>>, polymarket?: Pick<PolymarketMarketDataService, 'discoverCondition' | 'trackingSnapshot'> & Partial<Pick<PolymarketMarketDataService, 'nativeBooks'>>, jupiter?: Pick<JupiterForecastService, 'list' | 'lookup'> & Partial<Pick<JupiterForecastService, 'search' | 'orderbook'>>, solana?: Pick<HeliusMintVerifier, 'verify'>, coingeckoKey?: string, manifold?: ManifoldMarketData, hyperliquid?: HyperliquidOutcomes, hyperliquidContextKey?: string, router?: MarketRouter,
   jupiterMarkets?: Pick<JupiterPredictionService, 'market' | 'book'> & Partial<Pick<JupiterPredictionService, 'discover' | 'search'>>,
-  polymarketGamma?: Pick<PolymarketMarketDataService, 'discoverGammaMarket'> & Partial<Pick<PolymarketMarketDataService, 'resolve' | 'search'>>) {
+  polymarketGamma?: Pick<PolymarketMarketDataService, 'discoverGammaMarket'> & Partial<Pick<PolymarketMarketDataService, 'resolve' | 'search'>>,
+  /** Background tracking's writable store. Defaults to the request pool. */
+  acquisitionDb: Database = db) {
   const pending = new Map<string, { expires: number; value: ReturnType<typeof acquire> }>()
   type CoreChoice = Exclude<Choice, { provider: 'polymarket_gamma' }>
-  async function acquire(choice: Choice, forceAggregator = false) {
+  async function acquire(choice: Choice, forceAggregator = false, store: Database = db) {
     let input: CoreChoice
     if (choice.provider === 'polymarket_gamma') {
       if (!polymarketGamma) return { status: 'provider_disabled' as const }
@@ -76,18 +78,18 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
     if (aggregated && router && input.provider === 'polymarket' && polymarket) {
       // Establish exact native condition, CLOB token, position and collateral identity once. Explicitly selected
       // aggregator sources stay strict because this step stores identity only and no native quotes.
-      const [mapped] = await db.select({ id: marketInstrumentMappings.instrumentId }).from(markets)
+      const [mapped] = await store.select({ id: marketInstrumentMappings.instrumentId }).from(markets)
         .innerJoin(instruments, eq(instruments.marketId, markets.id))
         .innerJoin(marketInstrumentMappings, eq(marketInstrumentMappings.instrumentId, instruments.id))
         .where(and(eq(markets.providerCode, 'polymarket'), eq(markets.externalId, input.market.toLowerCase()))).limit(1)
       if (!mapped) {
-        const bootstrap = await acquireCore({ provider: 'polymarket', market: input.market, follow: false, source: 'native' }, false, true)
+        const bootstrap = await acquireCore({ provider: 'polymarket', market: input.market, follow: false, source: 'native' }, false, true, store)
         if (bootstrap.status !== 'identified') return bootstrap
       }
     }
-    return acquireCore(input, forceAggregator)
+    return acquireCore(input, forceAggregator, false, store)
   }
-  async function acquireCore(input: CoreChoice, forceAggregator = false, identityOnly = false) {
+  async function acquireCore(input: CoreChoice, forceAggregator = false, identityOnly = false, store: Database = db) {
     const signal = AbortSignal.timeout(12_000)
     let upstream: { venue: string; nativeMarket: string | null; nativeOutcomes: { yes: string; no: string } | null; identity: string } | null = null
     let market: ReturnType<typeof normalizedRecordSchema.parse>
@@ -109,7 +111,7 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
     if (aggregate && router && (input.provider === 'kalshi' || input.provider === 'polymarket')) {
       const choice = input.source === 'native' ? 'auto' : input.source ?? 'auto'
       if (!router.enabled(input.provider, choice)) return { status: 'provider_disabled' as const }
-      const acquired = await acquireAggregatedMarket(db, router, input.provider, input.market, choice, signal)
+      const acquired = await acquireAggregatedMarket(store, router, input.provider, input.market, choice, signal)
       if (acquired.data.status !== 'identified') return acquired.data
       metadata = { ...acquired.data.metadata, acquisitionProvider: acquired.source, fallback: acquired.fallback, retrievedAt: new Date() }
       providerSource = acquired.source + '_' + input.provider + '_book'
@@ -123,7 +125,7 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
         if (error instanceof OutcomeDefinitionConflict) throw new IdentityConflict('hyperliquid_outcome_definition_conflict')
         if (!(error instanceof OutcomeNotListed)) throw error
         const seen = new Date()
-        await db.transaction(async (tx) => {
+        await store.transaction(async (tx) => {
           const [prior] = await tx.select({ id: markets.id }).from(markets).where(and(
             eq(markets.providerCode, input.provider), eq(markets.externalId, input.market))).for('update')
           if (!prior) return
@@ -276,7 +278,7 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
     } else return { status: 'provider_disabled' as const }
     if (market.kind !== 'market') throw new Error('market_evidence_invalid')
     const catalog = market
-    return db.transaction(async (tx) => {
+    return store.transaction(async (tx) => {
       if (input.provider === 'jupiter' || input.provider === 'hyperliquid') {
         const lockKeys = [catalog.externalMarketId, ...catalog.outcomes.map((leg) => leg.externalId)].sort()
         for (const key of lockKeys) await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${input.provider + ':' + key}, 0))`)
@@ -390,16 +392,16 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
       })), quoteAvailability: eligibleQuotes === 2 ? 'observed' : eligibleQuotes ? 'partial' : 'unavailable' }
     })
   }
-  async function acquireWithFallback(input: Choice) {
+  async function acquireWithFallback(input: Choice, store: Database) {
     if ((input.provider !== 'kalshi' && input.provider !== 'polymarket') || input.source && input.source !== 'auto'
-      || !router?.enabled(input.provider) || !(input.provider === 'kalshi' ? kalshi : polymarket)) return acquire(input)
-    const native = await acquire(input).catch((error) => {
+      || !router?.enabled(input.provider) || !(input.provider === 'kalshi' ? kalshi : polymarket)) return acquire(input, false, store)
+    const native = await acquire(input, false, store).catch((error) => {
       if (acquisitionFailure(error).status === 409) throw error
       return null
     })
     if (native?.status === 'identity_conflict' || native?.status === 'identified' &&
       (native.quoteAvailability === 'observed' || (native.metadata as { lifecycle?: string })?.lifecycle === 'closed')) return native
-    const secondary = await acquire(input, true).catch((error) => {
+    const secondary = await acquire(input, true, store).catch((error) => {
       if (!native || acquisitionFailure(error).status === 409) throw error
       return null
     })
@@ -407,12 +409,14 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
     if (secondary?.status === 'identified' && (native.status !== 'identified' || native.quoteAvailability === 'unavailable')) return secondary
     return native
   }
-  function acquireShared(input: Choice) {
-    const key = input.provider + ':' + input.market + ':' + ('source' in input ? input.source ?? 'default' : 'default')
+  // Request handlers acquire through the request pool; background tracking passes its own writable store, so a
+  // read-only public pool never shares an in-flight acquisition with the worker.
+  function acquireShared(input: Choice, store: Database = db) {
+    const key = input.provider + ':' + input.market + ':' + ('source' in input ? input.source ?? 'default' : 'default') + (store === db ? '' : ':worker')
     const previous = pending.get(key)
     if (!previous || previous.expires <= Date.now()) {
       if (pending.size >= 64) pending.delete(pending.keys().next().value!)
-      const value = acquireWithFallback(input).catch((error) => { pending.delete(key); throw error })
+      const value = acquireWithFallback(input, store).catch((error) => { pending.delete(key); throw error })
       pending.set(key, { value, expires: Date.now() + 30_000 })
     }
     return pending.get(key)!.value
@@ -800,6 +804,6 @@ export function registerMarketEvidence(app: FastifyInstance, db: Database,
   })
   return async (provider: 'hyperliquid' | 'manifold' | 'kalshi' | 'polymarket' | 'jupiter', market: string, _signal?: AbortSignal) => {
     const input = selection.parse({ provider, market })
-    return acquireShared(input)
+    return acquireShared(input, acquisitionDb)
   }
 }

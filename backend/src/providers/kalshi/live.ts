@@ -19,7 +19,8 @@ export function kalshiCredentialSourceId(environment: 'demo' | 'production', key
 export function createKalshiLive(config: ServerConfig, database: Database, transport: KalshiTransport = fetch) {
   const settings = config.kalshi
   const local = config.nodeEnv === 'development' && ['127.0.0.1', '::1'].includes(config.host)
-  if (!(local || config.nodeEnv === 'production' && config.authMode === 'external') || !settings?.publicAuthorized) return null
+  // Public market data needs no exchange credential, so the read-only public demo may use it; account binding stays local.
+  if (!(local || config.nodeEnv === 'production' && config.authMode !== 'development') || !settings?.publicAuthorized) return null
   const { environment } = settings
   const binding = local ? settings.binding : undefined
   const sourcePrefix = 'kalshi:' + environment + ':primary:0:'

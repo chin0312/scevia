@@ -61,11 +61,12 @@ export interface BenchmarkView {
   selected: number
 }
 
-/** Selection and comparison for the whole-portfolio report. Nothing is requested until an asset is selected. The
- *  selection is kept per portfolio for the browser session, so it survives period changes and revisits. */
-export function useBenchmarks({ portfolioId, from, to, currency, whole, onRange, onWhole }: {
-  portfolioId: string; from: string | null; to: string; currency: string; whole: boolean
-  onRange: (from: string, to: string) => void; onWhole: () => void
+/** Selection and comparison for the report's scope: the whole portfolio, or one platform's own time-weighted return when
+ *  a platform is selected. Nothing is requested until an asset is selected. The selection is kept per portfolio for the
+ *  browser session, so it survives period and platform changes and revisits. */
+export function useBenchmarks({ portfolioId, from, to, currency, venue, revision, onRange }: {
+  portfolioId: string; from: string | null; to: string; currency: string; venue: string | null; revision?: string
+  onRange: (from: string, to: string) => void
 }): BenchmarkView | null {
   const [offer, setOffer] = useState<{ enabled: boolean; maxAssets: number } | null>(null)
   useEffect(() => { let on = true; void benchmarksOffered().then((o) => on && setOffer(o)); return () => { on = false } }, [])
@@ -77,8 +78,8 @@ export function useBenchmarks({ portfolioId, from, to, currency, whole, onRange,
   const ids = sel.map((x) => x.id)
   const [picking, setPicking] = useState(false)
   // Nothing is requested until the capability is confirmed, even with a selection restored from this session.
-  const key = offer?.enabled === true && whole && from && ids.length ? JSON.stringify(['bench', portfolioId, from, to, currency, ids]) : null
-  const r = useRead(key, () => readBenchmarkComparison(portfolioId, { from: from!, asOf: to, currency, ids }))
+  const key = offer?.enabled === true && from && ids.length ? JSON.stringify(['bench', portfolioId, revision, from, to, currency, venue, ids]) : null
+  const r = useRead(key, () => readBenchmarkComparison(portfolioId, { from: from!, asOf: to, currency, ids, venue }))
   const c = r.value
   if (!offer?.enabled) return null
   const max = Math.min(offer.maxAssets, BENCHMARK_COLORS.length)
@@ -110,10 +111,7 @@ export function useBenchmarks({ portfolioId, from, to, currency, whole, onRange,
         <button type="button" className="icon-btn" aria-label={`Remove ${label(id)} benchmark`} onClick={() => remove(id)}>×</button>
       </span>)
   })
-  const control = !whole
-    ? <span className="bm-bar"><Button size="sm" variant="ghost" icon="compare" disabled title="Benchmarks compare the whole portfolio">Compare with an asset</Button>
-      <button type="button" className="link" onClick={onWhole}>Show all platforms to compare</button></span>
-    : <span className="bm-bar">
+  const control = <span className="bm-bar">
       {chips}
       <Button size="sm" variant="ghost" icon="compare" disabled={ids.length >= max} title={ids.length >= max ? `Up to ${max} benchmarks at a time` : undefined} onClick={() => setPicking(true)}>
         {ids.length ? 'Add benchmark' : 'Compare with an asset'}</Button>
@@ -142,7 +140,7 @@ export function useBenchmarks({ portfolioId, from, to, currency, whole, onRange,
   const portfolioReason = c?.portfolioReason === 'nonpositive_opening_index' ? 'The portfolio’s return index isn’t positive at the start of this period, so returns from it are undefined.'
     : c?.portfolioReason === 'no_eligible_point_after_opening' ? 'The portfolio’s time-weighted return has no eligible point after the start of this period.'
       : 'The portfolio’s time-weighted return isn’t available from the start of this period.'
-  const details = !whole || !ids.length ? null : (
+  const details = !ids.length ? null : (
     <div className="bm-details" aria-live="polite">
       {r.loading && <p className="t3" role="status">Checking prices over this period…</p>}
       {r.error && <p className="unavailable" role="status">Benchmark prices couldn’t be loaded. {r.error} <button type="button" className="link" onClick={r.retry}>Try again</button></p>}
@@ -235,7 +233,7 @@ function BenchmarkPicker({ selected, max, onPick, onClose }: { selected: string[
             <button type="button" role="listitem" key={h.id} className={cx('bm-hit', on && 'on')} disabled={on} onClick={() => onPick(h)}
               aria-label={`${h.name}, ${h.symbol}, CoinGecko ID ${h.id}${on ? ', already selected' : ''}`}>
               <span><b>{h.name}</b> <span className="t2">{h.symbol}</span></span>
-              <small className="t3">{h.id}{h.marketCapRank ? ` · #${h.marketCapRank}` : ''}{on ? ' · Selected' : ''}</small>
+              <small className="t3">{h.id}{h.marketCapRank ? `, rank ${h.marketCapRank}` : ''}{on ? ', selected' : ''}</small>
             </button>)
         })}
       </div>

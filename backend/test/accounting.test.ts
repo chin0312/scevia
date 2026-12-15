@@ -127,16 +127,56 @@ describe('weighted-average replay', () => {
     const historical = (cutoff: string) => replayAccounting(rows, cutoff, false, { carryForward: true }).holdings
     expect(historical('2026-11-25T02:30:00.000Z')).toMatchObject([{ mark: null, marketValue: null }])
     expect(historical('2026-11-25T03:30:00.000Z')).toMatchObject([{ mark: '0.5', marketValue: '5' }])
-    expect(historical(time(6))).toMatchObject([{ mark: '0.6', marketValue: '6', valuationQualification: 'carried_forward_reference' }])
-    expect(historical('2026-12-03T00:00:00.000Z')).toMatchObject([{ mark: '0.6', marketValue: '6', valuationQualification: 'stale_carried_reference' }])
+    // Past its window and not yet checked against the provider's archive: a provisional value.
+    expect(historical(time(6))).toMatchObject([{ mark: '0.6', marketValue: '6', valuationQualification: 'provisional_reference' }])
+    // More than 7 days unchecked: no defensible value, never a flat carried line.
+    expect(historical('2026-12-03T00:00:00.000Z')).toMatchObject([{ mark: '0.6', marketValue: null, valuationQualification: 'last_known_reference' }])
     const anchors = analyzePerformance(rows, ['wallet'], 'USDC', time(0), '2026-12-05T00:00:00.000Z',
       undefined, [time(6), '2026-12-03T00:00:00.000Z'], undefined, { carryForward: true }).anchors
-    expect(anchors).toMatchObject([
-      { carriedReferenceCount: 1, staleCarriedReferenceCount: 0 },
-      { carriedReferenceCount: 0, staleCarriedReferenceCount: 1 },
-    ])
+    expect(anchors).toMatchObject([{ carriedReferenceCount: 1, lastObservationCount: 0, value: '102' }, { value: null }])
+    // Once the archive was checked over the interval and published no newer close, the last observation is the value.
+    const checked = { batchId: 'archive', row: 0, observation: { ...rows[5]!.observation, id: 'archive-checked:job', price: null,
+      coveredThrough: '2026-12-04T00:00:00.000Z' },
+    marketReference: { source: 'hyperliquid_archive', method: 'archive_checked', revision: 'job', retrievedAt: time(6), observedAt: null } }
+    const withCheck = [...rows, checked]
+    expect(replayAccounting(withCheck, '2026-12-03T00:00:00.000Z', false, { carryForward: true }).holdings)
+      .toMatchObject([{ mark: '0.6', marketValue: '6', valuationQualification: 'last_observation' }])
+    expect(analyzePerformance(withCheck, ['wallet'], 'USDC', time(0), '2026-12-05T00:00:00.000Z', undefined, ['2026-12-03T00:00:00.000Z'],
+      undefined, { carryForward: true }).anchors).toMatchObject([{ carriedReferenceCount: 0, lastObservationCount: 1, value: '102' }])
+    // A check never values a holding outside the checked range.
+    expect(replayAccounting(withCheck, '2026-12-05T00:00:00.000Z', false, { carryForward: true }).holdings).toMatchObject([{ marketValue: null }])
     // With no archival mark left in its window, the value is unavailable.
     expect(replayAccounting(rows, '2026-11-26T03:30:00.000Z').holdings).toMatchObject([{ markStatus: 'stale', marketValue: null }])
+  })
+
+  it('reconciles a period from a same-day archival close, not an older carried mark (3M Sample baseline)', () => {
+    // The Sample's KXFEDDECISION NO leg: 5 at 0.53 and 5 at 0.58, last marked 0.58 more than 7 days before the
+    // period opening, with the provider's daily close of 0.53 on the opening day. Net = realized + ending unrealized
+    // − opening unrealized must use the archival close (−0.25 opening), not the older mark (+0.25).
+    const day = (d: number, hour = 4) => `2026-09-${String(d).padStart(2, '0')}T${String(hour).padStart(2, '0')}:00:00.000Z`
+    const line = (id: string, at: string, type: string, o: { instrument?: string; quantity?: string; price?: string; amount?: string; fee?: string } = {}) =>
+      ['fixture', 'wallet', id, at, '', type, o.instrument ?? '', 'USD', o.quantity ?? '', o.price ?? '', o.amount ?? '', o.fee ?? '', ''].join(',')
+    const parsed = parseFinancialCsv([header,
+      line('opening', day(1, 0), 'opening_cash', { amount: '100' }), line('inventory', day(1, 0), 'opening_inventory'),
+      line('buy-1', day(1, 1), 'buy', { instrument: 'NO', quantity: '5', price: '0.53', fee: '0' }),
+      line('buy-2', day(1, 2), 'buy', { instrument: 'NO', quantity: '5', price: '0.58', fee: '0' }),
+      line('sample-mark', day(1), 'mark', { instrument: 'NO', price: '0.58' }),
+      line('close', day(9), 'mark', { instrument: 'NO', price: '0.53' }),
+      line('end-mark', day(20), 'mark', { instrument: 'NO', price: '0.58' })].join('\n'))
+    expect(parsed.issues).toEqual([])
+    const rows = parsed.rows.map((observation, index) => ({ batchId: 'b', row: index + 2, observation }))
+    const ref = (method: string, at: string) => ({ source: 'kalshi', method, revision: 'r', retrievedAt: at, observedAt: at })
+    Object.assign(rows[4]!, { marketReference: ref('book_midpoint', day(1)) })
+    Object.assign(rows[5]!, { marketReference: ref('historical_close', day(9)) })
+    Object.assign(rows[6]!, { marketReference: ref('book_midpoint', day(20)) })
+    const at = (cutoff: string, evidence = rows) => replayAccounting(evidence, cutoff, false, { carryForward: true }).holdings[0]!
+    const opening = '2026-09-09T18:52:12.112Z', ending = '2026-09-20T05:00:00.000Z'
+    expect(at(opening)).toMatchObject({ mark: '0.53', basis: '5.55', unrealized: '-0.25' })
+    expect(at(ending)).toMatchObject({ mark: '0.58', unrealized: '0.25' })
+    // Net = 0 realized + 0.25 − (−0.25) = +0.50. Without the archival close, the opening mark is more than 7 days
+    // unchecked, so the opening value is unavailable (never the older 0.58, which would give 0.00).
+    const withoutClose = rows.filter((_, index) => index !== 5)
+    expect(at(opening, withoutClose)).toMatchObject({ mark: '0.58', marketValue: null, valuationQualification: 'last_known_reference' })
   })
 
   it('releases weighted basis at settlement and realizes no second gain at redemption', () => {

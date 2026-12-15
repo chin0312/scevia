@@ -1,6 +1,7 @@
-/* Period control: presets 1W · 1M · 3M · 6M · YTD · 1Y · All plus a custom date range. A preset the history doesn't
+/* Period control: presets 1D · 1W · 1M · 3M · 6M · YTD · 1Y · All plus a custom date range. A preset the history doesn't
    cover is disabled with the reason; a custom range is validated against the history before it applies. On phones
    the presets collapse into one select. */
+import { MAX_RANGE_DAYS } from '../data/liveWorkspace'
 import { useId, useState } from 'react'
 import { PERIODS, fmtDate, type Period, type Range } from '../lib/finance'
 import { Button, cx } from './ui'
@@ -11,7 +12,7 @@ export const isCustom = (v: PeriodValue): v is Range => typeof v !== 'string'
 export const periodName = (v: PeriodValue) => (isCustom(v) ? 'Custom' : v)
 
 /** `bounds` replaces the workspace history for a backend portfolio (its history start, latest date and covered presets). */
-export interface PeriodBounds { start: string; end: string; available: (p: Period) => boolean }
+export interface PeriodBounds { start: string; end: string; allLabel?: string; available: (p: Period) => boolean }
 export function PeriodControl({ value, onChange, bounds }: { value: PeriodValue; onChange: (v: PeriodValue) => void; bounds?: PeriodBounds }) {
   const F = useFinance()
   const HISTORY_START = bounds?.start ?? F.HISTORY_START, TODAY = bounds?.end ?? F.TODAY, periodAvailable = bounds?.available ?? F.periodAvailable
@@ -22,7 +23,7 @@ export function PeriodControl({ value, onChange, bounds }: { value: PeriodValue;
     if (r.start >= r.end) return 'The end date must be after the start date.'
     if (r.start < HISTORY_START) return `History starts on ${fmtDate(HISTORY_START, { month: 'long', day: 'numeric', year: 'numeric' })}.`
     if (r.end > TODAY) return `Data runs to ${fmtDate(TODAY, { month: 'long', day: 'numeric', year: 'numeric' })}.`
-    if (Date.parse(r.end) - Date.parse(r.start) > 365 * 86_400_000) return 'Choose a range of up to one year.'
+    if (Date.parse(r.end) - Date.parse(r.start) > MAX_RANGE_DAYS * 86_400_000) return 'Choose a range of up to ten years.'
     return null
   }
   const [editing, setEditing] = useState(isCustom(value))
@@ -38,12 +39,12 @@ export function PeriodControl({ value, onChange, bounds }: { value: PeriodValue;
       <div className="seg" role="radiogroup" aria-label="Period">
         {PERIODS.map((p) => {
           const ok = periodAvailable(p)
-          return <button key={p} type="button" role="radio" aria-checked={!custom && value === p} className={cx(!custom && value === p && 'on')} disabled={!ok} title={ok ? undefined : 'Your history doesn’t cover this period'} onClick={() => pick(p)}>{p}</button>
+          return <button key={p} type="button" role="radio" aria-checked={!custom && value === p} className={cx(!custom && value === p && 'on')} disabled={!ok} title={ok ? undefined : 'Your history doesn’t cover this period'} onClick={() => pick(p)}>{p === 'All' ? bounds?.allLabel ?? p : p}</button>
         })}
         <button type="button" role="radio" aria-checked={custom} className={cx(custom && 'on')} onClick={() => setEditing(true)}>Custom</button>
       </div>
       <select className="select period-select" aria-label="Period" value={custom ? 'Custom' : (value as string)} onChange={(e) => (e.target.value === 'Custom' ? setEditing(true) : pick(e.target.value as Period))}>
-        {PERIODS.map((p) => <option key={p} value={p} disabled={!periodAvailable(p)}>{p}</option>)}
+        {PERIODS.map((p) => <option key={p} value={p} disabled={!periodAvailable(p)}>{p === 'All' ? bounds?.allLabel ?? p : p}</option>)}
         <option value="Custom">Custom…</option>
       </select>
       {custom && (

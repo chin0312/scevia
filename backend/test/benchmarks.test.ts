@@ -30,6 +30,16 @@ describe('benchmark comparison methodology', () => {
     expect(b.excessReturn).toBe('-0.1')
   })
 
+  it('converts the matched USD price at each USDC reporting cutoff and keeps FX gaps', () => {
+    const prices = hourly('2026-11-01T00:00Z', '2026-11-04T10:00Z', () => 100)
+    const c = compareBenchmarks(pts(T, ['1', '1', '1', '1', '1']), [{ id: 'asset', prices }], OBSERVATION_TOLERANCE_MS, (price, at) => {
+      if (at === T[2]) return null
+      return new Decimal(price).mul(at === T.at(-1) ? '1.02' : '1').toFixed()
+    })
+    expect(c.benchmarks[0]).toMatchObject({ status: 'compared', return: '0.02', observed: 4, maximumDrawdown: null, maximumDrawdownReason: 'observation_gaps' })
+    expect(c.benchmarks[0]?.points[2]?.price).toBeNull()
+  })
+
   it('rebases a cumulative time-weighted index to the comparison start instead of subtracting percentages', () => {
     // Cumulative TWR from an earlier origin: +10% at the opening, +21% at the end, so +10% over the period (not 11 points).
     const c = compareBenchmarks(pts(T, ['1.1', '1.1', '1.155', '1.21', '1.21']), [], OBSERVATION_TOLERANCE_MS)

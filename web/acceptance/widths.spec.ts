@@ -3,12 +3,12 @@
    Per page and width: a full-page screenshot into acceptance/screens (not committed) and layout checks — no page
    overflow, no control outside its card, side-by-side cards share top and bottom edges, open overlays inside the
    viewport. Targeted states (§11): donut and compact donut, treemap, allocation history, weighted overlap,
-   relationships, correlation, research drawer, official link in the position drawer, Data status menu, portfolio
+   correlation, research drawer, official link in the position drawer, Data status menu, portfolio
    selector, Scenario Lab, Replay, mobile overlays. Findings go to acceptance/widths.jsonl; any finding fails. */
 import { test, expect, type Page } from '@playwright/test'
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 
-const WIDTHS = [1920, 1440, 1280, 1024, 768, 375]
+const WIDTHS = [1920, 1440, 1280, 1024, 768, 390]
 mkdirSync('acceptance/screens', { recursive: true })
 test.describe.configure({ mode: 'serial' })
 
@@ -108,7 +108,7 @@ test('visual review at six widths', async ({ page }) => {
     await research.getByRole('radio', { name: 'Chart' }).click().catch(() => undefined)
   }
 
-  // Risk: within portfolio, weighted overlap, relationships, correlation.
+  // Risk: within portfolio, weighted overlap, correlation.
   await sized(page, 1920)
   await nav(page, 'Risk')
   const ov = page.locator('main #overlap')
@@ -120,10 +120,12 @@ test('visual review at six widths', async ({ page }) => {
     await ov.getByRole('tab', { name: 'Compare portfolios' }).click()
     await ov.getByLabel('Source A').selectOption('all')
     await ov.getByLabel('Source B').selectOption('venue:hyperliquid')
+    // Without a known market value on a side the card offers the gross-cost comparison; take it, then expect a figure.
+    const gap = ov.getByRole('button', { name: 'Compare by gross cost' })
+    await expect(ov.locator('.ov-big').first().or(gap)).toBeVisible({ timeout: 20_000 })
+    if (await gap.isVisible()) { await look(page, 'risk-weighted-overlap-gap', w, 'main #overlap'); await gap.click() }
     await expect(ov.locator('.ov-big').first()).toHaveText(/%/, { timeout: 20_000 })
     await look(page, 'risk-weighted-overlap', w, 'main #overlap')
-    await ov.getByRole('tab', { name: 'Relationships' }).click()
-    await look(page, 'risk-relationships', w, 'main #overlap')
     await ov.getByRole('tab', { name: 'Correlation' }).click()
     await look(page, 'risk-correlation', w, 'main #overlap')
   }
@@ -134,11 +136,11 @@ test('visual review at six widths', async ({ page }) => {
   for (const w of WIDTHS) { await sized(page, w); await look(page, 'lab-home', w) }
   await sized(page, 1920)
   await page.locator('main').getByRole('button', { name: 'Modify current portfolio' }).click()
-  await expect(page.locator('main #draft')).toBeVisible({ timeout: 30_000 })
+  await expect(page.locator('main #positions')).toBeVisible({ timeout: 30_000 })
   for (const w of WIDTHS) {
     await sized(page, w)
     await look(page, 'lab', w)
-    await look(page, 'lab-draft', w, 'main #draft')
+    await look(page, 'lab-draft', w, 'main #positions')
   }
   await sized(page, 1920)
   await page.goto('/scenario-lab/replay?start=1')

@@ -70,7 +70,7 @@ export async function resolveResearchExample(db: Pick<Database, 'select'>, examp
   }))
   return { id: example.id, version: example.version, name: example.name, referenceDate: example.referenceDate,
     capital: example.capital, markets: resolved, variants: example.variants,
-    complete: resolved.every((m) => m.instrument && m.asset && m.category) }
+    complete: resolved.every((m) => m.instrument && m.asset) }
 }
 
 export function registerResearchExample(app: FastifyInstance, db: Database,

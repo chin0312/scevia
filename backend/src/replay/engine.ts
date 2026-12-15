@@ -51,7 +51,6 @@ export function validateReplay(config: ReplayConfig, evidenceAt: string, maxDays
   for (const bucket of config.buckets) {
     if (new D(bucket.capital).gt(100_000_000) || (bucket.venue === 'kalshi') !== (bucket.asset === 'USD')
       || (bucket.venue === 'manifold') !== (bucket.asset === 'MANA') || (config.currency === 'MANA') !== (bucket.asset === 'MANA')
-      || config.currency === 'USDC' && bucket.asset !== 'USDC'
       || bucket.venue === 'hyperliquid' && bucket.asset !== 'USDC'
       || (bucket.venue === 'jupiter') !== (bucket.asset === 'JUPUSD')
       || bucket.asset === 'MANA' && (config.reportingBudget || config.assumedUsdPerUnit)) {
@@ -312,7 +311,7 @@ export function evaluateReplay(config: ReplayConfig & { currency: string }, data
     if (operation) missing.push({ at: operation.timestamp, bucket: operation.account, ...(operation.id ? { operation: operation.id } : {}), reason: issue.reason })
   }
   const byEvent = new Map(final.events.map((item) => [item.economicId, item]))
-  const funding = new Map(config.buckets.map((bucket) => [bucket.id, { cash: new D(bucket.capital), minimum: new D(bucket.capital),
+  const funding = new Map(config.buckets.map((bucket) => [bucket.id, { cash: new D(bucket.capital), minimum: new D(bucket.capital), minimumAt: from,
     known: true, shortfalls: [] as Array<{ at: string; required: string }> }]))
   for (const row of final.ledger) {
     const event = byEvent.get(row.eventId)
@@ -321,14 +320,14 @@ export function evaluateReplay(config: ReplayConfig & { currency: string }, data
     if (row.feeEffect?.amount === null) state.known = false
     state.cash = state.cash.plus(row.cashDelta)
     if (missing.some((item) => item.bucket === event.account && item.at <= event.timestamp)) state.known = false
-    if (state.known && state.cash.lt(state.minimum)) state.minimum = state.cash
+    if (state.known && state.cash.lt(state.minimum)) { state.minimum = state.cash; state.minimumAt = event.timestamp }
     if (state.known && (event.type === 'buy' || event.type === 'withdrawal' || event.type === 'sell') && state.cash.lt(0)) state.shortfalls.push({ at: event.timestamp, required: state.cash.negated().toFixed() })
   }
   const bucketFunding = config.buckets.map((bucket) => {
     const state = funding.get(bucket.id)!
     const unknown = !state.known || missing.some((item) => item.bucket === bucket.id)
     return { ...bucket, closingCash: unknown ? null : state.cash.toFixed(),
-      minimumKnownCash: state.minimum.toFixed(), knownAdditionalCapital: D.max(0, state.minimum.negated()).toFixed(),
+      minimumKnownCash: state.minimum.toFixed(), minimumKnownCashAt: state.minimumAt, knownAdditionalCapital: D.max(0, state.minimum.negated()).toFixed(),
       unknown, shortfalls: state.shortfalls }
   })
   const fundingStatus = bucketFunding.some((row) => row.shortfalls.length) ? 'unfunded' : bucketFunding.some((row) => row.unknown) ? 'unknown' : 'funded'
@@ -350,7 +349,9 @@ export function evaluateReplay(config: ReplayConfig & { currency: string }, data
       reporting: event.type === 'opening_cash' ? report([{ asset: event.asset, value: event.amount }], event.timestamp)
         : report((ledgerByEvent.get(event.economicId) ?? [])
         .map((row) => ({ asset: row.asset, value: row.feeEffect?.amount === null ? null : row.cashDelta })), event.timestamp),
-      feeReporting: event.type === 'buy' || event.type === 'sell' ? report([{ asset: event.asset, value: event.fee }], event.timestamp) : null }))
+      feeReporting: event.type === 'buy' || event.type === 'sell' ? report([{ asset: event.asset, value: event.fee }], event.timestamp) : null,
+      grossReporting: (event.type === 'buy' || event.type === 'sell') && event.quantity != null && event.price != null
+        ? report([{ asset: event.asset, value: new D(event.quantity).mul(event.price).toFixed() }], event.timestamp) : null }))
   const cutoffs = [...new Set([...schedule.map((event) => event.at), ...missing.map((item) => item.at),
     ...evidence.filter(({ observation }) => observation.terminalMarketReference).map(({ observation }) => observation.timestamp)]
     .filter((at) => at >= from && at <= through))]
@@ -485,7 +486,16 @@ export function evaluateReplay(config: ReplayConfig & { currency: string }, data
       cash: final.cash.map((row) => bucketUsable(row.account, through) ? row
         : { ...row, balance: null, realized: null, portfolioValue: null, referencePortfolioValue: null, requestedOperationsComplete: false }),
       holdings: final.holdings.map((row) => ({ ...row, requestedOperationsComplete: bucketUsable(row.account, through) })) },
-    funding: { status: fundingStatus, buckets: bucketFunding }, positions: positionResults, attribution: pooledAttribution,
+    funding: { status: fundingStatus, buckets: bucketFunding.map((bucket) => ({ ...bucket, reporting: {
+      currency, capital: report([{ asset: bucket.asset, value: bucket.capital }], from).completeValue,
+      closingCash: bucket.closingCash === null ? null : report([{ asset: bucket.asset, value: bucket.closingCash }], through).completeValue,
+      // The lowest known cash and the capital it would need, translated when that low point occurred.
+      minimumKnownCash: report([{ asset: bucket.asset, value: bucket.minimumKnownCash }], bucket.minimumKnownCashAt).completeValue,
+      knownAdditionalCapital: report([{ asset: bucket.asset, value: bucket.knownAdditionalCapital }], bucket.minimumKnownCashAt).completeValue } })) }, positions: positionResults.map((position) => ({ ...position, operations: position.operations.map((operation) => {
+      // Each operation's gross and fee in the reporting currency, at the operation's own time.
+      const row = schedule.find((item) => item.id === operation.id)
+      return { ...operation, reporting: row ? { currency, gross: row.grossReporting?.completeValue ?? null, fee: row.feeReporting?.completeValue ?? null } : null }
+    }) })), attribution: pooledAttribution,
     native: reporting.native.map((row) => {
       const complete = config.buckets.filter((bucket) => bucket.asset === row.asset).every((bucket) => bucketUsable(bucket.id, through))
       const eligible = complete && config.buckets.filter((bucket) => bucket.asset === row.asset)

@@ -232,7 +232,7 @@ export function registerScenarioRoutes(app: FastifyInstance, db: Database,
       return saved
     })
   function route<S extends z.ZodType>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', suffix: string, schema: S,
-    handler: (scope: Scope, body: z.infer<S>, reply: FastifyReply) => Promise<unknown>, response?: object) {
+    handler: (scope: Scope, body: z.infer<S>, reply: FastifyReply, query: unknown) => Promise<unknown>, response?: object) {
     for (const [base, independent] of [[path, false], ['/simulations/:portfolioId/scenarios', true]] as const) {
     app.route<{ Params: Scope; Body: unknown }>({ method, url: base + suffix, bodyLimit: 196_608,
       // Zod validates the original body in the handler so AJV cannot strip fields from alternate union branches.
@@ -255,7 +255,7 @@ export function registerScenarioRoutes(app: FastifyInstance, db: Database,
         const parsed = schema.safeParse(request.body)
         if (!parsed.success) return reply.code(422).send({ error: { code: 'invalid_scenario_input' } })
         try {
-          return await handler(scope, parsed.data, reply)
+          return await handler(scope, parsed.data, reply, request.query)
         } catch (error) {
           if (error instanceof ScenarioError) return reply.code(422).send({ error: { code: error.message } })
           throw error
@@ -347,12 +347,15 @@ export function registerScenarioRoutes(app: FastifyInstance, db: Database,
       }).sort((left, right) => left.baseline.asset.localeCompare(right.baseline.asset)),
       assumedUsdPerUnit: value.assumedUsdPerUnit,
     }
+    frozen.reportingBasis = await reportingBasis(frozen, currency, { ...preference, source: value.reportingSource })
+    return frozen
+  }
+  /** Reference rates for every asset of a frozen scenario into `currency`, at the scenario's own frozen cutoff. */
+  async function reportingBasis(frozen: FrozenDenominationScenario, currency: string, options: Parameters<typeof selectRate>[4]) {
     const asOf = frozen.components[0]!.baseline.asOf
     const assets = [...new Set(['USD', ...frozen.components.map((item) => item.baseline.asset)])]
     const references = await loadFx(db, asOf, asOf, { assets, currency })
-    frozen.reportingBasis = { currency, asOf,
-      references: Object.fromEntries(assets.map((asset) => [asset, selectRate(references, asset, currency, asOf, { ...preference, source: value.reportingSource })])) }
-    return frozen
+    return { currency, asOf, references: Object.fromEntries(assets.map((asset) => [asset, selectRate(references, asset, currency, asOf, options)])) }
   }
   function evaluateDenominations(frozen: FrozenDenominationScenario) {
     const components = frozen.components.map(({ baseline, input: edits }) => run(baseline, edits))
@@ -587,9 +590,19 @@ export function registerScenarioRoutes(app: FastifyInstance, db: Database,
       if (digest(frozen) !== value.previewDigest) return stale(reply)
       return reply.code(201).send(await saveBundle(portfolioId, value.name, frozen))
     })
-  route('GET', bundlePath + '/:scenarioId', z.undefined(), async ({ portfolioId, scenarioId }, _, reply) => {
+  route('GET', bundlePath + '/:scenarioId', z.undefined(), async ({ portfolioId, scenarioId }, _, reply, query) => {
     const current = await getBundle(portfolioId, scenarioId!)
-    return current ? { ...current, result: evaluateDenominations(current.frozen) } : notFound(reply)
+    if (!current) return notFound(reply)
+    // `?currency=` re-expresses the saved scenario in another reporting currency at its own frozen cutoff. The saved
+    // scenario, its frozen basis and its revision are unchanged.
+    const requested = z.object({ currency: reportingCurrency.optional() }).strict().safeParse(query ?? {})
+    if (!requested.success) return reply.code(422).send({ error: { code: 'invalid_scenario_input' } })
+    const currency = requested.data.currency
+    if (!currency || currency === current.frozen.reportingBasis?.currency) return { ...current, result: evaluateDenominations(current.frozen) }
+    const [preference] = await db.select({ fiatSource: users.fiatReferenceSource, stablecoinSource: users.stablecoinReferenceSource }).from(portfolios)
+      .innerJoin(users, eq(users.id, portfolios.ownerId)).where(eq(portfolios.id, portfolioId)).limit(1)
+    const basis = await reportingBasis(current.frozen, currency, { ...preference })
+    return { ...current, expressedIn: currency, result: evaluateDenominations({ ...current.frozen, reportingBasis: basis }) }
   })
   // Reopen a saved scenario for editing: each component's saved frozen baseline is pinned as a draft baseline (no new
   // capture, no newer prices). Edits are evaluated as drafts and saved back with PATCH at this revision.

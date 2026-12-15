@@ -305,8 +305,8 @@ describe('reporting currency and exchange-rate references', () => {
   })
   it('offers USD, EUR and GBP for reporting, keeps native assets distinct and shows PUSD as pUSD', async () => {
     const { REPORTING_CURRENCIES, CURRENCIES, isReportingCurrency, currencyInfo, assetLabel } = await import('./fx')
-    expect(REPORTING_CURRENCIES).toEqual(['USD', 'EUR', 'GBP'])
-    expect(CURRENCIES.map((c) => c.code)).toEqual(['USD', 'EUR', 'GBP'])
+    expect(REPORTING_CURRENCIES).toEqual(['USD', 'EUR', 'GBP', 'USDC'])
+    expect(CURRENCIES.map((c) => c.code)).toEqual(['USD', 'EUR', 'GBP', 'USDC'])
     expect(isReportingCurrency('SGD')).toBe(false)
     expect(isReportingCurrency('MYR')).toBe(false)
     expect(currencyInfo('SGD')?.symbol).toBeTruthy()

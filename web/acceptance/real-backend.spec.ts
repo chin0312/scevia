@@ -28,7 +28,8 @@ interface Row extends Result { journey: number; title: string; route: string; ba
 const RUN = Date.now().toString(36)
 /** The 30 mandatory journeys and the Phase 10 product journeys (31 onwards). */
 const JOURNEYS = 36
-const SAMPLE = { markets: 47, trades: 100, providers: { polymarket: 7, kalshi: 21, jupiter: 10, hyperliquid: 9 } }
+/** The approved Sample (PRODUCT.md / PR #26 §17): 46 markets and 97 executions. */
+const SAMPLE = { markets: 46, trades: 97, providers: { polymarket: 7, kalshi: 21, jupiter: 10, hyperliquid: 8 } }
 const rows: Row[] = []
 let ctx: BrowserContext
 let page: Page
@@ -38,7 +39,7 @@ let searchRetries = 0
 const pageErrors: string[] = []
 /** The page's own backend answers for the figures journeys compare against (latest per route). */
 const bodies = new Map<string, any>() // eslint-disable-line @typescript-eslint/no-explicit-any
-const KEEP = /tracking\/valuation|analytics\/performance|analytics\/reporting-performance|analytics\/overlap|accounting\/position-detail|accounting\/records$|analytics\/trade-research$|scenarios\/evaluate$|replays\/evaluate$/
+const KEEP = /tracking\/valuation|analytics\/performance|analytics\/reporting-performance|analytics\/overlap|accounting\/position-detail|accounting\/records$|analytics\/trade-research$|scenarios\/evaluate$|replays\/evaluate$|analytics\/settlement$/
 /** Every reporting-performance answer with its query (the page asks for several cutoffs and periods). */
 const reports: { asOf: string; from: string; body: any }[] = [] // eslint-disable-line @typescript-eslint/no-explicit-any
 /** Allocation-history and aligned-history answers with their queries. */
@@ -56,7 +57,7 @@ test.beforeAll(async ({ browser }) => {
     if (r.status() === 200 && path.endsWith('analytics/allocation-history')) void r.json().then((b) => allocs.push({ q: u.searchParams, body: b }), () => undefined)
     if (r.status() === 200 && path === 'market-references/aligned') void r.json().then((b) => aligned.push({ req: r.request().postDataJSON(), body: b }), () => undefined)
     if (r.status() === 200 && path.endsWith('analytics/reporting-performance')) void r.json().then((b) => reports.push({ asOf: u.searchParams.get('asOf') ?? '', from: u.searchParams.get('from') ?? '', body: b }), () => undefined)
-    if (r.status() === 200 && KEEP.test(path) && (!path.endsWith('/accounting/position-detail') || u.searchParams.get('limit') === '50')) void r.json().then((b) => { const sp = new URLSearchParams(u.search), k = path.replace(/^(portfolios|simulations)\/[^/]+\//, '') + '|' + (sp.get('asset') ?? ''); bodies.set(k, b); if (sp.get('groupBy')) bodies.set(`${k}|${sp.get('groupBy')}|${sp.get('secondaryGroupBy') ?? ''}`, b) }, () => undefined) } })
+    if (r.status() === 200 && KEEP.test(path) && (!path.endsWith('/accounting/position-detail') || u.searchParams.get('limit') !== '1')) void r.json().then((b) => { const sp = new URLSearchParams(u.search), k = path.replace(/^(portfolios|simulations)\/[^/]+\//, '') + '|' + (sp.get('asset') ?? ''); bodies.set(k, b); if (sp.get('groupBy')) bodies.set(`${k}|${sp.get('groupBy')}|${sp.get('secondaryGroupBy') ?? ''}`, b) }, () => undefined) } })
   page.on('pageerror', (e) => pageErrors.push(String(e).split('\n')[0]))
   // Every portfolio this run creates is identified by ID against the owner's list at the start, so teardown never
   // depends on names and still runs after a failed journey.
@@ -147,11 +148,21 @@ async function choosePortfolio(name: RegExp) {
 }
 /** A saved scenario's row or a saved replay's item, by its exact name (a copy's name contains the original's). */
 /** Scenario Lab views (Build, Analyze, Compare) after a starting path is chosen on the Lab's home. */
-const labView = async (v: 'Build' | 'Analyze' | 'Compare') => main().getByRole('tablist', { name: 'Scenario views' }).getByRole('tab', { name: v }).click()
 /** The shared platform pills (All plus each venue, with open-position counts and the venue's mark). */
 const scopeGroup = () => main().getByRole('radiogroup', { name: 'Platform' }).first()
 const scopeRadio = (a: string) => scopeGroup().getByRole('radio', { name: new RegExp(`^${a}\\s*\\d*$`) })
-const scenarioRow = (n: string) => main().locator('#saved tbody tr:has(input[type=checkbox])').filter({ has: page.getByRole('cell', { name: n, exact: true }) })
+const scenarioRow = (n: string, card = '#saved') => main().locator(`${card} tbody tr`).filter({ has: page.getByRole('cell', { name: n, exact: true }) })
+/** The Lab home, where saved scenarios are listed (a draft returns to it with "New scenario"). */
+async function labHome() {
+  const fresh = main().getByRole('button', { name: 'New scenario' })
+  if (await fresh.isVisible()) await fresh.click()
+  await expect(main().locator('#saved')).toBeVisible({ timeout: 20_000 })
+}
+/** A saved scenario's action from its row's "More actions" menu. */
+async function rowAction(n: string, item: string, card = '#saved') {
+  await scenarioRow(n, card).getByRole('button', { name: `More actions for ${n}` }).click()
+  await page.getByRole('menuitem', { name: item }).click()
+}
 const replayItem = (n: string) => main().locator('#replay [role=listitem]').filter({ has: page.locator('b').getByText(n, { exact: true }) })
 /** A summary tile's value by its label. */
 const tile = (scope: ReturnType<Page['locator']>, label: string) => scope.locator('.tile, .hl-tile').filter({ has: page.locator('.l', { hasText: new RegExp('^' + label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(i)?$') }) }).locator('.v').first()
@@ -196,8 +207,23 @@ journey(2, 'Initialize or resume the curated Sample', 'GET /v1/sample', async ()
 
 journey(3, 'Refresh the Sample without losing holdings or identity', 'POST /v1/demo/refresh', async () => {
   const before = (await api('GET', 'sample')).body
+  // A Sample whose backend reports its tracking worker running is kept current by that worker: a refresh re-reads the
+  // valuation and does not sweep. Otherwise the refresh sweeps every Sample market.
+  const readiness = (await api('GET', `portfolios/${before.portfolioId}/tracking/readiness`)).body
+  const valuationReads = calls.filter((c) => (!c.path.startsWith('readback:') && c.path.includes('/tracking/valuation'))).length
   await page.getByRole('button', { name: /^Data status/ }).click()
   await page.getByRole('menuitem', { name: /Refresh now/ }).click()
+  if (readiness?.tracker?.running === true) {
+    await expect.poll(() => calls.filter((c) => (!c.path.startsWith('readback:') && c.path.includes('/tracking/valuation'))).length, { timeout: 60_000 }).toBeGreaterThan(valuationReads)
+    await page.waitForTimeout(3_000)
+    expect(calls.some((c) => c.method === 'POST' && c.path.startsWith('demo/refresh'))).toBe(false)
+    const after = (await api('GET', 'sample')).body
+    expect(after.portfolioId).toBe(before.portfolioId)
+    expect(after.markets.length).toBe(SAMPLE.markets)
+    await expect(main().locator('#holdings table tbody tr').first()).toBeVisible()
+    expect(await main().locator('#holdings table tbody tr').count()).toBe(state.holdings)
+    return { status: 'pass', evidence: 'genuine', assertion: `Tracked Sample (tracking worker running, ${readiness.current.valued}/${readiness.current.held} current): refresh re-read the valuation without a market sweep; same portfolio id, ${state.holdings} holdings kept` }
+  }
   const notice = main().getByText(new RegExp(`Refreshed all ${SAMPLE.markets} Sample markets|Refreshed [0-9]+ of ${SAMPLE.markets} Sample markets`)).first()
   await expect(notice).toBeVisible({ timeout: 130_000 })
   const after = (await api('GET', 'sample')).body
@@ -223,6 +249,18 @@ journey(4, 'Overview and transaction history', 'GET tracking/valuation, analytic
   const hero = main().locator('.hero-card')
   await expect(hero.getByText('Portfolio value', { exact: true }).first()).toBeVisible()
   await settled()
+  // A quote can briefly fall outside its freshness window (a provider rate limit). Then the hero shows the known
+  // subtotal and says why, never a complete value; the tracker recovers on its own and the page shows it after a reload.
+  let interrupted = ''
+  if (!bodies.get('tracking/valuation|')?.reporting?.completeValue) {
+    interrupted = (await hero.innerText()).replace(/\s+/g, ' ')
+    expect(interrupted).toMatch(/complete value isn’t established/)
+    await expect.poll(async () => (await api<{ current?: { state?: string } }>('GET', `portfolios/${state.sample}/tracking/readiness`)).body.current?.state,
+      { timeout: 300_000, intervals: [10_000] }).toBe('ready')
+    await page.reload()
+    await expect(hero.getByText('Portfolio value', { exact: true }).first()).toBeVisible()
+    await settled()
+  }
   const shown = (await hero.innerText()).replace(/\s+/g, ' ')
   // The hero is the backend's complete value in the reporting currency, to the cent.
   const val = bodies.get('tracking/valuation|')
@@ -243,7 +281,7 @@ journey(4, 'Overview and transaction history', 'GET tracking/valuation, analytic
   const pageRecs = bodies.get('accounting/records|')
   expect(pageRecs.total).toBe(recs.total)
   expect(listed).toBe(pageRecs.items.length)
-  return { status: 'pass', evidence: 'genuine', assertion: `hero equals the backend complete value ${cents} ${val.reporting.currency}; transactions list the backend's page of ${listed} of ${recs.total} records, every instrument named` }
+  return { status: 'pass', evidence: 'genuine', assertion: `hero equals the backend complete value ${cents} ${val.reporting.currency}; transactions list the backend's page of ${listed} of ${recs.total} records, every instrument named${interrupted ? `; first read was an honest interruption (${interrupted.match(/\d+ holdings? without a current mark/)?.[0] ?? 'partial'}), recovered automatically` : ''}` }
 })
 
 journey(5, 'Event, Market and Position DeepDive', 'GET accounting/position-detail, markets/:id, market-events/:id', async () => {
@@ -254,8 +292,10 @@ journey(5, 'Event, Market and Position DeepDive', 'GET accounting/position-detai
   await dlg.getByRole('tab', { name: 'Transactions' }).click()
   await expect(dlg.locator('table tbody tr').first()).toBeVisible({ timeout: 20_000 })
   const shownTx = await dlg.locator('table tbody tr').count()
-  const pd = bodies.get('accounting/position-detail|')
-  expect(pd?.transactions?.items?.length).toBeGreaterThan(0)
+  // The ledger page read (keyed by its asset scope, if any), once its body has been read.
+  const ledger = () => [...bodies.entries()].find(([k]) => k.startsWith('accounting/position-detail|'))?.[1]
+  await expect.poll(() => ledger()?.transactions?.items?.length ?? 0, { timeout: 10_000 }).toBeGreaterThan(0)
+  const pd = ledger()
   expect(shownTx).toBe(pd.transactions.items.length)
   await dlg.getByRole('tab', { name: 'Market and underlying' }).click()
   await expect(dlg.locator('svg[aria-label="Recorded reference observations"]')).toBeVisible({ timeout: 20_000 })
@@ -327,9 +367,17 @@ journey(9, 'Performance and attribution', 'GET analytics/reporting-performance, 
   // Whole portfolio by default: the backend's consolidated reporting performance in USD.
   await expect(scopeGroup().getByRole('radio', { checked: true })).toHaveText(/^All\s*\d*$/)
   const perf = main().locator('#performance')
+  // The longest period, All (the page opens on the workspace's default period, 6M).
+  await page.getByRole('radiogroup', { name: 'Period' }).getByRole('radio', { name: 'All', exact: true }).click()
+  await settled()
   await expect(tile(perf, 'Time-weighted return')).not.toHaveText(/Loading|…/, { timeout: 20_000 })
-  // The answer for the valuation's own cutoff over the longest period (the report's default, All).
+  await expect(perf.locator('.hl-tile[aria-busy="true"]')).toHaveCount(0, { timeout: 30_000 })
+  // The answer for the valuation's own cutoff over the longest period.
   const asOf = bodies.get('tracking/valuation|')?.asOf
+  // All reaches back further than the default 6M: wait for that answer before comparing (responses are recorded
+  // asynchronously, so the earliest one at the cutoff may otherwise still be the 6M read).
+  const sixMonths = new Date(Date.parse(asOf) - 183 * 86_400_000).toISOString()
+  await expect.poll(() => reports.some((x) => x.asOf === asOf && x.from < sixMonths), { timeout: 20_000 }).toBe(true)
   const rp = reports.filter((x) => x.asOf === asOf).sort((a, b) => a.from.localeCompare(b.from))[0]?.body
   expect(rp?.ending?.completeValue ?? rp?.ending?.knownSubtotal, 'the page read reporting performance at the valuation cutoff').toBeTruthy()
   const twrShown = (await tile(perf, 'Time-weighted return').innerText()).replace(/\s+/g, ' ')
@@ -355,13 +403,17 @@ journey(10, 'Trading Research and Cohort Matrix', 'GET analytics/trade-research 
   await go('Analytics')
   const r = main().locator('#research')
   await r.scrollIntoViewIfNeeded()
+  // The card opens on Trade results; Cohorts is one tab away.
+  await r.getByRole('tab', { name: 'Cohorts' }).click()
   await expect(r.getByRole('tab', { name: 'Cohorts' })).toHaveAttribute('aria-selected', 'true')
   await settled()
   // Whole portfolio: trade research across every asset, results in the reporting currency.
   const asset = ''
   // Attribution on the same page also reads trade research (by category): take the cohort preset's own answer.
-  const cohorts = bodies.get(`analytics/trade-research|${asset}|entryExecutionPriceBand|`) ?? bodies.get(`analytics/trade-research|${asset}|entryBasisBand|`)
-  expect(cohorts?.groups?.length, 'the backend returned cohort groups').toBeGreaterThan(0)
+  const cohortBody = () => bodies.get(`analytics/trade-research|${asset}|entryExecutionPriceBand|`) ?? bodies.get(`analytics/trade-research|${asset}|entryBasisBand|`)
+  await expect.poll(() => cohortBody()?.groups?.length ?? 0, { message: 'the backend returned cohort groups', timeout: 30_000 }).toBeGreaterThan(0)
+    .catch(() => { throw new Error('no cohort answer; trade-research reads: ' + [...bodies.keys()].filter((k) => k.includes('trade-research')).join(', ')) })
+  const cohorts = cohortBody()
   const shown = (await r.innerText()).replace(/\s+/g, ' ')
   const pctOf = (w: number, e: number) => (w / e * 100).toFixed(1) + '%'
   for (const g of cohorts.groups.filter((x: { eligibleCount: number }) => x.eligibleCount > 0)) {
@@ -406,31 +458,30 @@ journey(12, 'Within Portfolio, Weighted Overlap and exposure matrices', 'POST an
   const big = card.locator('.ov-big').first()
   await expect(big).toHaveText(/%/, { timeout: 20_000 })
   await settled()
+  // The response body is stored asynchronously; wait for it rather than racing the network-idle signal.
+  await expect.poll(() => typeof bodies.get('analytics/overlap|')?.ratio, { timeout: 15_000 }).toMatch(/^(string|number)$/)
   const ov = bodies.get('analytics/overlap|')
-  expect(typeof ov?.ratio === 'string' || typeof ov?.ratio === 'number').toBe(true)
   const pct = (Number(ov.ratio) * 100).toFixed(1) + '%'
   await expect(big).toHaveText(pct)
   return { status: 'pass', evidence: 'genuine', assertion: `within-portfolio view shown; weighted overlap of the portfolio vs its Hyperliquid accounts ${pct} equals the backend ratio` }
 })
 
-journey(13, 'Reviewed Relationships and qualified Correlation', 'GET market-events/:id, POST market-references/aligned', async () => {
+journey(13, 'Qualified Correlation (no Relationships view on the backend Risk card)', 'GET market-events/:id, POST market-references/aligned', async () => {
   await go('Risk')
   const card = main().locator('#overlap')
-  await card.getByRole('tab', { name: 'Relationships' }).click()
-  await settled()
-  await expect(card.getByText(/Only verified relationships constrain outcomes/)).toBeVisible({ timeout: 20_000 })
-  const rel = (await card.innerText()).replace(/\s+/g, ' ')
+  // The backend Risk card no longer offers a Relationships view (removed in fae8407); relationships stay in event detail.
+  await expect(card.getByRole('tab', { name: 'Correlation' })).toBeVisible({ timeout: 20_000 })
+  expect(await card.getByRole('tab', { name: 'Relationships' }).count(), 'no Relationships view on the backend Risk card').toBe(0)
   await card.getByRole('tab', { name: 'Correlation' }).click()
   await expect(card.getByText('Strongest co-movement')).toBeVisible({ timeout: 20_000 })
   await expect(card.getByText(/grid samples shown/)).toBeVisible({ timeout: 20_000 })
   const cor = (await card.innerText()).replace(/\s+/g, ' ')
   expect(calls.some((c) => c.path.startsWith('market-references/aligned') && c.status === 200), 'correlation read the backend’s aligned history').toBe(true)
-  expect(rel).toMatch(/Only verified relationships constrain outcomes/)
-  expect(rel).not.toMatch(/independen(t|ce) (pair|between)/)
-  if (/No pair has a coefficient/.test(cor)) return { status: 'unavailable', evidence: 'genuine', assertion: `relationships: ${/No relationship is recorded/.test(rel) ? 'none recorded between held events (unclassified pairs never shown as independent)' : 'listed'}; correlation qualified as unavailable: recorded history too sparse`, blocker: 'the Sample’s recorded reference history gives fewer than 10 paired changes per pair' }
+  expect(cor).not.toMatch(/independen(t|ce) (pair|between)/)
+  if (/No pair has a coefficient/.test(cor)) return { status: 'unavailable', evidence: 'genuine', assertion: 'no Relationships view on the backend Risk card; correlation qualified as unavailable: recorded history too sparse', blocker: 'the Sample’s recorded reference history gives fewer than 10 paired changes per pair' }
   const strongest = cor.slice(cor.indexOf('Strongest co-movement'), cor.indexOf('Strongest co-movement') + 200)
   expect(strongest).toMatch(/[−-]?[01]\.\d{2}/)
-  return { status: 'pass', evidence: 'genuine', assertion: `relationships shown; correlation from aligned history: ${strongest.slice(0, 120)}` }
+  return { status: 'pass', evidence: 'genuine', assertion: `no Relationships view on the backend Risk card; correlation from aligned history: ${strongest.slice(0, 120)}` }
 })
 
 /* ─────────────── 14–18 Actual and Paper ─────────────── */
@@ -473,7 +524,7 @@ async function recordInDialog(kind: 'holding' | 'buy', query: string): Promise<b
   else { await dlg.getByRole('textbox', { name: 'Execution price', exact: true }).fill('0.25'); await dlg.getByRole('textbox', { name: 'Fee', exact: true }).fill('0') }
   const review = dlg.getByRole('button', { name: /Review|Preview|Continue/ }).last()
   if (await review.isVisible()) await review.click()
-  const preview = dlg.getByLabel('Backend preview'), unpreviewable = dlg.getByText(/account is created when you save, so the backend can’t preview/)
+  const preview = dlg.getByLabel('Preview'), unpreviewable = dlg.getByText(/account is created when you save, so this record can’t be previewed/)
   await expect(preview.or(unpreviewable)).toBeVisible({ timeout: 30_000 })
   const previewed = await preview.isVisible()
   await dlg.getByRole('button', { name: kind === 'holding' ? 'Save holding' : 'Save transaction' }).click()
@@ -573,29 +624,39 @@ journey(19, 'Evaluate an example from Live Sample holdings', 'POST scenarios/bas
 })
 
 journey(21, 'Save and read back a multi-denomination Scenario', 'POST /evaluate-denominations, /denomination-scenarios', async () => {
-  await main().getByRole('button', { name: 'Rename scenario' }).click()
+  await main().getByRole('button', { name: 'Edit draft name' }).click()
   const name = main().getByLabel('Scenario name')
   await name.fill(bundleName)
   await name.press('Enter')
   await main().getByRole('button', { name: 'Save scenario' }).click()
-  await labView('Compare')
-  await expect(main().getByRole('radio', { name: 'Multi-asset' })).toBeChecked()
+  await expect.poll(async () => (await api<{ items: { name: string }[] }>('GET', bundlePath())).body.items.some((x) => x.name === bundleName), { timeout: 20_000 }).toBe(true)
+  await labHome()
+  // Saved multi-asset scenarios are listed first on the Lab home.
+  await expect(main().locator('#saved').getByRole('radio', { name: 'Multi-asset' })).toBeChecked()
   const row = scenarioRow(bundleName)
   await expect(row).toBeVisible({ timeout: 20_000 })
   const list = (await api<{ items: { id: string; name: string }[] }>('GET', bundlePath())).body.items
   const bundle = list.find((entry) => entry.name === bundleName)
   expect(bundle).toBeTruthy()
-  await row.getByRole('button', { name: 'Open' }).click()
   const reopened = (await api('GET', bundlePath() + '/' + bundle!.id)).body.result
   expect(reopened.components.length).toBeGreaterThan(1)
-  await expect(tile(main().locator('#saved'), `Ending value (${reopened.reporting.currency})`)).toContainText(reopened.reporting.endingValue == null ? 'Unavailable' : money(reopened.reporting.endingValue))
-  return { status: 'pass', evidence: 'genuine', assertion: 'saved and reopened the frozen bundle across settlement assets, with matching reporting value' }
+  // Reopen it in Build from its own frozen baseline, then analyze: the same reporting value as the saved result.
+  const open = row.getByRole('button', { name: /^Open/ })
+  if (await open.isEnabled()) await open.click()
+  else await main().getByRole('button', { name: /^Resume/ }).first().click()
+  await expect(main().locator('h1').first()).toContainText(bundleName, { timeout: 20_000 })
+  await main().getByRole('button', { name: 'Analyze this scenario' }).click()
+  const ending = reopened.reporting.endingValue
+  await expect(main().locator('#a-summary .an-big .v').first()).toContainText(ending == null ? 'Unavailable' : money(ending), { timeout: 30_000 })
+  await labHome()
+  return { status: 'pass', evidence: 'genuine', assertion: `saved, listed on the Lab home and reopened in Build from its frozen baseline across ${reopened.components.length} settlement assets; analysis matches the saved reporting value${ending == null ? '' : ' ' + money(ending)}` }
 })
 
 journey(22, 'Duplicate and compare saved bundles', 'POST /denomination-scenarios/:id/duplicate, /compare, /delete', async () => {
+  await labHome()
   const saved = main().locator('#saved')
   const row = scenarioRow(bundleName)
-  await row.getByRole('button', { name: 'Duplicate' }).click()
+  await rowAction(bundleName, 'Duplicate')
   await page.getByRole('dialog').getByRole('button', { name: 'Duplicate' }).click()
   const copyName = bundleName + ' (copy)'
   const copy = scenarioRow(copyName)
@@ -607,14 +668,14 @@ journey(22, 'Duplicate and compare saved bundles', 'POST /denomination-scenarios
   const response = await (await compared).json()
   expect(response.items).toHaveLength(2)
   expect(response.items[0].result.reporting.endingValue).toBe(response.items[1].result.reporting.endingValue)
-  await copy.getByRole('button', { name: 'Delete…' }).click()
+  await rowAction(copyName, 'Delete…')
   await page.getByRole('dialog').getByRole('button', { name: 'Delete scenario' }).click()
   await expect(copy).toBeHidden({ timeout: 20_000 })
   return { status: 'pass', evidence: 'genuine', assertion: 'duplicate has the same frozen reporting result, and the confirmed deletion removes the copy' }
 })
 
 journey(20, 'Build and evaluate an independent Scenario', 'POST simulations/:c/scenarios/baseline, /baseline/instruments, /evaluate-denominations', async () => {
-  await main().getByRole('button', { name: 'New scenario' }).click()
+  await labHome()
   await main().getByRole('button', { name: /Build from scratch/ }).click()
   await main().locator('#positions').getByRole('button', { name: 'Add markets…' }).first().click()
   const dlg = page.getByRole('dialog')
@@ -637,7 +698,7 @@ journey(20, 'Build and evaluate an independent Scenario', 'POST simulations/:c/s
   await main().getByRole('button', { name: 'Analyze this scenario' }).click()
   await expect(main().locator('#a-summary .an-big .v').first()).toContainText('USD')
   const name = `Acceptance scratch ${RUN}`
-  await main().getByRole('button', { name: 'Rename scenario' }).click()
+  await main().getByRole('button', { name: 'Edit draft name' }).click()
   const title = main().getByLabel('Scenario name')
   await title.fill(name)
   await title.press('Enter')
@@ -649,10 +710,10 @@ journey(20, 'Build and evaluate an independent Scenario', 'POST simulations/:c/s
 })
 
 journey(23, 'Convert an eligible Scenario into a Paper Portfolio', 'POST simulations/:c/scenarios/denomination-scenarios/:id/paper/preview, /confirm', async () => {
-  await labView('Compare')
-  await expect(main().getByRole('radio', { name: 'Multi-asset' })).toBeChecked()
-  const row = scenarioRow(`Acceptance scratch ${RUN}`)
-  await row.getByRole('button', { name: 'Create paper portfolio…' }).click()
+  await labHome()
+  // Independent scenarios (built from scratch in the simulation collection) have their own list.
+  await expect(scenarioRow(`Acceptance scratch ${RUN}`, '#saved-independent')).toBeVisible({ timeout: 20_000 })
+  await rowAction(`Acceptance scratch ${RUN}`, 'Create paper portfolio…', '#saved-independent')
   const dlg = page.getByRole('dialog')
   await dlg.getByRole('button', { name: 'Preview' }).click()
   await expect(dlg.getByText('Opening positions')).toBeVisible({ timeout: 30_000 })
@@ -677,7 +738,7 @@ journey(24, 'Construct an independent Historical Replay', 'POST simulations/:c/r
   // Fund first: an added position joins the funding for its venue.
   await rp.getByLabel('Funding 1 venue').selectOption('hyperliquid')
   await rp.getByLabel(/Funding 1 starting capital/).fill('500')
-  const hold = rp.getByRole('button', { name: /^\+ BTC-USDC/ }).first()
+  const hold = rp.getByRole('button', { name: /^\+ BTC touches/ }).first()
   await expect(hold).toBeVisible({ timeout: 30_000 })
   await hold.click()
   await expect(rp.getByLabel(/^Funding \d venue/)).toHaveCount(1)
@@ -796,8 +857,11 @@ journey(32, 'One platform scope shared across pages', 'GET analytics/exposure, a
   await expect(scope().getByRole('radio', { checked: true })).toHaveText(/^All\s*\d*$/)
   // Platform-first: All and the four venues, each with its official mark and its open-position count.
   for (const v of ['Polymarket', 'Kalshi', 'Jupiter', 'Hyperliquid']) await expect(scopeRadio(v).locator('svg')).toHaveCount(1)
-  const assets = new Set((await main().locator('#holdings table tbody tr').allInnerTexts()).flatMap((t) => t.match(/\b(USDC|JUPUSD|USD)\b/g) ?? []))
-  expect([...assets].sort()).toEqual(['JUPUSD', 'USD', 'USDC'])
+  // One reporting currency: every row is valued in it, and the rows span all four venues.
+  const rows = await main().locator('#holdings table tbody tr').allInnerTexts()
+  const venues = new Set(rows.flatMap((t) => t.match(/\b(Polymarket|Kalshi|Jupiter|Hyperliquid)\b/g) ?? []))
+  expect([...venues].sort()).toEqual(['Hyperliquid', 'Jupiter', 'Kalshi', 'Polymarket'])
+  for (const t of rows) expect(t).not.toMatch(/\b(USDC|JUPUSD|PUSD)\b/)
   const n = Number((await scopeRadio('Hyperliquid').innerText()).match(/(\d+)\s*$/)![1])
   await scopeRadio('Hyperliquid').click()
   await expect(main().locator('#holdings table tbody tr')).toHaveCount(n)
@@ -809,7 +873,7 @@ journey(32, 'One platform scope shared across pages', 'GET analytics/exposure, a
   await scopeRadio('All').click()
   await go('Overview')
   await expect(main().locator('#holdings table tbody tr')).toHaveCount(state.holdings!)
-  return { status: 'pass', evidence: 'genuine', assertion: `all ${state.holdings} holdings across four venues and three assets; Hyperliquid chosen on Overview (${n} holdings, no Polymarket USDC) carries to Risk, and back to All` }
+  return { status: 'pass', evidence: 'genuine', assertion: `all ${state.holdings} holdings across four venues in one reporting currency; Hyperliquid chosen on Overview (${n} holdings, no Polymarket USDC) carries to Risk, and back to All` }
 })
 
 journey(33, 'Recently closed positions and activity', 'GET tracking/valuation, accounting/records', async () => {
@@ -817,7 +881,7 @@ journey(33, 'Recently closed positions and activity', 'GET tracking/valuation, a
   const h = main().locator('#holdings')
   const closed = (bodies.get('tracking/valuation|')?.holdings ?? []).filter((x: { quantity: string }) => Number(x.quantity) === 0).length
   expect(closed).toBeGreaterThan(0)
-  await h.getByRole('tab', { name: 'Recently closed' }).click()
+  await h.getByRole('tab', { name: 'Closed positions' }).click()
   await expect(h.locator('table tbody tr')).toHaveCount(closed, { timeout: 20_000 })
   await h.getByRole('tab', { name: 'Activity' }).click()
   await expect(h.locator('button.list-btn').first()).toBeVisible({ timeout: 20_000 })
@@ -837,9 +901,14 @@ journey(34, 'Whole-portfolio event concentration in USD', 'GET analytics/allocat
   const shown = await tile(main(), 'Largest single event').innerText()
   expect(shown).toBe((Number(top.weight) * 100).toFixed(1) + '%')
   await expect(main().locator('#conc .conc-stats')).toContainText(`Effective events${Number(conc.effectiveExposures).toFixed(1)}`)
-  // Settlement stays per asset: the card offers one settlement asset at a time, never a cross-asset payout.
-  for (const x of ['JUPUSD', 'USD', 'USDC']) await expect(main().locator('#settlement').getByRole('radiogroup', { name: 'Settlement asset' }).getByRole('radio', { name: x, exact: true })).toBeVisible()
-  return { status: 'pass', evidence: 'genuine', assertion: `largest event ${shown} and ${Number(conc.effectiveExposures).toFixed(1)} effective events equal the backend's USD concentration; settlement per asset` }
+  // Whole-portfolio settlement follows the backend: outcomes only when every position's outcome rule applies,
+  // otherwise an explanation and no partial portfolio payout.
+  const settle = bodies.get('analytics/settlement|')
+  expect(settle?.result?.status, 'the page read the whole-portfolio settlement').toBeTruthy()
+  const exact = settle.result.status === 'exact'
+  await expect(main().locator('#settlement')).toHaveCount(exact ? 1 : 0)
+  await expect(main().locator('#settlement-area').getByText(/^Portfolio settlement needs outcome rules/)).toHaveCount(exact ? 0 : 1)
+  return { status: 'pass', evidence: 'genuine', assertion: `largest event ${shown} and ${Number(conc.effectiveExposures).toFixed(1)} effective events equal the backend's USD concentration; settlement ${exact ? 'outcomes shown (backend exact)' : `narrowed with an explanation (backend ${settle.result.reason})`}` }
 })
 
 journey(35, 'Archival correlation of a held and a closed outcome', 'POST market-references/aligned (custom window)', async () => {
@@ -849,7 +918,7 @@ journey(35, 'Archival correlation of a held and a closed outcome', 'POST market-
   await card.getByRole('radio', { name: 'Custom window' }).click()
   await card.getByLabel('From (UTC)').fill('2026-12-04T10:00')
   await card.getByLabel('Through (UTC)').fill('2026-12-06T16:00')
-  const want = [/perpetual mark touches 55000 .*\(YES\)/, /Bitcoin dip to \$40,000 .*\(YES\)/]
+  const want = [/BTC touches 55,000 .*\(YES\)/, /Bitcoin dip to \$40,000 .*\(YES\)/]
   const labels = card.locator('label:has(input[type=checkbox])')
   await expect(labels.filter({ hasText: 'closed position' }).first()).toBeVisible({ timeout: 20_000 })
   for (let i = 0; i < await labels.count(); i++) {
@@ -895,10 +964,13 @@ journey(29, 'Provider failures, stale data and unavailable states', 'GET market-
   await page.route('**/scevia-local/v1/market-catalog?*', (r) => r.fulfill({ status: 503, contentType: 'application/json', body: '{"error":{"code":"provider_unavailable"}}' }))
   await go('Scenario Lab')
   const modify = main().getByRole('button', { name: 'Modify current portfolio' })
-  await expect(modify.or(main().locator('#draft')).first()).toBeVisible({ timeout: 30_000 })
+  await expect(modify.or(main().locator('#positions')).first()).toBeVisible({ timeout: 30_000 })
   if (await modify.isVisible()) await modify.click()
-  await main().locator('#draft').getByRole('button', { name: 'Add market' }).first().click()
+  await main().locator('#positions').getByRole('button', { name: 'Add markets…' }).first().click()
   const dlg = page.getByRole('dialog')
+  // A scenario from the current portfolio opens the picker on its holdings; the catalog is the other tab.
+  const searchTab = dlg.getByRole('tab', { name: 'Search markets' })
+  if (await searchTab.isVisible()) await searchTab.click()
   await dlg.getByRole('searchbox').or(dlg.getByPlaceholder(/Search/)).first().fill('bitcoin')
   await expect(dlg.getByText(/couldn’t|unavailable|try again/i).first()).toBeVisible({ timeout: 20_000 })
   await expect(dlg.locator('.outcome-btn')).toHaveCount(0)

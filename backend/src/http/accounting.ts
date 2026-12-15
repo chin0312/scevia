@@ -1,3 +1,4 @@
+import { csvNumber, csvText } from '../analytics/csv.js'
 import { allocationBases, allocationDimensions, classifyMarket as classifyMarketRaw, eventRegions } from '../tracking/classification.js'
 import { readEventRelationships } from '../tracking/event-relationships.js'
 import { calibrateBinaryReferences } from '../analytics/calibration.js'
@@ -16,21 +17,24 @@ import { demoResolutionEvidence } from '../demo/resolutions.js'
 import { kalshiCsvMapping, parseMappedKalshiCsv } from '../accounting/kalshi-csv.js'
 import { registerScenarioRoutes, type RefreshPaperMarket } from './scenarios.js'
 import { methodology, scopedReference, ScenarioError, type ScenarioBaseline, type ScenarioHolding, type FundingBucket } from '../scenarios/engine.js'
+import { detectFxGaps, detectHourlyGaps, detectMarketGaps } from '../tracking/recovery.js'
 import { canonicalInstrumentKeys, instrumentKey } from '../analytics/scope.js'
 import { nativeToSimulation, simulationNatives } from '../analytics/simulation-identity.js'
 import { Decimal } from 'decimal.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { and, count, desc, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
+import { lastTradeMethodology } from '../tracking/last-trade.js'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { Database } from '../db/client.js'
+import { portfolioReadiness } from '../tracking/readiness.js'
 import { financialImportBatches as batches, portfolios, providerAccounts, users, marketTracking, sharedMarketObservations, sourceRecords, fills, instruments, markets, events, reviewedBinaryRules, reviewedSettlementConstraints, portfolioAccountingDecisions as decisions } from '../db/schema.js'
 import { normalizeManualEvent, parseFinancialCsv } from '../accounting/csv.js'
 import { loadProviderEvidence as loadProviderEvidenceRaw } from '../accounting/provider-evidence.js'
 import type { Evidence, PortfolioDecision } from '../accounting/model.js'
 import { applyDecisions, compose, digest, potentialOverlaps, recordKey, replacementDecisions } from '../accounting/decisions.js'
 import { conditionalSettlementResponse, exposureResponse, performanceResponse } from '../analytics/contracts.js'
-import { concentration, analyzePerformance as analyzePerformanceRaw } from '../analytics/performance.js'
+import { MAX_ANALYTICS_DAYS, concentration, analyzePerformance as analyzePerformanceRaw } from '../analytics/performance.js'
 import { analyzeExposure as analyzeExposureRaw, analyzeReportedExposure, jointSettlement, type ReviewedRule } from '../analytics/exposure.js'
 import { settlementRisk } from '../analytics/settlement.js'
 import { prepareAccounting, replayAccounting as replayAccountingRaw } from '../accounting/ledger.js'
@@ -43,6 +47,7 @@ import { reviewedEventsByMarket } from '../tracking/reviewed-classification.js'
 import { keyOf, markReusable, SingleFlight, snapshotClock } from './read-cache.js'
 import { BENCHMARK_LIMIT, BenchmarkUpstreamError, OBSERVATION_TOLERANCE_MS, benchmarkCurrency, benchmarkId, type BenchmarkData } from '../benchmarks/coingecko.js'
 import { compareBenchmarks } from '../benchmarks/compare.js'
+import { cumulativeTradingRealized, dailyRealized, directionalEpisodeStatistics, executionAmount, mondayUtc, episodeMembership, episodeStatistics, executionActivity, executionDates, positionEpisodes, postedExecutions, realizedDayStatistics, realizedPostings, realizedTotal, tradingNetCalendar, tradingUnrealized, markQualification, type Episode, type Translate, type UnitVerified } from '../analytics/episodes.js'
 
 const prepareHistoricalProjection = profiled('projection_prepare', prepareHistoricalProjectionRaw)
 const consolidatePerformance = profiled('fx_consolidate', consolidatePerformanceRaw)
@@ -99,7 +104,11 @@ function concurrentWrite(error: unknown): boolean {
 
 export function registerAccountingRoutes(app: FastifyInstance, database: Database, resolvePublic?: (url: string, type: import('../scenarios/public-market.js').PublicSelection['assetIdType'], assetId?: string) => Promise<unknown>,
   stress?: { coingecko: CoinGeckoAccess; budget?: { reserve(provider: string, units?: number): Promise<void> } }, refreshPaperMarket?: RefreshPaperMarket, publicDemoCapturedValuation = false,
-  benchmarks?: BenchmarkData) {
+  benchmarks?: BenchmarkData,
+  /** Background tracking's writable store (demand reconciliation, paper postings). Defaults to the request pool. */
+  acquisitionDatabase: Database = database,
+  /** Whether this runtime's tracking worker is running (keeps held quotes current without a client-triggered sweep). */
+  trackerRunning: () => boolean = () => false) {
   const allocationProjections = new Map<string, { expires: number; project: ReturnType<typeof prepareHistoricalProjection> }>()
   async function owned(portfolioId: string, ownerId: string) {
     const [row] = await database.select({ id: portfolios.id }).from(portfolios)
@@ -345,7 +354,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const [last] = await tx.select({ revision: decisions.revision }).from(decisions)
         .where(eq(decisions.portfolioId, portfolioId)).orderBy(desc(decisions.revision)).limit(1)
       const [workspace] = await tx.select({ demo: portfolios.demo, paper: portfolios.paper }).from(portfolios).where(eq(portfolios.id, portfolioId))
-      const demo = workspace?.demo ? await trackedDemoCapture(tx, workspace.demo, cutoff) : null
+      const demo = workspace?.demo ? await trackedDemoCapture(tx, workspace.demo, cutoff, retrospective) : null
       const resolutions = demo ? await demoResolutionEvidence(tx, portfolioId, demo, provider.accounts) : []
       return [confirmed, provider, latest, last?.revision ?? 0, resolutions, demo, workspace?.paper ?? null] as const
     }
@@ -617,24 +626,46 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     const { portfolioId } = request.params
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
     const query = z.object({ instrumentId: z.uuid(), account: z.uuid().optional(),
-      asOf: z.iso.datetime({ offset: true }).optional(),
+      asset: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/).optional(), venue: z.string().min(1).max(160).optional(),
+      currency: reportingCurrency.optional(), asOf: z.iso.datetime({ offset: true }).optional(), episode: z.string().regex(/^[0-9a-f]{32}$/).optional(),
       limit: z.coerce.number().int().min(1).max(100).default(30),
       offset: z.coerce.number().int().min(0).max(10000).default(0) }).strict().safeParse(request.query)
     if (!query.success || (query.data.asOf && Date.parse(query.data.asOf) > Date.now())) {
       return reply.code(422).send({ error: { code: 'invalid_position_detail_scope' } })
     }
-    const { instrumentId, account, limit, offset } = query.data
+    const { instrumentId, account, asset, venue, limit, offset, episode: episodeId } = query.data
     const asOf = new Date(query.data.asOf ?? Date.now()).toISOString()
     if (query.data.asOf) markReusable(request)
     return database.transaction(async (tx) => {
       const input = await loadEvidence(portfolioId, asOf, undefined, tx, undefined, account ? [account] : undefined)
       if (input.truncated || input.tracking.truncated) return reply.code(422).send({ error: { code: 'position_detail_work_limit' } })
       const state = replayAccounting(input.evidence, asOf)
-      const holdings = state.holdings.filter((row) => row.instrument === instrumentId && (!account || row.account === account))
-      const records = input.records.filter(({ adjusted }) => adjusted.instrument === instrumentId && adjusted.timestamp <= asOf
-        && adjusted.type !== 'mark' && (!account || adjusted.account === account))
+      const matches = (row: { instrument: string | null; account: string; asset: string; venue: string }) =>
+        row.instrument === instrumentId && (!account || row.account === account) && (!asset || row.asset === asset) && (!venue || row.venue === venue)
+      const holdings = state.holdings.filter(matches)
+      // The position's lifecycle: every episode of this instrument in the selected account(s), from the same ledger.
+      const identity = await instrumentIdentity(tx, input.evidence, asOf, [instrumentId])
+      const unit = await executionUnits(tx, identity, input.demoCapture, asOf)
+      const episodes = positionEpisodes(state, input.evidence, unit)
+        .filter(matches)
+      const selectedEpisode = episodeId ? episodes.find((row) => row.id === episodeId) : undefined
+      if (episodeId && !selectedEpisode) return reply.code(404).send(missing)
+      // Membership comes from the ledger's economic events and their source records, never from a time range: a
+      // reopening at the same time, or a redemption after the next episode began, stays with its own episode.
+      const membership = episodeMembership(state, episodes)
+      const associate = (row: { key: string; inclusion: string; adjusted: { venue: string; account: string; id: string | null }; original: { id: string | null } }) => {
+        const direct = membership.byRecord.get(row.key)
+        if (direct) return { episodes: direct, association: 'posted_event' as const }
+        const ids = [row.adjusted.id, row.original.id].filter((id): id is string => !!id)
+        const related = [...new Set(ids.flatMap((id) => membership.byEvent.get(JSON.stringify([row.adjusted.venue, row.adjusted.account, id])) ?? []))]
+        return related.length ? { episodes: related, association: 'same_event_not_in_results' as const } : { episodes: [] as string[], association: 'no_posted_event' as const }
+      }
+      const positionRecords = input.records.filter(({ adjusted }) => matches(adjusted) && adjusted.timestamp <= asOf && adjusted.type !== 'mark')
+        .map((row) => ({ ...row, link: associate(row) }))
+      const records = positionRecords.filter((row) => !selectedEpisode || row.link.episodes.includes(selectedEpisode.id))
         .sort((left, right) => right.adjusted.timestamp.localeCompare(left.adjusted.timestamp) || left.key.localeCompare(right.key))
-      if (!holdings.length && !records.length) return reply.code(404).send(missing)
+      const unassociated = positionRecords.filter((row) => row.link.association === 'no_posted_event')
+      if (!holdings.length && !records.length && !episodes.length) return reply.code(404).send(missing)
       const keys = canonicalInstrumentKeys(input.evidence, asOf)
       const verified = [...holdings, ...records.map((row) => row.adjusted)]
         .some((row) => keys.has(instrumentKey(row, instrumentId)))
@@ -662,12 +693,54 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           [catalog.title, catalog.eventUpdatedAt <= cutoff ? catalog.eventTitle : null].filter(Boolean).join(' ')),
         venue: catalog.venue, settlementAsset: catalog.asset, outcome: catalog.outcome }
       }
-      return { catalog: catalog ? { marketId: catalog.marketId, eventId: catalog.eventId } : null, classification, context: query.data.asOf ? 'historical_reconstruction' : 'current_reconstruction', asOf,
+      const show = records.slice(offset, offset + limit)
+      const assets = holdings.map((row) => row.asset).concat(episodes.map((row) => row.asset),
+        show.flatMap(({ adjusted }) => adjusted.feeAsset ? [adjusted.asset, adjusted.feeAsset] : [adjusted.asset]))
+      const convert = await translator(tx, request.principalId!, query.data.currency, asOf, asOf, assets, [asOf])
+      const amount = (asset: string, value: string | null) => convert?.(asset, asOf, value) ?? null
+      const reporting = convert ? {
+        currency: query.data.currency!,
+        holding: holdings.length === 1 ? (() => {
+          const row = holdings[0]!
+          const p = row.trackedPerformance
+          return {
+            basis: amount(row.asset, row.basis),
+            marketValue: amount(row.asset, row.marketValue),
+            grossUnrealized: amount(row.asset, p.grossUnrealized),
+            netUnrealized: amount(row.asset, p.netUnrealized),
+            grossRealized: amount(row.asset, p.grossRealized),
+            netRealized: amount(row.asset, p.netRealized),
+            acquisitionFees: amount(row.asset, p.acquisitionFees),
+          }
+        })() : null,
+      } : null
+      return { reporting, catalog: catalog ? { marketId: catalog.marketId, eventId: catalog.eventId } : null, classification, context: query.data.asOf ? 'historical_reconstruction' : 'current_reconstruction', asOf,
         portfolioId, instrumentId, account: account ?? null,
         mode: input.paper ? 'paper' : input.demoCapture ? 'sample' : 'actual',
-        holdings, transactions: { total: records.length, limit, offset, items: records.slice(offset, offset + limit).map((row) => ({
-          key: row.key, inclusion: row.inclusion, observation: row.adjusted,
-        })) } }
+        holdings, episodes: convert ? episodes.map((row) => ({ ...row, events: row.events.map((event) => ({ ...event, reportingRealized: amount(row.asset, event.realized) })), reporting: {
+          netRealized: amount(row.asset, row.netRealized),
+          grossRealized: amount(row.asset, row.grossRealized),
+          feeInclusiveAcquisitionCost: amount(row.asset, row.feeInclusiveAcquisitionCost),
+          grossAcquisitionCost: amount(row.asset, row.grossAcquisitionCost),
+          acquisitionFees: amount(row.asset, row.acquisitionFees),
+          exitFees: amount(row.asset, row.exitFees),
+          exitProceeds: amount(row.asset, row.exitProceeds),
+          payoutDue: amount(row.asset, row.settlement.entitled),
+          payoutPaid: amount(row.asset, row.settlement.paid),
+          payoutPending: amount(row.asset, row.settlement.pending),
+        } })) : episodes,
+        episode: selectedEpisode?.id ?? null,
+        transactions: { total: records.length, limit, offset,
+          membership: selectedEpisode ? 'ledger_event_sources' : 'position',
+          // Position records that belong to no posted event (excluded, duplicate, unresolved or conflicting evidence).
+          unassociated: { total: unassociated.length, inclusion: [...new Set(unassociated.map((row) => row.inclusion))].sort() },
+          items: show.map((row) => ({
+            key: row.key, inclusion: row.inclusion, observation: row.adjusted,
+            reporting: convert ? { amount: amount(row.adjusted.asset, row.adjusted.amount),
+              fee: amount(row.adjusted.feeAsset ?? row.adjusted.asset, row.adjusted.fee),
+              price: amount(row.adjusted.asset, row.adjusted.price) } : null,
+            episodes: row.link.episodes, association: row.link.association,
+          })) } }
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
   })
 
@@ -831,11 +904,12 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     }).map((record) => ({ ...record, potentialOverlap: candidates.get(record.key) ?? null }))
   }
 
-  app.get<{ Params: { portfolioId: string }; Querystring: z.infer<typeof recordFilter> & { offset?: number; limit?: number } }>(prefix + '/accounting/records', {
+  app.get<{ Params: { portfolioId: string }; Querystring: z.infer<typeof recordFilter> & { offset?: number; limit?: number; currency?: z.infer<typeof reportingCurrency> } }>(prefix + '/accounting/records', {
     schema: { ...auth, tags: ['accounting'], summary: 'List normalized financial source records and portfolio decisions',
       params: portfolioParams, querystring: { type: 'object', additionalProperties: false,
         properties: z.toJSONSchema(recordFilter.extend({
           limit: z.number().int().min(1).max(100).optional(), offset: z.number().int().min(0).max(100000).optional(),
+          currency: reportingCurrency.optional(),
         })).properties ?? {} } },
   }, async (request, reply) => {
     const { portfolioId } = request.params
@@ -849,8 +923,22 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     const items = records.slice(offset, offset + limit)
     const derived = paper && items.some((row) => row.adjusted.resolutionEvidenceRevision)
       ? new Map(replayAccounting(input.evidence, new Date().toISOString()).ledger.map((row) => [row.eventId, row])) : null
+    // Optional reporting amounts: each record's amount and fee translated at its own timestamp with the owner's reference
+    // sources. A missing reference leaves the amount null; the native values are unchanged.
+    const { currency } = request.query
+    const times = items.map((row) => row.adjusted.timestamp).sort()
+    const convert = currency && items.length ? await database.transaction((tx) => translator(tx, request.principalId!, currency, times[0]!, times.at(-1)!,
+      items.flatMap(({ adjusted }) => adjusted.feeAsset ? [adjusted.asset, adjusted.feeAsset] : [adjusted.asset]), times),
+    { isolationLevel: 'repeatable read', accessMode: 'read only' }) : undefined
+    // A trade recorded without a cash amount reports its exact notional (quantity × price), labelled as such.
+    const notional = (row: (typeof items)[number]) => (row.adjusted.type === 'buy' || row.adjusted.type === 'sell') && row.adjusted.quantity && row.adjusted.price
+      ? new Decimal(row.adjusted.quantity).abs().mul(row.adjusted.price).toString() : null
+    const reporting = (row: (typeof items)[number]) => convert ? { reporting: { currency: currency!,
+      amount: convert(row.adjusted.asset, row.adjusted.timestamp, row.adjusted.amount ?? notional(row)),
+      amountBasis: row.adjusted.amount != null ? 'recorded' : notional(row) != null ? 'quantity_times_price' : null,
+      fee: convert(row.adjusted.feeAsset ?? row.adjusted.asset, row.adjusted.timestamp, row.adjusted.fee ?? null) } } : {}
     return { offset, limit, financialMode: paper ? 'hypothetical_paper' : 'portfolio_evidence', total: records.length,
-      items: !derived ? items : items.map((row) => ({ ...row, ...(row.adjusted.resolutionEvidenceRevision ? {
+      items: items.map((row) => ({ ...row, ...reporting(row), ...(derived && row.adjusted.resolutionEvidenceRevision ? {
         postedEffect: derived.get(JSON.stringify([row.adjusted.venue, row.adjusted.account, row.adjusted.id])) ?? null,
       } : {}) })) }
   })
@@ -1108,6 +1196,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
   }
 
   const researchDimension = z.enum(['market', 'event', 'outcome', 'venue', 'account', 'entryBasisBand', 'positionSizeBand', 'preExitPositionSizeBand', 'exitQuantityBand', 'holdingDurationBand', 'entryExecutionPriceBand', 'category', 'liquidityRole', 'region', 'subcategory', 'contractType'])
+  const tradingFxClock = z.iso.datetime({ offset: true }).refine((value) => Date.parse(value) <= Date.now()).optional()
   app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/trade-research', {
     // Counted after the read cache (preHandler): a reused response computes nothing, so only computations use the budget.
     config: { rateLimit: { max: 12, timeWindow: '1 minute', hook: 'preHandler' } },
@@ -1115,19 +1204,21 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     const { portfolioId } = request.params
     if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
     const parsed = analyticsQuery.extend({ asset: analyticsQuery.shape.asset.optional(), currency: reportingCurrency.optional(), from: z.iso.datetime({ offset: true }),
-      category: z.string().trim().min(1).max(100).optional(),
+      translation: z.literal('cutoff').optional(), fxAsOf: tradingFxClock, rateEvidenceMode: fxEvidenceMode.default('knowledge'), category: z.string().trim().min(1).max(100).optional(),
       region: z.enum(eventRegions).optional(),
       liquidityRole: z.enum(['maker', 'taker', 'unknown']).optional(),
       side: z.enum(['yes', 'no', 'up', 'down']).optional(),
       groupBy: researchDimension.default('venue'), secondaryGroupBy: researchDimension.optional(),
+      groupId: z.string().max(512).optional(), groupMissing: z.literal('true').optional(), order: z.literal('net_ascending').optional(),
       offset: z.coerce.number().int().min(0).max(5000).default(0),
       limit: z.coerce.number().int().min(1).max(100).default(50) }).strict().safeParse(request.query)
-    if (!parsed.success || (!parsed.data.asset && !parsed.data.currency) || parsed.data.secondaryGroupBy === parsed.data.groupBy) {
+    if (!parsed.success || (!parsed.data.asset && !parsed.data.currency) || parsed.data.secondaryGroupBy === parsed.data.groupBy || (parsed.data.groupId !== undefined && parsed.data.groupMissing)) {
       return reply.code(422).send({ error: { code: 'invalid_trade_research_scope' } })
     }
     const query = parsed.data
     const from = new Date(query.from).toISOString(), asOf = new Date(query.asOf).toISOString()
-    if (from >= asOf || (query.currency && Date.parse(asOf) - Date.parse(from) >= 366 * 86_400_000)) return reply.code(422).send({ error: { code: 'invalid_analytics_range' } })
+    const fxAsOf = query.fxAsOf ? new Date(query.fxAsOf).toISOString() : asOf
+    if (from >= asOf || (query.currency && Date.parse(asOf) - Date.parse(from) >= MAX_ANALYTICS_DAYS * 86_400_000)) return reply.code(422).send({ error: { code: 'invalid_analytics_range' } })
     return database.transaction(async (tx) => {
       const input = await loadEvidence(portfolioId, asOf, undefined, tx, undefined, query.accounts?.split(','))
       const accounts = selectAccounts(input, query.accounts, query.venue)
@@ -1140,13 +1231,14 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       }
       const [preference] = query.currency ? await tx.select({ fiatSource: users.fiatReferenceSource,
         stablecoinSource: users.stablecoinReferenceSource }).from(users).where(eq(users.id, request.principalId!)).limit(1) : []
-      const rates = query.currency && exits.length ? await loadFx(tx, from, asOf, {
-        assets: [...new Set(exits.map((row) => row.asset))], currency: query.currency,
-        cutoffs: fxAnchors(exits.map((row) => row.timestamp)),
+      const rates = query.currency && exits.length ? await loadFx(tx, query.translation ? fxAsOf : from, query.translation ? fxAsOf : asOf, {
+        assets: [...new Set(exits.flatMap((row) => row.feeAsset ? [row.asset, row.feeAsset] : [row.asset]))], currency: query.currency,
+        mode: query.translation ? query.rateEvidenceMode : 'knowledge',
+        cutoffs: fxAnchors(query.translation ? [fxAsOf] : exits.map((row) => row.timestamp)),
       }) : []
       const ids = [...new Set(exits.map((row) => row.instrument).filter((id): id is string => z.uuid().safeParse(id).success))]
       const catalog = ids.length ? await tx.select({ id: instruments.id, market: markets.id, event: markets.eventId,
-        outcome: instruments.outcomeType, title: markets.title, category: markets.category, marketExternalId: markets.externalId, nativeEvent: events.externalId }).from(instruments)
+        outcome: instruments.outcomeType, title: markets.title, category: markets.category, marketExternalId: markets.externalId, nativeEvent: events.externalId, venue: markets.providerCode, asset: instruments.settlementAssetCode, instrumentExternalId: instruments.externalId }).from(instruments)
         .innerJoin(markets, eq(markets.id, instruments.marketId)).innerJoin(events, eq(markets.eventId, events.id))
         .where(inArray(instruments.id, ids)) : []
       const metadata = new Map(catalog.map((row) => [row.id, row]))
@@ -1162,6 +1254,8 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const binaryByMarket = new Map(reviewedContracts.map((row) => [row.marketId, row]))
       const reviewedEvents = await reviewedEventsByMarket(tx, nativeMarkets, asOf)
       const keys = canonicalInstrumentKeys(selected.evidence, asOf)
+      const unit = await executionUnits(tx, { keys, byId: metadata }, input.demoCapture, asOf)
+      const acquisition = input.demoCapture ? 'demo' : input.paper ? 'paper' : undefined
       const posted = new Map(state.ledger.map((row) => [JSON.stringify([row.eventId, row.asset]), row]))
       const sourceIds = [...new Set(exits.flatMap((event) => event.venue === 'kalshi' ? event.sources.flatMap((source) =>
         'sourceRecordId' in source ? [source.sourceRecordId] : []) : []))]
@@ -1193,7 +1287,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         const leg = posted.get(JSON.stringify([event.economicId, event.asset]))
         const quantity = new AnalyticalDecimal(event.quantity!)
         const basis = leg?.basisDelta == null ? null : new AnalyticalDecimal(leg.basisDelta).abs()
-        const notional = event.verifiedNotional ?? event.declaredNotional
+        const amount = leg ? executionAmount(event, acquisition, unit(event)) : null
         const unitBasis = basis?.div(quantity) ?? null
         const priceBand = (price: Decimal | null) => price === null ? null : price.lt('0.25') ? '0_to_0.25'
           : price.lt('0.50') ? '0.25_to_0.50' : price.lt('0.75') ? '0.50_to_0.75' : '0.75_or_more'
@@ -1207,19 +1301,26 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         const duration = leg?.meanAcquisitionAgeMs == null ? null : new AnalyticalDecimal(leg.meanAcquisitionAgeMs)
         const holdingDurationBand = duration === null ? null : duration.lt(86_400_000) ? 'under_1_day'
           : duration.lt(7 * 86_400_000) ? '1_to_7_days' : duration.lt(30 * 86_400_000) ? '7_to_30_days' : '30_days_or_more'
-        const fx = query.currency ? selectRate(rates, event.asset, query.currency, event.timestamp, preference) : null
+        const fx = query.currency ? selectRate(rates, event.asset, query.currency, query.translation ? fxAsOf : event.timestamp, { ...preference, mode: query.translation ? query.rateEvidenceMode : 'knowledge' }) : null
         const reporting = fx ? {
           currency: query.currency!, reference: fx,
           grossRealized: convertAmount(leg?.grossRealized ?? null, fx.rate),
           netRealized: convertAmount(leg?.realized ?? null, fx.rate),
+          executionNotional: convertAmount(amount?.notional ?? null, fx.rate),
+          entryPrice: convertAmount(averageEntry?.toFixed() ?? null, fx.rate),
+          costBasis: convertAmount(basis?.toFixed() ?? null, fx.rate),
+          fee: convertAmount(event.fee, event.feeAsset && event.feeAsset !== event.asset
+            ? selectRate(rates, event.feeAsset, query.currency!, query.translation ? fxAsOf : event.timestamp, { ...preference, mode: query.translation ? query.rateEvidenceMode : 'knowledge' }).rate : fx.rate),
         } : null
         return [{ id: event.economicId, at: event.timestamp, venue: event.venue, account: event.account, asset: event.asset, reporting, liquidityRole,
           market: instrument?.market ?? null, event: instrument?.event ?? null, outcome: instrument?.outcome ?? null,
           title: instrument?.title ?? null, category: classification.category, classification, region: classification.region.value,
           subcategory: classification.subcategory, contractType: classification.contractType,
           instrument: event.instrument, quantity: quantity.toFixed(),
-          executionNotional: notional ?? quantity.mul(event.price!).toFixed(),
-          notionalBasis: event.verifiedNotional ? 'verified' : event.declaredNotional ? 'user_declared' : 'quantity_times_price',
+          executionNotional: amount?.notional ?? null,
+          notionalBasis: amount?.notional == null ? 'unavailable'
+            : amount.evidence === 'hypothetical' ? 'hypothetical'
+              : event.verifiedNotional ? 'verified' : event.declaredNotional ? 'user_declared' : 'quantity_times_price',
           posted: Boolean(leg), fee: leg?.feeEffect?.amount ?? null, realized: leg?.realized ?? null,
           costBasis: basis?.toFixed() ?? null, basisPerContract: unitBasis?.toFixed() ?? null, entryBasisBand, positionSizeBand: exitQuantityBand, exitQuantityBand,
           positionSizeBeforeExit: positionSize?.toFixed() ?? null, preExitPositionSizeBand: positionSize ? sizeBand(positionSize) : null,
@@ -1227,7 +1328,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           averageEntryExecutionPrice: averageEntry?.toFixed() ?? null, entryExecutionPriceBand: priceBand(averageEntry),
           meanAcquisitionAgeMs: duration?.toFixed() ?? null, holdingDurationBand,
           realizedReturn: basis?.gt(0) && leg?.realized != null ? new AnalyticalDecimal(leg.realized).div(basis).toFixed() : null }]
-      }).sort((a, b) => b.at.localeCompare(a.at) || a.id.localeCompare(b.id))
+      }).filter((row) => query.groupMissing ? row[query.groupBy] === null : query.groupId === undefined || row[query.groupBy] === query.groupId).sort((a, b) => b.at.localeCompare(a.at) || a.id.localeCompare(b.id))
       const groups = new Map<string, { id: string | null; secondaryId: string | null; rows: typeof rows }>()
       for (const row of rows) {
         const id = row[query.groupBy], secondaryId = query.secondaryGroupBy ? row[query.secondaryGroupBy] : null
@@ -1237,6 +1338,11 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         groups.set(key, group)
       }
       const net = (row: typeof rows[number]) => query.currency ? row.reporting?.netRealized ?? null : row.realized
+      if (query.order === 'net_ascending') rows.sort((a, b) => {
+        const left = net(a), right = net(b)
+        if (left === null || right === null) return Number(left === null) - Number(right === null)
+        return new AnalyticalDecimal(left).cmp(right)
+      })
       const gross = (row: typeof rows[number]) => query.currency ? row.reporting?.grossRealized ?? null : row.grossRealized
       const ranked = rows.filter((row) => net(row) !== null)
         .sort((left, right) => new AnalyticalDecimal(net(right)!).cmp(net(left)!) || left.id.localeCompare(right.id))
@@ -1248,7 +1354,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         activity.set(day, (activity.get(day) ?? 0) + 1)
       }
       return { from, asOf, asset: query.asset ?? null, reportingCurrency: query.currency ?? null,
-        reportingMethodology: query.currency ? 'exit_timestamp_translation_of_native_realized_pnl' : null, methodology: 'posted_weighted_average_exit_fills', groupBy: query.groupBy,
+        reportingMethodology: query.currency ? query.translation ? 'cutoff_translation_of_native_realized_pnl' : 'exit_timestamp_translation_of_native_realized_pnl' : null, methodology: 'posted_weighted_average_exit_fills', groupBy: query.groupBy,
         secondaryGroupBy: query.secondaryGroupBy ?? null,
         holdingDuration: { methodology: 'quantity_weighted_acquisition_age_under_proportional_inventory_release',
           available: rows.filter((row) => row.meanAcquisitionAgeMs !== null).length,
@@ -1256,6 +1362,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         cohortBoundaries: 'inclusive_lower_exclusive_upper',
         evidenceRevision: selected.context.evidenceRevision, availability: input.truncated ? 'work_limit' : 'available_evidence',
         distribution: { basis: 'net_realized_exit_fills', gains: gains.length, losses: losses.length,
+          winRate: ranked.length ? new AnalyticalDecimal(gains.length).div(ranked.length).toFixed() : null,
           breakeven: ranked.length - gains.length - losses.length, unavailable: rows.length - ranked.length },
         largestGains: gains.slice(0, 5), largestLosses: losses.slice(-5).reverse(),
         dailyExitActivity: [...activity].sort(([left], [right]) => left.localeCompare(right)).map(([day, exits]) => ({ day, exits })),
@@ -1266,13 +1373,15 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         },
         categoryCoverage: { labeled: rows.filter((row) => row.category !== null).length,
           unlabeled: rows.filter((row) => row.category === null).length },
+        totalNetRealized: rows.length && !input.truncated && rows.every((row) => net(row) !== null)
+          ? rows.reduce((total, row) => total.plus(net(row)!), new AnalyticalDecimal(0)).toFixed() : null,
         sampleCount: rows.length, postedCount: rows.filter((row) => row.posted).length,
         missingBasis: rows.filter((row) => row.costBasis === null).length, missingFee: rows.filter((row) => row.fee === null).length,
         groups: [...groups.values()].map(({ id, secondaryId, rows: group }) => {
           const eligible = group.filter((row) => net(row) !== null)
           const eligibleGross = group.filter((row) => gross(row) !== null)
           const wins = eligible.filter((row) => new AnalyticalDecimal(net(row)!).gt(0)).length
-          return { id, secondaryId, sampleCount: group.length, eligibleCount: eligible.length, winningCount: wins,
+          return { id, secondaryId, title: query.groupBy === 'market' ? group[0]?.title : null, venue: group[0]?.venue, sampleCount: group.length, eligibleCount: eligible.length, winningCount: wins,
             excludedCount: group.length - eligible.length, winRate: eligible.length ? new AnalyticalDecimal(wins).div(eligible.length).toFixed() : null,
             knownGrossRealized: eligibleGross.length ? eligibleGross.reduce((total, row) => total.plus(gross(row)!), new AnalyticalDecimal(0)).toFixed() : null,
             eligibleGrossCount: eligibleGross.length,
@@ -1280,6 +1389,610 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         }),
         pagination: { offset: query.offset, limit: query.limit, total: rows.length },
         items: rows.slice(query.offset, query.offset + query.limit) }
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+  })
+
+  /** Reporting-currency translation at each posting's own time, with the user's reference preference. */
+  async function translator(tx: AccountingRead, principalId: string, currency: string | undefined, from: string, through: string, assets: string[], times: string[], fxCutoff?: string, mode: z.infer<typeof fxEvidenceMode> = 'knowledge'): Promise<Translate | undefined> {
+    if (!currency) return undefined
+    const [preference] = await tx.select({ fiatSource: users.fiatReferenceSource, stablecoinSource: users.stablecoinReferenceSource })
+      .from(users).where(eq(users.id, principalId)).limit(1)
+    const rates = times.length ? await loadFx(tx, fxCutoff ?? from, fxCutoff ?? through, { assets: [...new Set(assets)], currency, mode, cutoffs: fxAnchors(fxCutoff ? [fxCutoff] : times) }) : []
+    return (asset, at, amount) => {
+      if (amount === null) return null
+      const fx = selectRate(rates, asset, currency, fxCutoff ?? at, { ...preference, mode })
+      return convertAmount(amount, fx.rate)
+    }
+  }
+  /** Catalog identity of instruments that belong to the owner's recorded evidence. */
+  async function instrumentIdentity(tx: AccountingRead, evidence: Evidence[], asOf: string, ids: string[]) {
+    const keys = canonicalInstrumentKeys(evidence, asOf)
+    const known = [...new Set(ids)].filter((id) => z.uuid().safeParse(id).success)
+    const rows = known.length ? await tx.select({ id: instruments.id, market: markets.id, event: markets.eventId, title: markets.title,
+      outcome: instruments.outcomeType, category: markets.category, venue: markets.providerCode, asset: instruments.settlementAssetCode,
+      marketExternalId: markets.externalId, instrumentExternalId: instruments.externalId })
+      .from(instruments).innerJoin(markets, eq(markets.id, instruments.marketId)).where(inArray(instruments.id, known)) : []
+    return { keys, byId: new Map(rows.map((row) => [row.id, row])) }
+  }
+
+  async function executionUnits(tx: AccountingRead, identity: Awaited<ReturnType<typeof instrumentIdentity>>,
+    capture: Awaited<ReturnType<typeof loadEvidence>>['demoCapture'], asOf: string): Promise<UnitVerified> {
+    const ids = [...new Set([...identity.byId.values()].map((row) => row.market))]
+    const reviews = ids.length ? await tx.select().from(reviewedBinaryRules)
+      .where(and(inArray(reviewedBinaryRules.marketId, ids), lte(reviewedBinaryRules.reviewedAt, new Date(asOf)))) : []
+    const qualifies = new Set(reviews.flatMap((rule) => [rule.yesInstrumentId, rule.noInstrumentId].map((id) => JSON.stringify([id, rule.assetCode]))))
+    if (capture) {
+      // Sample trades use the capture's synthetic one-unit binary contract, including for markets still open.
+      const prefix = 'simulation:' + (capture.catalogRevision ?? capture.revision) + ':'
+      const manifest = new Map(capture.dataset.markets.map((row) => [JSON.stringify([row.provider, prefix + row.nativeMarket]), row]))
+      for (const row of identity.byId.values()) {
+        const market = manifest.get(JSON.stringify([row.venue, row.marketExternalId]))
+        if (market && market.asset === row.asset && market.outcomes.some((leg) =>
+          prefix + leg.instrument === row.instrumentExternalId && leg.name.toLowerCase() === row.outcome)) {
+          qualifies.add(JSON.stringify([row.id, row.asset]))
+        }
+      }
+    }
+    return (row) => {
+      if (!row.instrument || !identity.keys.has(instrumentKey(row, row.instrument))) return false
+      const entry = identity.byId.get(row.instrument)
+      return entry?.venue === row.venue && qualifies.has(JSON.stringify([row.instrument, row.asset]))
+    }
+  }
+
+  /** One replay and episode analysis per shared evidence snapshot and scope: paging, sorting, searching, the calendar
+   *  and day drill-down reuse it instead of replaying the ledger again. Keyed on the shared evidence object, so it is
+   *  dropped as soon as the evidence changes. */
+  const episodeAnalyses = new WeakMap<object, Map<string, Promise<EpisodeAnalysis>>>()
+  const tradingProjections = new WeakMap<object, Map<string, ReturnType<typeof prepareHistoricalProjection>>>()
+  type EpisodeAnalysis = Awaited<ReturnType<typeof analyzeEpisodes>>
+  async function analyzeEpisodes(tx: AccountingRead, input: Awaited<ReturnType<typeof loadEvidence>>, accounts: NonNullable<ReturnType<typeof selectAccounts>>,
+    asOf: string, asset: string | undefined, venue: string | undefined) {
+    const selected = analyticalContext(input, accounts, asOf, asset ?? '', venue)
+    const state = replayAccounting(selected.evidence, asOf)
+    const identity = await instrumentIdentity(tx, selected.evidence, asOf, [...new Set(state.events.flatMap((row) => row.instrument ? [row.instrument] : []))])
+    const unit = await executionUnits(tx, identity, input.demoCapture, asOf)
+    const episodes = positionEpisodes(state, selected.evidence, unit).filter((row) => !asset || row.asset === asset)
+    const describe = (row: { venue: string; account: string; asset: string; instrument: string | null }) => {
+      if (!row.instrument || !identity.keys.has(instrumentKey(row, row.instrument))) return null
+      const known = identity.byId.get(row.instrument)
+      return known?.venue === row.venue && known.asset === row.asset ? known : null
+    }
+    return { selected, state, unit, episodes, identity, describe, membership: episodeMembership(state, episodes) }
+  }
+  async function episodeScope(tx: AccountingRead, portfolioId: string, asOf: string, query: { accounts?: string | undefined; venue?: string | undefined; asset?: string | undefined }, retrospective = false) {
+    const input = await loadEvidence(portfolioId, asOf, undefined, tx, undefined, query.accounts?.split(','), undefined, retrospective)
+    const accounts = selectAccounts(input, query.accounts, query.venue)
+    if (!accounts) return { error: 'invalid_analytics_scope' as const }
+    if (input.truncated || input.tracking.truncated) return { error: 'analytics_replay_limit' as const }
+    const scopeKey = keyOf([asOf, accounts, query.venue ?? null, query.asset ?? null])
+    const byScope = episodeAnalyses.get(input) ?? new Map<string, Promise<EpisodeAnalysis>>()
+    episodeAnalyses.set(input, byScope)
+    let analysis = byScope.get(scopeKey)
+    if (!analysis) {
+      analysis = analyzeEpisodes(tx, input, accounts, asOf, query.asset, query.venue)
+      analysis.catch(() => byScope.delete(scopeKey))
+      if (byScope.size > 32) byScope.delete(byScope.keys().next().value!)
+      byScope.set(scopeKey, analysis)
+    }
+    return { analysis: await analysis }
+  }
+
+  const episodeSort = z.enum(['closedAt', 'openedAt', 'netRealized', 'returnOnCost', 'duration'])
+  const episodeQuery = analyticsQuery.extend({ netSeries: z.literal('daily').optional(), reconcile: z.literal('instrument').optional(), valuationEvidenceMode: fxEvidenceMode.default('knowledge'), translation: z.literal('cutoff').optional(), fxAsOf: tradingFxClock, rateEvidenceMode: fxEvidenceMode.default('knowledge'), asset: analyticsQuery.shape.asset.optional(), currency: reportingCurrency.optional(), from: z.iso.datetime({ offset: true }),
+    status: z.enum(['closed', 'open', 'all']).default('closed'), settlement: z.enum(['exit', 'settlement', 'pending_payout']).optional(),
+    result: z.enum(['profitable', 'losing', 'breakeven', 'excluded']).optional(),
+    search: z.string().trim().min(1).max(120).optional(), instrument: z.uuid().optional(), account: z.string().min(1).max(160).optional(),
+    sort: episodeSort.default('closedAt'), direction: z.enum(['asc', 'desc']).default('desc'),
+    view: z.enum(['all', 'summary', 'items']).default('all'),
+    offset: z.coerce.number().int().min(0).max(10000).default(0), limit: z.coerce.number().int().min(1).max(100).default(25) }).strict()
+  type EpisodeQuery = z.infer<typeof episodeQuery>
+
+  /** The filtered, sorted episode population of one request. Monetary sorts compare exact decimals in one
+   *  denomination: the selected settlement asset, or the reporting currency at each close for the whole portfolio. A
+   *  value that can't be stated in that denomination sorts last. */
+  function episodeList(analysis: EpisodeAnalysis, query: EpisodeQuery, from: string, asOf: string, translate: Translate | undefined) {
+    const closed = analysis.episodes.filter((row) => row.status === 'closed' && row.closedAt! > from && row.closedAt! <= asOf)
+    const open = analysis.episodes.filter((row) => row.status === 'open')
+    const result = (row: Episode) => row.eligibility !== 'eligible' || row.netRealized === null ? 'excluded' : new AnalyticalDecimal(row.netRealized).gt(0) ? 'profitable' : new AnalyticalDecimal(row.netRealized).lt(0) ? 'losing' : 'breakeven'
+    const needle = query.search?.toLowerCase()
+    const population = (query.status === 'closed' ? closed : query.status === 'open' ? open : [...closed, ...open]).filter((row) =>
+      (!query.instrument || row.instrument === query.instrument) && (!query.account || row.account === query.account)
+      && (!query.settlement || (query.settlement === 'pending_payout' ? row.settlement.status === 'pending_payout' : row.closing === query.settlement))
+      && (!query.result || (row.status === 'closed' && result(row) === query.result))
+      && (!needle || (analysis.describe(row)?.title ?? '').toLowerCase().includes(needle)))
+    const whole = !query.asset
+    const money = (row: Episode, value: string | null) => value === null ? null : whole ? (translate && row.closedAt ? translate(row.asset, row.closedAt, value) : null) : value
+    const key = (row: Episode): string | null => query.sort === 'closedAt' ? (row.closedAt ? String(Date.parse(row.closedAt)) : null) : query.sort === 'openedAt' ? String(Date.parse(row.openedAt))
+      : query.sort === 'netRealized' ? money(row, row.netRealized) : query.sort === 'returnOnCost' ? row.returnOnCost : row.durationMs
+    const sign = query.direction === 'asc' ? 1 : -1
+    const keyed = population.map((row) => ({ row, key: key(row) }))
+    keyed.sort((left, right) => {
+      if (left.key === null || right.key === null) return left.key === right.key ? left.row.id.localeCompare(right.row.id) : left.key === null ? 1 : -1
+      return new AnalyticalDecimal(left.key).cmp(right.key) * sign || left.row.id.localeCompare(right.row.id)
+    })
+    return { closed, open, sorted: keyed.map((entry) => entry.row), monetarySort: query.sort === 'netRealized' ? (whole ? (translate ? query.translation ? 'reporting_currency_at_cutoff' : 'reporting_currency_at_close' : 'unavailable_without_one_denomination') : 'settlement_asset') : null }
+  }
+
+  app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/position-episodes', {
+    schema: { ...auth, tags: ['analytics'], summary: 'Read execution activity, position episodes and closed-episode statistics', params: portfolioParams },
+    config: { rateLimit: { max: 30, timeWindow: '1 minute', hook: 'preHandler' } },
+  }, async (request, reply) => {
+    const { portfolioId } = request.params
+    if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
+    const parsed = episodeQuery.safeParse(request.query)
+    if (!parsed.success || Date.parse(parsed.data.from) >= Date.parse(parsed.data.asOf) || Date.parse(parsed.data.asOf) > Date.now()) {
+      return reply.code(422).send({ error: { code: 'invalid_episode_scope' } })
+    }
+    const query = parsed.data
+    const from = new Date(query.from).toISOString(), asOf = new Date(query.asOf).toISOString()
+    const fxAsOf = query.fxAsOf ? new Date(query.fxAsOf).toISOString() : asOf
+    return database.transaction(async (tx) => {
+      const retrospective = !!query.translation && query.view !== 'items' && query.valuationEvidenceMode === 'retrospective'
+      const scoped = await episodeScope(tx, portfolioId, asOf, query, retrospective)
+      if ('error' in scoped) return reply.code(422).send({ error: { code: scoped.error } })
+      const { analysis } = scoped
+      const { state, describe } = analysis
+      const fills = postedExecutions(state, { from, asOf, asset: query.asset })
+      const closedAll = analysis.episodes.filter((row) => row.status === 'closed' && row.closedAt! > from && row.closedAt! <= asOf)
+      const window = state.events.filter((row) => row.timestamp > from && row.timestamp <= asOf)
+      const tradingAssets = [...new Set(state.events.map((row) => row.asset).concat(state.ledger.map((leg) => leg.asset)))]
+      const translate = await translator(tx, request.principalId!, query.currency, from, asOf,
+        query.translation ? tradingAssets : [...closedAll.map((row) => row.asset), ...window.map((row) => row.asset)], query.translation ? [fxAsOf] : [...closedAll.map((row) => row.closedAt!), ...window.map((row) => row.timestamp)], query.translation ? fxAsOf : undefined, query.translation ? query.rateEvidenceMode : 'knowledge')
+      const list = episodeList(analysis, query, from, asOf, translate)
+      const base = { context: analysis.selected.context, from, asOf, fxAsOf: query.translation ? fxAsOf : null, asset: query.asset ?? null, reportingCurrency: query.currency ?? null }
+      const items = query.view === 'summary' ? null : {
+        sort: { key: query.sort, direction: query.direction, monetary: list.monetarySort },
+        pagination: { total: list.sorted.length, offset: query.offset, limit: query.limit },
+        items: list.sorted.slice(query.offset, query.offset + query.limit).map(({ events: legs, ...row }) => {
+          const known = describe(row)
+          return { ...row, eventCount: legs.length, market: known?.market ?? null, event: known?.event ?? null, title: known?.title ?? null,
+            outcome: known?.outcome ?? null, category: known?.category ?? null,
+            reporting: translate && (query.translation || row.status === 'closed') ? { feeInclusiveAcquisitionCost: query.translation ? translate(row.asset, asOf, row.feeInclusiveAcquisitionCost) : null, netRealized: translate(row.asset, row.closedAt ?? asOf, row.netRealized), methodology: query.translation ? 'native_result_translated_at_cutoff' : 'native_result_translated_at_close' } : null }
+        }) }
+      if (query.view === 'items') return { ...base, ...items }
+      const { closed, open } = list
+      const latestTranslation = query.translation ? translate : undefined
+      const tradingAmounts = latestTranslation ? cumulativeTradingRealized(state, { from, asOf, asset: query.asset, translate: latestTranslation }) : null
+      const unrealized = latestTranslation ? tradingUnrealized(state, query.asset, asOf, latestTranslation) : null
+      let openingUnrealized: string | null = null
+      let openingState: ReturnType<typeof replayAccounting> | null = null
+      if (latestTranslation) {
+        // The closing snapshot only includes the latest shared marks. Openings need
+        // the separate cutoff in the same evidence mode as the closing valuation.
+        const opening = await loadEvidence(portfolioId, from, undefined, tx, undefined, query.accounts?.split(','), undefined, retrospective)
+        if (!opening.truncated && !opening.tracking.truncated) {
+          const openingScope = analyticalContext(opening, analysis.selected.context.accounts, from, query.asset ?? '', query.venue)
+          // The opening is a historical valuation: the documented carry-forward policy (METHODOLOGY "Missing
+          // observations"), the same one the daily points and the Value and Return charts use.
+          openingState = replayAccounting(openingScope.evidence, from, false, { carryForward: true })
+          openingUnrealized = tradingUnrealized(openingState, query.asset, asOf, latestTranslation)
+        }
+      }
+      const unrealizedChange = unrealized !== null && openingUnrealized !== null ? new AnalyticalDecimal(unrealized).minus(openingUnrealized) : null
+      const net = tradingAmounts?.amount != null && tradingAmounts.missing === 0 && unrealizedChange !== null
+        ? unrealizedChange.plus(tradingAmounts.amount).toFixed() : null
+      const netPoints: Array<{ at: string; amount: string | null; carried?: number; lastObserved?: number }> = []
+      const dayMs = 86_400_000
+      if (query.netSeries && latestTranslation && tradingAmounts?.points.length && openingUnrealized !== null
+        && Date.parse(asOf) - Date.parse(from) <= MAX_ANALYTICS_DAYS * dayMs) {
+        const history = await loadEvidence(portfolioId, asOf, undefined, tx, undefined, query.accounts?.split(','), from, retrospective)
+        if (!history.truncated && !history.tracking.truncated) {
+          const accounts = analysis.selected.context.accounts
+          const projectionKey = keyOf([accounts, query.venue ?? null])
+          const projections = tradingProjections.get(history) ?? new Map<string, ReturnType<typeof prepareHistoricalProjection>>()
+          tradingProjections.set(history, projections)
+          let project = projections.get(projectionKey)
+          if (!project) {
+            const scope = analyticalContext(history, accounts, asOf, '', query.venue)
+            project = prepareHistoricalProjection(scope.evidence, { carryForward: true })
+            if (projections.size >= 4) projections.delete(projections.keys().next().value!)
+            projections.set(projectionKey, project)
+          }
+          let realizedIndex = 1
+          let realized = '0'
+          let missing = 0
+          netPoints.push({ at: from, amount: '0' })
+          // Daily closes; a period of up to two days (1D is the trailing 24 hours) uses hourly closes instead, with
+          // realized postings recognized at their own timestamps rather than at the end of their UTC day.
+          const stepMs = Date.parse(asOf) - Date.parse(from) <= 2 * dayMs ? 3_600_000 : dayMs
+          const realizedPoints = stepMs < dayMs ? tradingAmounts.intraday : tradingAmounts.points
+          for (let close = (Math.floor(Date.parse(from) / stepMs) + 1) * stepMs - 1; close < Date.parse(asOf); close += stepMs) {
+            const at = new Date(close).toISOString()
+            if (at <= from) continue
+            while (realizedPoints[realizedIndex] && realizedPoints[realizedIndex]!.at <= at) {
+              const point = realizedPoints[realizedIndex++]!
+              realized = point.amount ?? realized
+              missing = point.missing
+            }
+            const projected = project(at)
+            const mark = missing ? null : tradingUnrealized(projected, query.asset, asOf, latestTranslation)
+            const valuation = markQualification(projected, query.asset)
+            netPoints.push({ at, amount: mark === null ? null : new AnalyticalDecimal(mark).minus(openingUnrealized).plus(realized).toFixed(),
+              ...(valuation.carried || valuation.lastObserved ? { carried: valuation.carried, lastObserved: valuation.lastObserved } : {}) })
+          }
+          netPoints.push({ at: asOf, amount: net })
+        }
+      }
+      // Opt-in reconciliation of the period Net P&L (realized + ending unrealized − opening unrealized), per instrument
+      // and per realized posting, from the same states and translation the totals use.
+      const holdingRows = (snapshot: ReturnType<typeof replayAccounting> | null) => latestTranslation && snapshot ? snapshot.holdings
+        .filter((row) => (!query.asset || row.asset === query.asset) && new Decimal(row.quantity).gt(0)).map((row) => ({
+          instrument: row.instrument, account: row.account, asset: row.asset, quantity: row.quantity, basis: row.basis, mark: row.mark,
+          markAt: row.markAt, reference: row.marketReference ? { source: row.marketReference.source, method: row.marketReference.method } : null,
+          qualification: row.valuationQualification, netUnrealized: row.trackedPerformance.netUnrealized,
+          reporting: latestTranslation(row.asset, asOf, row.trackedPerformance.netUnrealized) })) : null
+      const reconciliation = query.reconcile && latestTranslation ? {
+        formula: 'net = realized + ending_unrealized - opening_unrealized',
+        opening: holdingRows(openingState), ending: holdingRows(state),
+        realized: realizedPostings(state, { from: new Date(Date.parse(from) + 1).toISOString(), through: asOf, asset: query.asset, tradingOnly: true })
+          .filter((posting) => posting.kind !== 'execution').map((posting) => ({ at: posting.event.timestamp, type: posting.event.type,
+            instrument: posting.leg.instrument ?? null, asset: posting.leg.asset, realized: posting.realized,
+            reporting: latestTranslation(posting.leg.asset, asOf, posting.realized) })),
+      } : null
+      const omitIntraday = ({ intraday: _intraday, ...rest }: NonNullable<typeof tradingAmounts>) => rest
+      const tradingRealized = tradingAmounts && {
+        ...(reconciliation ? { reconciliation } : {}),
+        ...omitIntraday(tradingAmounts), valuationEvidenceMode: retrospective ? 'retrospective' : 'knowledge',
+        unrealized, unrealizedChange: unrealizedChange?.toFixed() ?? null, net, netPoints, netCalendar: tradingNetCalendar(netPoints),
+      }
+      const direction = directionalEpisodeStatistics(closed)
+      const activity = executionActivity(state, analysis.selected.evidence, { from, asOf, asset: query.asset, translate, unit: analysis.unit })
+      const reportingAmount = (key: 'total' | 'buy' | 'sell') => {
+        const measured = activity.flatMap((row) => row.reporting?.[key] ?? [])
+        return measured.length ? measured.reduce((sum, amount) => sum.plus(amount), new AnalyticalDecimal(0)).toFixed() : null
+      }
+      const reportingVolume = translate ? {
+        total: reportingAmount('total'),
+        complete: activity.every((row) => !row.executions || row.reporting?.completeness === 'complete'),
+        sides: Object.fromEntries((['buy', 'sell'] as const).map((key) => {
+          const counts = activity.flatMap((row) => row.reporting?.sides[key] ?? [])
+          const measured = counts.reduce((sum, row) => sum + row.measuredExecutions, 0)
+          const missing = counts.reduce((sum, row) => sum + row.unavailableExecutions, 0)
+          return [key, { amount: !measured && missing ? null : reportingAmount(key), complete: missing === 0 }]
+        })),
+      } : null
+      const dates = executionDates(state, { from, asOf, asset: query.asset })
+      const completeHistory = (asset?: string) => {
+        const cash = state.cash.filter((row) => !asset || row.asset === asset)
+        return cash.length > 0 && cash.every((row) => ['user_declared_complete', 'simulated_ledger_complete'].includes(row.historyCoverage))
+      }
+      const statistics = [...new Set(closed.map((row) => row.asset))].sort().map((asset) => ({ asset, ...episodeStatistics(closed.filter((row) => row.asset === asset)
+        .map((episode) => ({ episode, net: episode.netRealized, gross: episode.grossRealized, cost: episode.feeInclusiveAcquisitionCost, fees: episode.fees })), completeHistory(asset)) }))
+      const converted = translate ? closed.map((episode) => {
+        const at = episode.closedAt!
+        const net = translate(episode.asset, at, episode.netRealized)
+        return { episode, net, gross: translate(episode.asset, at, episode.grossRealized),
+          cost: translate(episode.asset, at, episode.feeInclusiveAcquisitionCost), fees: translate(episode.asset, at, episode.fees), missing: episode.netRealized !== null && net === null }
+      }) : null
+      const missingReference = converted?.filter((row) => row.missing).length ?? 0
+      const reporting = converted ? { currency: query.currency!,
+        // Native episode results stated in the reporting currency at the close: not a reporting-currency return including FX moves.
+        methodology: query.translation ? 'native_episode_results_translated_at_cutoff' : 'native_episode_results_translated_at_close', missingReference, completeness: missingReference ? 'known_subtotal' : 'complete',
+        statistics: episodeStatistics(converted.map((row) => row.missing ? { ...row, net: null, episode: { ...row.episode, eligibility: 'reporting_reference_missing' as const } } : row), completeHistory(query.asset)) } : null
+      // Day statistics over the same period and scope, from complete realized days.
+      const days = dailyRealized(state, { from: new Date(Date.parse(from) + 1).toISOString(), through: asOf, asset: query.asset, translate, tradingOnly: !!query.translation })
+      const dayStatistics = {
+        byAsset: [...new Set(days.flatMap((row) => row.assets.map((entry) => entry.asset)))].sort().map((asset) => ({ asset,
+          ...realizedDayStatistics(days.flatMap(({ day, assets }) => assets.filter((entry) => entry.asset === asset)
+            .map((entry) => ({ day, value: entry.netRealized, state: entry.status }))),
+          executionDates(state, { from, asOf, asset }), from, asOf) })),
+        reporting: translate ? { currency: query.currency!, methodology: query.translation ? 'postings_translated_at_cutoff' : 'postings_translated_at_their_own_time',
+          ...realizedDayStatistics(days.flatMap(({ day, reporting }) => reporting ? [{ day, value: reporting.netRealized,
+            state: !reporting.postings ? 'executions_without_realization' : reporting.missing ? 'incomplete' : 'complete' }] : []), dates, from, asOf) } : null,
+      }
+      const markets = new Set<string>(), events = new Set<string>()
+      for (const row of fills) {
+        const known = describe(row)
+        if (known) { markets.add(known.market); events.add(known.event) }
+      }
+      return { ...base,
+        definitions: { episode: 'zero_to_positive_inventory_until_zero_per_venue_account_settlement_asset_instrument', period: 'episodes_closed_after_from_through_as_of',
+          result: 'net_realized_after_fees', winRate: 'profitable_over_eligible_including_breakeven', profitFactor: 'sum_of_gains_over_absolute_sum_of_losses',
+          expectancy: 'net_result_per_eligible_episode', duration: 'recorded_opening_to_closing', dayWinRate: 'profitable_over_financially_complete_observed_day_results_including_partial_days_and_breakeven',
+          activeTradingDays: 'distinct_utc_dates_with_a_posted_buy_or_sell_across_settlement_assets' },
+        activity: { executions: activity, reportingVolume, activeTradingDays: dates.length, distinctMarkets: markets.size, distinctEvents: events.size, eventIdentity: 'venue_catalog_event',
+          distinctInstruments: new Set(fills.flatMap((row) => row.instrument ? [JSON.stringify([row.venue, row.instrument])] : [])).size },
+        statistics, reporting, direction, tradingRealized, days: dayStatistics,
+        openEpisodes: open.length,
+        historyCoverage: { declaredComplete: closed.filter((row) => row.history === 'declared_complete').length, notDeclared: closed.filter((row) => row.history === 'not_declared').length },
+        ...(items ?? { pagination: null, items: [] }) }
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+  })
+
+  /** The whole filtered episode population as CSV (bounded), in the request's scope and filters. */
+  app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/position-episodes/export', {
+    schema: { ...auth, tags: ['analytics'], summary: 'Export the filtered position episodes as CSV', params: portfolioParams },
+    config: { rateLimit: { max: 6, timeWindow: '1 minute', hook: 'preHandler' } },
+  }, async (request, reply) => {
+    const { portfolioId } = request.params
+    if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
+    const parsed = episodeQuery.omit({ offset: true, limit: true, view: true }).safeParse(request.query)
+    if (!parsed.success || Date.parse(parsed.data.from) >= Date.parse(parsed.data.asOf) || Date.parse(parsed.data.asOf) > Date.now()) {
+      return reply.code(422).send({ error: { code: 'invalid_episode_scope' } })
+    }
+    const query = { ...parsed.data, offset: 0, limit: 100, view: 'items' as const }
+    const from = new Date(query.from).toISOString(), asOf = new Date(query.asOf).toISOString()
+    const fxAsOf = query.fxAsOf ? new Date(query.fxAsOf).toISOString() : asOf
+    return database.transaction(async (tx) => {
+      const scoped = await episodeScope(tx, portfolioId, asOf, query)
+      if ('error' in scoped) return reply.code(422).send({ error: { code: scoped.error } })
+      const { analysis } = scoped
+      const [metadata] = await tx.select({ paper: portfolios.paper, sample: sql<boolean>`${portfolios.demo} is not null` })
+        .from(portfolios).where(eq(portfolios.id, portfolioId)).limit(1)
+      const mode = metadata?.paper ? 'paper' : metadata?.sample ? 'sample' : 'actual'
+      const closedAll = analysis.episodes.filter((row) => row.status === 'closed' && row.closedAt! > from && row.closedAt! <= asOf)
+      const translate = await translator(tx, request.principalId!, query.currency, from, asOf, closedAll.map((row) => row.asset), closedAll.map((row) => row.closedAt!), query.translation ? fxAsOf : undefined, query.translation ? query.rateEvidenceMode : 'knowledge')
+      const { sorted } = episodeList(analysis, query, from, asOf, translate)
+      if (sorted.length > 5000) return reply.code(422).send({ error: { code: 'episode_export_limit', limit: 5000, total: sorted.length } })
+      const columns = ['episode_id', 'platform', 'account', 'market', 'outcome', 'event_id', 'market_id', 'instrument_id', 'settlement_asset', 'status', 'opening', 'opened_at', 'closed_at', 'closing',
+        'acquired_quantity', 'released_quantity', 'acquisition_cost_before_fees', 'acquisition_fees', 'acquisition_cost_with_fees', 'exit_fees', 'exit_proceeds',
+        'gross_realized', 'net_realized', 'return_on_cost', 'holding_period_hours', 'settlement_status', 'payout_due', 'payout_paid', 'eligibility', 'history_coverage', 'amount_evidence',
+        ...(translate && !query.translation ? [`net_realized_${query.currency}_at_close`] : [])]
+      if (query.translation && query.currency) columns[8] = 'reporting_currency'
+      const rows = sorted.map((row) => {
+        const known = analysis.describe(row)
+        const amount = (value: string | null) => query.translation && query.currency ? translate?.(row.asset, asOf, value) ?? null : value
+        return [csvText(row.id), csvText(row.venue), csvText(row.account), csvText(known?.title), csvText(known?.outcome),
+          csvText(known?.event), csvText(known?.market), csvText(row.instrument), csvText(query.translation && query.currency ? query.currency : row.asset), csvText(row.status),
+          csvText(row.opening), csvText(row.openedAt), csvText(row.closedAt), csvText(row.closing),
+          ...[row.acquiredQuantity, row.releasedQuantity, ...[row.grossAcquisitionCost, row.acquisitionFees, row.feeInclusiveAcquisitionCost,
+            row.exitFees, row.exitProceeds, row.grossRealized, row.netRealized].map(amount), row.returnOnCost,
+            row.durationMs === null ? null : new AnalyticalDecimal(row.durationMs).div(3_600_000).toDecimalPlaces(2).toFixed()].map(csvNumber),
+          csvText(row.settlement.status), csvNumber(amount(row.settlement.entitled)), csvNumber(amount(row.settlement.paid)), csvText(row.eligibility),
+          csvText(row.history), csvText(row.amountEvidence.join(' ')),
+          ...(translate && !query.translation ? [csvNumber(row.closedAt ? translate(row.asset, row.closedAt, row.netRealized) : null)] : [])].join(',')
+      })
+      const disclosure = mode === 'sample' ? '# Sample portfolio: hypothetical executions' : mode === 'paper' ? '# Paper portfolio: hypothetical executions' : null
+      return { filename: `scevia-closed-positions-${new Date(Date.parse(from) + 1).toISOString().slice(0, 10)}-to-${asOf.slice(0, 10)}.csv`,
+        rows: sorted.length, mode, hypothetical: mode !== 'actual',
+        csv: [...(disclosure ? [disclosure] : []), columns.join(','), ...rows].join('\n') + '\n' }
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+  })
+
+  const calendarQuery = analyticsQuery.extend({ translation: z.literal('cutoff').optional(), fxAsOf: tradingFxClock, rateEvidenceMode: fxEvidenceMode.default('knowledge'), asset: analyticsQuery.shape.asset.optional(), currency: reportingCurrency.optional(),
+    from: z.iso.datetime({ offset: true }).optional(), through: z.iso.datetime({ offset: true }).optional() })
+  app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/realized-periods', {
+    schema: { ...auth, tags: ['analytics'], summary: 'Read bounded UTC monthly or annual realized results', params: portfolioParams },
+    config: { rateLimit: { max: 30, timeWindow: '1 minute', hook: 'preHandler' } },
+  }, async (request, reply) => {
+    const { portfolioId } = request.params
+    if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
+    const parsed = calendarQuery.extend({ from: z.iso.datetime({ offset: true }), group: z.enum(['week', 'month', 'year']) }).strict().safeParse(request.query)
+    if (!parsed.success) return reply.code(422).send({ error: { code: 'invalid_calendar_scope' } })
+    const query = parsed.data
+    const asOf = new Date(query.asOf).toISOString()
+    const fxAsOf = query.fxAsOf ? new Date(query.fxAsOf).toISOString() : asOf
+    const through = query.through ? new Date(query.through).toISOString() : asOf
+    const from = new Date(query.from).toISOString()
+    const start = new Date(Date.parse(from) + 1).toISOString()
+    const span = Date.parse(through) - Date.parse(from)
+    if (through > asOf || span <= 0 || span > MAX_ANALYTICS_DAYS * 86_400_000 || Date.parse(asOf) > Date.now()) {
+      return reply.code(422).send({ error: { code: 'invalid_calendar_scope' } })
+    }
+    return database.transaction(async (tx) => {
+      const scoped = await episodeScope(tx, portfolioId, asOf, query)
+      if ('error' in scoped) return reply.code(422).send({ error: { code: scoped.error } })
+      const { state } = scoped.analysis
+      const byMonth = new Map<string, typeof state.events>()
+      for (const row of state.events) {
+        if (row.timestamp < start || row.timestamp > through) continue
+        const month = row.timestamp.slice(0, 7)
+        const entries = byMonth.get(month)
+        if (entries) entries.push(row)
+        else byMonth.set(month, [row])
+      }
+      const translations = new Map<string, Translate>()
+      // The FX read itself is bounded to a year. Use the same month-sized windows as the calendar,
+      // while sharing a single ledger replay and evidence snapshot across the response.
+      if (query.currency && !query.translation) for (const [month, entries] of byMonth) {
+        const [y, m] = month.split('-').map(Number) as [number, number]
+        const floor = `${month}-01T00:00:00.000Z`
+        const ceiling = new Date(Date.UTC(y, m, 1) - 1).toISOString()
+        const convert = await translator(tx, request.principalId!, query.currency, floor < start ? start : floor,
+          ceiling > through ? through : ceiling, entries.map((row) => row.asset), entries.map((row) => row.timestamp))
+        if (convert) translations.set(month, convert)
+      }
+      const translate: Translate | undefined = query.translation
+        ? await translator(tx, request.principalId!, query.currency, fxAsOf, fxAsOf, state.ledger.map((row) => row.asset), [fxAsOf], fxAsOf, query.rateEvidenceMode)
+        : query.currency ? (asset, at, amount) =>
+        translations.get(at.slice(0, 7))?.(asset, at, amount) ?? null : undefined
+      const days = dailyRealized(state, { from: start, through, asset: query.asset, translate, tradingOnly: !!query.translation })
+      type Total = ReturnType<typeof realizedTotal>
+      type CalendarAmounts = { period: string; totals: ({ asset: string } & Pick<Total, 'postings' | 'missing' | 'knownSubtotal'>)[]; reporting: Total | null }
+      const group = (rows: readonly CalendarAmounts[], key: (period: string) => string) => {
+        type Bucket = { totals: Map<string, CalendarAmounts['totals']>; reporting: Total[] }
+        const periods = new Map<string, Bucket>()
+        for (const row of rows) {
+          const period = key(row.period)
+          const bucket: Bucket = periods.get(period) ?? { totals: new Map(), reporting: [] }
+          periods.set(period, bucket)
+          if (row.reporting) bucket.reporting.push(row.reporting)
+          for (const total of row.totals) {
+            const entries = bucket.totals.get(total.asset)
+            if (entries) entries.push(total)
+            else bucket.totals.set(total.asset, [total])
+          }
+        }
+        return [...periods].map(([period, bucket]) => ({ period,
+          totals: [...bucket.totals].sort(([a], [b]) => a.localeCompare(b)).map(([asset, entries]) => ({ asset, ...realizedTotal(entries) })),
+          reporting: translate ? realizedTotal(bucket.reporting) : null }))
+      }
+      const daily = days.map((row) => ({
+        period: row.day, totals: row.assets.map((entry) => ({ ...entry, missing: entry.unknownPostings })), reporting: row.reporting,
+      }))
+      const months = query.group === 'week' ? [] : group(daily, (day) => day.slice(0, 7))
+      const items = query.group === 'week' ? group(daily, mondayUtc)
+        : query.group === 'month' ? months : group(months, (month) => month.slice(0, 4))
+      return { items, from, through, asOf }
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+  })
+
+  app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/realized-calendar', {
+    schema: { ...auth, tags: ['analytics'], summary: 'Read daily realized results for one UTC month within the analysis period', params: portfolioParams },
+    config: { rateLimit: { max: 30, timeWindow: '1 minute', hook: 'preHandler' } },
+  }, async (request, reply) => {
+    const { portfolioId } = request.params
+    if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
+    const parsed = calendarQuery.extend({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/) }).strict().safeParse(request.query)
+    if (!parsed.success || Date.parse(parsed.data.asOf) > Date.now()) return reply.code(422).send({ error: { code: 'invalid_calendar_scope' } })
+    const query = parsed.data
+    const asOf = new Date(query.asOf).toISOString()
+    const fxAsOf = query.fxAsOf ? new Date(query.fxAsOf).toISOString() : asOf
+    const cutoff = query.through ? new Date(query.through).toISOString() : asOf
+    const periodFrom = query.from ? new Date(query.from).toISOString() : null
+    const [year, month] = query.month.split('-').map(Number) as [number, number]
+    const monthStart = new Date(Date.UTC(year, month - 1, 1)).toISOString()
+    const end = new Date(Date.UTC(year, month, 1) - 1).toISOString()
+    // The analysis period bounds the calendar: (from, asOf], on UTC days.
+    const start = periodFrom && periodFrom >= monthStart ? new Date(Date.parse(periodFrom) + 1).toISOString() : monthStart
+    if (cutoff > asOf || start > cutoff || (periodFrom && end <= periodFrom)) return reply.code(422).send({ error: { code: 'invalid_calendar_scope' } })
+    const through = end < cutoff ? end : cutoff
+    return database.transaction(async (tx) => {
+      const scoped = await episodeScope(tx, portfolioId, asOf, query)
+      if ('error' in scoped) return reply.code(422).send({ error: { code: scoped.error } })
+      const { state, selected } = scoped.analysis
+      const window = state.events.filter((row) => row.timestamp >= start && row.timestamp <= through)
+      const translate = await translator(tx, request.principalId!, query.currency, start, through, query.translation ? state.ledger.map((row) => row.asset) : window.map((row) => row.asset), query.translation ? [fxAsOf] : window.map((row) => row.timestamp), query.translation ? fxAsOf : undefined, query.translation ? query.rateEvidenceMode : 'knowledge')
+      const days = dailyRealized(state, { from: start, through, asset: query.asset, translate, tradingOnly: !!query.translation })
+      const assets = [...new Set(days.flatMap((row) => row.assets.map((entry) => entry.asset)))].sort()
+      const totals = assets.map((asset) => {
+        const rows = days.flatMap((row) => row.assets.filter((entry) => entry.asset === asset))
+        const realized = rows.filter((entry) => entry.status !== 'executions_without_realization')
+        const incomplete = realized.filter((entry) => entry.status === 'incomplete').length
+        return { asset, ...realizedTotal(realized.map((entry) => ({ ...entry, missing: entry.unknownPostings }))),
+          realizedDays: realized.length - incomplete, incompleteDays: incomplete,
+          unknownPostings: rows.reduce((total, entry) => total + entry.unknownPostings, 0) }
+      })
+      const reportingTotal = realizedTotal(days.flatMap((row) => row.reporting ?? []))
+      const missingReference = days.flatMap((row) => row.assets)
+        .reduce((total, entry) => total + (entry.reporting?.missingReference ?? 0), 0)
+      const coverage = state.cash.filter((row) => !query.asset || row.asset === query.asset)
+      return { context: selected.context, month: query.month, from: start, through, period: { from: periodFrom, asOf }, timezone: 'UTC', asset: query.asset ?? null,
+        measure: 'daily_net_realized_after_fees', recognition: 'settlement_recognized_when_entitlement_posts_redemption_adds_nothing',
+        days, totals,
+        reporting: translate ? { currency: query.currency!, methodology: query.translation ? 'postings_translated_at_cutoff' : 'postings_translated_at_their_own_time',
+          missingReference, ...reportingTotal } : null,
+        historyCoverage: { declaredComplete: coverage.filter((row) => row.historyCoverage === 'user_declared_complete' || row.historyCoverage === 'simulated_ledger_complete').length,
+          total: coverage.length },
+        firstActivityAt: state.events.find((row) => row.type === 'buy' || row.type === 'sell' || row.type === 'opening_position')?.timestamp ?? null,
+      }
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+  })
+
+  /** The postings that make up one UTC day's realized result, paged, with their episode. */
+  app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/realized-day', {
+    schema: { ...auth, tags: ['analytics'], summary: 'Read the realized postings and executions of one UTC day', params: portfolioParams },
+    config: { rateLimit: { max: 30, timeWindow: '1 minute', hook: 'preHandler' } },
+  }, async (request, reply) => {
+    const { portfolioId } = request.params
+    if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
+    const parsed = calendarQuery.extend({ day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), offset: z.coerce.number().int().min(0).max(10000).default(0),
+      limit: z.coerce.number().int().min(1).max(100).default(25) }).strict().safeParse(request.query)
+    if (!parsed.success || Date.parse(parsed.data.asOf) > Date.now() || Number.isNaN(Date.parse(parsed.data.day + 'T00:00:00Z'))) return reply.code(422).send({ error: { code: 'invalid_calendar_scope' } })
+    const query = parsed.data
+    const asOf = new Date(query.asOf).toISOString()
+    const fxAsOf = query.fxAsOf ? new Date(query.fxAsOf).toISOString() : asOf
+    const cutoff = query.through ? new Date(query.through).toISOString() : asOf
+    const dayStart = query.day + 'T00:00:00.000Z', dayEnd = query.day + 'T23:59:59.999Z'
+    const periodFrom = query.from ? new Date(query.from).toISOString() : null
+    const start = periodFrom && periodFrom >= dayStart ? new Date(Date.parse(periodFrom) + 1).toISOString() : dayStart
+    const through = dayEnd < cutoff ? dayEnd : cutoff
+    if (cutoff > asOf || start > through) return reply.code(422).send({ error: { code: 'invalid_calendar_scope' } })
+    return database.transaction(async (tx) => {
+      const scoped = await episodeScope(tx, portfolioId, asOf, query)
+      if ('error' in scoped) return reply.code(422).send({ error: { code: scoped.error } })
+      const { state, describe, membership, selected } = scoped.analysis
+      const postings = realizedPostings(state, { from: start, through, asset: query.asset, tradingOnly: !!query.translation })
+      const translate = await translator(tx, request.principalId!, query.currency, start, through, postings.map((row) => row.leg.asset), postings.map((row) => row.event.timestamp), query.translation ? fxAsOf : undefined, query.translation ? query.rateEvidenceMode : 'knowledge')
+      const summary = dailyRealized(state, { from: start, through, asset: query.asset, translate, tradingOnly: !!query.translation })[0] ?? { day: query.day, assets: [] }
+      return { context: selected.context, day: query.day, from: start, through, timezone: 'UTC', asset: query.asset ?? null, summary,
+        pagination: { total: postings.length, offset: query.offset, limit: query.limit },
+        items: postings.slice(query.offset, query.offset + query.limit).map((row) => {
+          const known = describe({ venue: row.event.venue, account: row.event.account, asset: row.leg.asset, instrument: row.leg.instrument ?? row.event.instrument })
+          const realized = row.kind === 'execution' ? null : row.realized
+          return { eventId: row.leg.eventId, kind: row.kind, type: row.event.type, at: row.event.timestamp, venue: row.event.venue, account: row.event.account, asset: row.leg.asset,
+            instrument: row.leg.instrument ?? row.event.instrument, quantityDelta: row.leg.quantityDelta, price: row.event.type === 'buy' || row.event.type === 'sell' || row.event.type === 'settlement' ? row.event.price : null,
+            fee: row.event.fee, feeAsset: row.event.feeAsset, realized, resultKnown: row.kind === 'execution' ? null : row.known,
+            reporting: translate && realized !== null ? { realized: translate(row.leg.asset, row.event.timestamp, realized) } : null,
+            episodes: membership.byEvent.get(row.leg.eventId) ?? [], market: known?.market ?? null, title: known?.title ?? null, outcome: known?.outcome ?? null }
+        }) }
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+  })
+
+  /** Stored reference history of one episode's catalog instrument, read-only: no provider acquisition and no writes
+   *  (safe for the public read-only demo). The window is the episode's own (a day either side, never after the cutoff),
+   *  pages are bounded, and an instrument without a verified catalog identity returns no observations. */
+  app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/analytics/episode-reference-history', {
+    schema: { ...auth, tags: ['analytics'], summary: 'Read the stored reference history of one position episode (read-only)', params: portfolioParams },
+    config: { rateLimit: { max: 60, timeWindow: '1 minute', hook: 'preHandler' } },
+  }, async (request, reply) => {
+    const { portfolioId } = request.params
+    if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
+    const parsed = z.object({ episode: z.string().regex(/^[0-9a-f]{32}$/).optional(), instrument: z.string().min(1).max(200).optional(), account: z.string().min(1).max(160).optional(),
+      asOf: z.iso.datetime({ offset: true }), accounts: z.string().max(4000).optional(),
+      venue: z.string().max(40).optional(), asset: analyticsQuery.shape.asset.optional(), cursor: z.string().max(600).optional() }).strict().safeParse(request.query)
+    // One episode, or one held position (account + instrument) over the 30 days before the cutoff.
+    if (!parsed.success || Date.parse(parsed.data.asOf) > Date.now() || !parsed.data.episode === !(parsed.data.instrument && parsed.data.account)
+      || (parsed.data.instrument === undefined) !== (parsed.data.account === undefined)) return reply.code(422).send({ error: { code: 'invalid_reference_history_scope' } })
+    const asOf = new Date(parsed.data.asOf).toISOString()
+    const cursorShape = z.object({ effectiveAt: z.iso.datetime(), retrievedAt: z.iso.datetime(), revision: z.string().min(1).max(256) }).strict()
+    let cursor: z.infer<typeof cursorShape> | null = null
+    if (parsed.data.cursor) {
+      try { cursor = cursorShape.parse(JSON.parse(Buffer.from(parsed.data.cursor, 'base64url').toString('utf8'))) } catch { return reply.code(422).send({ error: { code: 'invalid_reference_history_cursor' } }) }
+    }
+    return database.transaction(async (tx) => {
+      const scoped = await episodeScope(tx, portfolioId, asOf, parsed.data)
+      if ('error' in scoped) return reply.code(422).send({ error: { code: scoped.error } })
+      const candidates = parsed.data.episode ? scoped.analysis.episodes.filter((row) => row.id === parsed.data.episode)
+        : scoped.analysis.episodes.filter((row) => row.instrument === parsed.data.instrument && row.account === parsed.data.account)
+      if (new Set(candidates.map((row) => JSON.stringify([row.venue, row.account, row.asset, row.instrument]))).size > 1) {
+        return reply.code(422).send({ error: { code: 'ambiguous_reference_history_position' } })
+      }
+      const episode = candidates.sort((a, b) => b.openedAt.localeCompare(a.openedAt) || a.id.localeCompare(b.id))[0]
+      if (!episode) return reply.code(404).send({ error: { code: parsed.data.episode ? 'episode_not_found' : 'position_not_found' } })
+      const from = parsed.data.episode ? new Date(Date.parse(episode.openedAt) - 86_400_000).toISOString() : new Date(Date.parse(asOf) - 30 * 86_400_000).toISOString()
+      const through = parsed.data.episode ? new Date(Math.min(Date.parse(asOf), Date.parse(episode.lastActivityAt) + 86_400_000)).toISOString() : asOf
+      // A canonical ledger instrument is the catalog instrument itself. A Sample capture's alias instrument
+      // (`simulation:<revision>:<native id>`, from this portfolio's own capture revision) reads its catalog instrument's
+      // history: same provider, native market and outcome, same settlement asset. Anything else has no verified identity.
+      const resolved = scoped.analysis.describe(episode) && z.uuid().safeParse(episode.instrument).success ? await (async () => {
+        const [leg] = await tx.select({ leg: instruments, market: markets }).from(instruments).innerJoin(markets, eq(markets.id, instruments.marketId))
+          .where(eq(instruments.id, episode.instrument)).limit(1)
+        if (!leg || leg.leg.settlementAssetCode !== episode.asset) return null
+        if (!leg.market.externalId.startsWith('simulation:')) return { id: leg.leg.id, identity: 'catalog_verified' as const }
+        const alias = /^simulation:([a-f0-9]{64}):(.+)$/.exec(leg.market.externalId)
+        const [owner] = await tx.select({ demo: portfolios.demo }).from(portfolios).where(eq(portfolios.id, portfolioId)).limit(1)
+        const capture = owner?.demo as { catalogRevision?: string; revision?: string } | null | undefined
+        const revision = capture?.catalogRevision ?? capture?.revision
+        const prefix = alias ? 'simulation:' + alias[1] + ':' : null
+        if (!alias || !prefix || alias[1] !== revision || !leg.leg.externalId.startsWith(prefix)) return null
+        const canonical = await tx.select({ id: instruments.id }).from(instruments).innerJoin(markets, eq(markets.id, instruments.marketId))
+          .where(and(eq(markets.providerCode, leg.market.providerCode), eq(markets.externalId, alias[2]!), eq(instruments.externalId, leg.leg.externalId.slice(prefix.length)),
+            eq(instruments.settlementAssetCode, episode.asset), sql`${instruments.outcomeType} is not distinct from ${leg.leg.outcomeType}`)).limit(2)
+        return canonical.length === 1 ? { id: canonical[0]!.id, identity: 'sample_capture_catalog' as const } : null
+      })() : null
+      const instrumentId = resolved?.id ?? null
+      const base = { context: scoped.analysis.selected.context, episode: parsed.data.episode ? episode.id : null, instrumentId, asset: episode.asset, window: { from, through },
+        acquisition: 'none_stored_observations_only' as const, evidenceMode: 'retrospective_reference_history' as const }
+      if (!resolved) return { ...base, identity: 'unverified' as const, observations: [], nextCursor: null, truncated: false }
+      const q = sharedMarketObservations
+      const historical = and(eq(q.instrumentId, resolved.id), eq(q.asset, episode.asset), or(
+        inArray(q.method, ['historical_close', 'historical_sample']),
+        and(eq(q.method, lastTradeMethodology.method), inArray(q.source, [...lastTradeMethodology.sources]))))
+      const exactTime = (column: typeof q.effectiveAt | typeof q.retrievedAt) =>
+        sql<string>`to_char(${column} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`
+      const rows = await tx.select({ effectiveAt: exactTime(q.effectiveAt), observedAt: q.observedAt, retrievedAt: exactTime(q.retrievedAt),
+        availableAtCutoff: sql<boolean>`${q.retrievedAt} <= ${asOf}::timestamptz`, price: q.price, method: q.method, source: q.source, revision: q.revision })
+        .from(q).where(and(historical, sql`${q.effectiveAt} >= ${from}::timestamptz`, lte(q.effectiveAt, new Date(through)),
+          cursor ? sql`(${q.effectiveAt}, ${q.retrievedAt}, ${q.revision}) > (${cursor.effectiveAt}::timestamptz, ${cursor.retrievedAt}::timestamptz, ${cursor.revision})` : undefined))
+        .orderBy(q.effectiveAt, q.retrievedAt, q.revision).limit(501)
+      const page = rows.slice(0, 500), last = page.at(-1)
+      const nextCursor = rows.length > 500 && last ? Buffer.from(JSON.stringify({ effectiveAt: last.effectiveAt, retrievedAt: last.retrievedAt, revision: last.revision })).toString('base64url') : null
+      return { ...base, identity: resolved.identity, nextCursor, truncated: nextCursor !== null,
+        observations: page.map((row) => ({ effectiveAt: row.effectiveAt, observedAt: row.observedAt?.toISOString() ?? null,
+          retrievedAt: row.retrievedAt, revision: row.revision, availableAtCutoff: row.availableAtCutoff,
+          price: row.price, method: row.method, source: row.source })) }
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
   })
 
@@ -1300,7 +2013,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       from: new Date(compareFrom).toISOString(), through: new Date(compareThrough).toISOString(),
     } : null
     if (Boolean(compareFrom) !== Boolean(compareThrough) || comparison
-      && (comparison.from >= comparison.through || comparison.through > asOf || Date.parse(asOf) - Date.parse(comparison.from) > 366 * 86_400_000)) {
+      && (comparison.from >= comparison.through || comparison.through > asOf || Date.parse(asOf) - Date.parse(comparison.from) > MAX_ANALYTICS_DAYS * 86_400_000)) {
       return reply.code(422).send({ error: { code: 'invalid_comparison_period' } })
     }
     const firstCutoff = comparison && comparison.from < from ? comparison.from : from
@@ -1525,16 +2238,23 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
    *  computation serves both: results are kept per owner, portfolio, period, currency, evidence mode and the database
    *  snapshot of the reading transaction, so a different snapshot (any commit in between) is computed afresh. */
   const reportingMemo = new Map<string, Promise<ReturnType<typeof consolidatePerformance>>>()
+  type ReportingScope = { venue?: string | undefined; accounts?: string | undefined; asset?: string | undefined }
   type ReportingPreference = { currency: string | null; fiatSource: string | null; stablecoinSource: string | null } | undefined
   async function evaluateReporting(tx: Parameters<Parameters<Database['transaction']>[0]>[0], portfolioId: string, from: string, asOf: string,
-    currency: string, evidenceMode: z.infer<typeof fxEvidenceMode>, preference: ReportingPreference) {
+    currency: string, evidenceMode: z.infer<typeof fxEvidenceMode>, preference: ReportingPreference, scope?: ReportingScope) {
     const clock = await snapshotClock(tx, true)
-    const key = clock ? JSON.stringify([portfolioId, from, asOf, currency, evidenceMode, preference, clock]) : null
+    const key = clock ? JSON.stringify([portfolioId, from, asOf, currency, evidenceMode, preference, scope, clock]) : null
     const memo = key ? reportingMemo.get(key) : undefined
     if (memo) { reportingMemo.delete(key!); reportingMemo.set(key!, memo); return memo }
     const run = (async () => {
-      const input = await loadEvidence(portfolioId, asOf, undefined, tx, undefined, undefined, from,
-        evidenceMode === 'retrospective')
+      const all = await loadEvidence(portfolioId, asOf, undefined, tx, undefined, scope?.accounts?.split(','), from, evidenceMode === 'retrospective')
+      const accounts = selectAccounts(all, scope?.accounts, scope?.venue)
+      if (scope && (!accounts || !accounts.length)) throw new Error('invalid_reporting_scope')
+      const inScope = (row: { venue: string; account: string; asset?: string | null }) =>
+        accounts!.includes(row.account) && (!scope?.venue || row.venue === scope.venue) && (!scope?.asset || row.asset === scope.asset)
+      const input = scope ? { ...all, accounts: all.accounts.filter((row) => accounts!.includes(row.account) && (!scope.venue || row.venue === scope.venue)),
+        evidence: all.evidence.filter(({ observation }) => inScope(observation)), rawEvidence: all.rawEvidence.filter(({ observation }) => inScope(observation)),
+        positions: all.positions.filter(inScope), balances: all.balances.filter(inScope) } : all
       if (input.truncated || input.tracking.truncated) throw new Error('analytics_replay_limit')
       const assetScope = (row: { venue: string; account: string; asset: string | null }) => JSON.stringify([row.venue, row.account, row.asset])
       const reconstructed = new Set(input.evidence.filter(({ observation }) =>
@@ -1568,11 +2288,11 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
       const query = z.object({ from: z.iso.datetime({ offset: true }), asOf: z.iso.datetime({ offset: true }),
         compareFrom: z.iso.datetime({ offset: true }).optional(), compareThrough: z.iso.datetime({ offset: true }).optional(),
-        currency: reportingCurrency.optional(), evidenceMode: fxEvidenceMode.default('retrospective') }).strict().safeParse(request.query)
+        currency: reportingCurrency.optional(), venue: analyticsQuery.shape.venue, accounts: analyticsQuery.shape.accounts, asset: analyticsQuery.shape.asset.optional(), evidenceMode: fxEvidenceMode.default('retrospective') }).strict().safeParse(request.query)
       if (!query.success) return reply.code(422).send({ error: { code: 'invalid_reporting_scope' } })
       const from = new Date(query.data.from).toISOString()
       const asOf = new Date(query.data.asOf).toISOString()
-      if (from >= asOf || Date.parse(asOf) - Date.parse(from) >= 366 * 86_400_000) {
+      if (from >= asOf || Date.parse(asOf) - Date.parse(from) >= MAX_ANALYTICS_DAYS * 86_400_000) {
         return reply.code(422).send({ error: { code: 'invalid_analytics_range' } })
       }
       const comparison = query.data.compareFrom && query.data.compareThrough ? {
@@ -1580,14 +2300,15 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       } : null
       if (Boolean(query.data.compareFrom) !== Boolean(query.data.compareThrough) || comparison &&
         (comparison.from >= comparison.through || comparison.through > asOf ||
-          Date.parse(asOf) - Date.parse(comparison.from) >= 366 * 86_400_000)) {
+          Date.parse(asOf) - Date.parse(comparison.from) >= MAX_ANALYTICS_DAYS * 86_400_000)) {
         return reply.code(422).send({ error: { code: 'invalid_comparison_period' } })
       }
       return database.transaction(async (tx) => {
         const [preference] = await tx.select({ currency: users.reportingCurrency, fiatSource: users.fiatReferenceSource, stablecoinSource: users.stablecoinReferenceSource }).from(users)
           .where(eq(users.id, request.principalId!)).limit(1)
         const currency = query.data.currency ?? preference?.currency ?? 'USD'
-        const evaluate = (from: string, asOf: string) => evaluateReporting(tx, portfolioId, from, asOf, currency, query.data.evidenceMode, preference)
+        const evaluate = (from: string, asOf: string) => evaluateReporting(tx, portfolioId, from, asOf, currency, query.data.evidenceMode, preference,
+          query.data.venue || query.data.accounts || query.data.asset ? { venue: query.data.venue, accounts: query.data.accounts, asset: query.data.asset } : undefined)
         try {
           const current = await evaluate(from, asOf)
           if (!comparison) return current
@@ -1600,7 +2321,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
             comparable, twrDifference: comparable ? new AnalyticalDecimal(current.twr!).minus(previous.twr!).toFixed() : null,
             reason: comparable ? null : 'unequal_duration_or_return_unavailable' } }
         } catch (error) {
-          if (error instanceof Error && error.message === 'analytics_replay_limit') {
+          if (error instanceof Error && ['analytics_replay_limit', 'invalid_reporting_scope'].includes(error.message)) {
             return reply.code(422).send({ error: { code: error.message } })
           }
           throw error
@@ -1608,6 +2329,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
     })
 
+  const benchmarkReportingCurrency = benchmarkCurrency.or(z.literal('USDC'))
   // Benchmark comparison: the same consolidated performance as the report, against CoinGecko price returns on the
   // report's own observation schedule (see benchmarks/compare.ts). Not in the read cache: the provider series of a
   // window still in progress can change without a database commit.
@@ -1617,7 +2339,9 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       const { portfolioId } = request.params
       if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
       const query = z.object({ from: z.iso.datetime({ offset: true }), asOf: z.iso.datetime({ offset: true }),
-        currency: benchmarkCurrency.optional(), ids: z.string().max(4 * 101) }).strict().safeParse(request.query)
+        currency: benchmarkReportingCurrency.optional(), ids: z.string().max(4 * 101),
+        // A platform (or account) scope compares that scope's own time-weighted return with the benchmarks.
+        venue: analyticsQuery.shape.venue, accounts: analyticsQuery.shape.accounts }).strict().safeParse(request.query)
       const ids = query.success ? query.data.ids.split(',') : []
       if (!query.success || !ids.length || ids.length > BENCHMARK_LIMIT || new Set(ids).size !== ids.length || ids.some((id) => !benchmarkId.safeParse(id).success)) {
         return reply.code(422).send({ error: { code: 'invalid_benchmark_request' } })
@@ -1628,16 +2352,24 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         return reply.code(422).send({ error: { code: 'invalid_analytics_range' } })
       }
       let portfolio: Awaited<ReturnType<typeof evaluateReporting>>
-      let currency: z.infer<typeof benchmarkCurrency>
+      let currency: z.infer<typeof benchmarkReportingCurrency>
+      let convertBenchmark: ((price: number, at: string) => string | null) | undefined
       try {
-        ({ portfolio, currency } = await database.transaction(async (tx) => {
+        ({ portfolio, currency, convertBenchmark } = await database.transaction(async (tx) => {
           const [preference] = await tx.select({ currency: users.reportingCurrency, fiatSource: users.fiatReferenceSource, stablecoinSource: users.stablecoinReferenceSource }).from(users)
             .where(eq(users.id, request.principalId!)).limit(1)
-          const chosen = benchmarkCurrency.safeParse(query.data.currency ?? preference?.currency ?? 'USD').data ?? 'USD'
-          return { portfolio: await evaluateReporting(tx, portfolioId, from, asOf, chosen, 'retrospective', preference), currency: chosen }
+          const chosen = benchmarkReportingCurrency.safeParse(query.data.currency ?? preference?.currency ?? 'USD').data ?? 'USD'
+          const scope = query.data!.venue || query.data!.accounts ? { venue: query.data!.venue, accounts: query.data!.accounts } : undefined
+          const portfolio = await evaluateReporting(tx, portfolioId, from, asOf, chosen, 'retrospective', preference, scope)
+          if (chosen !== 'USDC') return { portfolio, currency: chosen, convertBenchmark: undefined }
+          const times = portfolio.history.map((point) => point.asOf)
+          const fx = await loadFx(tx, from, asOf, { currency: 'USDC', assets: ['USD'], mode: 'retrospective', cutoffs: fxAnchors(times) })
+          const rates = new Map(times.map((at) => [at, selectRate(fx, 'USD', 'USDC', at, { ...preference, mode: 'retrospective' }).rate]))
+          return { portfolio, currency: chosen,
+            convertBenchmark: (price: number, at: string) => convertAmount(String(price), rates.get(at) ?? null) }
         }, { isolationLevel: 'repeatable read', accessMode: 'read only' }))
       } catch (error) {
-        if (error instanceof Error && error.message === 'analytics_replay_limit') return reply.code(422).send({ error: { code: error.message } })
+        if (error instanceof Error && ['analytics_replay_limit', 'invalid_reporting_scope'].includes(error.message)) return reply.code(422).send({ error: { code: error.message } })
         throw error
       }
       // Each asset is read on its own: one asset's provider failure doesn't discard the others.
@@ -1645,7 +2377,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         try {
           const asset = await benchmarks.asset(id)
           if (!asset) return { id, asset: null, prices: null, error: null }
-          return { id, asset, prices: await benchmarks.history(id, currency, Date.parse(from), Date.parse(asOf)), error: null }
+          return { id, asset, prices: await benchmarks.history(id, currency === 'USDC' ? 'USD' : currency, Date.parse(from), Date.parse(asOf)), error: null }
         } catch (error) {
           if (error instanceof BenchmarkUpstreamError) return { id, asset: null, prices: null, error }
           throw error
@@ -1660,12 +2392,12 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       }
       const listed = settled.filter((x) => x.prices)
       const comparison = compareBenchmarks(portfolio.history.map((p) => ({ asOf: p.asOf, eligible: p.eligible, index: p.index })),
-        listed.map((x) => ({ id: x.id, prices: x.prices! })), OBSERVATION_TOLERANCE_MS)
+        listed.map((x) => ({ id: x.id, prices: x.prices! })), OBSERVATION_TOLERANCE_MS, convertBenchmark)
       const retryAfter = Math.max(0, ...failed.map((x) => x.error!.retryAfterSeconds ?? 0))
       return {
         currency, from, asOf,
         provider: { name: 'CoinGecko', attribution: 'Data provided by CoinGecko', series: 'market_chart_range_hourly', observation: 'latest_at_or_before_point',
-          toleranceMs: OBSERVATION_TOLERANCE_MS, measure: 'price_return' },
+          toleranceMs: OBSERVATION_TOLERANCE_MS, measure: 'price_return', quoteTranslation: convertBenchmark ? 'usd_to_usdc_at_each_valuation' : null },
         portfolioMethodology: portfolio.methodology, portfolioTwr: portfolio.twr, portfolioMaximumDrawdown: portfolio.maximumDrawdown,
         assets: settled.map((x) => (x.asset ? { ...x.asset, listed: true }
           : x.error ? { id: x.id, listed: null, error: x.error.code, retryable: x.error.retryable } : { id: x.id, listed: false })),
@@ -2039,10 +2771,34 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           .from(users).where(eq(users.id, request.principalId!)).limit(1)
         const fx = await loadFx(tx, asOf, asOf, { assets, currency, mode: query.data.evidenceMode, cutoffs: fxAnchors([asOf]) })
         const parts = []
+        const eventPayoffs = new Map<string, { basis: Decimal; best: Decimal; worst: Decimal; missing: boolean; markets: Set<string> }>()
         for (const asset of assets) {
           const inputs = await loadExposureInputs(tx, portfolioId, asOf, asset, query.data, [], { input, state })
           const reference = selectRate(fx, asset, currency, asOf, { ...preference, mode: query.data.evidenceMode })
           const response = inputs.response as typeof inputs.response & { jointInputs: Parameters<typeof jointSettlement>[0][number]['jointInputs'] }
+          const risk = response.settlement.result
+          const model = risk.status === 'exact' ? risk : 'supportedSubset' in risk ? risk.supportedSubset : null
+          const marketBounds = new Map((model?.events ?? []).map((entry) => [entry.id, entry.outcomes.filter((outcome) => outcome.jointlyFeasible)]))
+          for (const row of response.exposure.instruments) {
+            const id = row.event ?? `market:${row.venue}|${row.market ?? row.instrument}`
+            const group = eventPayoffs.get(id) ?? { basis: new AnalyticalDecimal(0), best: new AnalyticalDecimal(0), worst: new AnalyticalDecimal(0), missing: false, markets: new Set<string>() }
+            eventPayoffs.set(id, group)
+            const outcomes = row.market ? marketBounds.get(row.market) : null
+            const basis = convertAmount(row.quantityStatus === 'partial' ? null : row.trackedPerformance.feeInclusiveBasis, reference.rate)
+            if (!row.market || !outcomes?.length || basis === null || !outcomes[0]!.contributions.some((leg) =>
+              leg.instrument === row.instrument && leg.account === row.account && leg.venue === row.venue)) {
+              group.missing = true
+              continue
+            }
+            group.basis = group.basis.plus(basis)
+            const market = keyOf([asset, row.market])
+            if (group.markets.has(market)) continue
+            group.markets.add(market)
+            const payouts = outcomes.map((outcome) => convertAmount(outcome.payout, reference.rate))
+            if (payouts.some((value) => value === null)) { group.missing = true; continue }
+            group.best = group.best.plus(AnalyticalDecimal.max(...payouts as string[]))
+            group.worst = group.worst.plus(AnalyticalDecimal.min(...payouts as string[]))
+          }
           const cashRows = state.cash.filter((row) => row.asset === asset && accounts.includes(row.account) && (!query.data.venue || row.venue === query.data.venue))
           const cash = cashRows.every((row) => row.balance !== null) ? cashRows.reduce((sum, row) => sum.plus(row.balance!), new Decimal(0)) : null
           parts.push({ asset, rate: reference.rate, reference: reference.availability, rules: response.settlement.rules as ReviewedRule[], jointInputs: response.jointInputs,
@@ -2053,6 +2809,9 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         return { currency, asOf, methodology: 'joint_reviewed_settlement_in_reporting_currency',
           fx: parts.map((part) => ({ asset: part.asset, rate: part.rate, availability: part.reference })),
           cash, result,
+          eventPayoffs: [...eventPayoffs].flatMap(([id, group]) => group.missing ? [] : [{
+            id, best: group.best.minus(group.basis).toFixed(), worst: group.worst.minus(group.basis).toFixed(),
+          }]),
           positions: parts.flatMap((part) => part.instruments.map((row) => ({ asset: part.asset, venue: row.venue, account: row.account, instrument: row.instrument,
             supported: !part.unsupported.some((u) => u.instrument === row.instrument && u.account === row.account) }))) }
       }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
@@ -2084,7 +2843,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     const start = Date.parse(scope.from)
     const end = Date.parse(scope.asOf)
     const day = 86_400_000
-    if (start > end || end > Date.now() || end - start > 366 * day) return reply.code(422).send({ error: { code: 'invalid_allocation_history_range' } })
+    if (start > end || end > Date.now() || end - start > MAX_ANALYTICS_DAYS * day) return reply.code(422).send({ error: { code: 'invalid_allocation_history_range' } })
     const from = new Date(start).toISOString()
     const asOf = new Date(end).toISOString()
     const cutoffs = [from]
@@ -2165,7 +2924,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         const keys = canonicalInstrumentKeys(evidence, at)
         const rows = new Map<string, Decimal>()
         const members = from === asOf ? new Map<string, string[]>() : null
-        let carriedReferenceCount = 0, staleCarriedReferenceCount = 0
+        let carriedReferenceCount = 0, lastObservationCount = 0
         let unmarkedPositions = 0, unavailablePositions = 0, unmappedPositions = 0, missingConversions = 0
         const references = new Map(nativeAssets.map((asset) => [asset,
           scope.currency && monetary ? selectRate(rates, asset, scope.currency, at, { ...preference, mode: scope.evidenceMode }) : null]))
@@ -2187,8 +2946,8 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           const value = holding.quantityStatus === 'partial' ? null : ['marked_value', 'cash_inclusive'].includes(scope.basis) ? holding.marketValue
             : scope.basis === 'gross_acquisition_notional' ? holding.trackedPerformance.acquisitionNotional
               : scope.basis === 'fee_inclusive_basis' ? holding.trackedPerformance.feeInclusiveBasis : '1'
-          if (markedBasis && holding.valuationQualification === 'carried_forward_reference') carriedReferenceCount++
-          if (markedBasis && holding.valuationQualification === 'stale_carried_reference') staleCarriedReferenceCount++
+          if (markedBasis && holding.valuationQualification === 'provisional_reference') carriedReferenceCount++
+          if (markedBasis && holding.valuationQualification === 'last_observation') lastObservationCount++
           const metadata = keys.has(instrumentKey(holding, holding.instrument)) ? catalogById.get(holding.instrument) : undefined
           const stable = metadata && (scope.evidenceMode === 'retrospective' || metadata.createdAt.toISOString() <= at) ? metadata : undefined
           const categoryCutoff = scope.classification === 'retrospective_current_catalog' ? asOf : at
@@ -2212,7 +2971,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
             [stable && stable.categoryAsOf.toISOString() <= categoryCutoff ? stable.title : null,
               stable && stable.eventAsOf.toISOString() <= categoryCutoff ? stable.eventTitle : null].filter(Boolean).join(' '))
           const group = {
-            byPosition: JSON.stringify([holding.venue, holding.account, holding.instrument]), byInstrument: stable?.id,
+            byPosition: JSON.stringify([holding.venue, holding.account, holding.asset, holding.instrument]), byInstrument: stable?.id,
             byMarket: stable?.market, byEvent: stable?.event, byCategory: category, byOutcome: stable?.outcome,
             byVenue: holding.venue, byAccount: JSON.stringify([holding.venue, holding.account]),
             bySettlementAsset: holding.asset, byUnderlying: classification.underlying,
@@ -2225,7 +2984,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
           const id = group ?? 'unmapped'
           if (members) {
             const keys = members.get(id) ?? []
-            keys.push(JSON.stringify([holding.venue, holding.account, holding.instrument]))
+            keys.push(JSON.stringify([holding.venue, holding.account, holding.asset, holding.instrument]))
             members.set(id, keys)
           }
           if (value === null) { unavailablePositions++; continue }
@@ -2241,7 +3000,7 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
         }
         const groups = [...rows].map(([id, value]) => ({ id, knownValue: value.toFixed() }))
         const weights = concentration(groups.map((row) => row.knownValue))
-        return { asOf: at, carriedReferenceCount, staleCarriedReferenceCount, unmarkedPositions, unavailablePositions, unmappedPositions, missingConversions, fxReferences: scope.currency && monetary ? [...references].map(([asset, reference]) => ({ asset, reference })) : [], denominator: weights?.denominator ?? null, concentration: weights,
+        return { asOf: at, carriedReferenceCount, lastObservationCount, unmarkedPositions, unavailablePositions, unmappedPositions, missingConversions, fxReferences: scope.currency && monetary ? [...references].map(([asset, reference]) => ({ asset, reference })) : [], denominator: weights?.denominator ?? null, concentration: weights,
           availability: weights === null ? 'unavailable' : unavailablePositions || unmappedPositions || missingConversions ? 'known_subset' : 'known_marked_scope',
           rows: groups.map((row, index) => ({ ...row, weight: weights?.weights[index] ?? null, ...(members ? { positionKeys: members.get(row.id) ?? [] } : {}) })) }
       })
@@ -2832,20 +3591,20 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
 
   })
   const valuationCache = new Map<string, { revision: string; prepared: ReturnType<typeof prepareAccounting> }>()
-  app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/tracking/valuation', { schema: { ...auth, params: portfolioParams } }, async (request, reply) => {
-    const { portfolioId } = request.params
-    if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
-    const query = z.object({ asset: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/).optional(), currency: reportingCurrency.optional() }).strict().safeParse(request.query)
-    if (!query.success) return reply.code(422).send({ error: { code: 'invalid_tracking_scope' } })
-    return database.transaction(async (tx) => {
-      const now = new Date().toISOString()
+  /**
+   * The canonical valuation of one portfolio at a request instant (or its authorized capture). Shared by the valuation
+   * read and readiness, so readiness judges exactly the marks and FX the figures use.
+   */
+  const buildValuation = async (tx: Parameters<Parameters<Database['transaction']>[0]>[0], portfolioId: string, principalId: string,
+    query: { asset?: string | undefined; currency?: string | undefined }, requested: number | null) => {
+      const now = requested !== null ? new Date(requested).toISOString() : new Date().toISOString()
       const [sample] = publicDemoCapturedValuation ? await tx.select({ demo: portfolios.demo }).from(portfolios)
-        .where(and(eq(portfolios.id, portfolioId), eq(portfolios.ownerId, request.principalId!))).limit(1) : []
+        .where(and(eq(portfolios.id, portfolioId), eq(portfolios.ownerId, principalId))).limit(1) : []
       const approved = sample?.demo?.dataset
       const capturedAt = approved?.evidenceKind === 'authorized_capture' && approved.capturedAt <= now ? approved.capturedAt : null
       const asOf = capturedAt ?? now
       const input = await loadEvidence(portfolioId, asOf, undefined, tx)
-      if (input.truncated || input.tracking.truncated) return reply.code(422).send({ error: { code: 'valuation_work_limit' } })
+      if (input.truncated || input.tracking.truncated) return null
       const financial = input.evidence.filter((row) => (!row.marketReference || row.observation.terminalMarketReference || row.marketReference.method === 'catalog_presence_unverified') && row.observation.timestamp <= asOf)
       const financialRevision = digest([financial.filter((row) => row.observation.type !== 'mark' || row.observation.simulatedResolution),
         input.positions.map(({ mark: _mark, markAt: _time, ...row }) => ({ ...row, observedAt: row.observedAt.toISOString() })),
@@ -2862,47 +3621,104 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
       if (valuationCache.size > 10) valuationCache.delete(valuationCache.keys().next().value!)
       const catalogAvailabilityChanged = financial.some((row) => row.marketReference?.method === 'catalog_presence_unverified')
       const state = (catalogAvailabilityChanged ? null : prepared(asOf, overlays)) ?? replayAccounting(input.evidence, asOf)
-      const exposure = query.data.asset ? (await loadExposureInputs(tx, portfolioId, asOf, query.data.asset, {}, [], { input, state })).response : null
+      const exposure = query.asset ? (await loadExposureInputs(tx, portfolioId, asOf, query.asset, {}, [], { input, state })).response : null
       const [preference] = await tx.select({ currency: users.reportingCurrency, fiatSource: users.fiatReferenceSource, stablecoinSource: users.stablecoinReferenceSource }).from(users)
-        .where(eq(users.id, request.principalId!)).limit(1)
-      const currency = query.data.currency ?? preference?.currency ?? 'USD'
-      const rates = await loadFx(tx, asOf, asOf, { assets: state.cash.map((row) => row.asset).concat(query.data.asset ?? []), currency })
+        .where(eq(users.id, principalId)).limit(1)
+      const currency = query.currency ?? preference?.currency ?? 'USD'
+      const mode = capturedAt ? 'retrospective' as const : 'knowledge' as const
+      const fxPreference = { ...preference, mode }
+      const assets = [...new Set([...state.cash.map((row) => row.asset), ...state.holdings.map((row) => row.asset), ...(query.asset ? [query.asset] : [])])]
+      const rates = await loadFx(tx, asOf, asOf, { assets, currency, mode })
+      const ratesByAsset = new Map(assets.map((asset) => [asset, selectRate(rates, asset, currency, asOf, fxPreference).rate]))
+      const convert = (asset: string, amount: string | null) => convertAmount(amount, ratesByAsset.get(asset) ?? null)
       const scope = (row: { account: string; venue: string; asset: string }) => JSON.stringify([row.venue, row.account, row.asset])
       const selected = new Set(state.cash.map(scope))
       const missingObserved = hasUnrepresentedAccounts(input, asOf) || [...input.positions, ...input.balances].some((row) => !row.asset
         || !selected.has(scope({ ...row, asset: row.asset })))
-      const reporting = reportAmounts(rates, state.cash.map((row) => ({ asset: row.asset, value: row.portfolioValue })), currency, asOf, preference)
+      const reporting = reportAmounts(rates, state.cash.map((row) => ({ asset: row.asset, value: row.portfolioValue })), currency, asOf, fxPreference)
       const qualified = { ...reporting, completeValue: missingObserved ? null : reporting.completeValue,
         coverage: missingObserved || reporting.completeValue === null ? 'partial_or_unavailable' : 'selected_reconstructed_buckets' }
       const known = reportAmounts(rates, state.cash.map((row) => ({ asset: row.asset, value: row.balance }))
         .concat(state.holdings.filter((row) => new Decimal(row.quantity).gt(0)).map((row) => ({ asset: row.asset, value: row.marketValue }))),
-        currency, asOf, preference)
+        currency, asOf, fxPreference)
       const trackedHoldings = state.holdings.filter((row) => new Decimal(row.quantity).gt(0))
       const trackedHoldingsReporting = trackedHoldings.length ? reportAmounts(rates,
-        trackedHoldings.map((row) => ({ asset: row.asset, value: row.quantityStatus === 'partial' ? null : row.marketValue })), currency, asOf, preference) : null
+        trackedHoldings.map((row) => ({ asset: row.asset, value: row.quantityStatus === 'partial' ? null : row.marketValue })), currency, asOf, fxPreference) : null
       const trackedGains = Object.fromEntries((['grossUnrealized', 'netUnrealized', 'grossRealized', 'netRealized'] as const)
         .map((metric) => [metric, state.holdings.length ? reportAmounts(rates,
-          state.holdings.map((row) => ({ asset: row.asset, value: row.trackedPerformance[metric] })), currency, asOf, preference) : null]))
-      const independentlyObserved = exposure && query.data.asset ? reportAmounts(rates,
-        [{ asset: query.data.asset, value: exposure.reportedExposure.knownCombinedSubtotal }], currency, asOf, preference) : null
-      const result = { status: state.status, cash: state.cash, holdings: state.holdings,
+          state.holdings.map((row) => ({ asset: row.asset, value: row.trackedPerformance[metric] })), currency, asOf, fxPreference) : null]))
+      const independentlyObserved = exposure && query.asset ? reportAmounts(rates,
+        [{ asset: query.asset, value: exposure.reportedExposure.knownCombinedSubtotal }], currency, asOf, fxPreference) : null
+      const cash = state.cash.map((row) => ({ ...row, reporting: {
+        balance: convert(row.asset, row.balance), portfolioValue: convert(row.asset, row.portfolioValue),
+      } }))
+      const holdings = state.holdings.map((row) => ({ ...row, reporting: {
+        basis: convert(row.asset, row.trackedPerformance.feeInclusiveBasis),
+        value: convert(row.asset, row.quantityStatus === 'partial' ? null : row.marketValue),
+        unrealized: convert(row.asset, row.trackedPerformance.netUnrealized),
+      } }))
+      const result = { status: state.status, cash, holdings,
         reporting: { ...qualified, reconstructedKnownSubtotal: known.knownSubtotal,
           observedSelectedAssetSubtotal: independentlyObserved?.knownSubtotal ?? null,
           trackedHoldings: trackedHoldingsReporting, trackedGains },
         fxRevision: reporting.revision,
         ...(exposure ? { exposure, accountFreshness: input.coverage, demoMarketCoverage: input.demoCapture?.trackingCoverage ?? [] } : {}) }
       const exposureDigest = exposure ? { ...exposure, context: { ...exposure.context, asOf: null } } : null
-      const revision = digest([financialRevision, marketRevision, state.status, state.cash, state.holdings,
+      const revision = digest([financialRevision, marketRevision, state.status, cash, holdings,
         qualified, known.revision, known.knownSubtotal, trackedHoldingsReporting, trackedGains, independentlyObserved, exposureDigest, exposure ? input.coverage : null, exposure ? input.demoCapture?.trackingCoverage : null])
+      return { capturedAt, state, input, currency, ratesByAsset, assets, revision,
+        response: { asOf, valuationClock: capturedAt ? 'authorized_capture' : 'request_time', financialRevision, marketRevision, revision, ...result } }
+  }
+  app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/tracking/valuation', { schema: { ...auth, params: portfolioParams } }, async (request, reply) => {
+    const { portfolioId } = request.params
+    if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
+    // `asOf` pins a request-time valuation to an earlier instant (at most a day back), so the same valuation can be read in
+    // another reporting currency while tracking keeps moving. Evidence is selected as known at that instant.
+    const query = z.object({ asset: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/).optional(), currency: reportingCurrency.optional(),
+      asOf: z.iso.datetime({ offset: true }).optional() }).strict().safeParse(request.query)
+    if (!query.success) return reply.code(422).send({ error: { code: 'invalid_tracking_scope' } })
+    const requested = query.data.asOf ? Date.parse(query.data.asOf) : null
+    if (requested !== null && (requested > Date.now() || requested < Date.now() - 86_400_000)) return reply.code(422).send({ error: { code: 'invalid_tracking_scope' } })
+    return database.transaction(async (tx) => {
+      const built = await buildValuation(tx, portfolioId, request.principalId!, query.data, requested)
+      if (!built) return reply.code(422).send({ error: { code: 'valuation_work_limit' } })
       // A Sample valued at its authorized capture depends only on stored evidence, so it is reusable under its snapshot.
-      if (capturedAt) markReusable(request)
-      reply.header('etag', '"' + revision + '"').header('cache-control', 'private, no-cache')
-      if (request.headers['if-none-match'] === '"' + revision + '"') return reply.code(304).send()
-      return { asOf, valuationClock: capturedAt ? 'authorized_capture' : 'request_time', financialRevision, marketRevision, revision, ...result }
+      if (built.capturedAt) markReusable(request)
+      reply.header('etag', '"' + built.revision + '"').header('cache-control', 'private, no-cache')
+      if (request.headers['if-none-match'] === '"' + built.revision + '"') return reply.code(304).send()
+      return built.response
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
   })
 
-  const reconcilePortfolioDemand = async (portfolioId: string, asOf = new Date().toISOString()) => reconcileHoldingDemand(database, portfolioId, async (tx) => {
+  // Readiness of the portfolio's current figures, from the acquisition state of the markets it holds. Shared tracking
+  // state only (no other owner's records); a captured Sample is valued at its fixed capture and is always ready.
+  app.get<{ Params: { portfolioId: string }; Querystring: unknown }>(prefix + '/tracking/readiness', { schema: { ...auth, params: portfolioParams } }, async (request, reply) => {
+    const { portfolioId } = request.params
+    if (!await owned(portfolioId, request.principalId!)) return reply.code(404).send(missing)
+    if (publicDemoCapturedValuation) {
+      const [sample] = await database.select({ demo: portfolios.demo }).from(portfolios).where(eq(portfolios.id, portfolioId)).limit(1)
+      if (sample?.demo?.dataset?.evidenceKind === 'authorized_capture') {
+        return { asOf: sample.demo.dataset.capturedAt, state: 'ready', clock: 'authorized_capture', markets: null, held: null, recovery: null }
+      }
+    }
+    const query = z.object({ currency: reportingCurrency.optional() }).strict().safeParse(request.query ?? {})
+    if (!query.success) return reply.code(422).send({ error: { code: 'invalid_tracking_scope' } })
+    reply.header('cache-control', 'no-store')
+    return database.transaction(async (tx) => {
+      const built = await buildValuation(tx, portfolioId, request.principalId!, { currency: query.data.currency }, null)
+      if (!built) return reply.code(422).send({ error: { code: 'valuation_work_limit' } })
+      const { state, input, currency, ratesByAsset, assets } = built
+      const instrumentsEverHeld = [...new Set(input.evidence.flatMap(({ observation }) => observation.instrument
+        && observation.type !== 'mark' ? [observation.instrument] : []))]
+      return { ...await portfolioReadiness(tx, portfolioId, { holdings: state.holdings, cashBuckets: state.cash.length, currency,
+        fxMissing: assets.filter((asset) => ratesByAsset.get(asset) == null),
+        completeValue: built.response.reporting.completeValue != null, instruments: instrumentsEverHeld,
+        assets: [...new Set(input.evidence.map(({ observation }) => observation.asset))] }, new Date(built.response.asOf)),
+      clock: 'request_time', valuationRevision: built.revision, tracker: { running: trackerRunning() } }
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+  })
+
+  const reconcilePortfolioDemand = async (portfolioId: string, asOf = new Date().toISOString()) => reconcileHoldingDemand(acquisitionDatabase, portfolioId, async (tx) => {
     const input = await loadEvidence(portfolioId, asOf, undefined, tx)
     const state = replayAccounting(input.evidence.filter((row) => row.observation.type !== 'mark'), asOf)
     if (!input.truncated && !input.tracking.truncated && input.resolutions.some((row) => row.acquisition === 'paper')) {
@@ -2923,6 +3739,21 @@ export function registerAccountingRoutes(app: FastifyInstance, database: Databas
     return { instrumentIds: [...new Set([...holdings, ...reported])], demo: input.demoCapture, complete: !input.truncated }
   })
 
-  return reconcilePortfolioDemand
+  // History-gap detection for one portfolio: held days without a qualified market observation, and missing daily FX.
+  // It only enqueues durable recovery work; acquisition happens in the background runner.
+  const detectHistoryGaps = async (portfolioId: string, asOf = new Date().toISOString()) => {
+    const input = await acquisitionDatabase.transaction((tx) => loadEvidence(portfolioId, asOf, undefined, tx),
+      { isolationLevel: 'repeatable read', accessMode: 'read only' })
+    if (input.truncated || input.tracking.truncated) return null
+    const executions = input.evidence.filter((row) => row.observation.type !== 'mark' || row.observation.terminalMarketReference)
+    const inception = executions.map((row) => row.observation.timestamp).sort()[0]
+    if (!inception) return null
+    const market = await detectMarketGaps(acquisitionDatabase, executions, asOf)
+    const hourly = await detectHourlyGaps(acquisitionDatabase, executions, asOf)
+    const fx = await detectFxGaps(acquisitionDatabase, [...new Set(executions.map((row) => row.observation.asset))], inception, asOf)
+    return { market, hourly, fx }
+  }
+
+  return Object.assign(reconcilePortfolioDemand, { detectHistoryGaps })
 
 }

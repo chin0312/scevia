@@ -12,6 +12,8 @@ import { useActiveWorkspace } from '../lib/workspaceContext'
 import { phrase } from '../lib/text'
 import { fmtDate } from '../lib/finance'
 import { assetsNeedingRates, knownVenues } from '../data/venues'
+import { useReportingValuation } from '../pages/live/common'
+import type { LivePortfolio } from '../data/liveWorkspace'
 
 const SCOPE: Record<string, PlatformFilter> = { All: 'all', ...Object.fromEntries(knownVenues().map((v) => [v.name, v.id])) }
 const SIZE = { Shares: 'shares', Amount: 'amount', '% of start': 'weight' } as const
@@ -31,6 +33,38 @@ function Toggle({ label, on, set }: { label: string; on: boolean; set: (v: boole
  *  figure. Rates are selected automatically and listed on request. Each rate that can't be used as is gets its own
  *  short warning, shown without opening the list. Legs follow the assets the selected portfolio actually holds. */
 export function RatesInUse({ currency, open = false }: { currency: ReportingCurrency; open?: boolean }) {
+  const live = useActiveWorkspace().snapshot.live
+  return live ? <LiveRatesInUse live={live} open={open} /> : <SampleRatesInUse currency={currency} open={open} />
+}
+
+const LIVE_SOURCE: Record<string, string> = { ecb_euro_reference: 'ECB', kraken_usdc_usd_ohlc: 'Kraken' }
+const liveSource = (source: string) => LIVE_SOURCE[source] ?? (source.startsWith('coingecko_') ? 'CoinGecko' : source)
+
+/** With the backend connected, the rates are the ones the backend used for the current valuation in the reporting
+ *  currency: one line per held asset, with the source and observation date of each conversion. */
+function LiveRatesInUse({ live, open }: { live: LivePortfolio; open: boolean }) {
+  const { currency, valuation, loading, failed } = useReportingValuation(live)
+  const date = (iso: string) => fmtDate(iso.slice(0, 10), { month: 'short', day: 'numeric', year: 'numeric' })
+  if (loading) return <div className="skeleton" style={{ height: 'var(--space-6)' }} aria-busy="true" aria-label="Loading exchange rates" />
+  if (failed || !valuation) return <small className="t3">The exchange rates couldn’t be loaded. Values stay in each account’s own currency until they load.</small>
+  // Components are per account; a rate is per asset, so accounts holding the same asset share one line.
+  const legs = [...new Map(valuation.reporting.components.filter((c) => c.availability !== 'identity' && c.asset !== currency)
+    .map((c) => [c.asset, c] as const)).values()]
+  const missing = legs.filter((c) => c.rate == null)
+  if (legs.length === 0) return <small className="t3">Every holding is already in {assetLabel(currency)}.</small>
+  return (<>
+    {missing.length > 0 && <ul className="set-warn" role="status">{missing.map((c) => <li key={c.asset} className="stale">{`Partial total: no ${assetLabel(c.asset)} to ${assetLabel(currency)} rate`}</li>)}</ul>}
+    <details className="adv set-adv" open={open}>
+      <summary>Rates in use</summary>
+      <ul className="fx-legs" aria-label="Exchange rates in use">
+        {legs.filter((c) => c.rate != null).map((c) => <li key={c.asset}><span>{assetLabel(c.asset)} to {assetLabel(currency)}</span>
+          <span>{phrase(Number(c.rate).toFixed(4), c.sources.map(liveSource).join(' and ') || null, c.fallback && 'fallback source', c.rateAsOf && date(c.rateAsOf))}</span></li>)}
+      </ul>
+    </details>
+  </>)
+}
+
+function SampleRatesInUse({ currency, open }: { currency: ReportingCurrency; open: boolean }) {
   const { fx } = useReporting()
   const accounts = useActiveWorkspace().snapshot.data?.accounts ?? []
   const assets = assetsNeedingRates(accounts.map((a) => a.denomination))

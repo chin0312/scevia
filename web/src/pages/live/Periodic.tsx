@@ -18,10 +18,10 @@ export function PeriodicReturnsCard({ perf, asset }: { perf: Performance | null;
   const rows = perf?.periodicReturns?.[p] ?? []
   return (
     <Card id="periodic">
-      <CardHeader title="Periodic returns" sub={perf ? `${asset}, time-weighted, from the backend` : undefined} info="Each period’s time-weighted return as the backend computes it, with its quality. A partial period covers less than its full span. An unavailable return keeps its reason; it’s never shown as zero." right={<Seg label="Periodicity" options={PERIODICITIES.map((x) => LABEL[x])} value={LABEL[p]} onChange={(l) => setP(PERIODICITIES.find((x) => LABEL[x] === l)!)} />} />
+      <CardHeader title="Periodic returns" sub={perf ? `${asset}, time-weighted` : undefined} info="Each period’s time-weighted return, with its quality. A partial period covers less than its full span. An unavailable return keeps its reason; it’s never shown as zero." right={<Seg label="Periodicity" options={PERIODICITIES.map((x) => LABEL[x])} value={LABEL[p]} onChange={(l) => setP(PERIODICITIES.find((x) => LABEL[x] === l)!)} />} />
       <div className="card-b">
-        {!perf ? <p className="unavailable">Needs the backend’s performance result.</p>
-          : !perf.periodicReturns ? <p className="unavailable">The backend didn’t return periodic returns.</p>
+        {!perf ? <p className="unavailable">Performance isn’t available for this period.</p>
+          : !perf.periodicReturns ? <p className="unavailable">No periodic returns for this period.</p>
           : rows.length === 0 ? <p className="unavailable">No {LABEL[p].toLowerCase()} periods in this range yet.</p>
           : <>
             {p === 'monthly' ? <MonthGrid rows={rows} /> : <ReturnBars rows={rows} />}
@@ -35,7 +35,7 @@ export function PeriodicReturnsCard({ perf, asset }: { perf: Performance | null;
             <div><dt>Recovered</dt><dd>{perf.drawdownEpisode.recovery ? day(perf.drawdownEpisode.recovery) : 'Not yet'}</dd></div>
             <div><dt>Depth</dt><dd className="loss">{perf.maximumDrawdown.value ? spct(perf.maximumDrawdown.value.value) : 'Unavailable'}</dd></div>
           </dl>
-          <p className="t3">The backend reports its largest episode on its own sampled index. Other episodes aren’t returned yet.</p>
+          <p className="t3">The largest drawdown episode is measured on a sampled index.</p>
         </div>}
       </div>
     </Card>
@@ -63,7 +63,7 @@ function ReturnBars({ rows }: { rows: PeriodicReturn[] }) {
           <span className="pr-up">{v != null && v > 0 && <i className="pos" style={{ height: `${(v / max) * 100}%` }} />}</span>
           <span className="pr-dn">{v != null && v < 0 && <i className="neg" style={{ height: `${(-v / max) * 100}%` }} />}</span>
           <span className="sr-only">{day(r.from)}: {v == null ? `unavailable, ${reasonText(r.twr.reason).toLowerCase()}` : spct(v)}{r.partial ? ', partial' : ''}</span>
-          {v == null && <span className="pr-na" aria-hidden="true">·</span>}
+          {v == null && <span className="pr-na" aria-hidden="true">–</span>}
         </div> })}
     </div>
   )
@@ -109,13 +109,13 @@ export function ReturnWindowsCard({ perf, asset, portfolioId }: { perf: Performa
       <small className="t3" style={{ display: 'block' }}>{p.gain == null ? 'Gain unavailable' : `Gain ${native(p.gain, asset)}`}</small></dd></div>
   return (
     <Card id="windows">
-      <CardHeader title="Return windows" sub={perf ? `${asset}, time-weighted, from the backend` : undefined} info="Trailing windows end at the cutoff and need an eligible daily valuation at their start. The comparison uses the preceding period of the same length and is shown only when the backend finds both comparable." />
+      <CardHeader title="Return windows" sub={perf ? `${asset}, time-weighted` : undefined} info="Trailing windows end at the cutoff and need an eligible daily valuation at their start. The comparison uses the preceding period of the same length and is shown only when both are comparable." />
       <div className="card-b">
         {!perf ? <p className="unavailable">Performance for this scope is unavailable.</p> : <>
           <div className="dt-wrap"><table className="dt compact" aria-label="Trailing returns"><thead><tr><th scope="col">Window</th><th scope="col">From</th><th scope="col" className="r">Return</th></tr></thead>
             <tbody>{perf.trailing.map((t) => <tr key={t.days}><td>{t.days} days</td><td className="tnum">{t.from ? day(t.from) : <span className="t3">—</span>}</td>
               <td className="r tnum">{t.value == null ? <span className="t3">{COVERAGE[t.coverage] ?? reasonText(t.coverage)}</span> : spct(t.value)}</td></tr>)}</tbody></table></div>
-          {perf.trailing.length === 0 && <p className="t3">The backend returned no trailing windows for this scope.</p>}
+          {perf.trailing.length === 0 && <p className="t3">No trailing windows for this scope.</p>}
           <h4 className="comp-h">Compared with the previous period</h4>
           {!on ? <button type="button" className="btn btn-sm" onClick={() => setOn(true)}>Compare with the preceding {Math.round((Date.parse(perf.asOf) - Date.parse(perf.from)) / 86_400_000)} days</button>
             : !c ? <p className="t3" aria-busy="true">Comparing periods…</p>

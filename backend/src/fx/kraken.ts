@@ -28,5 +28,7 @@ export async function refreshUsdc(db: Pick<Database, 'insert'>, signal: AbortSig
     .map((bar) => ({ base: 'USDC', quote: 'USD', source: 'kraken_usdc_usd_ohlc', methodology: 'stablecoin_market_reference',
       rate: bar[4], observedAt: new Date((bar[0] + interval * 60) * 1000).toISOString(), retrievedAt }))
     .filter((bar) => bar.observedAt <= retrievedAt)
-  await storeReferences(db, rows.slice(archival ? -365 : -24))
+  const stored = rows.slice(archival ? -365 : -24)
+  await storeReferences(db, stored)
+  return stored.at(-1)?.observedAt ?? null
 }

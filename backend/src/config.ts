@@ -49,6 +49,8 @@ export interface KalshiConfig {
 
 export interface ServerConfig extends DatabaseConfig {
   webDistPath?: string
+  /** Operator token for `/opsz/tracking`, supplied by the deployment. Without it the endpoint is not served. */
+  operationsToken?: string
   kalshi?: KalshiConfig
   tracking?: { accountIds: string[]; marketIntervalMs: number; accountIntervalMs: number; retentionDays: number }
   demoDataset?: { path: string; cacheMs: number; allowFixture: boolean }
@@ -77,6 +79,8 @@ export interface ServerConfig extends DatabaseConfig {
   /** Public CoinGecko asset search and price history for portfolio benchmarks (shared, not owner data). */
   coingeckoBenchmarkKey?: CoinGeckoAccess
   fxReferenceRetentionDays?: number
+  /** Bounded automatic FX archive backfill for detected daily gaps (ECB 365-day series, Kraken daily, CoinGecko daily). */
+  fxArchiveAuthorized?: boolean
   polymarketResolutionRpcAuthorized?: boolean
   polymarketStreamAuthorized?: boolean
   nodeEnv: 'development' | 'test' | 'production'
@@ -201,8 +205,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   }
   const authorizedCoinGecko = () => cgProKey ? { proKey: z.string().max(256).parse(cgProKey) }
     : z.string().min(1).max(256).parse(env.COINGECKO_DEMO_API_KEY)
+  const operationsToken = z.string().min(32).max(256).regex(/^[\x21-\x7e]+$/).safeParse(env.OPERATIONS_TOKEN).data
+  if (env.OPERATIONS_TOKEN && !operationsToken) throw new Error('OPERATIONS_TOKEN must be 32 to 256 printable characters')
   return {
     ...database,
+    ...(operationsToken ? { operationsToken } : {}),
     marketAcquisition,
     hyperliquidAccountEvaluationAuthorized: localDevelopment && hyperliquid && env.HYPERLIQUID_ACCOUNT_EVALUATION_AUTHORIZED === 'YES',
     ...(polymarketPolygonRpc ? { polymarketPolygonRpc,
@@ -214,7 +221,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     ...(allows('COINGECKO_PUSD_REFERENCE_AUTHORIZED', 'HOSTED_COINGECKO_PUSD_FX_AUTHORIZED') ? {
       coingeckoPusdKey: authorizedCoinGecko(),
     } : {}),
-    ...(allows('COINGECKO_PUSD_REFERENCE_AUTHORIZED', 'HOSTED_COINGECKO_JUPUSD_FX_AUTHORIZED') ? {
+    ...(allows('COINGECKO_JUPUSD_REFERENCE_AUTHORIZED', 'HOSTED_COINGECKO_JUPUSD_FX_AUTHORIZED') ? {
       coingeckoJupUsdKey: authorizedCoinGecko(),
     } : {}),
     ...(allows('COINGECKO_BENCHMARK_AUTHORIZED', 'HOSTED_COINGECKO_BENCHMARK_AUTHORIZED') ? {
@@ -237,6 +244,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     hyperliquidEvaluationAuthorized: hyperliquid,
     manifoldEvaluationAuthorized: allows('MANIFOLD_INTERNAL_EVALUATION_AUTHORIZED', 'HOSTED_MANIFOLD_MARKET_DATA_AUTHORIZED'),
     krakenFxAuthorized: allows('KRAKEN_USDC_REFERENCE_AUTHORIZED', 'HOSTED_KRAKEN_USDC_FX_AUTHORIZED'),
+    fxArchiveAuthorized: allows('FX_ARCHIVE_AUTHORIZED', 'HOSTED_FX_ARCHIVE_AUTHORIZED'),
     polymarketStreamAuthorized: allows('POLYMARKET_MARKET_STREAM_AUTHORIZED', 'HOSTED_POLYMARKET_MARKET_STREAM_AUTHORIZED'),
     ...((hostedWorker || localDevelopment && env.CONTINUOUS_TRACKING_ENABLED === 'YES') ? { tracking: {
       accountIds: hosted ? [] : z.array(z.uuid()).max(20).parse((env.TRACKED_PROVIDER_ACCOUNT_IDS ?? '').split(',').map((id) => id.trim()).filter(Boolean)),

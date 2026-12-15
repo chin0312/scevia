@@ -80,6 +80,10 @@ List endpoints accept `limit` from 1 to 100 and `offset` from 0 to 100000; priva
 
 The sync response is an account-level summary with a result for each stream. Ordinary interrupted streams can resume from a committed pagination cursor; complete authoritative snapshot streams restart from page one so all published pages belong to one run. Provider checkpoints are stored independently and passed to later incremental runs. Coverage bounds are an envelope and do not prove continuity across gaps. Sync is synchronous in this phase, limited to 500 records per page, 10,000 records per stream, 100 pages, and 25 seconds per account request. The time budget is shared across configured streams so one large history backfill can resume without preventing later streams from progressing. A production provider that cannot fit these bounds will need a background job interface before launch.
 
+### Portfolio intelligence contracts
+
+Episode summaries, activity, the calendar, exports and stored reference history share the owner-scoped posted ledger. Position allocation keys include venue, account, settlement asset and instrument. Date windows use an exclusive opening instant and inclusive cutoff. Daily and monthly results carry exact native and reporting decimals plus completeness and known-subtotal fields. Execution sides expose their own measured and excluded counts. Stored history returns the effective timestamp, retrieval timestamp and revision for deterministic retrospective paging. See [Portfolio Intelligence](../docs/PORTFOLIO_INTELLIGENCE.md) for populations, CSV behavior and acceptance evidence.
+
 ## Runtime and security boundary
 
 The application requires Node.js 24. Development bearer authentication is rejected when `NODE_ENV=production`. `AUTH_MODE=external` also fails startup until a production principal resolver is implemented. Production configuration requires database TLS and explicit CORS origins.

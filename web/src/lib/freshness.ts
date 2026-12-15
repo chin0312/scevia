@@ -7,6 +7,8 @@ export type StreamId = 'market' | 'account' | 'valuation' | 'history' | 'fx' | '
 export type StreamState =
   | 'streaming' | 'recent' | 'refreshing' | 'delayed' | 'stale' | 'disconnected' | 'partial' | 'unavailable'
   | 'import_only' | 'cached_snapshot' | 'fixture'
+  // Readiness of continuously tracked figures, reported by the backend from its acquisition state.
+  | 'ready' | 'updating' | 'initial_sync' | 'interrupted' | 'recovery_required' | 'unsupported'
 
 export interface StreamStatus {
   id: StreamId
@@ -28,11 +30,14 @@ export const STREAM_LABEL: Record<StreamId, string> = {
 export const STATE_LABEL: Record<StreamState, string> = {
   streaming: 'Streaming', recent: 'Recently refreshed', refreshing: 'Refreshing', delayed: 'Delayed', stale: 'Stale', disconnected: 'Disconnected',
   partial: 'Partial', unavailable: 'Unavailable', import_only: 'Import only', cached_snapshot: 'Cached market snapshot', fixture: 'Fixed sample',
+  ready: 'Ready', updating: 'Updating', initial_sync: 'Initial sync', interrupted: 'Temporary interruption', recovery_required: 'Recovery required',
+  unsupported: 'Unsupported',
 }
 /** Visual tone of a state. Only established, current states are "ok"; nothing is "ok" by default. */
 export const STATE_TONE: Record<StreamState, 'ok' | 'info' | 'warn' | 'bad' | 'muted'> = {
   streaming: 'ok', recent: 'ok', refreshing: 'info', delayed: 'warn', stale: 'warn', disconnected: 'bad', partial: 'warn', unavailable: 'muted',
   import_only: 'info', cached_snapshot: 'info', fixture: 'muted',
+  ready: 'ok', updating: 'info', initial_sync: 'info', interrupted: 'warn', recovery_required: 'bad', unsupported: 'muted',
 }
 
 /** Development defaults (minutes) for classifying a stream when the source gives no classification. They are not
@@ -56,7 +61,8 @@ export function classifyAge(asOf: string | null, now: number, kind: 'market' | '
   return mins <= AGE_LIMITS[kind].recent ? 'recent' : mins <= AGE_LIMITS[kind].delayed ? 'delayed' : 'stale'
 }
 
-const SEVERITY: StreamState[] = ['disconnected', 'stale', 'partial', 'delayed', 'unavailable', 'refreshing', 'import_only', 'cached_snapshot', 'fixture', 'recent', 'streaming']
+const SEVERITY: StreamState[] = ['disconnected', 'recovery_required', 'stale', 'interrupted', 'partial', 'delayed', 'unsupported', 'unavailable',
+  'initial_sync', 'refreshing', 'updating', 'import_only', 'cached_snapshot', 'fixture', 'ready', 'recent', 'streaming']
 
 /** The compact summary for the top bar: the most severe state among the streams that matter for current figures
  *  (market, account, valuation). It reads "Streaming" only when all three stream. */
