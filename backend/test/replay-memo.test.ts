@@ -3,6 +3,7 @@ import { analyzePerformance } from '../src/analytics/performance.js'
 import { clearReplayMemo, cutoffKey, replayMemoStats, reusePoint, rowHashes, storeProjection } from '../src/analytics/replay-memo.js'
 import { prepareHistoricalProjection } from '../src/accounting/historical-projection.js'
 import { seriesState } from '../src/analytics/episodes.js'
+import { consolidatePerformance } from '../src/fx/consolidated.js'
 import type { Evidence, FinancialObservation } from '../src/accounting/model.js'
 
 const day = 86_400_000
@@ -132,6 +133,35 @@ describe('replay projection reuse', () => {
     for (const [, evidence] of variants) expect(series(evidence, true)).toEqual(series(evidence, false))
     expect(replayMemoStats().hits).toBeGreaterThan(0)
     expect(replayMemoStats().points).toBeGreaterThan(0)
+  })
+
+  it('follows FX and financial evidence changes in consolidated reporting (FX is applied after the reused replay)', () => {
+    const opened = '2026-01-01T00:00:00.000Z'
+    const through = '2026-01-03T00:00:00.000Z'
+    const evidence = (deposit: string): Evidence[] => ['USD', 'USDC'].flatMap((asset) => [
+      { type: 'opening_cash' as const, amount: '100', timestamp: opened },
+      { type: 'opening_inventory' as const, amount: null, timestamp: opened },
+      { type: 'history_complete' as const, amount: null, timestamp: opened, coveredThrough: through },
+      ...(asset === 'USDC' ? [{ type: 'deposit' as const, amount: deposit, timestamp: '2026-01-02T00:00:00.000Z' }] : []),
+    ].map((row, index) => ({ batchId: asset, row: index, observation: { venue: asset, account: asset, asset, id: asset + index,
+      instrument: null, price: null, quantity: null, sequence: null, feeAsset: asset, fee: '0', ...row } })))
+    const rates = (later: string) => [{ at: opened, rate: '1' }, { at: '2026-01-02T12:00:00.000Z', rate: later }].map(({ at, rate }) => ({
+      revision: at + rate, source: 'fixture', methodology: 'stablecoin_market_reference', base: 'USDC', quote: 'USD',
+      rate, observedAt: new Date(at), retrievedAt: new Date('2026-11-26T00:00:00Z'),
+    }))
+    const run = (rows: Evidence[], fx: ReturnType<typeof rates>, shared: boolean) => consolidatePerformance(rows, fx, ['USD', 'USDC'], 'USD',
+      opened, through, 'retrospective', false, undefined, {}, undefined, undefined, shared ? { scope: 'p1' } : undefined)
+    const first = run(evidence('20'), rates('0.8'), true)
+    expect(first).toEqual(run(evidence('20'), rates('0.8'), false))
+    // A corrected FX reference: the shared replay is reused, the result follows the new rate.
+    const corrected = run(evidence('20'), rates('0.9'), true)
+    expect(corrected).toEqual(run(evidence('20'), rates('0.9'), false))
+    expect(corrected.ending?.completeValue).not.toBe(first.ending?.completeValue)
+    // A changed financial record (a different deposit amount) replays the affected prefixes.
+    const changed = run(evidence('30'), rates('0.9'), true)
+    expect(changed).toEqual(run(evidence('30'), rates('0.9'), false))
+    expect(changed.ending?.completeValue).not.toBe(corrected.ending?.completeValue)
+    expect(replayMemoStats().hits).toBeGreaterThan(0)
   })
 
   it('is bounded: the least recently used projections are evicted', () => {

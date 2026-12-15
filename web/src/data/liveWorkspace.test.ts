@@ -2,6 +2,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { backendReadStats, backendRequest, BackendError, eligiblePeriod, failureKind, liveWorkspaceService, refreshPacing, reportingValuation, resetBackendReads, pinBackendReads, forgetBackendReads, classify, MAX_RANGE_DAYS } from './liveWorkspace'
 import { readValuation } from './live/contracts'
 import * as fx from './live/fixtures'
+import { summaryState } from '../lib/freshness'
 
 type Route = (url: string, method: string) => Response | undefined
 /** A fake backend serving the representative contract fixtures; `override` replaces individual routes. */
@@ -40,6 +41,24 @@ describe('live workspace service', () => {
     if (path.endsWith('/tracking/readiness')) return Response.json(readinessBody(state, {}, tracker))
     return undefined
   }
+
+  it('never reads Ready for an incomplete valuation when readiness, read alongside it, reports every quote current', async () => {
+    // Readiness and valuation are read in parallel, so they can observe different moments: here readiness saw every
+    // quote current, and the valuation (a quote expired in between) is incomplete.
+    const incomplete = (url: string) => {
+      const path = url.split('?')[0]!
+      if (path.endsWith('/tracking/valuation')) {
+        const v = fx.valuation('USD', 'm1')
+        return Response.json({ ...v, valuationClock: 'request_time', reporting: { ...v.reporting, completeValue: null } })
+      }
+      return requestTime('ready')(url)
+    }
+    const snap = await liveWorkspaceService(backend(incomplete)).load('demo')
+    expect(snap.live?.readiness?.current?.state).toBe('ready')
+    expect(snap.live?.valuation.reporting.completeValue).toBeNull()
+    expect(snap.streams.find((st) => st.id === 'valuation')?.state).toBe('partial')
+    expect(summaryState(snap.streams)).toBe('partial')
+  })
 
   it('never sweeps when the backend reports its tracking worker running, even while a quote is due', async () => {
     const log: string[] = []
