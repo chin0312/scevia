@@ -57,7 +57,7 @@ test.beforeAll(async ({ browser }) => {
     if (r.status() === 200 && path.endsWith('analytics/allocation-history')) void r.json().then((b) => allocs.push({ q: u.searchParams, body: b }), () => undefined)
     if (r.status() === 200 && path === 'market-references/aligned') void r.json().then((b) => aligned.push({ req: r.request().postDataJSON(), body: b }), () => undefined)
     if (r.status() === 200 && path.endsWith('analytics/reporting-performance')) void r.json().then((b) => reports.push({ asOf: u.searchParams.get('asOf') ?? '', from: u.searchParams.get('from') ?? '', body: b }), () => undefined)
-    if (r.status() === 200 && KEEP.test(path) && (!path.endsWith('/accounting/position-detail') || u.searchParams.get('limit') === '50')) void r.json().then((b) => { const sp = new URLSearchParams(u.search), k = path.replace(/^(portfolios|simulations)\/[^/]+\//, '') + '|' + (sp.get('asset') ?? ''); bodies.set(k, b); if (sp.get('groupBy')) bodies.set(`${k}|${sp.get('groupBy')}|${sp.get('secondaryGroupBy') ?? ''}`, b) }, () => undefined) } })
+    if (r.status() === 200 && KEEP.test(path) && (!path.endsWith('/accounting/position-detail') || u.searchParams.get('limit') !== '1')) void r.json().then((b) => { const sp = new URLSearchParams(u.search), k = path.replace(/^(portfolios|simulations)\/[^/]+\//, '') + '|' + (sp.get('asset') ?? ''); bodies.set(k, b); if (sp.get('groupBy')) bodies.set(`${k}|${sp.get('groupBy')}|${sp.get('secondaryGroupBy') ?? ''}`, b) }, () => undefined) } })
   page.on('pageerror', (e) => pageErrors.push(String(e).split('\n')[0]))
   // Every portfolio this run creates is identified by ID against the owner's list at the start, so teardown never
   // depends on names and still runs after a failed journey.
@@ -148,11 +148,21 @@ async function choosePortfolio(name: RegExp) {
 }
 /** A saved scenario's row or a saved replay's item, by its exact name (a copy's name contains the original's). */
 /** Scenario Lab views (Build, Analyze, Compare) after a starting path is chosen on the Lab's home. */
-const labView = async (v: 'Build' | 'Analyze' | 'Compare') => main().getByRole('tablist', { name: 'Scenario views' }).getByRole('tab', { name: v }).click()
 /** The shared platform pills (All plus each venue, with open-position counts and the venue's mark). */
 const scopeGroup = () => main().getByRole('radiogroup', { name: 'Platform' }).first()
 const scopeRadio = (a: string) => scopeGroup().getByRole('radio', { name: new RegExp(`^${a}\\s*\\d*$`) })
-const scenarioRow = (n: string) => main().locator('#saved tbody tr:has(input[type=checkbox])').filter({ has: page.getByRole('cell', { name: n, exact: true }) })
+const scenarioRow = (n: string, card = '#saved') => main().locator(`${card} tbody tr`).filter({ has: page.getByRole('cell', { name: n, exact: true }) })
+/** The Lab home, where saved scenarios are listed (a draft returns to it with "New scenario"). */
+async function labHome() {
+  const fresh = main().getByRole('button', { name: 'New scenario' })
+  if (await fresh.isVisible()) await fresh.click()
+  await expect(main().locator('#saved')).toBeVisible({ timeout: 20_000 })
+}
+/** A saved scenario's action from its row's "More actions" menu. */
+async function rowAction(n: string, item: string, card = '#saved') {
+  await scenarioRow(n, card).getByRole('button', { name: `More actions for ${n}` }).click()
+  await page.getByRole('menuitem', { name: item }).click()
+}
 const replayItem = (n: string) => main().locator('#replay [role=listitem]').filter({ has: page.locator('b').getByText(n, { exact: true }) })
 /** A summary tile's value by its label. */
 const tile = (scope: ReturnType<Page['locator']>, label: string) => scope.locator('.tile, .hl-tile').filter({ has: page.locator('.l', { hasText: new RegExp('^' + label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(i)?$') }) }).locator('.v').first()
@@ -197,8 +207,23 @@ journey(2, 'Initialize or resume the curated Sample', 'GET /v1/sample', async ()
 
 journey(3, 'Refresh the Sample without losing holdings or identity', 'POST /v1/demo/refresh', async () => {
   const before = (await api('GET', 'sample')).body
+  // A Sample whose backend reports its tracking worker running is kept current by that worker: a refresh re-reads the
+  // valuation and does not sweep. Otherwise the refresh sweeps every Sample market.
+  const readiness = (await api('GET', `portfolios/${before.portfolioId}/tracking/readiness`)).body
+  const valuationReads = calls.filter((c) => (!c.path.startsWith('readback:') && c.path.includes('/tracking/valuation'))).length
   await page.getByRole('button', { name: /^Data status/ }).click()
   await page.getByRole('menuitem', { name: /Refresh now/ }).click()
+  if (readiness?.tracker?.running === true) {
+    await expect.poll(() => calls.filter((c) => (!c.path.startsWith('readback:') && c.path.includes('/tracking/valuation'))).length, { timeout: 60_000 }).toBeGreaterThan(valuationReads)
+    await page.waitForTimeout(3_000)
+    expect(calls.some((c) => c.method === 'POST' && c.path.startsWith('demo/refresh'))).toBe(false)
+    const after = (await api('GET', 'sample')).body
+    expect(after.portfolioId).toBe(before.portfolioId)
+    expect(after.markets.length).toBe(SAMPLE.markets)
+    await expect(main().locator('#holdings table tbody tr').first()).toBeVisible()
+    expect(await main().locator('#holdings table tbody tr').count()).toBe(state.holdings)
+    return { status: 'pass', evidence: 'genuine', assertion: `Tracked Sample (tracking worker running, ${readiness.current.valued}/${readiness.current.held} current): refresh re-read the valuation without a market sweep; same portfolio id, ${state.holdings} holdings kept` }
+  }
   const notice = main().getByText(new RegExp(`Refreshed all ${SAMPLE.markets} Sample markets|Refreshed [0-9]+ of ${SAMPLE.markets} Sample markets`)).first()
   await expect(notice).toBeVisible({ timeout: 130_000 })
   const after = (await api('GET', 'sample')).body
@@ -255,8 +280,10 @@ journey(5, 'Event, Market and Position DeepDive', 'GET accounting/position-detai
   await dlg.getByRole('tab', { name: 'Transactions' }).click()
   await expect(dlg.locator('table tbody tr').first()).toBeVisible({ timeout: 20_000 })
   const shownTx = await dlg.locator('table tbody tr').count()
-  const pd = bodies.get('accounting/position-detail|')
-  expect(pd?.transactions?.items?.length).toBeGreaterThan(0)
+  // The ledger page read (keyed by its asset scope, if any), once its body has been read.
+  const ledger = () => [...bodies.entries()].find(([k]) => k.startsWith('accounting/position-detail|'))?.[1]
+  await expect.poll(() => ledger()?.transactions?.items?.length ?? 0, { timeout: 10_000 }).toBeGreaterThan(0)
+  const pd = ledger()
   expect(shownTx).toBe(pd.transactions.items.length)
   await dlg.getByRole('tab', { name: 'Market and underlying' }).click()
   await expect(dlg.locator('svg[aria-label="Recorded reference observations"]')).toBeVisible({ timeout: 20_000 })
@@ -328,8 +355,11 @@ journey(9, 'Performance and attribution', 'GET analytics/reporting-performance, 
   // Whole portfolio by default: the backend's consolidated reporting performance in USD.
   await expect(scopeGroup().getByRole('radio', { checked: true })).toHaveText(/^All\s*\d*$/)
   const perf = main().locator('#performance')
+  // The longest period, All (the page opens on the workspace's default period, 6M).
+  await page.getByRole('radiogroup', { name: 'Period' }).getByRole('radio', { name: 'All', exact: true }).click()
+  await settled()
   await expect(tile(perf, 'Time-weighted return')).not.toHaveText(/Loading|…/, { timeout: 20_000 })
-  // The answer for the valuation's own cutoff over the longest period (the report's default, All).
+  // The answer for the valuation's own cutoff over the longest period.
   const asOf = bodies.get('tracking/valuation|')?.asOf
   const rp = reports.filter((x) => x.asOf === asOf).sort((a, b) => a.from.localeCompare(b.from))[0]?.body
   expect(rp?.ending?.completeValue ?? rp?.ending?.knownSubtotal, 'the page read reporting performance at the valuation cutoff').toBeTruthy()
@@ -356,13 +386,17 @@ journey(10, 'Trading Research and Cohort Matrix', 'GET analytics/trade-research 
   await go('Analytics')
   const r = main().locator('#research')
   await r.scrollIntoViewIfNeeded()
+  // The card opens on Trade results; Cohorts is one tab away.
+  await r.getByRole('tab', { name: 'Cohorts' }).click()
   await expect(r.getByRole('tab', { name: 'Cohorts' })).toHaveAttribute('aria-selected', 'true')
   await settled()
   // Whole portfolio: trade research across every asset, results in the reporting currency.
   const asset = ''
   // Attribution on the same page also reads trade research (by category): take the cohort preset's own answer.
-  const cohorts = bodies.get(`analytics/trade-research|${asset}|entryExecutionPriceBand|`) ?? bodies.get(`analytics/trade-research|${asset}|entryBasisBand|`)
-  expect(cohorts?.groups?.length, 'the backend returned cohort groups').toBeGreaterThan(0)
+  const cohortBody = () => bodies.get(`analytics/trade-research|${asset}|entryExecutionPriceBand|`) ?? bodies.get(`analytics/trade-research|${asset}|entryBasisBand|`)
+  await expect.poll(() => cohortBody()?.groups?.length ?? 0, { message: 'the backend returned cohort groups', timeout: 30_000 }).toBeGreaterThan(0)
+    .catch(() => { throw new Error('no cohort answer; trade-research reads: ' + [...bodies.keys()].filter((k) => k.includes('trade-research')).join(', ')) })
+  const cohorts = cohortBody()
   const shown = (await r.innerText()).replace(/\s+/g, ' ')
   const pctOf = (w: number, e: number) => (w / e * 100).toFixed(1) + '%'
   for (const g of cohorts.groups.filter((x: { eligibleCount: number }) => x.eligibleCount > 0)) {
@@ -414,24 +448,22 @@ journey(12, 'Within Portfolio, Weighted Overlap and exposure matrices', 'POST an
   return { status: 'pass', evidence: 'genuine', assertion: `within-portfolio view shown; weighted overlap of the portfolio vs its Hyperliquid accounts ${pct} equals the backend ratio` }
 })
 
-journey(13, 'Reviewed Relationships and qualified Correlation', 'GET market-events/:id, POST market-references/aligned', async () => {
+journey(13, 'Qualified Correlation (no Relationships view on the backend Risk card)', 'GET market-events/:id, POST market-references/aligned', async () => {
   await go('Risk')
   const card = main().locator('#overlap')
-  await card.getByRole('tab', { name: 'Relationships' }).click()
-  await settled()
-  await expect(card.getByText(/Only verified relationships constrain outcomes/)).toBeVisible({ timeout: 20_000 })
-  const rel = (await card.innerText()).replace(/\s+/g, ' ')
+  // The backend Risk card no longer offers a Relationships view (removed in fae8407); relationships stay in event detail.
+  await expect(card.getByRole('tab', { name: 'Correlation' })).toBeVisible({ timeout: 20_000 })
+  expect(await card.getByRole('tab', { name: 'Relationships' }).count(), 'no Relationships view on the backend Risk card').toBe(0)
   await card.getByRole('tab', { name: 'Correlation' }).click()
   await expect(card.getByText('Strongest co-movement')).toBeVisible({ timeout: 20_000 })
   await expect(card.getByText(/grid samples shown/)).toBeVisible({ timeout: 20_000 })
   const cor = (await card.innerText()).replace(/\s+/g, ' ')
   expect(calls.some((c) => c.path.startsWith('market-references/aligned') && c.status === 200), 'correlation read the backend’s aligned history').toBe(true)
-  expect(rel).toMatch(/Only verified relationships constrain outcomes/)
-  expect(rel).not.toMatch(/independen(t|ce) (pair|between)/)
-  if (/No pair has a coefficient/.test(cor)) return { status: 'unavailable', evidence: 'genuine', assertion: `relationships: ${/No relationship is recorded/.test(rel) ? 'none recorded between held events (unclassified pairs never shown as independent)' : 'listed'}; correlation qualified as unavailable: recorded history too sparse`, blocker: 'the Sample’s recorded reference history gives fewer than 10 paired changes per pair' }
+  expect(cor).not.toMatch(/independen(t|ce) (pair|between)/)
+  if (/No pair has a coefficient/.test(cor)) return { status: 'unavailable', evidence: 'genuine', assertion: 'no Relationships view on the backend Risk card; correlation qualified as unavailable: recorded history too sparse', blocker: 'the Sample’s recorded reference history gives fewer than 10 paired changes per pair' }
   const strongest = cor.slice(cor.indexOf('Strongest co-movement'), cor.indexOf('Strongest co-movement') + 200)
   expect(strongest).toMatch(/[−-]?[01]\.\d{2}/)
-  return { status: 'pass', evidence: 'genuine', assertion: `relationships shown; correlation from aligned history: ${strongest.slice(0, 120)}` }
+  return { status: 'pass', evidence: 'genuine', assertion: `no Relationships view on the backend Risk card; correlation from aligned history: ${strongest.slice(0, 120)}` }
 })
 
 /* ─────────────── 14–18 Actual and Paper ─────────────── */
@@ -574,29 +606,39 @@ journey(19, 'Evaluate an example from Live Sample holdings', 'POST scenarios/bas
 })
 
 journey(21, 'Save and read back a multi-denomination Scenario', 'POST /evaluate-denominations, /denomination-scenarios', async () => {
-  await main().getByRole('button', { name: 'Rename scenario' }).click()
+  await main().getByRole('button', { name: 'Edit draft name' }).click()
   const name = main().getByLabel('Scenario name')
   await name.fill(bundleName)
   await name.press('Enter')
   await main().getByRole('button', { name: 'Save scenario' }).click()
-  await labView('Compare')
-  await expect(main().getByRole('radio', { name: 'Multi-asset' })).toBeChecked()
+  await expect.poll(async () => (await api<{ items: { name: string }[] }>('GET', bundlePath())).body.items.some((x) => x.name === bundleName), { timeout: 20_000 }).toBe(true)
+  await labHome()
+  // Saved multi-asset scenarios are listed first on the Lab home.
+  await expect(main().locator('#saved').getByRole('radio', { name: 'Multi-asset' })).toBeChecked()
   const row = scenarioRow(bundleName)
   await expect(row).toBeVisible({ timeout: 20_000 })
   const list = (await api<{ items: { id: string; name: string }[] }>('GET', bundlePath())).body.items
   const bundle = list.find((entry) => entry.name === bundleName)
   expect(bundle).toBeTruthy()
-  await row.getByRole('button', { name: 'Open' }).click()
   const reopened = (await api('GET', bundlePath() + '/' + bundle!.id)).body.result
   expect(reopened.components.length).toBeGreaterThan(1)
-  await expect(tile(main().locator('#saved'), `Ending value (${reopened.reporting.currency})`)).toContainText(reopened.reporting.endingValue == null ? 'Unavailable' : money(reopened.reporting.endingValue))
-  return { status: 'pass', evidence: 'genuine', assertion: 'saved and reopened the frozen bundle across settlement assets, with matching reporting value' }
+  // Reopen it in Build from its own frozen baseline, then analyze: the same reporting value as the saved result.
+  const open = row.getByRole('button', { name: /^Open/ })
+  if (await open.isEnabled()) await open.click()
+  else await main().getByRole('button', { name: /^Resume/ }).first().click()
+  await expect(main().locator('h1').first()).toContainText(bundleName, { timeout: 20_000 })
+  await main().getByRole('button', { name: 'Analyze this scenario' }).click()
+  const ending = reopened.reporting.endingValue
+  await expect(main().locator('#a-summary .an-big .v').first()).toContainText(ending == null ? 'Unavailable' : money(ending), { timeout: 30_000 })
+  await labHome()
+  return { status: 'pass', evidence: 'genuine', assertion: `saved, listed on the Lab home and reopened in Build from its frozen baseline across ${reopened.components.length} settlement assets; analysis matches the saved reporting value${ending == null ? '' : ' ' + money(ending)}` }
 })
 
 journey(22, 'Duplicate and compare saved bundles', 'POST /denomination-scenarios/:id/duplicate, /compare, /delete', async () => {
+  await labHome()
   const saved = main().locator('#saved')
   const row = scenarioRow(bundleName)
-  await row.getByRole('button', { name: 'Duplicate' }).click()
+  await rowAction(bundleName, 'Duplicate')
   await page.getByRole('dialog').getByRole('button', { name: 'Duplicate' }).click()
   const copyName = bundleName + ' (copy)'
   const copy = scenarioRow(copyName)
@@ -608,14 +650,14 @@ journey(22, 'Duplicate and compare saved bundles', 'POST /denomination-scenarios
   const response = await (await compared).json()
   expect(response.items).toHaveLength(2)
   expect(response.items[0].result.reporting.endingValue).toBe(response.items[1].result.reporting.endingValue)
-  await copy.getByRole('button', { name: 'Delete…' }).click()
+  await rowAction(copyName, 'Delete…')
   await page.getByRole('dialog').getByRole('button', { name: 'Delete scenario' }).click()
   await expect(copy).toBeHidden({ timeout: 20_000 })
   return { status: 'pass', evidence: 'genuine', assertion: 'duplicate has the same frozen reporting result, and the confirmed deletion removes the copy' }
 })
 
 journey(20, 'Build and evaluate an independent Scenario', 'POST simulations/:c/scenarios/baseline, /baseline/instruments, /evaluate-denominations', async () => {
-  await main().getByRole('button', { name: 'New scenario' }).click()
+  await labHome()
   await main().getByRole('button', { name: /Build from scratch/ }).click()
   await main().locator('#positions').getByRole('button', { name: 'Add markets…' }).first().click()
   const dlg = page.getByRole('dialog')
@@ -638,7 +680,7 @@ journey(20, 'Build and evaluate an independent Scenario', 'POST simulations/:c/s
   await main().getByRole('button', { name: 'Analyze this scenario' }).click()
   await expect(main().locator('#a-summary .an-big .v').first()).toContainText('USD')
   const name = `Acceptance scratch ${RUN}`
-  await main().getByRole('button', { name: 'Rename scenario' }).click()
+  await main().getByRole('button', { name: 'Edit draft name' }).click()
   const title = main().getByLabel('Scenario name')
   await title.fill(name)
   await title.press('Enter')
@@ -650,10 +692,10 @@ journey(20, 'Build and evaluate an independent Scenario', 'POST simulations/:c/s
 })
 
 journey(23, 'Convert an eligible Scenario into a Paper Portfolio', 'POST simulations/:c/scenarios/denomination-scenarios/:id/paper/preview, /confirm', async () => {
-  await labView('Compare')
-  await expect(main().getByRole('radio', { name: 'Multi-asset' })).toBeChecked()
-  const row = scenarioRow(`Acceptance scratch ${RUN}`)
-  await row.getByRole('button', { name: 'Create paper portfolio…' }).click()
+  await labHome()
+  // Independent scenarios (built from scratch in the simulation collection) have their own list.
+  await expect(scenarioRow(`Acceptance scratch ${RUN}`, '#saved-independent')).toBeVisible({ timeout: 20_000 })
+  await rowAction(`Acceptance scratch ${RUN}`, 'Create paper portfolio…', '#saved-independent')
   const dlg = page.getByRole('dialog')
   await dlg.getByRole('button', { name: 'Preview' }).click()
   await expect(dlg.getByText('Opening positions')).toBeVisible({ timeout: 30_000 })
@@ -722,7 +764,7 @@ journey(25, 'Evaluate, save, reopen and compare frozen Replays', 'POST replays, 
   await row.getByRole('checkbox').check(); await copy.getByRole('checkbox').check()
   await rp.getByRole('button', { name: /^Compare 2 replays/ }).click()
   await expect(rp.getByRole('table', { name: 'Replay comparison' })).toBeVisible({ timeout: 20_000 })
-  await copy.getByRole('button', { name: 'Delete…' }).click()
+  await rowAction(copyName, 'Delete…')
   await page.getByRole('dialog').getByRole('button', { name: 'Delete replay' }).click()
   await expect(copy).toBeHidden({ timeout: 20_000 })
   const names = (await api<{ items: { name: string }[] }>('GET', `simulations/${state.collection}/replays`)).body.items.map((x) => x.name)
@@ -818,7 +860,7 @@ journey(33, 'Recently closed positions and activity', 'GET tracking/valuation, a
   const h = main().locator('#holdings')
   const closed = (bodies.get('tracking/valuation|')?.holdings ?? []).filter((x: { quantity: string }) => Number(x.quantity) === 0).length
   expect(closed).toBeGreaterThan(0)
-  await h.getByRole('tab', { name: 'Recently closed' }).click()
+  await h.getByRole('tab', { name: 'Closed positions' }).click()
   await expect(h.locator('table tbody tr')).toHaveCount(closed, { timeout: 20_000 })
   await h.getByRole('tab', { name: 'Activity' }).click()
   await expect(h.locator('button.list-btn').first()).toBeVisible({ timeout: 20_000 })
