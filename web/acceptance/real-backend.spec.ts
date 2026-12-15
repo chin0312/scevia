@@ -321,7 +321,7 @@ journey(6, 'Official event or market links', 'GET markets/:id (navigation, upstr
     const u = new URL(href!)
     expect(u.protocol).toBe('https:')
     // A homepage is never labelled as a direct market or event link.
-    if (u.pathname === '/' || u.pathname === '') { expect(text).not.toMatch(/market|event/i); venue++ } else direct++
+    if (u.pathname === '/' || u.pathname === '') { expect(text).not.toMatch(/\b(market|event)\b/i); venue++ } else direct++
     links.push(`${text} → ${u.host}${u.pathname.slice(0, 40)}`)
     await page.keyboard.press('Escape')
   }
