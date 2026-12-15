@@ -14,7 +14,9 @@
 
 [Open Scevia](https://scevia-production.up.railway.app/)
 
-Explore the labelled **Sample portfolio** and independent research workflows without connecting an account. The public demo is read-only and uses genuine captured market evidence with hypothetical Sample transactions. It does not custody funds or execute trades. Personal portfolios, connections and persistent workspaces require an authorized environment; public self-service account onboarding is not available in the demo.
+Explore the labelled **Sample portfolio** without creating an account. It holds simulated trades on real Polymarket, Kalshi, Jupiter Prediction and Hyperliquid markets. The hosted service acquires market prices and the required FX references automatically, so valuations, P&L and performance history move with the markets. Every financial figure is calculated by the backend.
+
+The public demo is read-only. Visitors can inspect Overview, Analytics and Risk, compare the portfolio with CoinGecko asset benchmarks, change scenario assumptions in Scenario Lab and run Historical Replay. Saving scenarios, creating portfolios and adding markets that are not already in the catalog are disabled. Personal account onboarding is planned for a later release. Scevia does not custody funds or execute trades.
 
 ## About Scevia
 
@@ -42,11 +44,15 @@ Build portfolio-based or independent hypothetical portfolios, then Build, Analyz
 
 ### Product screenshots
 
-The existing captures below show the labelled Sample portfolio. Their values are sample data and are not the current hosted market references.
+Captured from the public demo on 15 December 2026. Values are the Sample portfolio at that time.
 
 <p align="center">
-  <img src="docs/review/scenario-workspace/after-overview-1440.jpg" alt="Overview for a labelled Sample portfolio; sample values, not current live prices" width="49%" />
-  <img src="docs/review/intelligence/analytics-returns-1440.jpg" alt="Analytics returns view for a labelled Sample portfolio; sample values" width="49%" />
+  <img src="docs/screenshots/production/1-overview.jpg" alt="Overview of the Sample portfolio across four venues" width="49%" />
+  <img src="docs/screenshots/production/2-analytics-coingecko-benchmark.jpg" alt="Portfolio time-weighted return compared with Bitcoin, Ethereum and Solana from CoinGecko" width="49%" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/production/3-risk-weighted-overlap.jpg" alt="Weighted overlap between the Kalshi and Jupiter holdings by category" width="49%" />
+  <img src="docs/screenshots/production/4-scenario-lab-compare.jpg" alt="Scenario Lab comparison of a modified scenario with its frozen start" width="49%" />
 </p>
 
 ## Market Data and Integrations
@@ -75,7 +81,7 @@ The API key stays server-side. Search and history acquisition are bounded and ca
 
 The searchable benchmark comparison was added as a distinct feature on 10–11 December 2026 in [PR #25](https://github.com/chin0312/scevia/pull/25); the rest of Scevia's portfolio and research workspace predates that feature. See [`docs/HACKATHONS.md`](docs/HACKATHONS.md) for the dated development and competition record.
 
-The production capability endpoint reported CoinGecko benchmarks enabled for up to four assets when checked on 11 December 2026. Hosted availability remains controlled by the server-side authorization setting and may change independently of this README.
+On the public demo, benchmarks are enabled for up to four assets and work for the whole portfolio or a single venue in USD, EUR, GBP or USDC. Hosted availability is controlled by a server-side authorization setting.
 
 ## Architecture and Tech Stack
 
@@ -124,7 +130,7 @@ Local development uses **Node.js 24** and **PostgreSQL 17**. Provider credential
 
    Open [http://localhost:5173](http://localhost:5173). The Vite development proxy accepts only the loopback app and routes the scoped `/scevia-local/v1` API through the backend; it does not expose the bearer in the browser bundle. Without the native integration flag, the web app uses its clearly labelled development fixture.
 
-For the authorized captured Sample and its PostgreSQL evidence, follow [`docs/DEMO_RUNBOOK.md`](docs/DEMO_RUNBOOK.md); the private capture and database export are not committed. See [`backend/README.md`](backend/README.md) for backend setup and API details, and [`backend/docs/DEPLOYMENT_READINESS.md`](backend/docs/DEPLOYMENT_READINESS.md) for hosted deployment and security configuration.
+For the hosted Sample dataset and its PostgreSQL evidence, follow [`docs/DEMO_RUNBOOK.md`](docs/DEMO_RUNBOOK.md); the private capture and database export are not committed. See [`backend/README.md`](backend/README.md) for backend setup and API details, and [`backend/docs/DEPLOYMENT_READINESS.md`](backend/docs/DEPLOYMENT_READINESS.md) for hosted deployment and security configuration.
 
 ## Documentation
 
